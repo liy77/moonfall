@@ -1,0 +1,84 @@
+// Cursor / Grok Build auth helpers for MoonFall.
+
+import { read, exists, write, mkdir } from fs
+import { run, env } from cstd
+
+func string home_dir() {
+    mut h = env("HOME")
+    if h == "" { h = env("USERPROFILE") }
+    return h
+}
+
+func string auth_path() {
+    return home_dir() + "/.cursor/sdk/auth.json"
+}
+
+func string moonfall_config_dir() {
+    return home_dir() + "/.moonfall"
+}
+
+func string read_api_key() {
+    mut k = env("CURSOR_API_KEY")
+    if k != "" { return k }
+    mut path = auth_path()
+    if !exists(path) { return "" }
+    mut raw = read(path)
+    mut key = "\"apiKey\""
+    mut i = raw.find(key)
+    if i < 0 {
+        key = "\"api_key\""
+        i = raw.find(key)
+    }
+    if i < 0 { return "" }
+    mut rest = raw.substring(i + key.len())
+    mut q1 = rest.find("\"")
+    if q1 < 0 { return "" }
+    rest = rest.substring(q1 + 1)
+    mut q2 = rest.find("\"")
+    if q2 < 0 { return "" }
+    return rest.substring(0, q2)
+}
+
+func bool is_logged_in() {
+    return read_api_key() != ""
+}
+
+func string rpc(vendor_dir: string, args: string) {
+    mut script = vendor_dir + "/cursor_rpc.mjs"
+    mut cmd = "cd \"" + vendor_dir + "\" && node \"" + script + "\" " + args
+    return run(cmd)
+}
+
+func string status_json(vendor_dir: string) {
+    return rpc(vendor_dir, "status")
+}
+
+func string models_json(vendor_dir: string) {
+    return rpc(vendor_dir, "models")
+}
+
+func string me_json(vendor_dir: string) {
+    return rpc(vendor_dir, "me")
+}
+
+func string login_browser(vendor_dir: string) {
+    mut script = vendor_dir + "/login.mjs"
+    mut cmd = "cd \"" + vendor_dir + "\" && npm install --silent >/dev/null 2>&1; node \"" + script + "\""
+    return run(cmd)
+}
+
+func bool save_local_prefs(model: string, mode: string) {
+    mut dir = moonfall_config_dir()
+    mkdir(dir)
+    mut path = dir + "/prefs.json"
+    mut body = "{\"model\":\"" + model + "\",\"mode\":\"" + mode + "\"}"
+    return write(path, body)
+}
+
+func string load_prefs() {
+    mut path = moonfall_config_dir() + "/prefs.json"
+    if !exists(path) {
+        return "{\"model\":\"auto-smart\",\"mode\":\"dry-run\"}"
+    }
+    return read(path)
+}

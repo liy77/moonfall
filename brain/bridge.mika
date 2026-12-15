@@ -1,0 +1,21 @@
+// Optional Cursor SDK Bridge discovery helpers (Mikasa).
+
+import { exists } from fs
+import { run } from cstd
+
+func string bridge_bin_name() {
+    return "cursor-sdk-bridge"
+}
+
+func string find_bridge(vendor_root: string) {
+    mut name = bridge_bin_name()
+    mut a = vendor_root + "/sdk-bridge/bin/" + name
+    if exists(a) { return a }
+    mut b = vendor_root + "/sdk-bridge/" + name
+    if exists(b) { return b }
+    return ""
+}
+
+func bool bridge_available(vendor_root: string) {
+    return find_bridge(vendor_root) != ""
+}

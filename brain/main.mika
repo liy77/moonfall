@@ -1,0 +1,264 @@
+// MoonFall brain — Freefall-inspired session loop on loopback TCP/WS.
+
+import { host_listen, host_poll, host_reply, host_sleep_ms } from host
+import { act_move, act_click, act_type, act_press, act_scroll, act_open, act_wait } from act
+import { capture_hint } from capture
+import { parse_line } from commands
+import { gate, mode_valid } from safety
+import { plan_with_cursor } from planner
+import { is_logged_in, load_prefs, moonfall_config_dir } from auth
+import { exists } from fs
+
+func string field(obj: string, key: string) {
+    mut needle = "\"" + key + "\""
+    mut i = obj.find(needle)
+    if i < 0 { return "" }
+    mut rest = obj.substring(i + needle.len())
+    mut colon = rest.find(":")
+    if colon < 0 { return "" }
+    rest = rest.substring(colon + 1).trim()
+    if rest.starts_with("\"") {
+        mut body = rest.substring(1)
+        mut out = ""
+        mut j = 0
+        while j < body.len() {
+            mut ch = body.substring(j, j + 1)
+            if ch == "\\" {
+                out = out + body.substring(j, j + 2)
+                j = j + 2
+                continue
+            }
+            if ch == "\"" { break }
+            out = out + ch
+            j = j + 1
+        }
+        return out.replace("\\n", "\n").replace("\\\"", "\"")
+    }
+    if rest.starts_with("true") { return "true" }
+    if rest.starts_with("false") { return "false" }
+    mut end2 = rest.find(",")
+    mut end3 = rest.find("}")
+    mut end = end2
+    if end < 0 || (end3 >= 0 && end3 < end) { end = end3 }
+    if end < 0 { return rest.trim() }
+    return rest.substring(0, end).trim()
+}
+
+func string envelope(type_name: string, session: string, data_json: string) {
+    return "{\"type\":\"" + type_name + "\",\"id\":\"e1\",\"session\":\"" + session + "\",\"ts\":0,\"data\":" + data_json + "}"
+}
+
+func string vendor_dir() {
+    if exists("vendor") { return "vendor" }
+    if exists("../vendor") { return "../vendor" }
+    return "../vendor"
+}
+
+func f64 num_field(obj: string, key: string) {
+    mut s = field(obj, key)
+    if s == "" { return 0.0 }
+    return s.parse::<f64>().unwrap_or(0.0)
+}
+
+func void send_commands(session: string, cmds_json: string, mode: string) {
+    // cmds_json is a JSON array string. Walk crude by splitting on "\"verb\"".
+    mut parts = cmds_json.split("\"verb\"")
+    mut pi = 1
+    mut preview = "["
+    mut results = "["
+    mut pfirst = true
+    mut rfirst = true
+
+    while pi < parts.len() {
+        mut chunk = "{\"verb\"" + parts[pi]
+        mut end = chunk.find("}")
+        if end >= 0 {
+            // include args object roughly — take until mutating field ends
+            mut deeper = chunk.find("\"mutating\"")
+            if deeper >= 0 {
+                mut after = chunk.substring(deeper)
+                mut brace = after.find("}")
+                if brace >= 0 { chunk = chunk.substring(0, deeper + brace + 1) }
+            }
+        }
+        mut decision = gate(chunk, mode)
+        mut action = field(decision, "action")
+        mut verb = field(chunk, "verb")
+
+        if action == "deny" {
+            host_reply(envelope("error", session, "{\"message\":" + "\"" + field(decision, "reason") + "\"}"))
+            pi = pi + 1
+            continue
+        }
+
+        if action == "preview" || mode == "dry-run" {
+            if !pfirst { preview = preview + "," }
+            pfirst = false
+            preview = preview + chunk
+            if verb == "click" || verb == "move" || verb == "point" || verb == "double" {
+                mut ink = "{\"kind\":\"point\",\"x\":" + field(chunk, "x") + ",\"y\":" + field(chunk, "y") + ",\"label\":\"" + field(chunk, "label") + "\"}"
+                host_reply(envelope("ink.draw", session, ink))
+            } else if verb == "circle" {
+                mut ink2 = "{\"kind\":\"circle\",\"x\":" + field(chunk, "x") + ",\"y\":" + field(chunk, "y") + ",\"r\":" + field(chunk, "r") + "}"
+                host_reply(envelope("ink.draw", session, ink2))
+            } else if verb == "highlight" {
+                mut ink3 = "{\"kind\":\"highlight\",\"x\":" + field(chunk, "x") + ",\"y\":" + field(chunk, "y") + ",\"w\":" + field(chunk, "w") + ",\"h\":" + field(chunk, "h") + "}"
+                host_reply(envelope("ink.draw", session, ink3))
+            }
+            pi = pi + 1
+            continue
+        }
+
+        if action == "confirm" {
+            host_reply(envelope("confirm.request", session, "{\"command\":" + chunk + ",\"reason\":\"" + field(decision, "reason") + "\"}"))
+            pi = pi + 1
+            continue
+        }
+
+        if mode == "guide" {
+            if verb == "point" || verb == "circle" || verb == "highlight" || verb == "arrow" || verb == "clear" {
+                host_reply(envelope("ink.draw", session, chunk))
+            } else if verb == "say" {
+                host_reply(envelope("say", session, "{\"text\":\"" + field(chunk, "text") + "\"}"))
+            }
+            if !rfirst { results = results + "," }
+            rfirst = false
+            results = results + chunk
+            pi = pi + 1
+            continue
+        }
+
+        mut status = "ok"
+        if verb == "move" {
+            act_move(num_field(chunk, "x"), num_field(chunk, "y"))
+        } else if verb == "click" || verb == "double" {
+            mut btn = field(chunk, "button")
+            if btn == "" { btn = "left" }
+            act_click(num_field(chunk, "x"), num_field(chunk, "y"), btn)
+            if verb == "double" {
+                act_click(num_field(chunk, "x"), num_field(chunk, "y"), btn)
+            }
+        } else if verb == "type" {
+            act_type(field(chunk, "text"))
+        } else if verb == "press" || verb == "hold" {
+            act_press(field(chunk, "key"))
+        } else if verb == "scroll" {
+            act_scroll(num_field(chunk, "dx"), num_field(chunk, "dy"))
+        } else if verb == "open" {
+            act_open(field(chunk, "text"))
+        } else if verb == "wait" {
+            mut ms = field(chunk, "ms")
+            if ms == "" { ms = "0" }
+            act_wait(ms.parse::<i64>().unwrap_or(0))
+        } else if verb == "say" {
+            host_reply(envelope("say", session, "{\"text\":\"" + field(chunk, "text") + "\"}"))
+        } else {
+            status = "skipped"
+        }
+        if !rfirst { results = results + "," }
+        rfirst = false
+        results = results + "{\"command\":" + chunk + ",\"status\":\"" + status + "\"}"
+        pi = pi + 1
+    }
+
+    preview = preview + "]"
+    results = results + "]"
+    host_reply(envelope("computer.commands", session, "{\"preview\":" + preview + ",\"results\":" + results + ",\"mode\":\"" + mode + "\"}"))
+}
+
+func void handle_message(msg: string) {
+    mut ty = field(msg, "type")
+    mut prefs = load_prefs()
+    mut mode = field(prefs, "mode")
+    if mode == "" { mode = "dry-run" }
+    mut model = field(prefs, "model")
+    if model == "" { model = "auto-smart" }
+
+    mut session = field(msg, "session")
+    if session == "" { session = "s_local" }
+
+    if ty == "session.create" {
+        mut m = field(msg, "mode")
+        if mode_valid(m) { mode = m }
+        mut md = field(msg, "model")
+        if md != "" { model = md }
+        mut logged = "false"
+        if is_logged_in() { logged = "true" }
+        host_reply(envelope("session.created", session, "{\"mode\":\"" + mode + "\",\"model\":\"" + model + "\",\"logged_in\":" + logged + ",\"modes\":[\"dry-run\",\"guide\",\"drive\",\"background\"]}"))
+        return
+    }
+
+    if ty == "client.state" {
+        return
+    }
+
+    if ty == "input.text.append" {
+        mut text = field(msg, "text")
+        if text == "" { return }
+        mut vendor = vendor_dir()
+        mut cwd = moonfall_config_dir()
+        mut hint = capture_hint()
+        mut plan = plan_with_cursor(vendor, model, mode, text, hint, cwd)
+        mut cmds = field(plan, "commands")
+        // field() won't extract arrays well — pull from \"commands\":
+        mut ci = plan.find("\"commands\"")
+        if ci >= 0 {
+            mut rest = plan.substring(ci + 11)
+            mut colon = rest.find(":")
+            if colon >= 0 {
+                rest = rest.substring(colon + 1).trim()
+                if rest.starts_with("[") {
+                    mut depth = 0
+                    mut k = 0
+                    while k < rest.len() {
+                        mut ch = rest.substring(k, k + 1)
+                        if ch == "[" { depth = depth + 1 }
+                        if ch == "]" {
+                            depth = depth - 1
+                            if depth == 0 {
+                                cmds = rest.substring(0, k + 1)
+                                break
+                            }
+                        }
+                        k = k + 1
+                    }
+                }
+            }
+        }
+        host_reply(envelope("computer.label.updated", session, "{\"label\":\"" + text.replace("\"", "\\\"") + "\",\"source\":\"" + field(plan, "source") + "\"}"))
+        send_commands(session, cmds, mode)
+        return
+    }
+
+    if ty == "confirm.reply" {
+        return
+    }
+
+    if ty == "ping" {
+        host_reply(envelope("pong", session, "{}"))
+    }
+}
+
+func main() {
+    mut port = 8766
+    println("MoonFall brain listening on 127.0.0.1:" + port.to_string())
+    if !host_listen(port) {
+        println("failed to bind port " + port.to_string())
+        return
+    }
+
+    if is_logged_in() {
+        println("Cursor auth: logged in")
+    } else {
+        println("Cursor auth: not logged in — use MoonFall UI -> Entrar com Cursor")
+    }
+
+    loop {
+        mut msg = host_poll()
+        if msg != "" {
+            handle_message(msg)
+        } else {
+            host_sleep_ms(40)
+        }
+    }
+}

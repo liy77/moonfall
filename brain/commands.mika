@@ -1,0 +1,186 @@
+// MoonFall command grammar — Freefall-compatible line parser.
+
+func bool is_mutating(verb: string) {
+    if verb == "click" { return true }
+    if verb == "double" { return true }
+    if verb == "drag" { return true }
+    if verb == "type" { return true }
+    if verb == "press" { return true }
+    if verb == "hold" { return true }
+    if verb == "scroll" { return true }
+    if verb == "open" { return true }
+    return false
+}
+
+func bool is_guide_ok(verb: string) {
+    if verb == "say" { return true }
+    if verb == "done" { return true }
+    if verb == "note" { return true }
+    if verb == "task" { return true }
+    if verb == "wait" { return true }
+    if verb == "inspect" { return true }
+    if verb == "point" { return true }
+    if verb == "circle" { return true }
+    if verb == "arrow" { return true }
+    if verb == "highlight" { return true }
+    if verb == "clear" { return true }
+    if verb == "move" { return true }
+    return false
+}
+
+func bool is_instant(text: string) {
+    mut t = text.trim().to_lowercase()
+    if t.starts_with("scroll") { return true }
+    if t.starts_with("click") { return true }
+    if t.starts_with("type ") { return true }
+    if t.starts_with("press ") { return true }
+    if t.starts_with("open ") { return true }
+    if t == "again" { return true }
+    if t.starts_with("zoom ") { return true }
+    if t.starts_with("next tab") { return true }
+    return false
+}
+
+func string normalize_verb(raw: string) {
+    mut v = raw.to_lowercase()
+    if v == "doubleclick" || v == "double_click" || v == "dblclick" { return "double" }
+    if v == "rightclick" || v == "right_click" { return "click" }
+    if v == "mouse_move" || v == "hover" { return "move" }
+    if v == "key" || v == "hotkey" || v == "keypress" { return "press" }
+    if v == "sleep" { return "wait" }
+    if v == "finish" { return "done" }
+    if v == "write" { return "type" }
+    return v
+}
+
+func bool known_verb(verb: string) {
+    if verb == "move" || verb == "click" || verb == "double" || verb == "drag" { return true }
+    if verb == "scroll" || verb == "type" || verb == "press" || verb == "hold" { return true }
+    if verb == "release" || verb == "wait" || verb == "inspect" || verb == "say" { return true }
+    if verb == "done" || verb == "task" || verb == "note" || verb == "point" { return true }
+    if verb == "focus" || verb == "open" || verb == "ink" || verb == "circle" { return true }
+    if verb == "arrow" || verb == "highlight" || verb == "clear" { return true }
+    return false
+}
+
+func string clean_line(line: string) {
+    mut s = line.trim()
+    if s.starts_with("```") { return "" }
+    if s.starts_with("- ") { return s.substring(2).trim() }
+    if s.starts_with("* ") { return s.substring(2).trim() }
+    return s
+}
+
+func string extract_quoted(s: string) {
+    mut q = "\""
+    mut start = s.find(q)
+    if start < 0 {
+        q = "'"
+        start = s.find(q)
+        if start < 0 { return "" }
+    }
+    mut after = s.substring(start + 1)
+    mut end = after.find(q)
+    if end < 0 { return after }
+    return after.substring(0, end)
+}
+
+func string jstr(s: string) {
+    mut out = s.replace("\\", "\\\\")
+    out = out.replace("\"", "\\\"")
+    out = out.replace("\n", "\\n")
+    return "\"" + out + "\""
+}
+
+func string join_from(parts: Vec<string>, start: int, sep: string) {
+    mut text = ""
+    mut i = start
+    while i < parts.len() {
+        if i > start { text = text + sep }
+        text = text + parts[i]
+        i = i + 1
+    }
+    return text
+}
+
+func string parse_line(line: string, index: int) {
+    mut raw = clean_line(line)
+    if raw == "" { return "" }
+
+    mut parts = raw.split(" ")
+    if parts.len() == 0 { return "" }
+
+    mut verb = normalize_verb(parts[0])
+    if !known_verb(verb) { return "" }
+
+    mut args = "{"
+    mut n = 0
+
+    if (verb == "click" || verb == "double" || verb == "move" || verb == "point") && parts.len() >= 3 {
+        args = args + "\"x\":" + parts[1].replace(",", "") + ",\"y\":" + parts[2].replace(",", "")
+        n = 2
+        if verb == "click" && parts.len() >= 4 {
+            args = args + ",\"button\":" + jstr(parts[3])
+        }
+        if verb == "point" {
+            mut label = extract_quoted(raw)
+            if label != "" { args = args + ",\"label\":" + jstr(label) }
+        }
+    } else if verb == "scroll" && parts.len() >= 5 {
+        args = args + "\"x\":" + parts[1].replace(",", "") + ",\"y\":" + parts[2].replace(",", "")
+        args = args + ",\"dx\":" + parts[3].replace(",", "") + ",\"dy\":" + parts[4].replace(",", "")
+        n = 4
+    } else if verb == "drag" && parts.len() >= 5 {
+        args = args + "\"x1\":" + parts[1].replace(",", "") + ",\"y1\":" + parts[2].replace(",", "")
+        args = args + ",\"x2\":" + parts[3].replace(",", "") + ",\"y2\":" + parts[4].replace(",", "")
+        n = 4
+    } else if verb == "type" || verb == "say" || verb == "done" || verb == "note" || verb == "open" {
+        mut text = extract_quoted(raw)
+        if text == "" && parts.len() > 1 { text = join_from(parts, 1, " ") }
+        args = args + "\"text\":" + jstr(text)
+        n = 1
+    } else if verb == "press" || verb == "hold" || verb == "release" {
+        if parts.len() > 1 {
+            args = args + "\"key\":" + jstr(join_from(parts, 1, "+"))
+            n = 1
+        }
+    } else if verb == "wait" && parts.len() > 1 {
+        args = args + "\"ms\":" + parts[1]
+        n = 1
+    } else if verb == "circle" && parts.len() >= 4 {
+        args = args + "\"x\":" + parts[1] + ",\"y\":" + parts[2] + ",\"r\":" + parts[3]
+        n = 3
+    } else if verb == "highlight" && parts.len() >= 5 {
+        args = args + "\"x\":" + parts[1] + ",\"y\":" + parts[2] + ",\"w\":" + parts[3] + ",\"h\":" + parts[4]
+        n = 4
+    } else if verb == "arrow" && parts.len() >= 5 {
+        args = args + "\"x1\":" + parts[1] + ",\"y1\":" + parts[2] + ",\"x2\":" + parts[3] + ",\"y2\":" + parts[4]
+        n = 4
+    }
+    let _ = n
+    args = args + "}"
+
+    mut mutating = "false"
+    if is_mutating(verb) { mutating = "true" }
+
+    return "{\"verb\":" + jstr(verb) + ",\"args\":" + args + ",\"raw\":" + jstr(raw) + ",\"index\":" + index.to_string() + ",\"mutating\":" + mutating + "}"
+}
+
+func string parse_all(text: string) {
+    mut out = "["
+    mut idx = 0
+    mut first = true
+    mut lines = text.split("\n")
+    mut li = 0
+    while li < lines.len() {
+        mut cmd = parse_line(lines[li], idx)
+        if cmd != "" {
+            if !first { out = out + "," }
+            first = false
+            out = out + cmd
+            idx = idx + 1
+        }
+        li = li + 1
+    }
+    return out + "]"
+}

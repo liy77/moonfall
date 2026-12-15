@@ -1,0 +1,69 @@
+// MoonFall safety gate — Freefall-inspired mode rules.
+
+import { is_mutating, is_guide_ok } from commands
+
+func bool mode_valid(mode: string) {
+    if mode == "dry-run" { return true }
+    if mode == "guide" { return true }
+    if mode == "drive" { return true }
+    if mode == "background" { return true }
+    return false
+}
+
+func string json_get_string(obj: string, key: string) {
+    mut needle = "\"" + key + "\""
+    mut i = obj.find(needle)
+    if i < 0 { return "" }
+    mut rest = obj.substring(i + needle.len())
+    mut colon = rest.find(":")
+    if colon < 0 { return "" }
+    rest = rest.substring(colon + 1).trim()
+    if rest.starts_with("\"") {
+        mut body = rest.substring(1)
+        mut end = body.find("\"")
+        if end < 0 { return body }
+        return body.substring(0, end)
+    }
+    if rest.starts_with("true") { return "true" }
+    if rest.starts_with("false") { return "false" }
+    mut end2 = rest.find(",")
+    mut end3 = rest.find("}")
+    mut end = end2
+    if end < 0 || (end3 >= 0 && end3 < end) { end = end3 }
+    if end < 0 { return rest.trim() }
+    return rest.substring(0, end).trim()
+}
+
+func string gate(cmd_json: string, mode: string) {
+    mut verb = json_get_string(cmd_json, "verb")
+    mut mutating = json_get_string(cmd_json, "mutating")
+
+    if mode == "dry-run" {
+        if mutating == "true" || verb == "move" || verb == "point" || verb == "circle" || verb == "highlight" || verb == "arrow" {
+            return "{\"action\":\"preview\",\"reason\":\"dry-run shows overlay only\"}"
+        }
+        if verb == "say" || verb == "done" || verb == "note" || verb == "wait" {
+            return "{\"action\":\"allow\",\"reason\":\"safe\"}"
+        }
+        return "{\"action\":\"preview\",\"reason\":\"dry-run\"}"
+    }
+
+    if mode == "guide" {
+        if is_guide_ok(verb) {
+            return "{\"action\":\"allow\",\"reason\":\"guide\"}"
+        }
+        return "{\"action\":\"deny\",\"reason\":\"guide never acts\"}"
+    }
+
+    if mode == "drive" || mode == "background" {
+        mut text = json_get_string(cmd_json, "text")
+        if verb == "open" || verb == "type" {
+            if text.contains("sudo ") || text.contains("rm -rf") || text.contains("format ") {
+                return "{\"action\":\"confirm\",\"reason\":\"potentially destructive\"}"
+            }
+        }
+        return "{\"action\":\"allow\",\"reason\":\"drive\"}"
+    }
+
+    return "{\"action\":\"deny\",\"reason\":\"unknown mode\"}"
+}
