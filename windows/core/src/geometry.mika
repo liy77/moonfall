@@ -1,0 +1,272 @@
+// Screen geometry and the accessibility snapshot shared by every layer.
+
+/// A point in global screen coordinates, in points.
+codable struct Point {
+    x: float
+    y: float
+}
+
+/// A size in points.
+codable struct Size {
+    width: float
+    height: float
+}
+
+/// A rectangle in global screen coordinates, in points.
+codable struct Rect {
+    origin: Point
+    size: Size
+}
+
+impl Rect {
+    pub func Rect new(x: float, y: float, width: float, height: float) {
+        return Rect { origin: Point { x: x, y: y }, size: Size { width: width, height: height } }
+    }
+
+    pub func Point center(&self) {
+        return Point { x: self.origin.x + self.size.width / 2.0, y: self.origin.y + self.size.height / 2.0 }
+    }
+
+    pub func float min_x(&self) { return self.origin.x }
+    pub func float max_x(&self) { return self.origin.x + self.size.width }
+    pub func float min_y(&self) { return self.origin.y }
+    pub func float max_y(&self) { return self.origin.y + self.size.height }
+
+    /// Unlike a plain hit test, the maximum x/y edges are inclusive. Accessibility fixtures use
+    /// these inclusive bounds, and hit-testing contracts rely on them.
+    pub func bool contains(&self, point: Point) {
+        return point.x >= self.min_x() && point.x <= self.max_x() && point.y >= self.min_y() && point.y <= self.max_y()
+    }
+
+    /// The intersection with another rectangle, or None when they do not overlap.
+    pub func Option<Rect> intersection(&self, other: &Rect) {
+        x1 = self.min_x().max(other.min_x())
+        y1 = self.min_y().max(other.min_y())
+        x2 = self.max_x().min(other.max_x())
+        y2 = self.max_y().min(other.max_y())
+        guard x1 < x2 && y1 < y2 else { return None }
+        return Some(Rect::new(x1, y1, x2 - x1, y2 - y1))
+    }
+}
+
+/// A stable display identifier supplied by the platform.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[serde(transparent)]
+codable struct DisplayID {
+    raw_value: uint32
+}
+
+/// Static information about a connected display.
+codable struct DisplayInfo {
+    id: DisplayID
+    frame: Rect
+    scale: float
+    is_main: bool
+}
+
+/// A reference to a running application. On Windows `bundle_id` holds the
+/// executable's AppUserModelID or image name, and `pid` the process id.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
+codable struct AppRef {
+    bundle_id: Option<String>
+    name: string
+    pid: int32
+}
+
+/// An element identifier stable within one accessibility snapshot.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
+#[serde(transparent)]
+codable struct ElementID {
+    raw_value: string
+}
+
+impl std::fmt::Display for ElementID {
+    func std::fmt::Result fmt(&self, f: &mut std::fmt::Formatter) {
+        return write!(f, "{}", self.raw_value)
+    }
+}
+
+/// A normalized accessibility role; platform-specific roles remain in `raw_role`.
+codable enum ElementRole {
+    Button
+    Link
+    TextField
+    TextArea
+    Checkbox
+    Radio
+    MenuItem
+    Menu
+    MenuBar
+    Tab
+    List
+    Row
+    Cell
+    Image
+    StaticText
+    Window
+    Group
+    Toolbar
+    ScrollArea
+    PopUpButton
+    ComboBox
+    Slider
+    Other
+}
+
+impl ElementRole {
+    pub func Vec<ElementRole> all() {
+        return vec![
+            ElementRole::Button, ElementRole::Link, ElementRole::TextField, ElementRole::TextArea,
+            ElementRole::Checkbox, ElementRole::Radio, ElementRole::MenuItem, ElementRole::Menu,
+            ElementRole::MenuBar, ElementRole::Tab, ElementRole::List, ElementRole::Row, ElementRole::Cell,
+            ElementRole::Image, ElementRole::StaticText, ElementRole::Window, ElementRole::Group,
+            ElementRole::Toolbar, ElementRole::ScrollArea, ElementRole::PopUpButton, ElementRole::ComboBox,
+            ElementRole::Slider, ElementRole::Other,
+        ]
+    }
+
+    /// Something that does its own thing when clicked.
+    pub func bool is_control(&self) {
+        return match self {
+            ElementRole::Button | ElementRole::Link | ElementRole::TextField | ElementRole::TextArea
+                | ElementRole::Checkbox | ElementRole::Radio | ElementRole::MenuItem | ElementRole::Menu
+                | ElementRole::MenuBar | ElementRole::Tab | ElementRole::PopUpButton | ElementRole::ComboBox
+                | ElementRole::Slider => true,
+            _ => false,
+        }
+    }
+}
+
+/// Set by the reader on the buttons of a video's floating (picture-in-picture) window, which are
+/// not part of the window being read.
+pub const FLOATING_PLAYER_SUBROLE: &str = "VersaillesFloatingPlayer"
+
+/// One element in an accessibility snapshot.
+codable struct ScreenElement {
+    id: ElementID
+    role: ElementRole
+    raw_role: string
+    subrole: Option<String>
+    title: Option<String>
+    label: Option<String>
+    value: Option<String>
+    placeholder: Option<String>
+    help: Option<String>
+    frame: Option<Rect>
+    is_enabled: bool
+    is_focused: bool
+    is_selected: bool
+    actions: Vec<String>
+    parent: Option<ElementID>
+    depth: int
+    app: Option<AppRef>
+    /// What a slider says of itself besides its value, when the reader has it: its ends, and its
+    /// value in words.
+    min_value: Option<f64>
+    max_value: Option<f64>
+    value_description: Option<String>
+}
+
+impl ScreenElement {
+    /// An enabled, unfocused element with nothing but an id and a role, for readers and tests to
+    /// fill in.
+    pub func ScreenElement new(id: ElementID, role: ElementRole, raw_role: &str) {
+        return ScreenElement {
+            id: id, role: role, raw_role: raw_role.to_string(),
+            subrole: None, title: None, label: None, value: None, placeholder: None, help: None,
+            frame: None, is_enabled: true, is_focused: false, is_selected: false, actions: Vec::new(),
+            parent: None, depth: 0, app: None, min_value: None, max_value: None, value_description: None,
+        }
+    }
+
+    /// Whether a click on it does nothing because it is disabled: a greyed button, a menu item, a
+    /// field. Rows, cells, texts, images and groups of a sidebar, a list or a file tree often say
+    /// they are disabled and still take the click.
+    pub func bool refuses_clicks(&self) {
+        takes_clicks_anyway = matches!(self.role, ElementRole::Row | ElementRole::Cell | ElementRole::List | ElementRole::StaticText | ElementRole::Image | ElementRole::Group)
+        return !self.is_enabled && !takes_clicks_anyway
+    }
+}
+
+/// A point-in-time view of the accessibility tree of one application window.
+codable struct AccessibilitySnapshot {
+    app: AppRef
+    window_title: Option<String>
+    elements: Vec<ScreenElement>
+    /// Seconds since the Unix epoch.
+    captured_at: float
+    truncated: bool
+    focused_element: Option<ElementID>
+    /// Which web page this is (`page_fingerprint`), when the application says. Only to tell one
+    /// page from another: the address itself is not kept, and no model is shown this.
+    page_fingerprint: Option<u64>
+    /// True when everything the page shows is here (`truncated` says otherwise) and something
+    /// outside it is not: the last of a list or of a row of tabs may be another one.
+    offscreen_left_out: Option<bool>
+}
+
+impl AccessibilitySnapshot {
+    /// Whether the two are known to be different web pages. An address that could not be read
+    /// says nothing.
+    pub func bool is_another_page(&self, other: &AccessibilitySnapshot) {
+        return match (self.page_fingerprint, other.page_fingerprint) {
+            (Some(mine), Some(theirs)) => mine != theirs,
+            _ => false,
+        }
+    }
+}
+
+/// The address of a web page, reduced to a number: enough to know that a page is another one,
+/// with nothing in it to read (an address can carry a name, a search or a key).
+pub func u64 page_fingerprint(url: &str) {
+    mut text = url
+    // "#top" is a place in the page; "#/orders/1001" is how some sites say which page it is.
+    if let Some(mark) = text.find('#') {
+        if !text[mark..].contains('/') {
+            text = &text[..mark]
+        }
+    }
+    // FNV-1a: the same in every process.
+    mut hash: u64 = 0xcbf29ce484222325
+    for byte in text.bytes() {
+        hash = (hash ^ (byte as u64)).wrapping_mul(0x100000001b3)
+    }
+    return hash
+}
+
+#[test]
+func void rect_contains_its_inclusive_edges() {
+    r = Rect::new(10.0, 10.0, 20.0, 20.0)
+    assert!(r.contains(Point { x: 30.0, y: 30.0 }))
+    assert!(!r.contains(Point { x: 30.5, y: 30.0 }))
+}
+
+#[test]
+func void rect_intersection_is_none_when_apart() {
+    a = Rect::new(0.0, 0.0, 10.0, 10.0)
+    b = Rect::new(5.0, 5.0, 10.0, 10.0)
+    assert_eq!(a.intersection(&b), Some(Rect::new(5.0, 5.0, 5.0, 5.0)))
+    assert_eq!(a.intersection(&Rect::new(20.0, 20.0, 1.0, 1.0)), None)
+}
+
+#[test]
+func void fingerprint_ignores_in_page_anchor_but_not_route() {
+    assert_eq!(page_fingerprint("https://a.test/x#top"), page_fingerprint("https://a.test/x"))
+    assert_ne!(page_fingerprint("https://a.test/#/orders/1"), page_fingerprint("https://a.test/"))
+}
+
+#[test]
+func void disabled_rows_still_take_clicks() {
+    mut row = ScreenElement::new(ElementID { raw_value: "r".to_string() }, ElementRole::Row, "row")
+    row.is_enabled = false
+    assert!(!row.refuses_clicks())
+    mut button = ScreenElement::new(ElementID { raw_value: "b".to_string() }, ElementRole::Button, "button")
+    button.is_enabled = false
+    assert!(button.refuses_clicks())
+}
+
+#[test]
+func void element_id_encodes_as_bare_string() {
+    id = ElementID { raw_value: "e1".to_string() }
+    assert_eq!(serde_json::to_string(&id).unwrap(), "\"e1\"")
+}
