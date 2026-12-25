@@ -538,19 +538,19 @@ view VersaillesApp() {
   mut waN6 = signal("")
   mut waP6 = signal("")
 
-  Stack(freeLayout: true, width: 1064, height: 600) {
+  Stack(freeLayout: true, width: Window.width, height: Window.height) {
     // SetupGlass: véu escuro com o brilho em diagonal do SetupLight (oculto na cápsula).
     if screen != 2 {
-      Rectangle(x: 0, y: 0, width: 1064, height: 600, gradientFrom: #1a262c, gradientTo: #0e161a, gradientDir: diagonal)
-      Rectangle(x: -160, y: 250, width: 1380, height: 520, radius: 260, gradientFrom: #59929812, gradientTo: #00000000, gradientDir: diagonal)
-      Rectangle(x: 0, y: 0, width: 1064, height: 1, background: #ffffff38)
+      Rectangle(x: 0, y: 0, width: Window.width, height: Window.height, gradientFrom: #1a262c, gradientTo: #0e161a, gradientDir: diagonal)
+      Rectangle(x: -160, y: Window.height - 350, width: Window.width + 316, height: 520, radius: 260, gradientFrom: #59929812, gradientTo: #00000000, gradientDir: diagonal)
+      Rectangle(x: 0, y: 0, width: Window.width, height: 1, background: #ffffff38)
     }
 
     // =====================================================================================
     // CONFIGURAÇÃO INICIAL
     // =====================================================================================
     if screen == 0 {
-      Stack(freeLayout: true, x: 100, y: 23, width: 864, height: 554) {
+      Stack(freeLayout: true, x: Window.width / 2 - 432, y: Window.height / 2 - 277, width: 864, height: 554) {
       // Cabeçalho: fechar, fita Dobra + "Versailles", 7 indicadores de etapa.
       Button("×", material: "liquid-glass", size: 14, x: 34, y: 23, width: 28, height: 28, radius: 14,
              onClick: { screen = 1 })
@@ -828,7 +828,7 @@ view VersaillesApp() {
     // AJUSTES: barra lateral com as 8 abas do Mac (SettingsTab) e, abaixo, Skills, Memória, Histórico e Conexões (8 a 11)
     // =====================================================================================
     if screen == 1 {
-      Glass(x: 12, y: 12, width: 188, height: 576, radius: 22, effect: "liquid-glass", tint: #0b1622, tintOpacity: 0.62, blur: 8, refraction: 0.6, bevel: 10) {}
+      Glass(x: 12, y: 12, width: 188, height: Window.height - 24, radius: 22, effect: "liquid-glass", tint: #0b1622, tintOpacity: 0.62, blur: 8, refraction: 0.6, bevel: 10) {}
       Image("assets/ribbon.png", x: 28, y: 28, width: 24, height: 24, fillMode: fit)
       Text("Ajustes", x: 60, y: 30, size: 16, weight: bold, color: #ffffff)
       if tab == 0 {
@@ -917,13 +917,13 @@ view VersaillesApp() {
       Button("Downloads", variant: "row", size: 13, x: 22, y: 531, width: 168, height: 32, radius: 10, onClick: { tab = 13 })
       Image("assets/sidebar/downloads.png", x: 33, y: 539, width: 16, height: 16, fillMode: fit)
 
-      Button("Fechar", material: "liquid-glass", tint: #142449, tintOpacity: 0.95, size: 13, x: 958, y: 552, width: 84, height: 32,
+      Button("Fechar", material: "liquid-glass", tint: #142449, tintOpacity: 0.95, size: 13, x: Window.width - 106, y: Window.height - 48, width: 84, height: 32,
              onClick: { hideWindow = 1 })
     }
 
     // Coluna da direita da configuração inicial.
     if screen == 0 {
-      Stack(freeLayout: true, x: 100, y: 23, width: 864, height: 554) {
+      Stack(freeLayout: true, x: Window.width / 2 - 432, y: Window.height / 2 - 277, width: 864, height: 554) {
       if page == 2 {
         Text("Microfone", x: 344, y: 88, size: 12, color: #ffffffcc)
         Rectangle(x: 344, y: 106, width: 330, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
@@ -1965,7 +1965,7 @@ view VersaillesApp() {
 
     // Conteúdo das abas dos Ajustes.
     if screen == 1 {
-      Stack(freeLayout: true, x: 200, y: -36, width: 864, height: 630) {
+      Stack(freeLayout: true, x: 200, y: -36, width: 864, height: Window.height + 30) {
       if tab == 0 {
         SegmentedControl(material: "liquid-glass", selected: provGroup, x: 24, y: 78, width: 336, height: 38,
                          size: 13, fillColor: #ffffff1c, transition: 320, blur: 5, radius: 19) {
@@ -2980,7 +2980,7 @@ view VersaillesApp() {
         Text("Provedores de decisão e geração podem receber seu comando, textos e imagens da tela.", x: 24, y: 470, width: 656, size: 13, color: #ffffffcc, wrap: word)
       }
       if tab == 1 {
-        Scroll(x: 0, y: 72, width: 864, height: 470) {
+        Scroll(x: 0, y: 72, width: 864, height: Window.height - 130) {
           Stack(freeLayout: true, width: 864, height: voiceStackH) {
             Text("Microfone", x: 24, y: 4, size: 12, color: #ffffffcc)
             Rectangle(x: 24, y: 22, width: 520, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
@@ -3286,7 +3286,7 @@ view VersaillesApp() {
           }
         }
         Rectangle(x: 0, y: 72, width: 852, height: 22, gradientFrom: #152025e6, gradientTo: #15202500, gradientDir: vertical)
-        Rectangle(x: 0, y: 508, width: 852, height: 34, gradientFrom: #10191e00, gradientTo: #10191ef5, gradientDir: vertical)
+        Rectangle(x: 0, y: Window.height - 92, width: 852, height: 34, gradientFrom: #10191e00, gradientTo: #10191ef5, gradientDir: vertical)
       }
       if tab == 2 {
         Glass(x: 24, y: 86, width: 124, height: 110, radius: 24, effect: "liquid-glass", tint: #142449, tintOpacity: 0.55, blur: 6, bevel: 16, interactive: 1) {}
@@ -3369,7 +3369,7 @@ view VersaillesApp() {
              x: 83, y: 465, width: 741, size: 11, color: #ffffffa6, wrap: word)
       }
       if tab == 4 {
-        Scroll(x: 0, y: 72, width: 864, height: 470) {
+        Scroll(x: 0, y: 72, width: 864, height: Window.height - 130) {
           Stack(freeLayout: true, width: 864, height: 790) {
             Text("Pedir minha autorização antes de", x: 24, y: 8, size: 15, weight: bold, color: #ffffff)
             Switch(value: askSend, material: "liquid-glass", x: 24, y: 38, width: 38, height: 23)
