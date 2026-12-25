@@ -76,8 +76,15 @@ pub struct Settings {
 
 /// The phrases the list starts with, by the app's language.
 fn suggested_phrases() -> Vec<String> {
-    let portuguese = crate::i18n::current() <= 1;
-    let list: [&str; 2] = if portuguese { ["MoonFall", "Oi MoonFall"] } else { ["MoonFall", "Hey MoonFall"] };
+    let list: &[&str] = match crate::i18n::current() {
+        0 | 1 => &["Oi Luna", "Oi MoonFall", "Acorda, Luna", "Olá Luna", "Ei Luna"],
+        3 => &["Hey Luna", "Hey MoonFall", "Wach auf, Luna", "Hallo Luna"],
+        4 => &["Привет Луна", "Эй Луна", "Проснись, Луна", "Привет MoonFall"],
+        5 => &["Salut Luna", "Hey MoonFall", "Réveille-toi, Luna", "Bonjour Luna"],
+        6 => &["ねえルナ", "ヘイムーンフォール", "起きてルナ", "こんにちはルナ"],
+        7 => &["嘿露娜", "嘿MoonFall", "醒醒露娜", "你好露娜"],
+        _ => &["Hey Luna", "Hey MoonFall", "Wake Up, Luna", "Hello Luna"],
+    };
     list.iter().map(|s| (*s).to_owned()).collect()
 }
 

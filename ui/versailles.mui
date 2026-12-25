@@ -10,6 +10,7 @@ App() {
   minHeight: 600
   maxZoom: 1.6
   background: #0c0e14
+  titlebar: "custom"
   entry: MoonFallApp
 }
 
@@ -560,6 +561,10 @@ view MoonFallApp() {
         Rectangle(x: Window.width - 520, y: -260, width: 720, height: 520, radius: 260, gradientFrom: #f2c48d0e, gradientTo: #00000000, gradientDir: vertical)
       }
       Rectangle(x: 0, y: 0, width: Window.width, height: 1, background: #ffffff24)
+      // Barra de título personalizada (arrastável pelo topo; botões à direita).
+      Button("—", material: "liquid-glass", size: 12, x: Window.width - 114, y: 10, width: 30, height: 26, radius: 8, onClick: { Window.minimize() })
+      Button("□", material: "liquid-glass", size: 12, x: Window.width - 78, y: 10, width: 30, height: 26, radius: 8, onClick: { Window.toggleMaximize() })
+      Button("×", material: "liquid-glass", size: 14, x: Window.width - 42, y: 10, width: 30, height: 26, radius: 8, onClick: { Window.close() })
     }
 
     // =====================================================================================
@@ -3294,7 +3299,7 @@ view MoonFallApp() {
                   Text("${wakeP7}", x: 656, y: 168, width: 146, size: 13, color: #ffffff)
                   Button("×", material: "liquid-glass", size: 14, x: 810, y: 163, width: 26, height: 26, radius: 13, onClick: { wakeDel = 8 })
                 }
-                TextField(value: wakeNew, onChange: { |v| wakeNew = v }, placeholder: "Nova frase (ex.: Ei MoonFall)", material: "liquid-glass",
+                TextField(value: wakeNew, onChange: { |v| wakeNew = v }, placeholder: "Nova frase (ex.: Oi Luna)", material: "liquid-glass",
                           x: 24, y: 204, width: 600, height: 36, radius: 12, onSubmit: { wakeAdd = 1 })
                 Button("Adicionar frase", material: "liquid-glass", tint: #142449, tintOpacity: 0.95, size: 13, x: 634, y: 206, width: 206, height: 32, onClick: { wakeAdd = 1 })
                 Text("${wakeNote}", x: 24, y: 246, width: Window.width - 248, size: 11, color: #ffbd7a)
