@@ -580,6 +580,7 @@ impl Turn<'_> {
             Line::Open(app) => format!("Abrindo {}…", short(app, 24)),
             Line::OpenUrl(_) => "Abrindo o site…".into(),
             Line::Wait(_) => "Aguardando…".into(),
+            Line::Keep(_) => "Rolando…".into(),
             _ => "Pensando…".into(),
         }
     }
@@ -704,6 +705,10 @@ impl Turn<'_> {
                 }
                 if fastpath::open_url(url) { Ok(()) } else { Err("não consegui abrir o navegador".into()) }
             }
+            Line::Keep(up) => {
+                in_front(hwnd)
+                if crate::fastpath::keep_scrolling(hwnd, *up) { Ok(()) } else { Err("não há janela para rolar".into()) }
+            }
             Line::Wait(ms) => {
                 uia::settle(*ms, || self.cancelled())
                 Ok(())
@@ -724,7 +729,7 @@ impl Turn<'_> {
             return false
         }
         if self.steps >= planner::MAX_STEPS {
-            self.outcome = Some(Outcome::Message(format!("Fiz {} passos e parei, como no Mac. Peça de novo para continuar.", planner::MAX_STEPS)))
+            self.outcome = Some(Outcome::Message(format!("Fiz {} passos e parei. Peça de novo para continuar.", planner::MAX_STEPS)))
             return false
         }
         if !self.confirm(question) {
@@ -839,7 +844,7 @@ impl Turn<'_> {
             return false
         }
         if self.steps >= planner::MAX_STEPS {
-            self.outcome = Some(Outcome::Message(format!("Fiz {} passos e parei, como no Mac. Peça de novo para continuar.", planner::MAX_STEPS)))
+            self.outcome = Some(Outcome::Message(format!("Fiz {} passos e parei. Peça de novo para continuar.", planner::MAX_STEPS)))
             return false
         }
         if server.confirm || !tool.read_only {
@@ -1150,7 +1155,7 @@ impl Turn<'_> {
             line = Line::Open(app.clone())
         }
         if self.steps >= planner::MAX_STEPS {
-            self.outcome = Some(Outcome::Message(format!("Fiz {} passos e parei, como no Mac. Peça de novo para continuar.", planner::MAX_STEPS)))
+            self.outcome = Some(Outcome::Message(format!("Fiz {} passos e parei. Peça de novo para continuar.", planner::MAX_STEPS)))
             return false
         }
         if Instant::now() >= self.deadline {
@@ -1266,7 +1271,7 @@ impl Turn<'_> {
         self.screen_actions += 1
         settle = match line {
             Line::Open(_) | Line::OpenUrl(_) => 1200,
-            Line::Wait(_) => 0,
+            Line::Wait(_) | Line::Keep(_) => 0,
             _ => 350,
         }
         if !uia::settle(settle, || self.cancelled()) {

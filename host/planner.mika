@@ -57,6 +57,8 @@ pub struct Sight {
 pub enum Line {
     Click { target: Target, button: String, count: u32 },
     Scroll { target: Target, dx: i32, dy: i32 },
+    /// Keeps scrolling until the person says stop (true: upwards).
+    Keep(bool),
     /// Puts the pointer over a place (a menu that opens on hover, a tooltip).
     Move { target: Target },
     Drag { from: Target, to: Target },
@@ -149,6 +151,7 @@ impl Line {
                 format!("open-url {host}/…")
             }
             Line::Wait(ms) => format!("wait {ms}"),
+            Line::Keep(up) => format!("autoscroll {}", if *up { "up" } else { "down" }),
             Line::Note(_) => "note".into(),
             Line::React(_) => "react".into(),
             Line::Remember(_) => "remember".into(),
@@ -188,7 +191,7 @@ func String short(text: &str, max: usize) {
     }
 }
 
-pub const MAX_STEPS: usize = 12
+pub const MAX_STEPS: usize = 60
 pub const TURN_SECONDS: u64 = 90
 const MAX_ELEMENTS: usize = 260
 
@@ -292,6 +295,7 @@ OUTPUT CONTRACT:
 CANONICAL ACTION GRAMMAR:
 click TARGET [left|right|middle] [x2] (x2 = double click, opens a file or folder)
 scroll TARGET DX,DY (positive DY scrolls down)
+autoscroll down|up (keeps scrolling the window until the user says stop; use it for \"until I say stop\", never repeat scroll for that; then finish)
 move TARGET (pointer over it only: hover menus, tooltips)
 drag TARGET TARGET (press on the first, release on the second)
 type "TEXT" [TARGET]
@@ -942,6 +946,7 @@ pub func Result<Option<Line>, String> parse_line(raw: &str, snapshot: &Snapshot,
             }
             Line::OpenUrl(url.to_owned())
         }
+        "autoscroll" => Line::Keep(rest.trim().eq_ignore_ascii_case("up")),
         "wait" => Line::Wait(rest.trim().parse::<u64>().map_err(|_| "invalid wait")?.min(5_000)),
         "look" if rest.trim().is_empty() => Line::Look,
         "focus" => Line::Focus(control(rest)?),

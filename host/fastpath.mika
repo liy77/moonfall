@@ -340,6 +340,25 @@ pub func Option<String> open_app(name: &str) {
     }
 }
 
+func bool needs_opening(text: &str) {
+    folded = crate::safety::fold(text)
+    first = folded.split_whitespace().next().unwrap_or_default()
+    return matches!(first, "abre" | "abra" | "abrir" | "open") && crate::context::mentioned(text).and_then(crate::context::find).is_none()
+}
+
+/// Keeps scrolling a window until the person says to stop.
+pub func bool keep_scrolling(hwnd: isize, up: bool) {
+    return actions::keep_scrolling(hwnd, up)
+}
+
+pub func bool scrolling() {
+    return actions::scrolling()
+}
+
+pub func void stop_scrolling() {
+    actions::stop_scrolling()
+}
+
 /// Only a plain "abre X" for an app that exists is handled here; anything else (more steps,
 /// a site, an app it can't find) goes to the planner, like the macOS FastPath.
 pub func Outcome run(text: &str) {
@@ -716,7 +735,7 @@ mod actions {
     /// "rola um pouco mais rápido", "mais devagar", "para de rolar".
     func Option<AutoScroll> autoscroll(words: &[&str], joined: &str) {
         active = SCROLL_ACTIVE.load(std::sync::atomic::Ordering::SeqCst)
-        has_scroll = words.iter().any(|w| matches!(*w, "rola" | "rolar" | "role" | "rolando" | "scroll" | "desce" | "descer" | "sobe" | "subir"))
+        has_scroll = words.iter().any(|w| matches!(*w, "rola" | "rolar" | "role" | "role-se" | "rolando" | "scroll" | "scrolle" | "scrolla" | "scrollar" | "scrolar" | "scrola" | "scrole" | "desce" | "descer" | "sobe" | "subir"))
         if matches!(joined, "para" | "parar" | "pare" | "chega" | "pode parar" | "stop" | "pausa" | "pausar") && active {
             return Some(AutoScroll::Stop)
         }
@@ -1004,6 +1023,21 @@ mod actions {
         }
     }
 
+    pub(super) func bool scrolling() {
+        return SCROLL_ACTIVE.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(super) func void stop_scrolling() {
+        stop_autoscroll()
+    }
+
+    pub(super) func bool keep_scrolling(hwnd: isize, up: bool) {
+        SCROLL_TARGET.store(hwnd, std::sync::atomic::Ordering::SeqCst)
+        SCROLL_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst)
+        std::thread::sleep(std::time::Duration::from_millis(100))
+        return start_autoscroll_at(hwnd, if up { -70 } else { 70 })
+    }
+
     pub(super) func Option<Outcome> run(text: &str) {
         return Some(match parse(text)? {
             Action::Time => {
@@ -1070,6 +1104,8 @@ mod actions {
                     Outcome::Done(tr("Tentei rolar, mas a página não se mexeu."))
                 }
             }
+            // "Abre o X e rola até eu mandar parar": instant only when X is already on screen.
+            Action::AutoScroll(AutoScroll::Start(_)) if super::needs_opening(text) => return None,
             Action::AutoScroll(cmd) => match cmd {
                 AutoScroll::Start(step) => {
                     if start_autoscroll(step, text) {
@@ -1132,6 +1168,11 @@ mod actions {
         } else {
             scroll_target(text)
         }
+        return start_autoscroll_at(hwnd, step)
+    }
+
+    #[cfg(target_os = "windows")]
+    func bool start_autoscroll_at(hwnd: isize, step: i32) {
         if crate::uia::window_center(hwnd).is_none() {
             return false
         }
@@ -1161,7 +1202,11 @@ mod actions {
 
     #[cfg(not(target_os = "windows"))]
     func bool start_autoscroll(step: i32, text: &str) {
-        hwnd = scroll_target(text)
+        return start_autoscroll_at(scroll_target(text), step)
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    func bool start_autoscroll_at(hwnd: isize, step: i32) {
         SCROLL_TARGET.store(hwnd, std::sync::atomic::Ordering::SeqCst)
         SCROLL_STEP.store(step, std::sync::atomic::Ordering::SeqCst)
         if SCROLL_ACTIVE.swap(true, std::sync::atomic::Ordering::SeqCst) {
@@ -1271,6 +1316,7 @@ mod action_tests {
         assert_eq!(parse("sobe um pouco"), Some(Action::Scroll(-300)))
         assert_eq!(parse("rolar para baixo"), Some(Action::Scroll(700)))
         assert_eq!(parse("Rola a página no navegador"), Some(Action::Scroll(700)))
+        assert!(matches!(parse("abra o X no meu navegador, scrolle o feed ate eu mandar parar"), Some(Action::AutoScroll(_))))
         assert_eq!(parse("Olha a página do meu navegador."), Some(Action::Scroll(700)))
         assert_eq!(parse("Abra o último site sobre foguetes que abri"), Some(Action::LastSite("foguetes".into())))
         assert_eq!(parse("Tá, é pra você rolar a página pra mim."), Some(Action::Scroll(700)))

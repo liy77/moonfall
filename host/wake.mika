@@ -922,7 +922,7 @@ func Mode mode(settings: &Mutex<Settings>) {
         return Mode::Turn
     }
     // A request running or a reply being spoken can be corrected or stopped aloud at any time.
-    if crate::agent::BUSY.load(Ordering::SeqCst) || crate::speech::speaking() {
+    if crate::agent::BUSY.load(Ordering::SeqCst) || crate::speech::speaking() || crate::fastpath::scrolling() {
         return Mode::Turn
     }
     active = settings.lock().map(|s| s.active()).unwrap_or(false)
@@ -1023,6 +1023,10 @@ func void listen(running: &AtomicBool, settings: &Mutex<Settings>) {
                 Some(None) => continue,
                 None => heard,
             }
+            // Continuous scrolling stops on any stop word, with no turn running.
+            if crate::fastpath::scrolling() && crate::safety::fold(&said).split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "para" | "pare" | "parar" | "parou" | "chega" | "stop")) {
+                crate::fastpath::stop_scrolling()
+            }
             if let Some(spoken) = called::during_turn(&said) {
                 trace(&format!("turn: {spoken:?}"))
                 crate::agent::heard_during_turn(spoken);
@@ -1118,7 +1122,7 @@ impl WakeHost {
         }
         // Also on while a request runs or a reply is spoken, wake or not, so the person can
         // correct or stop it aloud.
-        should = (s.active() || crate::agent::BUSY.load(Ordering::SeqCst) || crate::speech::speaking() || barged()) && self.parakeet
+        should = (s.active() || crate::agent::BUSY.load(Ordering::SeqCst) || crate::speech::speaking() || barged() || crate::fastpath::scrolling()) && self.parakeet
         if should != self.listener.is_some() {
             crate::voice::hold_parakeet(should)
             self.listener = should.then(|| Listener::start(self.settings.clone()))
