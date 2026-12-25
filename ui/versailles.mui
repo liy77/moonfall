@@ -4354,7 +4354,20 @@ view VersaillesApp() {
              onClick: { pillClose = 1 })
       if pillAgent == 0 {
         if pillMic == 1 {
-          // Ondas de escuta desenhadas pelo app; a conversa só termina no botão redondo de stop.
+          // Ondas compactas ao lado do ícone (desenhadas pelo app) + transcrição ao vivo ao lado.
+          if pillText != "" {
+            if pillTheme == 2 {
+              Text("${pillText}", x: 110, y: 8, width: 252, height: 44, size: 15, vAlign: center, color: #0b1326)
+            } else {
+              Text("${pillText}", x: 110, y: 8, width: 252, height: 44, size: 15, vAlign: center, color: #ffffff)
+            }
+          } else {
+            if pillTheme == 2 {
+              Text("Ouvindo…", x: 110, y: 8, width: 252, height: 44, size: 15, vAlign: center, color: #0b132699)
+            } else {
+              Text("Ouvindo…", x: 110, y: 8, width: 252, height: 44, size: 15, vAlign: center, color: #ffffff99)
+            }
+          }
           Button("■", material: "liquid-glass", tint: #e5484d, tintOpacity: 0.85, size: 14, x: 370, y: 12, width: 36, height: 36, radius: 18,
                  onClick: { pillMic = 0; pillEnd = 1 })
         } else {

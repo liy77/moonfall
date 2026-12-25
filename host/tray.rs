@@ -555,8 +555,8 @@ fn draw_waves(pixels: &mut [u32], w: i32, h: i32, scale: f32) {
         let (a, b) = (stops[i], stops[i + 1]);
         [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f]
     };
-    const BARS: usize = 41;
-    let (left, right, middle) = (62. * scale, 358. * scale, 30. * scale);
+    const BARS: usize = 7;
+    let (left, right, middle) = (56. * scale, 98. * scale, 30. * scale);
     let step = (right - left) / (BARS - 1) as f32;
     let half_width = 1.6 * scale;
     let glow = 4.5 * scale;
