@@ -245,7 +245,6 @@ extern "system" {
     fn MessageBoxW(hwnd: Hwnd, text: *const u16, caption: *const u16, kind: u32) -> i32;
     fn GetWindowLongPtrW(hwnd: Hwnd, index: i32) -> isize;
     fn SetWindowLongPtrW(hwnd: Hwnd, index: i32, value: isize) -> isize;
-    fn CallWindowProcW(prev: isize, hwnd: Hwnd, msg: u32, wp: usize, lp: isize) -> isize;
     fn ScreenToClient(hwnd: Hwnd, pt: *mut Point) -> i32;
     fn SetWindowPos(hwnd: Hwnd, after: Hwnd, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
     fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
@@ -322,39 +321,26 @@ fn wide(s: &str) -> Vec<u16> {
 
 static TRAY: AtomicIsize = AtomicIsize::new(0);
 static MAIN: AtomicIsize = AtomicIsize::new(0);
-static PREV_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+const WM_NCHITTEST: u32 = 0x0084;
+const HTTRANSPARENT: isize = -1;
+const HTCAPTION: isize = 2;
 
-unsafe extern "system" fn drag_wndproc(hwnd: Hwnd, msg: u32, wp: usize, lp: isize) -> isize {
-    const WM_NCHITTEST: u32 = 0x0084;
-    const HTCLIENT: isize = 1;
-    const HTCAPTION: isize = 2;
-    let prev = PREV_WNDPROC.load(Ordering::SeqCst);
-    let hit = if prev != 0 { CallWindowProcW(prev, hwnd, msg, wp, lp) } else { 0 };
-    if msg == WM_NCHITTEST && hit == HTCLIENT && !PILL.load(Ordering::Relaxed) {
-        let mut pt = Point { x: (lp as i16) as i32, y: ((lp >> 16) as i16) as i32 };
-        let mut rc = Rect { left: 0, top: 0, right: 0, bottom: 0 };
-        if ScreenToClient(hwnd, &mut pt) != 0 && GetClientRect(hwnd, &mut rc) != 0 {
-            let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
-            if pt.y >= 0
-                && (pt.y as f32) < 48.0 * scale
-                && pt.x >= 0
-                && (pt.x as f32) < (rc.right as f32) - 116.0 * scale
-            {
-                return HTCAPTION;
-            }
+/// Whether a screen point (a WM_NCHITTEST lparam) is on the empty strip along the top of
+/// Ajustes that moves the window. The strip stops above the tab switcher and short of the
+/// minimize, maximize and close buttons.
+fn on_drag_strip(lparam: isize) -> bool {
+    let main = MAIN.load(Ordering::SeqCst);
+    if main == 0 || PILL.load(Ordering::SeqCst) {
+        return false;
+    }
+    let mut pt = Point { x: (lparam as i16) as i32, y: ((lparam >> 16) as i16) as i32 };
+    let mut rc = Rect::default();
+    unsafe {
+        if ScreenToClient(main, &mut pt) == 0 || GetClientRect(main, &mut rc) == 0 {
+            return false;
         }
-    }
-    hit
-}
-
-fn install_drag_subclass(hwnd: Hwnd) {
-    const GWLP_WNDPROC: i32 = -4;
-    if PREV_WNDPROC.load(Ordering::SeqCst) != 0 {
-        return;
-    }
-    let prev = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, drag_wndproc as usize as isize) };
-    if prev != 0 {
-        PREV_WNDPROC.store(prev, Ordering::SeqCst);
+        let scale = GetDpiForWindow(main).max(96) as f32 / 96.0;
+        pt.y >= 0 && (pt.y as f32) < 36.0 * scale && pt.x >= 0 && (pt.x as f32) < rc.right as f32 - 124.0 * scale
     }
 }
 
@@ -1061,6 +1047,33 @@ unsafe extern "system" fn canvas_subclass(hwnd: Hwnd, msg: u32, wparam: usize, l
     result
 }
 
+const DRAG_SUBCLASS_ID: usize = 0x7e13;
+
+unsafe extern "system" fn drag_passthrough(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize, _: usize, _: usize) -> isize {
+    if msg == WM_NCHITTEST && on_drag_strip(lparam) {
+        return HTTRANSPARENT;
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+unsafe extern "system" fn hook_static_child(hwnd: Hwnd, _: isize) -> i32 {
+    let mut buf = [0u16; 16];
+    let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), 16) };
+    if String::from_utf16_lossy(&buf[..n.max(0) as usize]).eq_ignore_ascii_case("Static") {
+        unsafe { SetWindowSubclass(hwnd, drag_passthrough, DRAG_SUBCLASS_ID, 0) };
+    }
+    1
+}
+
+/// Every native layer of Ajustes covers the top of the window, so each lets the drag strip
+/// through to the window itself. Layers come and go with the screen, so this runs again.
+fn hook_drag_strip(main: Hwnd) {
+    static TICKS: AtomicU32 = AtomicU32::new(0);
+    if TICKS.fetch_add(1, Ordering::Relaxed) % 30 == 0 {
+        unsafe { EnumChildWindows(main, hook_static_child, 0) };
+    }
+}
+
 fn hook_canvas(canvas: Hwnd) {
     if canvas != 0 && HOOKED_CANVAS.swap(canvas, Ordering::SeqCst) != canvas {
         unsafe { SetWindowSubclass(canvas, canvas_subclass, CANVAS_SUBCLASS_ID, 0) };
@@ -1597,6 +1610,9 @@ unsafe extern "system" fn main_subclass(hwnd: Hwnd, msg: u32, wparam: usize, lpa
         }
         return 0;
     }
+    if msg == WM_NCHITTEST && on_drag_strip(lparam) {
+        return HTCAPTION;
+    }
     if PILL.load(Ordering::SeqCst) {
         // The pill is far below the window's minimum size.
         if msg == WM_GETMINMAXINFO {
@@ -1755,8 +1771,8 @@ impl TrayHost {
         if b.get_i32("winMaximized") != zoomed {
             b.set_i32("winMaximized", zoomed);
         }
-        if main != 0 {
-            install_drag_subclass(main);
+        if main != 0 && !PILL.load(Ordering::SeqCst) {
+            hook_drag_strip(main);
         }
         match REQUEST.swap(0, Ordering::SeqCst) {
             request @ (1 | 4) => {
