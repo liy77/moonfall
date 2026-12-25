@@ -888,14 +888,19 @@ pub import {
     window_process, window_title, Live, Observer, UnderPoint,
 } from non_win
 
-// Linux and macOS: windows are known by their X11 window id (Linux) or their app's process id
-// (macOS); input goes through xdotool (X11) or Quartz events (macOS). No accessibility tree is
+// Linux and macOS: windows are known by the id Mocida lists (Linux) or their app's process id
+// (macOS). Linux input goes through Mocida; macOS uses Quartz events. No accessibility tree is
 // read there: the planner works from the screen picture, by its pixels.
 #[cfg(not(target_os = "windows"))]
 mod non_win {
     import {Snapshot, Target} from crate::planner
     import { Command, Stdio } from @process
     import { Duration } from @time
+
+    #[cfg(target_os = "linux")]
+    extern "C" {
+        fn UINative_ForeignProgram(pid: u32, out: *mut u8, capacity: i32) -> i32;
+    }
 
     pub func void init_thread() {}
     pub func u32 own_process() { return std::process::id() }
@@ -944,7 +949,14 @@ mod non_win {
         }
         #[cfg(target_os = "linux")]
         {
-            return std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|s| s.trim().to_owned()).unwrap_or_default()
+            local = std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|s| s.trim().to_owned()).unwrap_or_default()
+            if !local.is_empty() {
+                return local
+            }
+            mut name = [0u8; 64]
+            unsafe { UINative_ForeignProgram(pid, name.as_mut_ptr(), 64) };
+            end = name.iter().position(|b| *b == 0).unwrap_or(name.len())
+            return String::from_utf8_lossy(&name[..end]).into_owned()
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -1095,11 +1107,10 @@ mod non_win {
         }
     }
 
-    // --- Linux: X11 through xdotool and wmctrl; Esc read from the keyboard map ---
+    // --- Linux: windows and input through Mocida; Esc read from the keyboard map ---
 
     #[cfg(target_os = "linux")]
     mod sys {
-        import {exec, run} from super
         import { c_char, c_int, c_ulong, c_void } from @c
         import { Mutex } from @sync
 
@@ -1108,6 +1119,34 @@ mod non_win {
             fn XOpenDisplay(name: *const c_char) -> *mut c_void;
             fn XKeysymToKeycode(display: *mut c_void, keysym: c_ulong) -> u8;
             fn XQueryKeymap(display: *mut c_void, keys: *mut c_char) -> c_int;
+        }
+
+        #[repr(C)]
+        struct NativeRect {
+            x: i32,
+            y: i32,
+            width: i32,
+            height: i32,
+        }
+
+        extern "C" {
+            fn UINative_CursorPosition(x: *mut i32, y: *mut i32) -> i32;
+            fn UINative_ForeignForeground() -> isize;
+            fn UINative_ForeignPid(id: isize) -> u32;
+            fn UINative_ForeignTitle(id: isize, out: *mut c_char, capacity: i32) -> i32;
+            fn UINative_ForeignActivate(id: isize) -> i32;
+            fn UINative_ForeignFrame(id: isize, frame: *mut NativeRect) -> i32;
+            fn UINative_ForeignAt(x: i32, y: i32) -> isize;
+            fn UINative_PointerMove(x: i32, y: i32) -> i32;
+            fn UINative_PointerClick(button: i32, count: i32) -> i32;
+            fn UINative_PointerButton(button: i32, down: i32) -> i32;
+            fn UINative_Wheel(dx: i32, dy: i32) -> i32;
+            fn UINative_Key(combo: *const c_char) -> i32;
+            fn UINative_Type(text: *const c_char) -> i32;
+        }
+
+        func Result<(), String> refused() {
+            return Err("não consegui agir nesta janela".into())
         }
 
         struct Display(*mut c_void);
@@ -1133,159 +1172,107 @@ mod non_win {
         }
 
         pub func isize foreground() {
-            return run("xdotool", &["getactivewindow"]).and_then(|s| s.parse().ok()).unwrap_or(0)
+            return unsafe { UINative_ForeignForeground() }
         }
 
         pub func Option<(i32, i32)> pointer() {
-            out = run("xdotool", &["getmouselocation", "--shell"])?
-            value = |key: &str| out.lines().find_map(|l| l.strip_prefix(key)).and_then(|v| v.trim().parse::<i32>().ok())
-            return Some((value("X=")?, value("Y=")?))
+            mut x = 0
+            mut y = 0
+            if unsafe { UINative_CursorPosition(&mut x, &mut y) } == 0 {
+                return None
+            }
+            return Some((x, y))
         }
 
         pub func u32 window_process(hwnd: isize) {
             if hwnd <= 0 {
                 return 0
             }
-            return run("xdotool", &["getwindowpid", &hwnd.to_string()]).and_then(|s| s.parse().ok()).unwrap_or(0)
+            return unsafe { UINative_ForeignPid(hwnd) }
         }
 
         pub func bool is_window(hwnd: isize) {
-            return hwnd > 0 && run("xdotool", &["getwindowname", &hwnd.to_string()]).is_some()
+            return hwnd > 0 && !window_title(hwnd).is_empty()
         }
 
         pub func String window_title(hwnd: isize) {
             if hwnd <= 0 {
                 return String::new()
             }
-            return run("xdotool", &["getwindowname", &hwnd.to_string()]).unwrap_or_default()
+            mut title = [0 as c_char; 256]
+            if unsafe { UINative_ForeignTitle(hwnd, title.as_mut_ptr(), 256) } == 0 {
+                return String::new()
+            }
+            bytes = title.iter().map(|b| *b as u8).take_while(|b| *b != 0).collect::<Vec<_>>()
+            return String::from_utf8_lossy(&bytes).into_owned()
         }
 
         pub func bool activate(hwnd: isize) {
-            if hwnd <= 0 {
-                return false
-            }
-            id = hwnd.to_string()
-            return exec("xdotool", &["windowactivate", "--sync", &id]).is_ok()
-                || exec("wmctrl", &["-ia", &format!("0x{hwnd:08x}")]).is_ok()
+            return hwnd > 0 && unsafe { UINative_ForeignActivate(hwnd) != 0 }
         }
 
         pub func Option<(i32, i32, i32, i32)> bounds(hwnd: isize) {
             if hwnd <= 0 {
                 return None
             }
-            out = run("xdotool", &["getwindowgeometry", "--shell", &hwnd.to_string()])?
-            value = |key: &str| out.lines().find_map(|l| l.strip_prefix(key)).and_then(|v| v.trim().parse::<i32>().ok())
-            let (x, y, w, h) = (value("X=")?, value("Y=")?, value("WIDTH=")?, value("HEIGHT=")?)
-            return Some((x, y, x + w, y + h))
+            mut frame = NativeRect { x: 0, y: 0, width: 0, height: 0 }
+            if unsafe { UINative_ForeignFrame(hwnd, &mut frame) } == 0 {
+                return None
+            }
+            return Some((frame.x, frame.y, frame.x + frame.width, frame.y + frame.height))
         }
 
-        /// The top window at a point: wmctrl lists them bottom to top with their geometry.
         pub func Option<isize> window_at(x: i32, y: i32) {
-            out = run("wmctrl", &["-lG"])?
-            mut found = None
-            for line in out.lines() {
-                p: Vec<&str> = line.split_whitespace().collect()
-                if p.len() < 6 || p[1] == "-1" {
-                    continue
-                }
-                id = isize::from_str_radix(p[0].trim_start_matches("0x"), 16).ok()
-                g: Vec<i32> = p[2..6].iter().filter_map(|v| v.parse().ok()).collect()
-                if let (Some(id), 4) = (id, g.len()) {
-                    if x >= g[0] && x < g[0] + g[2] && y >= g[1] && y < g[1] + g[3] {
-                        found = Some(id)
-                    }
-                }
-            }
-            return found
-        }
-
-        /// The xdotool key name of a canonical key.
-        func String key_name(key: &str) {
-            return match key {
-                "return" => "Return".into(),
-                "escape" => "Escape".into(),
-                "tab" => "Tab".into(),
-                "space" => "space".into(),
-                "backspace" => "BackSpace".into(),
-                "delete" => "Delete".into(),
-                "home" => "Home".into(),
-                "end" => "End".into(),
-                "page-up" => "Prior".into(),
-                "page-down" => "Next".into(),
-                "up" => "Up".into(),
-                "down" => "Down".into(),
-                "left" => "Left".into(),
-                "right" => "Right".into(),
-                "comma" => "comma".into(),
-                "period" => "period".into(),
-                "slash" => "slash".into(),
-                "backslash" => "backslash".into(),
-                "minus" => "minus".into(),
-                "equal" => "equal".into(),
-                "left-bracket" => "bracketleft".into(),
-                "right-bracket" => "bracketright".into(),
-                "semicolon" => "semicolon".into(),
-                "quote" => "apostrophe".into(),
-                "grave" => "grave".into(),
-                "ctrl" => "ctrl".into(),
-                "alt" => "alt".into(),
-                "shift" => "shift".into(),
-                "win" | "cmd" => "super".into(),
-                k if k.len() > 1 && k.starts_with('f') && k[1..].chars().all(|c| c.is_ascii_digit()) => k.to_uppercase(),
-                k => k.to_owned(),
-            }
+            id = unsafe { UINative_ForeignAt(x, y) }
+            return (id != 0).then_some(id)
         }
 
         pub func Result<(), String> press(combo: &str) {
-            keys = combo.split('+').map(key_name).collect::<Vec<_>>().join("+")
-            return exec("xdotool", &["key", "--clearmodifiers", &keys])
+            let Ok(text) = std::ffi::CString::new(combo) else { return refused() }
+            return if unsafe { UINative_Key(text.as_ptr()) } != 0 { Ok(()) } else { refused() }
         }
 
         pub func Result<(), String> type_text(text: &str) {
-            return exec("xdotool", &["type", "--clearmodifiers", "--delay", "6", "--", text])
+            let Ok(text) = std::ffi::CString::new(text) else { return refused() }
+            return if unsafe { UINative_Type(text.as_ptr()) } != 0 { Ok(()) } else { refused() }
         }
 
-        func &'static str button_number(button: &str) {
+        func i32 button_number(button: &str) {
             return match button {
-                "right" => "3",
-                "middle" => "2",
-                _ => "1",
+                "right" => 3,
+                "middle" => 2,
+                _ => 1,
             }
         }
 
         pub func Result<(), String> move_to(x: i32, y: i32) {
-            return exec("xdotool", &["mousemove", "--sync", &x.to_string(), &y.to_string()])
+            return if unsafe { UINative_PointerMove(x, y) } != 0 { Ok(()) } else { refused() }
         }
 
         pub func Result<(), String> click(x: i32, y: i32, button: &str, count: u32) {
-            return exec("xdotool", &["mousemove", "--sync", &x.to_string(), &y.to_string(), "click", "--repeat", &count.to_string(), "--delay", "80", button_number(button)])
+            move_to(x, y)?
+            return if unsafe { UINative_PointerClick(button_number(button), count as i32) } != 0 { Ok(()) } else { refused() }
         }
 
         pub func Result<(), String> drag(from: (i32, i32), to: (i32, i32)) {
             move_to(from.0, from.1)?
-            exec("xdotool", &["mousedown", "1"])?
+            if unsafe { UINative_PointerButton(1, 1) } == 0 {
+                return refused()
+            }
             for i in 1..=12 {
                 x = from.0 + (to.0 - from.0) * i / 12
                 y = from.1 + (to.1 - from.1) * i / 12
                 if let Err(e) = move_to(x, y) {
-                    let _ = exec("xdotool", &["mouseup", "1"])
+                    let _ = unsafe { UINative_PointerButton(1, 0) }
                     return Err(e)
                 }
                 std::thread::sleep(std::time::Duration::from_millis(16));
             }
-            return exec("xdotool", &["mouseup", "1"])
+            return if unsafe { UINative_PointerButton(1, 0) } != 0 { Ok(()) } else { refused() }
         }
 
-        /// X11 wheels click: buttons 4/5 vertical, 6/7 horizontal, one notch each.
         pub func Result<(), String> wheel(dx: i32, dy: i32) {
-            notches = |d: i32| ((d.abs() as f32 / 100.).round() as i32).max(if d != 0 { 1 } else { 0 })
-            if dy != 0 {
-                exec("xdotool", &["click", "--repeat", &notches(dy).to_string(), "--delay", "12", if dy > 0 { "5" } else { "4" }])?
-            }
-            if dx != 0 {
-                exec("xdotool", &["click", "--repeat", &notches(dx).to_string(), "--delay", "12", if dx > 0 { "7" } else { "6" }])?
-            }
-            return Ok(())
+            return if unsafe { UINative_Wheel(dx, dy) } != 0 { Ok(()) } else { refused() }
         }
     }
 
