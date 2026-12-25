@@ -222,11 +222,34 @@ impl PrefsHost {
                 pill, speaking, mood as i64, (tick % 32) as i64,
                 gaze.is_some(), gx as i64, gy as i64,
             ) as i32
-            if b.get_i32("lunaFrame") != frame { b.set_i32("lunaFrame", frame); }
+            image = luna_image(frame)
+            if b.get("lunaImage").as_deref() != Some(image.as_str()) { b.set("lunaImage", image); }
             b.keep_animating();
         }
         if changed {
             save();
+        }
+    }
+}
+
+/// The picture for a mascot frame: the motion loop, the front gaze, the talking
+/// mouth, then five more gaze sets of 25 pictures each from 256 on.
+func String luna_image(frame: i32) {
+    name = match frame {
+        192..=216 => format!("gaze-{:02}", frame - 192),
+        217..=224 => format!("talk-{}", frame - 217),
+        256..=380 => format!("gaze-m{}-{:02}", (frame - 256) / 25 + 1, (frame - 256) % 25),
+        _ => format!("motion-{:03}", frame.clamp(0, 191)),
+    }
+    return format!("assets/luna/{name}.png")
+}
+
+#[cfg(test)]
+mod luna_tests {
+    #[test]
+    fn frames_map_to_their_pictures() {
+        for (frame, name) in [(0, "motion-000"), (192, "gaze-00"), (224, "talk-7"), (256, "gaze-m1-00"), (380, "gaze-m5-24")] {
+            assert_eq!(super::luna_image(frame), format!("assets/luna/{name}.png"))
         }
     }
 }
