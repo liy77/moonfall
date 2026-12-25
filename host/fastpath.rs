@@ -233,12 +233,15 @@ fn app_name(text: &str) -> Option<String> {
 /// The site in "<site> no meu navegador" / "<site> in my browser" (the name is already lowercase),
 /// or None when the request names no site or names the browser itself.
 fn site_in_browser(name: &str) -> Option<&str> {
-    const PLACES: [&str; 10] = [
-        " no meu navegador padrão", " no meu navegador padrao", " no meu navegador", " no navegador padrão",
-        " no navegador padrao", " no navegador", " no meu browser", " no browser", " in my browser", " in the browser",
-    ];
-    let site = PLACES.iter().find_map(|p| name.strip_suffix(p))?.trim();
-    (!site.is_empty() && !BROWSER.contains(&site)).then_some(site)
+    // Speech recognition writes "no", "do", "na"... interchangeably here ("o X do meu navegador").
+    const PREPOSITIONS: [&str; 13] =
+        [" no ", " do ", " na ", " da ", " em ", " pelo ", " pela ", " com o ", " com ", " in ", " on ", " with ", " using "];
+    PREPOSITIONS.iter().find_map(|p| {
+        let at = name.rfind(p)?;
+        let (site, rest) = (name[..at].trim(), &name[at + p.len()..]);
+        let ok = BROWSER.contains(&without_possessive(rest)) && !site.is_empty() && !BROWSER.contains(&site);
+        ok.then_some(site)
+    })
 }
 
 /// Extracts the app name from a "fecha <app>" / "close <app>" request.
@@ -958,6 +961,10 @@ mod tests {
         assert_eq!(app_name("Abra o X no meu navegador de favore.").as_deref(), Some("x no meu navegador"));
         assert_eq!(site_in_browser("x no meu navegador"), Some("x"));
         assert_eq!(site_in_browser("youtube no navegador"), Some("youtube"));
+        assert_eq!(app_name("Abre o X do meu navegador, por favor.").as_deref(), Some("x do meu navegador"));
+        assert_eq!(site_in_browser("x do meu navegador"), Some("x"));
+        assert_eq!(site_in_browser("x na internet"), Some("x"));
+        assert_eq!(site_in_browser("x in my browser"), Some("x"));
         assert_eq!(site_in_browser("navegador"), None);
         assert_eq!(site_in_browser("meu navegador"), None);
         assert_eq!(site_in_browser("bloco de notas"), None);
