@@ -1,12 +1,12 @@
 <div align="center">
   <img src="./brand-ref/moonfall-logo.png" alt="Moonfall Logo" width="128" />
   <h1>Moonfall</h1>
-  <p><strong>Cross-platform voice &amp; desktop AI assistant powered by a single MocidaUI + Rust codebase.</strong></p>
+  <p><strong>Cross-platform voice &amp; desktop AI assistant powered by a single MocidaUI + Mikasa codebase.</strong></p>
 
   <p>
     <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux-0b84ff?style=for-the-badge" alt="Platforms" />
     <img src="https://img.shields.io/badge/UI-MocidaUI%20Liquid%20Glass-6c5ce7?style=for-the-badge" alt="MocidaUI" />
-    <img src="https://img.shields.io/badge/Core-Rust-dea584?style=for-the-badge&logo=rust&logoColor=white" alt="Rust" />
+    <img src="https://img.shields.io/badge/Core-Mikasa-e11d48?style=for-the-badge" alt="Mikasa" />
     <img src="https://img.shields.io/badge/License-MIT%20%2B%20No%20Claude-16a34a?style=for-the-badge" alt="License" />
   </p>
 
@@ -37,8 +37,8 @@
 
 ```text
 moonfall/
-├── app/          # Native binary entry point and embedded UI/assets
-├── host/         # Cross-platform Rust host (agent, fastpath, voice, speech, safety, MCP, i18n)
+├── app/          # Mikasa entry point (main.mika), UI loader and embedded assets
+├── host/         # Mikasa host modules (agent, fastpath, voice, speech, safety, MCP, i18n)
 ├── ui/           # Unified MocidaUI (.mui) interface, assets, and i18n tables
 ├── core/         # Shared Mikasa core modules
 ├── tools/        # Build, icon generation, and preview scripts
@@ -48,17 +48,20 @@ moonfall/
 
 ## Building & Testing
 
-Moonfall compiles against [MocidaUI](https://github.com/liy77/mocida) (`mocida_native` + `mui-dev`):
+All app code is [Mikasa](https://github.com/liy77/mikasa) (`.mika`, precise syntax) and builds with `mikasa build`, which reads `properties.kson` (dependencies, features, profile, Windows resource) and links [MocidaUI](https://github.com/liy77/mocida) (`mocida_native`):
 
 ```bash
-# Run unit tests
-cargo test --profile native -p mui-dev --bin versailles \
-  --features standalone-native,versailles-asr,versailles-agent
+# Build dist/MoonFall.exe (icon, embedded assets, Mikasa build)
+powershell tools/build-app.ps1
 
-# Build optimized native binary
-cargo build --profile native -p mui-dev --bin versailles \
-  --features standalone-native,versailles-asr,versailles-agent
+# Or directly
+mikasa build .
+
+# Run unit tests on the translated build
+cd dist/rust && cargo test --profile native
 ```
+
+Existing Rust can be brought over losslessly with `mikasa port-rust FILE|DIR`, which checks that the port translates back to the same syntax tree.
 
 ## License
 

@@ -1,0 +1,36 @@
+name = "moonfall"
+version = "0.1.0"
+edition = 2021
+syntax = "precise"
+sources = ["app", "host"]
+main = "app/main.mika"
+bin_name = "MoonFall"
+profile = "native"
+offline = true
+features = ["standalone-native", "native-scene3d", "versailles-asr", "versailles-agent"]
+windows_resource = "app/moonfall.res"
+common_controls = true
+lockfile = "../../Documents/mocida/mocida-rs/Cargo.lock"
+
+$profiles
+    native = { inherits = "release", lto = "fat", strip = "symbols" }
+
+$env
+    MOCIDA_INCLUDE_DIR = "../../Documents/mocida/mocida/src/headers"
+    MOCIDA_LIB_DIR = "../../Documents/mocida/build/native-webview/Release"
+    MOCIDA_LIB_NAME = "mocida_native"
+    MOCIDA_STATIC = "1"
+    MOCIDA_NATIVE_SCENE3D_LIB_DIR = "../../Documents/mocida/build/scene3d/Release"
+    MOCIDA_NATIVE_WEBVIEW = "1"
+    MOCIDA_WEBVIEW2_NUGET_DIR = "../../Documents/mocida.webview2"
+
+$dependencies
+    mocida = { path = "../../Documents/mocida/mocida-rs/mocida" }
+    mui-runtime = { path = "../../Documents/mocida/mocida-rs/mui-runtime", features = ["native-scene3d", "desktop-glass"] }
+    mui-syntax = { path = "../../Documents/mikasa/crates/mui-syntax" }
+    ort = "=2.0.0-rc.15"
+    serde_json = "1"
+
+$windows_dependencies
+    windows-core = "0.62"
+    windows = { version = "0.62", features = ["Foundation", "Graphics", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Media", "Media_Control", "Win32_Devices_FunctionDiscovery", "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Media", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Media_DxMediaObjects", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Ole", "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture", "Win32_UI_Accessibility", "Win32_UI_Shell_PropertiesSystem"] }

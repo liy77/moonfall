@@ -1,0 +1,200 @@
+// MoonFall.exe: the Windows app itself. The interface (versailles.mui and its images) is
+// embedded in the executable; MocidaUI renders it natively and the host modules give it
+// the microphone, Parakeet, credentials, the final test and the notification-area icon.
+#![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
+
+use mui_runtime::native::{self, Options, Outcome}
+use std::path::{Path, PathBuf}
+
+#[path = "../host/aec.mika"]
+mod aec
+#[path = "../host/agent.mika"]
+mod agent
+#[path = "../host/approval.mika"]
+mod approval
+#[path = "../host/asr.mika"]
+mod asr
+#[path = "../host/kokoro.mika"]
+mod kokoro
+#[path = "../host/border.mika"]
+mod border
+#[path = "../host/capture.mika"]
+mod capture
+#[path = "../host/connections.mika"]
+mod connections
+#[path = "../host/mcp.mika"]
+mod mcp
+#[path = "../host/cursor.mika"]
+mod cursor
+#[path = "../host/decision.mika"]
+mod decision
+#[path = "../host/demo.mika"]
+mod demo
+mod embedded
+mod ui
+#[path = "../host/fastpath.mika"]
+mod fastpath
+#[path = "../host/history.mika"]
+mod history
+#[path = "../host/i18n.mika"]
+mod i18n
+#[path = "../host/journal.mika"]
+mod journal
+#[path = "../host/llm.mika"]
+mod llm
+#[path = "../host/local_ai.mika"]
+mod local_ai
+#[allow(dead_code)]
+#[path = "../host/platform.mika"]
+mod platform
+#[allow(dead_code)]
+#[path = "../host/updates.mika"]
+mod updates
+#[allow(dead_code)]
+#[path = "../host/report.mika"]
+mod report
+#[path = "../host/models.mika"]
+mod models
+#[path = "../host/notes.mika"]
+mod notes
+#[path = "../host/planner.mika"]
+mod planner
+#[path = "../host/prefs.mika"]
+mod prefs
+#[path = "../host/providers.mika"]
+mod providers
+#[path = "../host/roster.mika"]
+mod roster
+#[path = "../host/safeguards.mika"]
+mod safeguards
+#[path = "../host/safety.mika"]
+mod safety
+#[path = "../host/speech.mika"]
+mod speech
+#[path = "../host/tray.mika"]
+mod tray
+#[path = "../host/uia.mika"]
+mod uia
+#[path = "../host/voice.mika"]
+mod voice
+#[path = "../host/wake.mika"]
+mod wake
+#[path = "../host/words.mika"]
+mod words
+
+func void main() {
+    if let Err(message) = run() {
+        tray::fatal(&format!("{}\n\n{message}", i18n::tr("O MoonFall não conseguiu abrir.")));
+    }
+}
+
+/// Images are read from disk by the renderer, so the embedded copies are kept in sync under
+/// %LOCALAPPDATA%\MoonFall\app (rewritten only when their bytes change).
+func Result<PathBuf, String> unpack() {
+    dir = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("MoonFall")
+        .join("app")
+    for (name, bytes) in embedded::FILES {
+        path = dir.join(name)
+        if std::fs::read(&path).is_ok_and(|old| old == *bytes) {
+            continue
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    return Ok(dir)
+}
+
+func Result<(), String> run() {
+    tray::wait_for_previous()
+    let Some(_instance) = tray::SingleInstance::acquire() else {
+        return Ok(())
+    }
+    tray::migrate_from_versailles()
+    dir = unpack()?
+    onboarded = tray::onboarded()
+    background = onboarded && std::env::args().any(|a| a == "--background")
+    // Once set up, MoonFall opens on Ajustes, like the macOS app. Started hidden, it holds an
+    // empty screen until the window is shown, so the pill opens without tearing Ajustes down.
+    raw = ui::source()
+    source = if background {
+        tray::start_idle()
+        raw.replacen("mut screen = signal(0)", "mut screen = signal(2)", 1)
+    } else if onboarded {
+        raw.replacen("mut screen = signal(0)", "mut screen = signal(1)", 1)
+    } else {
+        raw
+    }
+    mut args = std::env::args().skip_while(|a| a != "--tab").skip(1)
+    let source = match args.next().and_then(|t| t.parse::<u8>().ok()).filter(|t| *t <= 14) {
+        Some(tab) => source.replacen("mut tab = signal(0)", &format!("mut tab = signal({tab})"), 1),
+        None => source,
+    }
+    let source = i18n::localize_mui(&source)
+    mui_runtime::validate_source(&source)?
+    doc = mui_syntax::parse(&source)
+    entry = mui_runtime::entry_view(&doc).ok_or("missing entry view")?
+    cfg = mui_runtime::window_config(&doc, &entry.name)
+
+    mut voice_host = voice::VoiceHost::default()
+    mut provider_host = providers::ProviderHost::default()
+    mut demo_host = demo::DemoHost::default()
+    mut tray_host = tray::TrayHost::default()
+    mut agent_host = agent::AgentHost::default()
+    mut history_host = history::HistoryHost::default()
+    mut model_host = models::ModelHost::default()
+    mut safeguard_host = safeguards::SafeguardHost::default()
+    mut speech_host = speech::SpeechHost::default()
+    mut local_ai_host = local_ai::LocalAiHost::default()
+    mut language_host = i18n::LanguageHost::default()
+    mut prefs_host = prefs::PrefsHost::default()
+    mut notes_host = notes::NotesHost::default()
+    mut journal_host = journal::JournalHost::default()
+    mut connections_host = connections::ConnectionsHost::default()
+    mut mcp_host = mcp::McpHost::default()
+    mut roster_host = roster::RosterHost::default()
+    mut wake_host = wake::WakeHost::default()
+    mut words_host = words::WordsHost::default()
+    mut tick = |b: &mut native::SignalBridge<'_>| {
+        language_host.tick(b)
+        prefs_host.tick(b)
+        notes_host.tick(b)
+        journal_host.tick(b)
+        connections_host.tick(b)
+        mcp_host.tick(b)
+        history_host.tick(b)
+        voice_host.tick(b)
+        wake_host.tick(b)
+        words_host.tick(b)
+        local_ai_host.tick(b)
+        provider_host.tick(b)
+        roster_host.tick(b)
+        model_host.tick(b)
+        safeguard_host.tick(b)
+        speech_host.tick(b)
+        demo_host.tick(b)
+        tray_host.tick(b)
+        agent_host.tick(b)
+        language_host.translate_display(b);
+    }
+    mut ready = |_: &str| tray::install()
+    options = Options {
+        base_dir: Some(Path::new(&dir)),
+        seed: None,
+        hidden: background,
+        probe: false,
+        on_ready: Some(&mut ready),
+        on_poll: None,
+        on_tick: Some(&mut tick),
+    }
+    // SAFETY: run() is invoked once, synchronously, from main().
+    match unsafe { native::try_run(&doc, &cfg, options) }? {
+        Outcome::Closed { .. } => Ok(()),
+        Outcome::Unsupported(reason) => Err(reason),
+        Outcome::Reload(_) => Err("unexpected reload request".into()),
+    }
+}
