@@ -1,0 +1,50 @@
+      if tab == 9 {
+        Text("Memória", x: 24, y: 76, size: 15, weight: bold, color: #ffffff)
+        Text("O que o MoonFall sabe sobre você para entender melhor seus pedidos. Fica só neste PC e vai junto com cada pedido ao provedor. Senhas, cartões e documentos nunca são guardados.",
+             x: 24, y: 98, width: Window.width - 248, size: 12, color: #ffffffcc, wrap: word)
+        Rectangle(x: 24, y: 136, width: Window.width - 248, height: 56, radius: 12, background: #ffffff0a)
+        Switch(value: memAuto, material: "liquid-glass", x: 36, y: 152, width: 38, height: 23)
+        Text("Deixar o MoonFall anotar sozinho", x: 83, y: 145, size: 13, weight: bold, color: #ffffff)
+        Text("Quando você contar algo sobre você num pedido (ex.: “meu navegador é o Firefox”), ele guarda aqui. Nada da tela entra.",
+             x: 83, y: 165, width: 741, size: 11, color: #ffffffa6, wrap: word)
+        TextField(value: memInput, onChange: { |v| memInput = v }, placeholder: "Ex.: Meu navegador favorito é o Firefox", material: "liquid-glass",
+                  x: 24, y: 204, width: 600, height: 36, radius: 12, onSubmit: { memAdd = 1 })
+        Button("Lembrar", material: "liquid-glass", tint: #142449, tintOpacity: 0.95, size: 13, x: 632, y: 206, width: 100, height: 32, onClick: { memAdd = 1 })
+        Button("Apagar tudo", material: "liquid-glass", size: 13, x: 740, y: 206, width: 100, height: 32, onClick: { memClear = 1 })
+        Text("${memNote}", x: 24, y: 246, width: Window.width - 248, size: 11, color: #ffbd7a)
+        if memTotal == 0 {
+          Rectangle(x: 24, y: 268, width: Window.width - 248, height: 64, radius: 14, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
+          Text("A memória está vazia. Escreva acima algo que o MoonFall deve saber, como seu nome, sua cidade ou seus apps preferidos.",
+               x: 40, y: 280, width: 784, size: 12, color: #ffffffcc, wrap: word)
+        }
+        if memRows >= 1 {
+          Rectangle(x: 24, y: 268, width: Window.width - 248, height: 34, radius: 12, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
+          Text("${mem1}", x: 40, y: 277, width: 740, size: 13, color: #ffffff)
+          Button("×", material: "liquid-glass", size: 14, x: Window.width - 260, y: 272, width: 26, height: 26, radius: 13, onClick: { memRemove = 1 })
+        }
+        if memRows >= 2 {
+          Rectangle(x: 24, y: 306, width: Window.width - 248, height: 34, radius: 12, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
+          Text("${mem2}", x: 40, y: 315, width: 740, size: 13, color: #ffffff)
+          Button("×", material: "liquid-glass", size: 14, x: Window.width - 260, y: 310, width: 26, height: 26, radius: 13, onClick: { memRemove = 2 })
+        }
+        if memRows >= 3 {
+          Rectangle(x: 24, y: 344, width: Window.width - 248, height: 34, radius: 12, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
+          Text("${mem3}", x: 40, y: 353, width: 740, size: 13, color: #ffffff)
+          Button("×", material: "liquid-glass", size: 14, x: Window.width - 260, y: 348, width: 26, height: 26, radius: 13, onClick: { memRemove = 3 })
+        }
+        if memRows >= 4 {
+          Rectangle(x: 24, y: 382, width: Window.width - 248, height: 34, radius: 12, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
+          Text("${mem4}", x: 40, y: 391, width: 740, size: 13, color: #ffffff)
+          Button("×", material: "liquid-glass", size: 14, x: Window.width - 260, y: 386, width: 26, height: 26, radius: 13, onClick: { memRemove = 4 })
+        }
+        if memRows >= 5 {
+          Rectangle(x: 24, y: 420, width: Window.width - 248, height: 34, radius: 12, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
+          Text("${mem5}", x: 40, y: 429, width: 740, size: 13, color: #ffffff)
+          Button("×", material: "liquid-glass", size: 14, x: Window.width - 260, y: 424, width: 26, height: 26, radius: 13, onClick: { memRemove = 5 })
+        }
+        if memTotal > 5 {
+          Button("‹", material: "liquid-glass", size: 16, x: 24, y: 462, width: 28, height: 28, radius: 14, onClick: { memPageNav = 1 })
+          Text("${memPageText}", x: 62, y: 468, size: 12, color: #ffffffcc)
+          Button("›", material: "liquid-glass", size: 16, x: 112, y: 462, width: 28, height: 28, radius: 14, onClick: { memPageNav = 2 })
+        }
+      }

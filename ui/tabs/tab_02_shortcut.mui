@@ -1,0 +1,35 @@
+      if tab == 2 {
+        Glass(x: 24, y: 86, width: 124, height: 110, radius: 24, effect: "liquid-glass", tint: #142449, tintOpacity: 0.55, blur: 6, bevel: 16, interactive: 1) {}
+        Text("${shortcutA}", x: 46, y: 124, size: 24, weight: bold, color: #ffffff)
+        Text("+", x: 160, y: 124, size: 24, color: #ffffffa6)
+        Glass(x: 184, y: 86, width: 124, height: 110, radius: 24, effect: "liquid-glass", tint: #142449, tintOpacity: 0.55, blur: 6, bevel: 16, interactive: 1) {}
+        if shortcutB == "Espaço" {
+          Text("Espaço", x: 206, y: 124, size: 24, weight: bold, color: #ffffff)
+        } else {
+          Text("${shortcutB}", x: 206, y: 124, size: 24, weight: bold, color: #ffffff)
+        }
+        if recording == 0 {
+          Button("Gravar novo atalho", material: "liquid-glass", size: 13, x: 24, y: 214, width: 160, height: 32, onClick: { recording = 1 })
+          Text("Combine Alt, Ctrl ou Win com uma tecla, ou segure duas modificadoras e solte, como Ctrl + Win. F1 a F20 servem sozinhas. A mudança é imediata.",
+               x: 24, y: 260, width: Window.width - 248, size: 12, color: #ffffffcc, wrap: word)
+        } else {
+          Button("Ctrl + Espaço", material: "liquid-glass", size: 13, x: 24, y: 214, width: 100, height: 32,
+                 onClick: { shortcutA = "Ctrl"; shortcutB = "Espaço"; recording = 0 })
+          Button("Alt + Espaço", material: "liquid-glass", size: 13, x: 132, y: 214, width: 112, height: 32,
+                 onClick: { shortcutA = "Alt"; shortcutB = "Espaço"; recording = 0 })
+          Button("Ctrl + Alt + V", material: "liquid-glass", size: 13, x: 252, y: 214, width: 120, height: 32,
+                 onClick: { shortcutA = "Ctrl Alt"; shortcutB = "V"; recording = 0 })
+          Text("Pressione Esc ou clique de novo para manter o atalho anterior.", x: 24, y: 260, width: Window.width - 248, size: 12, color: #c8d6ff, wrap: word)
+        }
+        Text("${shortcutNote}", x: 24, y: 300, width: Window.width - 248, size: 12, color: #ffbd7a, wrap: word)
+        if demoRunning == 1 {
+          Button("Abrindo a Calculadora…", material: "liquid-glass", size: 13, x: 24, y: 340, width: 232, height: 32, onClick: { demoAction = 0 })
+        } else {
+          Button("Testar abertura da Calculadora", material: "liquid-glass", size: 13, x: 24, y: 340, width: 232, height: 32, onClick: { demoAction = 1 })
+        }
+        if demoDone == 1 {
+          Text("${demoNote}", x: 268, y: 342, width: 572, size: 12, color: #c8d6ff, wrap: word)
+        } else {
+          Text("${demoNote}", x: 268, y: 342, width: 572, size: 12, color: #ffbd7a, wrap: word)
+        }
+      }

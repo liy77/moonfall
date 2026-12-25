@@ -1,0 +1,100 @@
+      if tab == 13 {
+        Text("Downloads", x: 24, y: 66, size: 18, weight: bold, color: #ffffff)
+        Text("Componentes que rodam neste PC, sem depender da nuvem. Baixe o que falta, reinstale ou remova quando quiser.", x: 24, y: 94, width: 610, size: 12, color: #ffffffa6, wrap: word)
+        if dlAllReady == 0 {
+          Button("Baixar os que faltam", material: "liquid-glass", tint: #142449, tintOpacity: 0.95, size: 12, x: 656, y: 74, width: 184, height: 34, radius: 17, onClick: { dlAction = 1 })
+        }
+        Text("${dlSummary}", x: 24, y: 136, width: Window.width - 248, size: 12, color: #c8d6ff)
+
+        // Parakeet TDT 0.6B v3
+        Rectangle(x: 24, y: 164, width: Window.width - 248, height: 86, radius: 14, background: #ffffff0a, borderColor: #ffffff1a, borderWidth: 1)
+        Rectangle(x: 40, y: 185, width: 44, height: 44, radius: 12, background: #ffffff0e, borderColor: #ffffff1a, borderWidth: 1)
+        Image("assets/models/parakeet.png", x: 48, y: 193, width: 28, height: 28, fillMode: fit)
+        Text("Parakeet TDT 0.6B v3", x: 98, y: 178, size: 14, weight: bold, color: #ffffff)
+        Text("Transcrição de voz local (ONNX) · ~640 MB", x: 98, y: 200, size: 12, color: #ffffffa6)
+        if parakeetDownloading == 1 {
+          Text("${parakeetStatus}", x: 98, y: 222, width: 210, size: 11, color: #c8d6ff)
+          ProgressBar(value: parakeetProgress, max: 100, x: 312, y: 226, width: 280, height: 6)
+          Button("Cancelar", material: "liquid-glass", size: 12, x: 726, y: 191, width: 96, height: 32, radius: 16, onClick: { parakeetAction = 2 })
+        } else {
+          if parakeetReady == 1 {
+            Rectangle(x: 98, y: 226, width: 7, height: 7, radius: 4, background: #34d399)
+            Text("Instalado", x: 111, y: 222, size: 11, color: #34d399)
+            Button("Reinstalar", material: "liquid-glass", size: 12, x: 616, y: 191, width: 100, height: 32, radius: 16, onClick: { parakeetAction = 4 })
+            Button("Remover", material: "liquid-glass", tint: #5a1a1a, tintOpacity: 0.7, size: 12, x: 724, y: 191, width: 98, height: 32, radius: 16, onClick: { parakeetAction = 3 })
+          } else {
+            Rectangle(x: 98, y: 226, width: 7, height: 7, radius: 4, background: #ffffff55)
+            Text("Não baixado", x: 111, y: 222, size: 11, color: #ffffff80)
+            Button("Baixar", material: "liquid-glass", tint: #142449, tintOpacity: 0.95, size: 12, x: 716, y: 191, width: 106, height: 32, radius: 16, onClick: { parakeetAction = 1 })
+          }
+        }
+
+        // Kokoro v1.0
+        Rectangle(x: 24, y: 260, width: Window.width - 248, height: 86, radius: 14, background: #ffffff0a, borderColor: #ffffff1a, borderWidth: 1)
+        Rectangle(x: 40, y: 281, width: 44, height: 44, radius: 12, background: #ffffff0e, borderColor: #ffffff1a, borderWidth: 1)
+        Image("assets/models/kokoro.png", x: 48, y: 289, width: 28, height: 28, fillMode: fit)
+        Text("Kokoro v1.0", x: 98, y: 274, size: 14, weight: bold, color: #ffffff)
+        Text("Voz em português neste PC, sem internet · ~115 MB", x: 98, y: 296, size: 12, color: #ffffffa6)
+        if kokoroDownloading == 1 {
+          Text("${kokoroStatus}", x: 98, y: 318, width: 210, size: 11, color: #c8d6ff)
+          ProgressBar(value: kokoroProgress, max: 100, x: 312, y: 322, width: 280, height: 6)
+          Button("Cancelar", material: "liquid-glass", size: 12, x: 726, y: 287, width: 96, height: 32, radius: 16, onClick: { kokoroAction = 2 })
+        } else {
+          if kokoroReady == 1 {
+            Rectangle(x: 98, y: 322, width: 7, height: 7, radius: 4, background: #34d399)
+            Text("Instalado", x: 111, y: 318, size: 11, color: #34d399)
+            Button("Reinstalar", material: "liquid-glass", size: 12, x: 616, y: 287, width: 100, height: 32, radius: 16, onClick: { kokoroAction = 4 })
+            Button("Remover", material: "liquid-glass", tint: #5a1a1a, tintOpacity: 0.7, size: 12, x: 724, y: 287, width: 98, height: 32, radius: 16, onClick: { kokoroAction = 3 })
+          } else {
+            Rectangle(x: 98, y: 322, width: 7, height: 7, radius: 4, background: #ffffff55)
+            Text("Não baixado", x: 111, y: 318, size: 11, color: #ffffff80)
+            Button("Baixar", material: "liquid-glass", tint: #142449, tintOpacity: 0.95, size: 12, x: 716, y: 287, width: 106, height: 32, radius: 16, onClick: { kokoroAction = 1 })
+          }
+        }
+
+        // ShowUI 2B
+        Rectangle(x: 24, y: 356, width: Window.width - 248, height: 86, radius: 14, background: #ffffff0a, borderColor: #ffffff1a, borderWidth: 1)
+        Rectangle(x: 40, y: 377, width: 44, height: 44, radius: 12, background: #ffffff0e, borderColor: #ffffff1a, borderWidth: 1)
+        Image("assets/models/showui.png", x: 48, y: 385, width: 28, height: 28, fillMode: fit)
+        Text("ShowUI 2B", x: 98, y: 370, size: 14, weight: bold, color: #ffffff)
+        Text("Visão local para localizar elementos na tela · ~1,2 GB", x: 98, y: 392, size: 12, color: #ffffffa6)
+        if showuiDownloading == 1 {
+          Text("${showuiStatus}", x: 98, y: 414, width: 210, size: 11, color: #c8d6ff)
+          ProgressBar(value: showuiProgress, max: 100, x: 312, y: 418, width: 280, height: 6)
+          Button("Cancelar", material: "liquid-glass", size: 12, x: 726, y: 383, width: 96, height: 32, radius: 16, onClick: { showuiAction = 2 })
+        } else {
+          if showuiReady == 1 {
+            Rectangle(x: 98, y: 418, width: 7, height: 7, radius: 4, background: #34d399)
+            Text("Instalado", x: 111, y: 414, size: 11, color: #34d399)
+            Button("Reinstalar", material: "liquid-glass", size: 12, x: 616, y: 383, width: 100, height: 32, radius: 16, onClick: { showuiAction = 4 })
+            Button("Remover", material: "liquid-glass", tint: #5a1a1a, tintOpacity: 0.7, size: 12, x: 724, y: 383, width: 98, height: 32, radius: 16, onClick: { showuiAction = 3 })
+          } else {
+            Rectangle(x: 98, y: 418, width: 7, height: 7, radius: 4, background: #ffffff55)
+            Text("Não baixado", x: 111, y: 414, size: 11, color: #ffffff80)
+            Button("Baixar", material: "liquid-glass", tint: #142449, tintOpacity: 0.95, size: 12, x: 716, y: 383, width: 106, height: 32, radius: 16, onClick: { showuiAction = 1 })
+          }
+        }
+
+        // Qwen3 4B
+        Rectangle(x: 24, y: 452, width: Window.width - 248, height: 86, radius: 14, background: #ffffff0a, borderColor: #ffffff1a, borderWidth: 1)
+        Rectangle(x: 40, y: 473, width: 44, height: 44, radius: 12, background: #ffffff0e, borderColor: #ffffff1a, borderWidth: 1)
+        Image("assets/models/qwen.png", x: 48, y: 481, width: 28, height: 28, fillMode: fit)
+        Text("Qwen3 4B", x: 98, y: 466, size: 14, weight: bold, color: #ffffff)
+        Text("Modelo local de raciocínio e texto · ~2,4 GB", x: 98, y: 488, size: 12, color: #ffffffa6)
+        if qwenDownloading == 1 {
+          Text("${qwenStatus}", x: 98, y: 510, width: 210, size: 11, color: #c8d6ff)
+          ProgressBar(value: qwenProgress, max: 100, x: 312, y: 514, width: 280, height: 6)
+          Button("Cancelar", material: "liquid-glass", size: 12, x: 726, y: 479, width: 96, height: 32, radius: 16, onClick: { qwenAction = 2 })
+        } else {
+          if qwenReady == 1 {
+            Rectangle(x: 98, y: 514, width: 7, height: 7, radius: 4, background: #34d399)
+            Text("Instalado", x: 111, y: 510, size: 11, color: #34d399)
+            Button("Reinstalar", material: "liquid-glass", size: 12, x: 616, y: 479, width: 100, height: 32, radius: 16, onClick: { qwenAction = 4 })
+            Button("Remover", material: "liquid-glass", tint: #5a1a1a, tintOpacity: 0.7, size: 12, x: 724, y: 479, width: 98, height: 32, radius: 16, onClick: { qwenAction = 3 })
+          } else {
+            Rectangle(x: 98, y: 514, width: 7, height: 7, radius: 4, background: #ffffff55)
+            Text("Não baixado", x: 111, y: 510, size: 11, color: #ffffff80)
+            Button("Baixar", material: "liquid-glass", tint: #142449, tintOpacity: 0.95, size: 12, x: 716, y: 479, width: 106, height: 32, radius: 16, onClick: { qwenAction = 1 })
+          }
+        }
+      }

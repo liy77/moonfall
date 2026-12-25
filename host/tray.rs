@@ -245,6 +245,8 @@ extern "system" {
     fn MessageBoxW(hwnd: Hwnd, text: *const u16, caption: *const u16, kind: u32) -> i32;
     fn GetWindowLongPtrW(hwnd: Hwnd, index: i32) -> isize;
     fn SetWindowLongPtrW(hwnd: Hwnd, index: i32, value: isize) -> isize;
+    fn CallWindowProcW(prev: isize, hwnd: Hwnd, msg: u32, wp: usize, lp: isize) -> isize;
+    fn ScreenToClient(hwnd: Hwnd, pt: *mut Point) -> i32;
     fn SetWindowPos(hwnd: Hwnd, after: Hwnd, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
     fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
     fn MonitorFromPoint(point: Point, flags: u32) -> isize;
@@ -320,6 +322,41 @@ fn wide(s: &str) -> Vec<u16> {
 
 static TRAY: AtomicIsize = AtomicIsize::new(0);
 static MAIN: AtomicIsize = AtomicIsize::new(0);
+static PREV_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+
+unsafe extern "system" fn drag_wndproc(hwnd: Hwnd, msg: u32, wp: usize, lp: isize) -> isize {
+    const WM_NCHITTEST: u32 = 0x0084;
+    const HTCLIENT: isize = 1;
+    const HTCAPTION: isize = 2;
+    let prev = PREV_WNDPROC.load(Ordering::SeqCst);
+    let hit = if prev != 0 { CallWindowProcW(prev, hwnd, msg, wp, lp) } else { 0 };
+    if msg == WM_NCHITTEST && hit == HTCLIENT && !PILL.load(Ordering::Relaxed) {
+        let mut pt = Point { x: (lp as i16) as i32, y: ((lp >> 16) as i16) as i32 };
+        let mut rc = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+        if ScreenToClient(hwnd, &mut pt) != 0 && GetClientRect(hwnd, &mut rc) != 0 {
+            let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+            if pt.y >= 0
+                && (pt.y as f32) < 48.0 * scale
+                && pt.x >= 0
+                && (pt.x as f32) < (rc.right as f32) - 116.0 * scale
+            {
+                return HTCAPTION;
+            }
+        }
+    }
+    hit
+}
+
+fn install_drag_subclass(hwnd: Hwnd) {
+    const GWLP_WNDPROC: i32 = -4;
+    if PREV_WNDPROC.load(Ordering::SeqCst) != 0 {
+        return;
+    }
+    let prev = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, drag_wndproc as usize as isize) };
+    if prev != 0 {
+        PREV_WNDPROC.store(prev, Ordering::SeqCst);
+    }
+}
 
 /// The MoonFall window (its pill lives on the same one): the monitor it is on is the one in use.
 pub fn main_window() -> isize {
@@ -1718,19 +1755,8 @@ impl TrayHost {
         if b.get_i32("winMaximized") != zoomed {
             b.set_i32("winMaximized", zoomed);
         }
-        extern "C" {
-            fn UIApp_SetDragRegion(x: f32, y: f32, w: f32, h: f32);
-        }
-        if main != 0 && b.get_i32("screen") == 1 {
-            let mut rc = Rect { left: 0, top: 0, right: 0, bottom: 0 };
-            unsafe {
-                GetClientRect(main, &mut rc);
-                let scale = GetDpiForWindow(main).max(96) as f32 / 96.0;
-                let logical_w = (rc.right - rc.left) as f32 / scale;
-                UIApp_SetDragRegion(0.0, 0.0, (logical_w - 116.0).max(0.0), 48.0);
-            }
-        } else {
-            unsafe { UIApp_SetDragRegion(0.0, 0.0, 0.0, 0.0) };
+        if main != 0 {
+            install_drag_subclass(main);
         }
         match REQUEST.swap(0, Ordering::SeqCst) {
             request @ (1 | 4) => {

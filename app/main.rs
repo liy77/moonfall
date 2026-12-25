@@ -31,6 +31,7 @@ mod decision;
 #[path = "../host/demo.rs"]
 mod demo;
 mod embedded;
+mod ui;
 #[path = "../host/fastpath.rs"]
 mod fastpath;
 #[path = "../host/history.rs"]
@@ -81,8 +82,6 @@ mod wake;
 #[path = "../host/words.rs"]
 mod words;
 
-const SOURCE: &str = include_str!("../ui/versailles.mui");
-
 fn main() {
     if let Err(message) = run() {
         tray::fatal(&format!("{}\n\n{message}", i18n::tr("O MoonFall não conseguiu abrir.")));
@@ -121,13 +120,14 @@ fn run() -> Result<(), String> {
     let background = onboarded && std::env::args().any(|a| a == "--background");
     // Once set up, MoonFall opens on Ajustes, like the macOS app. Started hidden, it holds an
     // empty screen until the window is shown, so the pill opens without tearing Ajustes down.
+    let raw = ui::source();
     let source = if background {
         tray::start_idle();
-        SOURCE.replacen("mut screen = signal(0)", "mut screen = signal(2)", 1)
+        raw.replacen("mut screen = signal(0)", "mut screen = signal(2)", 1)
     } else if onboarded {
-        SOURCE.replacen("mut screen = signal(0)", "mut screen = signal(1)", 1)
+        raw.replacen("mut screen = signal(0)", "mut screen = signal(1)", 1)
     } else {
-        SOURCE.to_owned()
+        raw
     };
     let mut args = std::env::args().skip_while(|a| a != "--tab").skip(1);
     let source = match args.next().and_then(|t| t.parse::<u8>().ok()).filter(|t| *t <= 14) {

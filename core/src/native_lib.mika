@@ -1,0 +1,51 @@
+// MoonFall native C-ABI library compiled with `mikasa c-lib`.
+
+#[needs()]
+func bool rect_contains(rx: float, ry: float, rw: float, rh: float, px: float, py: float) {
+    return px >= rx && px <= rx + rw && py >= ry && py <= ry + rh
+}
+
+#[needs()]
+func bool rect_overlaps(ax: float, ay: float, aw: float, ah: float, bx: float, by: float, bw: float, bh: float) {
+    ax2 = ax + aw
+    ay2 = ay + ah
+    bx2 = bx + bw
+    by2 = by + bh
+    return ax < bx2 && ax2 > bx && ay < by2 && ay2 > by
+}
+
+#[needs()]
+func float rect_center_x(rx: float, rw: float) {
+    return rx + rw * 0.5
+}
+
+#[needs()]
+func float rect_center_y(ry: float, rh: float) {
+    return ry + rh * 0.5
+}
+
+#[needs()]
+func float clamp_f64(value: float, lo: float, hi: float) {
+    if value < lo {
+        return lo
+    }
+    if value > hi {
+        return hi
+    }
+    return value
+}
+
+#[needs()]
+func float ease_level(current: float, target: float, factor: float) {
+    f = clamp_f64(factor, 0.0, 1.0)
+    return current + (target - current) * f
+}
+
+#[needs()]
+func bool speech_above_floor(level: int, floor_level: int, margin: int) {
+    threshold = floor_level + margin
+    if threshold < 32 {
+        return level >= 32
+    }
+    return level >= threshold
+}
