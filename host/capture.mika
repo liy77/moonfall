@@ -10,7 +10,7 @@
 
 #[cfg(target_os = "windows")]
 mod win {
-use std::ffi::c_void
+import { c_void } from @c
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -387,24 +387,24 @@ func Option<Picture> encode(
 }
 
 mod wgc {
-    use std::time::{Duration, Instant}
-    use windows::core::{factory, Interface}
-    use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession}
-    use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice
-    use windows::Graphics::DirectX::DirectXPixelFormat
-    use windows::Win32::Foundation::{HMODULE, POINT}
-    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE
-    use windows::Win32::Graphics::Direct3D11::{
+    import { Duration, Instant } from @time
+    import {factory, Interface} from windows::core
+    import {Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession} from windows::Graphics::Capture
+    import {IDirect3DDevice} from windows::Graphics::DirectX::Direct3D11
+    import {DirectXPixelFormat} from windows::Graphics::DirectX
+    import {HMODULE, POINT} from windows::Win32::Foundation
+    import {D3D_DRIVER_TYPE_HARDWARE} from windows::Win32::Graphics::Direct3D
+    import {
         D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BOX, D3D11_CPU_ACCESS_READ,
         D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
         D3D11_USAGE_STAGING,
-    }
-    use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC
-    use windows::Win32::Graphics::Dxgi::IDXGIDevice
-    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST}
-    use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess}
-    use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop
-    use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED}
+    } from windows::Win32::Graphics::Direct3D11
+    import {DXGI_SAMPLE_DESC} from windows::Win32::Graphics::Dxgi::Common
+    import {IDXGIDevice} from windows::Win32::Graphics::Dxgi
+    import {GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST} from windows::Win32::Graphics::Gdi
+    import {CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess} from windows::Win32::System::WinRT::Direct3D11
+    import {IGraphicsCaptureItemInterop} from windows::Win32::System::WinRT::Graphics::Capture
+    import {RoInitialize, RO_INIT_MULTITHREADED} from windows::Win32::System::WinRT
 
     /// BGRA rows of a part of the screen and where it is.
     pub struct Frame {
@@ -568,7 +568,7 @@ pub func String base64(bytes: &[u8]) {
 
 #[cfg(test)]
 mod tests {
-    use super::*
+    import {*} from super
 
     #[test]
     func void sizes_and_points() {
@@ -607,7 +607,7 @@ mod tests {
 }
 
 #[cfg(target_os = "windows")]
-pub use win::{base64, window, Picture, LAST_SOURCE}
+pub import {base64, window, Picture, LAST_SOURCE} from win
 
 #[cfg(not(target_os = "windows"))]
 #[derive(Clone, Debug)]
@@ -640,8 +640,340 @@ impl Picture {
 pub static LAST_SOURCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0)
 
 #[cfg(not(target_os = "windows"))]
-pub func Option<Picture> window(_hwnd: isize, _masks: &[(i32, i32, i32, i32)]) {
+const MAX_SIDE: f64 = 1568.0
+#[cfg(not(target_os = "windows"))]
+const MAX_AREA: f64 = 1_150_000.0
+
+/// The picture size for `w` x `h` screen pixels, within what the providers read unshrunk.
+#[cfg(not(target_os = "windows"))]
+func (i32, i32) fit(w: i32, h: i32) {
+    let (wf, hf) = (w.max(1) as f64, h.max(1) as f64)
+    scale = (MAX_SIDE / wf.max(hf)).min((MAX_AREA / (wf * hf)).sqrt()).min(1.0)
+    return (((wf * scale).round() as i32).max(1), ((hf * scale).round() as i32).max(1))
+}
+
+/// Width and height from a JPEG's frame header.
+#[cfg(not(target_os = "windows"))]
+func Option<(u32, u32)> jpeg_size(bytes: &[u8]) {
+    mut i = 2
+    while i + 9 < bytes.len() {
+        if bytes[i] != 0xFF {
+            i += 1
+            continue
+        }
+        marker = bytes[i + 1]
+        if matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
+            h = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32
+            w = u16::from_be_bytes([bytes[i + 7], bytes[i + 8]]) as u32
+            return Some((w, h))
+        }
+        len = u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]) as usize
+        i += 2 + len
+    }
     return None
+}
+
+/// Takes the picture of a window as it is on screen (the whole primary screen for
+/// `uia::desktop()`), with the masks painted black where the pixels pass through MoonFall.
+#[cfg(not(target_os = "windows"))]
+pub func Option<Picture> window(hwnd: isize, masks: &[(i32, i32, i32, i32)]) {
+    let (l, t, r, b) = crate::uia::bounds(hwnd)?
+    let (w, h) = (r - l, b - t)
+    if w < 16 || h < 16 {
+        return None
+    }
+    let (pw, ph) = fit(w, h)
+    picture = crate::border::while_hidden(|| sys::grab(l, t, w, h, pw, ph, masks))?
+    let (jw, jh) = jpeg_size(&picture.0).unwrap_or((pw as u32, ph as u32))
+    LAST_SOURCE.store(picture.1, std::sync::atomic::Ordering::Relaxed)
+    return Some(Picture { base64: base64(&picture.0), width: jw, height: jh, origin: (l, t), scale: w as f64 / jw.max(1) as f64 })
+}
+
+// Linux: X11 pixels on a connection of its own, scaled and encoded with gdk-pixbuf (whose
+// pixel functions hold no global state); Wayland through grim or the desktop's screenshot tool.
+#[cfg(target_os = "linux")]
+mod sys {
+    import { c_char, c_int, c_uint, c_ulong, c_void } from @c
+    import { Command, Stdio } from @process
+
+    #[repr(C)]
+    struct XImageFuncs {
+        create_image: *const c_void,
+        destroy_image: Option<unsafe extern "C" fn(*mut XImage) -> c_int>,
+        get_pixel: *const c_void,
+        put_pixel: *const c_void,
+        sub_image: *const c_void,
+        add_pixel: *const c_void,
+    }
+
+    #[repr(C)]
+    struct XImage {
+        width: c_int,
+        height: c_int,
+        xoffset: c_int,
+        format: c_int,
+        data: *mut c_char,
+        byte_order: c_int,
+        bitmap_unit: c_int,
+        bitmap_bit_order: c_int,
+        bitmap_pad: c_int,
+        depth: c_int,
+        bytes_per_line: c_int,
+        bits_per_pixel: c_int,
+        red_mask: c_ulong,
+        green_mask: c_ulong,
+        blue_mask: c_ulong,
+        obdata: *mut c_char,
+        f: XImageFuncs,
+    }
+
+    #[link(name = "X11")]
+    extern "C" {
+        fn XOpenDisplay(name: *const c_char) -> *mut c_void;
+        fn XCloseDisplay(display: *mut c_void) -> c_int;
+        fn XDefaultRootWindow(display: *mut c_void) -> c_ulong;
+        fn XGetImage(display: *mut c_void, d: c_ulong, x: c_int, y: c_int, w: c_uint, h: c_uint, planes: c_ulong, format: c_int) -> *mut XImage;
+    }
+
+    #[link(name = "gdk_pixbuf-2.0")]
+    extern "C" {
+        fn gdk_pixbuf_new_from_data(
+            data: *const u8, colorspace: c_int, alpha: c_int, bits: c_int, w: c_int, h: c_int, stride: c_int,
+            destroy: *const c_void, closure: *const c_void,
+        ) -> *mut c_void;
+        fn gdk_pixbuf_new_from_file(path: *const c_char, error: *mut *mut c_void) -> *mut c_void;
+        fn gdk_pixbuf_new_subpixbuf(src: *mut c_void, x: c_int, y: c_int, w: c_int, h: c_int) -> *mut c_void;
+        fn gdk_pixbuf_get_width(pixbuf: *const c_void) -> c_int;
+        fn gdk_pixbuf_get_height(pixbuf: *const c_void) -> c_int;
+        fn gdk_pixbuf_scale_simple(src: *const c_void, w: c_int, h: c_int, interp: c_int) -> *mut c_void;
+        fn gdk_pixbuf_fill(pixbuf: *mut c_void, pixel: u32);
+        fn gdk_pixbuf_save_to_buffer(pixbuf: *mut c_void, buffer: *mut *mut c_char, size: *mut usize, kind: *const c_char, error: *mut *mut c_void, ...) -> c_int;
+    }
+
+    #[link(name = "gobject-2.0")]
+    extern "C" {
+        fn g_object_unref(object: *mut c_void);
+    }
+
+    #[link(name = "glib-2.0")]
+    extern "C" {
+        fn g_free(memory: *mut c_void);
+        fn g_error_free(error: *mut c_void);
+    }
+
+    const BILINEAR: c_int = 2
+
+    /// Blacks out the masks (screen rectangles) on a pixbuf showing the screen from (`left`, `top`)
+    /// at `scale` screen pixels per pixbuf pixel.
+    unsafe func void paint_masks(pixbuf: *mut c_void, left: i32, top: i32, scale: f64, masks: &[(i32, i32, i32, i32)]) {
+        let (pw, ph) = (gdk_pixbuf_get_width(pixbuf), gdk_pixbuf_get_height(pixbuf))
+        for &(l, t, r, b) in masks {
+            to = |v: i32, o: i32| ((v - o) as f64 / scale).round() as i32
+            x0 = (to(l, left) - 2).clamp(0, pw)
+            y0 = (to(t, top) - 2).clamp(0, ph)
+            x1 = (to(r, left) + 2).clamp(0, pw)
+            y1 = (to(b, top) + 2).clamp(0, ph)
+            if x1 > x0 && y1 > y0 {
+                sub = gdk_pixbuf_new_subpixbuf(pixbuf, x0, y0, x1 - x0, y1 - y0)
+                if !sub.is_null() {
+                    gdk_pixbuf_fill(sub, 0x0000_00FF)
+                    g_object_unref(sub);
+                }
+            }
+        }
+    }
+
+    unsafe func Option<Vec<u8>> jpeg(pixbuf: *mut c_void) {
+        mut buffer: *mut c_char = std::ptr::null_mut()
+        mut size: usize = 0
+        mut error: *mut c_void = std::ptr::null_mut()
+        ok = gdk_pixbuf_save_to_buffer(
+            pixbuf, &mut buffer, &mut size, c"jpeg".as_ptr(), &mut error, c"quality".as_ptr(), c"80".as_ptr(), std::ptr::null::<c_char>(),
+        )
+        if ok == 0 || buffer.is_null() {
+            if !error.is_null() {
+                g_error_free(error);
+            }
+            return None
+        }
+        out = std::slice::from_raw_parts(buffer as *const u8, size).to_vec()
+        g_free(buffer.cast())
+        return Some(out)
+    }
+
+    /// The screen rectangle from the X server, as RGB rows.
+    func Option<Vec<u8>> x11_rgb(l: i32, t: i32, w: i32, h: i32) {
+        unsafe {
+            display = XOpenDisplay(std::ptr::null())
+            if display.is_null() {
+                return None
+            }
+            image = XGetImage(display, XDefaultRootWindow(display), l, t, w as c_uint, h as c_uint, !0, 2)
+            if image.is_null() {
+                XCloseDisplay(display)
+                return None
+            }
+            img = &*image
+            mut rgb = None
+            if img.bits_per_pixel == 32 && !img.data.is_null() {
+                mut out = vec![0u8; (w * h * 3) as usize]
+                stride = img.bytes_per_line as usize
+                data = std::slice::from_raw_parts(img.data as *const u8, stride * h as usize)
+                // Little-endian 0xAARRGGBB: B, G, R in memory.
+                mut sum: u64 = 0
+                for y in 0..h as usize {
+                    row = &data[y * stride..]
+                    for x in 0..w as usize {
+                        o = (y * w as usize + x) * 3
+                        out[o] = row[x * 4 + 2]
+                        out[o + 1] = row[x * 4 + 1]
+                        out[o + 2] = row[x * 4]
+                        sum += (row[x * 4] | row[x * 4 + 1] | row[x * 4 + 2]) as u64
+                    }
+                }
+                // An all-black root is a Wayland session behind XWayland: not a real picture.
+                if sum > 0 {
+                    rgb = Some(out)
+                }
+            }
+            if let Some(destroy) = img.f.destroy_image {
+                destroy(image);
+            }
+            XCloseDisplay(display)
+            return rgb
+        }
+    }
+
+    func Option<Vec<u8>> from_x11(l: i32, t: i32, w: i32, h: i32, pw: i32, ph: i32, masks: &[(i32, i32, i32, i32)]) {
+        rgb = x11_rgb(l, t, w, h)?
+        unsafe {
+            full = gdk_pixbuf_new_from_data(rgb.as_ptr(), 0, 0, 8, w, h, w * 3, std::ptr::null(), std::ptr::null())
+            if full.is_null() {
+                return None
+            }
+            small = gdk_pixbuf_scale_simple(full, pw, ph, BILINEAR)
+            g_object_unref(full)
+            if small.is_null() {
+                return None
+            }
+            paint_masks(small, l, t, w as f64 / pw as f64, masks)
+            out = jpeg(small)
+            g_object_unref(small)
+            return out
+        }
+    }
+
+    /// Wayland on wlroots compositors: grim scales and encodes by itself.
+    func Option<Vec<u8>> from_grim(l: i32, t: i32, w: i32, h: i32, pw: i32) {
+        scale = format!("{:.3}", pw as f64 / w as f64)
+        out = Command::new("grim")
+            .args(["-g", &format!("{l},{t} {w}x{h}"), "-s", &scale, "-t", "jpeg", "-q", "80", "-"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?
+        return (out.status.success() && out.stdout.len() > 100).then_some(out.stdout)
+    }
+
+    /// GNOME and KDE on Wayland: their screenshot tool writes the screen to a file, read here.
+    func Option<Vec<u8>> from_tool(l: i32, t: i32, w: i32, h: i32, pw: i32, ph: i32, masks: &[(i32, i32, i32, i32)]) {
+        path = std::env::temp_dir().join(format!("moonfall-screen-{}.png", std::process::id()))
+        p = path.to_string_lossy().into_owned()
+        tools: [(&str, Vec<&str>); 2] = [("gnome-screenshot", vec!["-f", &p]), ("spectacle", vec!["-b", "-n", "-f", "-o", &p])]
+        mut taken = false
+        for (tool, args) in tools.iter() {
+            if Command::new(tool).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()) && path.is_file() {
+                taken = true
+                break
+            }
+        }
+        if !taken {
+            return None
+        }
+        cpath = std::ffi::CString::new(p).ok()?
+        unsafe {
+            full = gdk_pixbuf_new_from_file(cpath.as_ptr(), std::ptr::null_mut())
+            let _ = std::fs::remove_file(&path)
+            if full.is_null() {
+                return None
+            }
+            // The file holds the whole desktop from its top-left corner.
+            let (fw, fh) = (gdk_pixbuf_get_width(full), gdk_pixbuf_get_height(full))
+            let (x, y) = (l.clamp(0, fw - 1), t.clamp(0, fh - 1))
+            let (cw, ch) = (w.min(fw - x), h.min(fh - y))
+            part = gdk_pixbuf_new_subpixbuf(full, x, y, cw, ch)
+            if part.is_null() {
+                g_object_unref(full)
+                return None
+            }
+            small = gdk_pixbuf_scale_simple(part, pw, ph, BILINEAR)
+            g_object_unref(part)
+            g_object_unref(full)
+            if small.is_null() {
+                return None
+            }
+            paint_masks(small, l, t, cw as f64 / pw as f64, masks)
+            out = jpeg(small)
+            g_object_unref(small)
+            return out
+        }
+    }
+
+    /// The JPEG and which capture made it (3 X11, 4 grim, 5 the desktop's screenshot tool).
+    pub func Option<(Vec<u8>, u8)> grab(l: i32, t: i32, w: i32, h: i32, pw: i32, ph: i32, masks: &[(i32, i32, i32, i32)]) {
+        wayland = std::env::var("XDG_SESSION_TYPE").is_ok_and(|s| s == "wayland")
+        if !wayland {
+            if let Some(j) = from_x11(l, t, w, h, pw, ph, masks) {
+                return Some((j, 3))
+            }
+        }
+        // grim cannot black out a mask; with one the desktop tool's picture is used instead.
+        if masks.is_empty() {
+            if let Some(j) = from_grim(l, t, w, h, pw) {
+                return Some((j, 4))
+            }
+        }
+        if let Some(j) = from_tool(l, t, w, h, pw, ph, masks) {
+            return Some((j, 5))
+        }
+        if wayland {
+            return from_x11(l, t, w, h, pw, ph, masks).map(|j| (j, 3))
+        }
+        return None
+    }
+}
+
+// macOS: screencapture takes the rectangle in points (it needs Screen Recording permission) and
+// sips scales and re-encodes it.
+#[cfg(target_os = "macos")]
+mod sys {
+    import { Command, Stdio } from @process
+
+    func bool ok(program: &str, args: &[&str]) {
+        return Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    }
+
+    /// The JPEG and its source (6, screencapture). Without an accessibility tree there are no
+    /// password fields to mask; a picture that would need one is not taken.
+    pub func Option<(Vec<u8>, u8)> grab(l: i32, t: i32, w: i32, h: i32, pw: i32, ph: i32, masks: &[(i32, i32, i32, i32)]) {
+        if !masks.is_empty() {
+            return None
+        }
+        dir = std::env::temp_dir()
+        raw = dir.join(format!("moonfall-screen-{}.jpg", std::process::id()))
+        small = dir.join(format!("moonfall-screen-{}-s.jpg", std::process::id()))
+        r = raw.to_string_lossy().into_owned()
+        s = small.to_string_lossy().into_owned()
+        mut out = None
+        if ok("screencapture", &["-x", "-t", "jpg", &format!("-R{l},{t},{w},{h}"), &r])
+            && ok("sips", &["-z", &ph.to_string(), &pw.to_string(), "-s", "format", "jpeg", "-s", "formatOptions", "80", &r, "--out", &s])
+        {
+            out = std::fs::read(&small).ok().filter(|b| b.len() > 100).map(|b| (b, 6))
+        }
+        let _ = std::fs::remove_file(&raw)
+        let _ = std::fs::remove_file(&small)
+        return out
+    }
 }
 
 #[cfg(not(target_os = "windows"))]

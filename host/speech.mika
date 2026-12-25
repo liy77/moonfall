@@ -4,12 +4,11 @@
 // the Windows voice. Audio is played from memory and never written to disk; the text is never
 // logged. A new reply, a dictation or a new request cuts it short.
 
-use mui_runtime::native::SignalBridge
-use std::io::{Read, Write}
-use std::process::{Command, Stdio}
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering}
-use std::sync::{Arc, Mutex}
-
+import { SignalBridge } from @uikit
+import { Read, Write } from @io
+import { Command, Stdio } from @process
+import { AtomicBool, AtomicU32, AtomicU64, Ordering } from @atomic
+import { Arc, Mutex } from @sync
 const CREATE_NO_WINDOW: u32 = 0x0800_0000
 const TTS_URL: &str = "https://api.x.ai/v1/tts"
 const VOICES_URL: &str = "https://api.x.ai/v1/tts/voices"
@@ -34,29 +33,46 @@ func void play_wav(audio: &[u8]) {
     unsafe {
         PlaySoundW(audio.as_ptr(), 0, SND_MEMORY | SND_NODEFAULT | SND_SYNC);
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "windows"))]
     {
-        tmp = std::env::temp_dir().join(format!("moonfall-tts-{}.wav", std::process::id()))
-        if std::fs::write(&tmp, audio).is_ok() {
-            let _ = Command::new("afplay").arg(&tmp).status()
-            let _ = std::fs::remove_file(&tmp)
+        tmp = std::env::temp_dir().join(format!("moonfall-tts-{}-{}.wav", std::process::id(), GENERATION.load(Ordering::SeqCst)))
+        if std::fs::write(&tmp, audio).is_err() {
+            return
         }
-    }
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-    {
-        if let Ok(mut child) = Command::new("aplay").args(["-q", "-"]).stdin(Stdio::piped()).spawn() {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(audio)
+        players: &[&str] = if cfg!(target_os = "macos") { &["afplay"] } else { &["paplay", "pw-play", "aplay"] }
+        for player in players {
+            let Ok(mut child) = Command::new(player).arg(&tmp).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else {
+                continue
             }
+            PLAYER.store(child.id(), Ordering::SeqCst)
             let _ = child.wait()
+            let _ = PLAYER.compare_exchange(child.id(), 0, Ordering::SeqCst, Ordering::SeqCst)
+            break
         }
+        let _ = std::fs::remove_file(&tmp)
     }
+}
+
+/// The player process outside Windows, so a new reply or dictation can cut it short.
+#[cfg(not(target_os = "windows"))]
+static PLAYER: AtomicU32 = AtomicU32::new(0)
+
+#[cfg(not(target_os = "windows"))]
+extern "C" {
+    fn kill(pid: i32, signal: i32) -> i32;
 }
 
 func void stop_audio() {
     #[cfg(target_os = "windows")]
     unsafe {
         PlaySoundW(std::ptr::null(), 0, 0);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        pid = PLAYER.swap(0, Ordering::SeqCst)
+        if pid != 0 {
+            unsafe { kill(pid as i32, 15) };
+        }
     }
 }
 
@@ -132,14 +148,14 @@ func String config_string(value: &str) {
 /// Runs curl with its whole configuration (key included) on stdin; returns the body and the
 /// HTTP status.
 func Result<(Vec<u8>, u16), String> curl(config: &str, max_time: u32) {
-    mut command = Command::new("curl.exe")
+    mut command = Command::new(crate::platform::CURL)
     command
         .args(["-sS", "--max-time", &max_time.to_string(), "--connect-timeout", "8", "-w", "%{http_code}", "-K", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
     crate::platform::no_window(&mut command)
-    mut child = command.spawn().map_err(|_| "curl.exe não encontrado neste PC.".to_owned())?
+    mut child = command.spawn().map_err(|_| "curl não encontrado neste computador.".to_owned())?
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(config.as_bytes())
     }

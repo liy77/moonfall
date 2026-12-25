@@ -9,25 +9,25 @@
 
 #[cfg(target_os = "windows")]
 mod win {
-use std::mem::ManuallyDrop
-use std::sync::atomic::{AtomicBool, Ordering}
-use windows::core::{implement, Interface, GUID, PWSTR}
-use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName
-use windows::Win32::Foundation::{PROPERTYKEY, VARIANT_BOOL}
-use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation
-use windows::Win32::Media::Audio::{
+import { ManuallyDrop } from @mem
+import { AtomicBool, Ordering } from @atomic
+import {implement, Interface, GUID, PWSTR} from windows::core
+import {PKEY_Device_FriendlyName} from windows::Win32::Devices::FunctionDiscovery
+import {PROPERTYKEY, VARIANT_BOOL} from windows::Win32::Foundation
+import {IAudioMeterInformation} from windows::Win32::Media::Audio::Endpoints
+import {
     eCapture, eCommunications, eConsole, eRender, EDataFlow, ERole, IAudioClient, IAudioRenderClient, IAudioSessionControl2,
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, IAudioSessionManager2, IMMDevice,
     IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE, WAVEFORMATEX, WAVE_FORMAT_PCM,
-}
-use windows::Win32::Media::DxMediaObjects::{
+} from windows::Win32::Media::Audio
+import {
     IMediaBuffer, IMediaBuffer_Impl, IMediaObject, MoFreeMediaType, MoInitMediaType, DMO_MEDIA_TYPE, DMO_OUTPUT_DATA_BUFFER,
     DMO_OUTPUT_DATA_BUFFERF_INCOMPLETE,
-}
-use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PROPVARIANT}
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, STGM_READ}
-use windows::Win32::System::Variant::{VT_BOOL, VT_I4, VT_LPWSTR}
-use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore
+} from windows::Win32::Media::DxMediaObjects
+import {PropVariantClear, PROPVARIANT} from windows::Win32::System::Com::StructuredStorage
+import {CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, STGM_READ} from windows::Win32::System::Com
+import {VT_BOOL, VT_I4, VT_LPWSTR} from windows::Win32::System::Variant
+import {IPropertyStore} from windows::Win32::UI::Shell::PropertiesSystem
 
 /// CLSID_CWMAudioAEC and the MFPKEY_WMAAECMA_* keys of wmcodecdsp.h.
 const CLSID_AEC: GUID = GUID::from_u128(0x745057c7_f353_4f2d_a7ee_58434477730e)
@@ -328,19 +328,97 @@ mod tests {
 }
 
 #[cfg(target_os = "windows")]
-pub use win::{run, sound_playing}
+pub import {run, sound_playing} from win
 
+/// Whether any app is playing through the speakers: a stream that is not corked (PulseAudio /
+/// PipeWire), or Core Audio holding its "audio is playing" power assertion (macOS).
 #[cfg(not(target_os = "windows"))]
 pub func Option<bool> sound_playing() {
-    return None
+    #[cfg(target_os = "linux")]
+    {
+        out = std::process::Command::new("pactl").args(["list", "sink-inputs"]).stderr(std::process::Stdio::null()).output().ok()?
+        if !out.status.success() {
+            return None
+        }
+        return Some(String::from_utf8_lossy(&out.stdout).lines().any(|l| l.trim() == "Corked: no"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("pmset").args(["-g", "assertions"]).stderr(std::process::Stdio::null()).output().ok()?
+        text = String::from_utf8_lossy(&out.stdout).into_owned()
+        return Some(text.lines().any(|l| l.contains("coreaudiod") && l.to_lowercase().contains("audio")))
+    }
 }
 
-#[cfg(not(target_os = "windows"))]
+/// The microphone through the system's echo canceller: a source PipeWire already filters
+/// (`*echo-cancel*`), or the PulseAudio filter asked for on the stream (`filter.want`), which
+/// also suppresses noise. Err when no PulseAudio/PipeWire is there, so the plain mic is used.
+#[cfg(target_os = "linux")]
+pub func Result<(), String> run(
+    microphone: Option<&str>,
+    _reduce_noise: bool,
+    running: &std::sync::atomic::AtomicBool,
+    on_audio: &mut dyn FnMut(&[i16]),
+) {
+    import { Read } from @io
+    import { Command, Stdio } from @process
+    sources = Command::new("pactl").args(["list", "short", "sources"]).stderr(Stdio::null()).output().map_err(|_| "sem PulseAudio".to_owned())?
+    if !sources.status.success() {
+        return Err("sem PulseAudio".into())
+    }
+    text = String::from_utf8_lossy(&sources.stdout).into_owned()
+    filtered = text.lines().filter_map(|l| l.split('\t').nth(1)).find(|name| name.contains("echo-cancel") && !name.ends_with(".monitor")).map(str::to_owned)
+    mut command = Command::new("pacat")
+    command.args(["--record", "--raw", "--format=s16le", "--rate=16000", "--channels=1", "--latency-msec=30", "--property=filter.want=echo-cancel", "--property=media.role=phone"])
+    if let Some(source) = filtered {
+        command.arg(format!("--device={source}"));
+    } else if let Some(name) = microphone {
+        device = crate::voice::pulse_source(name)
+        if let Some(id) = device {
+            command.arg(format!("--device={id}"));
+        }
+    }
+    mut child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_| "pacat ausente".to_owned())?
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill()
+        return Err("pacat sem saída".into())
+    }
+    mut raw = [0u8; 1920]
+    mut carry: Option<u8> = None
+    mut block: Vec<i16> = Vec::with_capacity(960)
+    mut result = Ok(())
+    while running.load(std::sync::atomic::Ordering::Relaxed) {
+        n = match stdout.read(&mut raw) {
+            Ok(0) | Err(_) => {
+                result = Err("a gravação parou".to_owned())
+                break
+            }
+            Ok(n) => n,
+        }
+        block.clear()
+        mut bytes = &raw[..n]
+        if let Some(low) = carry.take() {
+            block.push(i16::from_le_bytes([low, bytes[0]]))
+            bytes = &bytes[1..]
+        }
+        block.extend(bytes.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])))
+        if bytes.len() % 2 == 1 {
+            carry = bytes.last().copied()
+        }
+        on_audio(&block)
+    }
+    let _ = child.kill()
+    let _ = child.wait()
+    return result
+}
+
+/// Core Audio has no echo canceller for an input queue; the plain microphone is used.
+#[cfg(target_os = "macos")]
 pub func Result<(), String> run(
     _microphone: Option<&str>,
     _reduce_noise: bool,
     _running: &std::sync::atomic::AtomicBool,
     _on_audio: &mut dyn FnMut(&[i16]),
 ) {
-    return Err("AEC DSP is Windows-only".into())
+    return Err("sem cancelamento de eco no Core Audio".into())
 }

@@ -5,13 +5,12 @@
 // config on stdin, never the command line. The agent sends only after the person confirms the
 // exact message in the pill; WhatsApp even then waits for the person to press send.
 
-use crate::llm::config_string
-use crate::providers::{cred_delete, cred_read, cred_write}
-use mui_runtime::native::SignalBridge
-use std::io::Write
-use std::process::{Command, Stdio}
-use std::sync::{Arc, Mutex}
-
+import {config_string} from crate::llm
+import {cred_delete, cred_read, cred_write} from crate::providers
+import { SignalBridge } from @uikit
+import { Write } from @io
+import { Command, Stdio } from @process
+import { Arc, Mutex } from @sync
 const CREATE_NO_WINDOW: u32 = 0x0800_0000
 const MESSAGE_MAX: usize = 1_800
 const SUBJECT_MAX: usize = 140
@@ -137,7 +136,7 @@ func String body(service: Service, text: &str) {
 }
 
 func Command curl() {
-    mut command = Command::new("curl.exe")
+    mut command = Command::new(crate::platform::CURL)
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
     crate::platform::no_window(&mut command)
     return command
@@ -145,7 +144,7 @@ func Command curl() {
 
 /// Runs curl with `config` on stdin; its stdout and exit code.
 func Result<(String, i32), String> run_curl(mut command: Command, config: &str, name: &str) {
-    mut child = command.spawn().map_err(|_| "curl.exe não encontrado neste PC.".to_owned())?
+    mut child = command.spawn().map_err(|_| "curl não encontrado neste computador.".to_owned())?
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(config.as_bytes())
     }
@@ -623,7 +622,7 @@ impl ConnectionsHost {
 
 #[cfg(test)]
 mod tests {
-    use super::*
+    import {*} from super
 
     #[test]
     func void only_real_webhooks_and_plain_text() {

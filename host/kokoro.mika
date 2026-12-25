@@ -2,11 +2,10 @@
 // rule, the phonemes become Kokoro's tokens, and the ONNX model makes 24 kHz audio on this PC.
 // Nothing leaves the PC and nothing is written to disk; the text is never logged.
 
-use ort::session::Session
-use ort::value::Tensor
-use std::path::Path
-use std::sync::{Mutex, OnceLock}
-
+import {Session} from ort::session
+import {Tensor} from ort::value
+import { Path } from @path
+import { Mutex, OnceLock } from @sync
 pub const SAMPLE_RATE: u32 = 24_000
 /// The model reads at most 510 tokens; sentences are cut well before that.
 const CHUNK_TOKENS: usize = 400
@@ -379,7 +378,7 @@ func Option<i64> token(c: char) {
 }
 
 pub func Vec<i64> tokens(ipa: &str) {
-    use std::iter::once
+    import { once } from @iter
     return ipa.chars()
         .flat_map(|c| match c {
             'ẽ' => vec!['e', '\u{303}'],
@@ -563,7 +562,7 @@ pub func bool speaks_language() {
 
 #[cfg(test)]
 mod tests {
-    use super::*
+    import {*} from super
 
     #[test]
     func void brazilian_portuguese_by_rule() {

@@ -4,11 +4,10 @@
 // messages go through `tr`. A source with `{}` is a template: the pieces it captures are
 // translated too, so "Enviar: “Ok” em Chrome" becomes "Send: “Ok” in Chrome".
 
-use mui_runtime::native::SignalBridge
-use std::collections::HashMap
-use std::sync::atomic::{AtomicUsize, Ordering}
-use std::sync::OnceLock
-
+import { SignalBridge } from @uikit
+import { HashMap } from @collections
+import { AtomicUsize, Ordering } from @atomic
+import { OnceLock } from @sync
 /// Code, the name in its own language, its flag, and the xAI voice language.
 pub const LANGS: [(&str, &str, &str, &str); 8] = [
     ("pt-BR", "Português (Brasil)", "assets/flags/br.png", "pt-BR"),
@@ -306,7 +305,7 @@ impl LanguageHost {
 
 #[cfg(test)]
 mod tests {
-    use super::*
+    import {*} from super
 
     func Table sample() {
         return parse("Enviar|||Send\n{}: {} em {}|||{}: {} in {}\nAbrindo {}…|||Opening {}…\nFechar|||Close\n")

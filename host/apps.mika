@@ -1,0 +1,593 @@
+// Apps and system controls on Linux and macOS: what Windows answers through the Start menu,
+// AssocQueryString, the media session manager and the endpoint volume. Linux reads the
+// freedesktop .desktop entries, MPRIS and PulseAudio/PipeWire; macOS reads the app bundles,
+// LaunchServices and AppleScript. The Windows build never compiles this module.
+
+import { Path, PathBuf } from @path
+import { Command, Stdio } from @process
+
+/// Runs a helper quietly; its trimmed stdout when it succeeds.
+func Option<String> output(program: &str, args: &[&str]) {
+    out = Command::new(program).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?
+    if !out.status.success() {
+        return None
+    }
+    return Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// Runs a helper quietly; whether it ran and succeeded.
+func bool ok(program: &str, args: &[&str]) {
+    return Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+func PathBuf home() {
+    return std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+}
+
+// --- Linux: freedesktop .desktop entries ---
+
+#[cfg(target_os = "linux")]
+pub struct DesktopEntry {
+    pub path: PathBuf,
+    pub name: String,
+    pub local_name: Option<String>,
+    pub exec: String,
+}
+
+#[cfg(target_os = "linux")]
+func Vec<PathBuf> application_dirs() {
+    mut dirs = Vec::new()
+    data_home = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local").join("share"))
+    dirs.push(data_home.join("applications"))
+    dirs.push(data_home.join("flatpak").join("exports").join("share").join("applications"))
+    data_dirs = std::env::var("XDG_DATA_DIRS").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "/usr/local/share:/usr/share".into())
+    for dir in data_dirs.split(':').filter(|d| !d.is_empty()) {
+        dirs.push(PathBuf::from(dir).join("applications"))
+    }
+    dirs.push(PathBuf::from("/var/lib/flatpak/exports/share/applications"))
+    dirs.push(PathBuf::from("/var/lib/snapd/desktop/applications"))
+    mut seen = std::collections::HashSet::new()
+    dirs.retain(|d| seen.insert(d.clone()))
+    return dirs
+}
+
+#[cfg(target_os = "linux")]
+pub func Option<DesktopEntry> read_entry(path: &Path) {
+    text = std::fs::read_to_string(path).ok()?
+    mut in_entry = false
+    mut name = None
+    mut local_name = None
+    mut exec = None
+    mut application = false
+    mut hidden = false
+    lang = std::env::var("LANG").unwrap_or_default()
+    full = lang.split('.').next().unwrap_or("").to_owned()
+    short = full.split('_').next().unwrap_or("").to_owned()
+    for line in text.lines() {
+        let line = line.trim()
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]"
+            continue
+        }
+        if !in_entry {
+            continue
+        }
+        let Some((key, value)) = line.split_once('=') else { continue }
+        let (key, value) = (key.trim(), value.trim())
+        match key {
+            "Name" => name = Some(value.to_owned()),
+            "Exec" => exec = Some(value.to_owned()),
+            "Type" => application = value == "Application",
+            "NoDisplay" | "Hidden" => hidden = hidden || value == "true",
+            _ => {
+                if !full.is_empty() && (key == format!("Name[{full}]") || (local_name.is_none() && key == format!("Name[{short}]"))) {
+                    local_name = Some(value.to_owned())
+                }
+            }
+        }
+    }
+    if !application || hidden {
+        return None
+    }
+    return Some(DesktopEntry { path: path.to_path_buf(), name: name?, local_name, exec: exec.unwrap_or_default() })
+}
+
+/// Every app the menus show, first entry wins for an id (user entries override system ones).
+#[cfg(target_os = "linux")]
+pub func Vec<DesktopEntry> desktop_entries() {
+    mut found = Vec::new()
+    mut ids = std::collections::HashSet::new()
+    for dir in application_dirs() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue }
+        for entry in entries.flatten() {
+            path = entry.path()
+            if path.extension().map_or(true, |e| e != "desktop") {
+                continue
+            }
+            id = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+            if !ids.insert(id) {
+                continue
+            }
+            if let Some(e) = read_entry(&path) {
+                found.push(e)
+            }
+        }
+    }
+    return found
+}
+
+#[cfg(target_os = "linux")]
+func Option<PathBuf> desktop_file(id: &str) {
+    return application_dirs().into_iter().map(|d| d.join(id)).find(|p| p.is_file())
+}
+
+/// The program an Exec line starts, without field codes or an `env VAR=x` prefix.
+#[cfg(target_os = "linux")]
+pub func Vec<String> exec_args(exec: &str) {
+    mut args = Vec::new()
+    mut current = String::new()
+    mut quoted = false
+    mut chars = exec.chars().peekable()
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => quoted = !quoted,
+            '\\' if quoted => {
+                if let Some(next) = chars.next() {
+                    current.push(next)
+                }
+            }
+            ' ' if !quoted => {
+                if !current.is_empty() {
+                    args.push(std::mem::take(&mut current))
+                }
+            }
+            _ => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        args.push(current)
+    }
+    args.retain(|a| !(a.len() == 2 && a.starts_with('%')))
+    while args.first().is_some_and(|a| a == "env") {
+        args.remove(0);
+        while args.first().is_some_and(|a| a.contains('=') && !a.starts_with('/')) {
+            args.remove(0);
+        }
+    }
+    return args
+}
+
+// --- macOS: app bundles and LaunchServices ---
+
+#[cfg(target_os = "macos")]
+func Vec<PathBuf> application_dirs() {
+    return vec![
+        PathBuf::from("/Applications"),
+        PathBuf::from("/Applications/Utilities"),
+        PathBuf::from("/System/Applications"),
+        PathBuf::from("/System/Applications/Utilities"),
+        home().join("Applications"),
+    ]
+}
+
+#[cfg(target_os = "macos")]
+mod launch_services {
+    import { c_void } from @c
+
+    const UTF8: u32 = 0x0800_0100
+    const POSIX_STYLE: isize = 0
+    const ALL_ROLES: u32 = 0xFFFF_FFFF
+
+    #[link(name = "CoreServices", kind = "framework")]
+    extern "C" {
+        fn LSCopyDefaultApplicationURLForURL(url: *const c_void, roles: u32, error: *mut *const c_void) -> *const c_void;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFURLCreateWithBytes(allocator: *const c_void, bytes: *const u8, length: isize, encoding: u32, base: *const c_void) -> *const c_void;
+        fn CFURLCopyFileSystemPath(url: *const c_void, style: isize) -> *const c_void;
+        fn CFStringGetCString(string: *const c_void, buffer: *mut i8, size: isize, encoding: u32) -> u8;
+        fn CFRelease(object: *const c_void);
+    }
+
+    /// The app bundle LaunchServices opens `scheme://` links with.
+    pub func Option<String> handler(scheme: &str) {
+        link = format!("{scheme}://")
+        unsafe {
+            url = CFURLCreateWithBytes(std::ptr::null(), link.as_ptr(), link.len() as isize, UTF8, std::ptr::null())
+            if url.is_null() {
+                return None
+            }
+            app = LSCopyDefaultApplicationURLForURL(url, ALL_ROLES, std::ptr::null_mut())
+            CFRelease(url)
+            if app.is_null() {
+                return None
+            }
+            path = CFURLCopyFileSystemPath(app, POSIX_STYLE)
+            CFRelease(app)
+            if path.is_null() {
+                return None
+            }
+            mut buffer = [0i8; 1024]
+            done = CFStringGetCString(path, buffer.as_mut_ptr(), buffer.len() as isize, UTF8)
+            CFRelease(path)
+            if done == 0 {
+                return None
+            }
+            return Some(std::ffi::CStr::from_ptr(buffer.as_ptr()).to_string_lossy().into_owned())
+        }
+    }
+}
+
+// --- Shared surface used by fastpath ---
+
+/// Installed apps as (name people say, what to launch).
+pub func Vec<(String, PathBuf)> installed() {
+    mut found = Vec::new()
+    #[cfg(target_os = "linux")]
+    {
+        for e in desktop_entries() {
+            if let Some(local) = &e.local_name {
+                if *local != e.name {
+                    found.push((local.clone(), e.path.clone()))
+                }
+            }
+            found.push((e.name, e.path))
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for dir in application_dirs() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue }
+            for entry in entries.flatten() {
+                path = entry.path()
+                if path.extension().is_some_and(|e| e == "app") {
+                    if let Some(stem) = path.file_stem() {
+                        found.push((stem.to_string_lossy().into_owned(), path.clone()))
+                    }
+                }
+            }
+        }
+    }
+    return found
+}
+
+/// The system's own apps by the names people say in pt-BR and English.
+pub func Option<(String, String)> builtin(name: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        let (display, ids): (&str, &[&str]) = match name {
+            "calculadora" | "calculator" | "calc" => ("Calculadora", &["org.gnome.Calculator.desktop", "gnome-calculator.desktop", "org.kde.kcalc.desktop", "galculator.desktop", "mate-calc.desktop", "qalculate-gtk.desktop"]),
+            "bloco de notas" | "notepad" | "notas" | "editor de texto" | "text editor" => ("Editor de texto", &["org.gnome.TextEditor.desktop", "org.gnome.gedit.desktop", "gedit.desktop", "org.kde.kate.desktop", "org.kde.kwrite.desktop", "mousepad.desktop", "org.xfce.mousepad.desktop", "xed.desktop", "pluma.desktop"]),
+            "paint" => ("Paint", &["org.kde.kolourpaint.desktop", "com.github.PintaProject.Pinta.desktop", "pinta.desktop", "gimp.desktop", "org.gimp.GIMP.desktop"]),
+            "explorador de arquivos" | "explorador" | "arquivos" | "file explorer" | "explorer" | "files" | "gerenciador de arquivos" => ("Arquivos", &["org.gnome.Nautilus.desktop", "org.kde.dolphin.desktop", "thunar.desktop", "org.xfce.Thunar.desktop", "nemo.desktop", "pcmanfm.desktop", "caja.desktop"]),
+            "configurações" | "configuracoes" | "configurações do sistema" | "settings" => ("Configurações", &["org.gnome.Settings.desktop", "gnome-control-center.desktop", "systemsettings.desktop", "org.kde.systemsettings.desktop", "xfce-settings-manager.desktop"]),
+            "terminal" | "prompt de comando" | "console" => ("Terminal", &["org.gnome.Console.desktop", "org.gnome.Terminal.desktop", "org.kde.konsole.desktop", "xfce4-terminal.desktop", "kitty.desktop", "Alacritty.desktop", "com.mitchellh.ghostty.desktop", "xterm.desktop"]),
+            "edge" | "microsoft edge" => ("Microsoft Edge", &["microsoft-edge.desktop", "com.microsoft.Edge.desktop"]),
+            "gerenciador de tarefas" | "task manager" | "monitor do sistema" | "system monitor" => ("Monitor do sistema", &["org.gnome.SystemMonitor.desktop", "gnome-system-monitor.desktop", "org.kde.plasma-systemmonitor.desktop", "xfce4-taskmanager.desktop"]),
+            _ => return None,
+        }
+        path = ids.iter().find_map(|id| desktop_file(id))?
+        return Some((display.to_owned(), path.to_string_lossy().into_owned()))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let (display, bundles): (&str, &[&str]) = match name {
+            "calculadora" | "calculator" | "calc" => ("Calculadora", &["/System/Applications/Calculator.app"]),
+            "bloco de notas" | "notepad" | "editor de texto" | "text editor" | "textedit" => ("TextEdit", &["/System/Applications/TextEdit.app"]),
+            "notas" | "notes" => ("Notas", &["/System/Applications/Notes.app"]),
+            "explorador de arquivos" | "explorador" | "arquivos" | "file explorer" | "explorer" | "finder" => ("Finder", &["/System/Library/CoreServices/Finder.app"]),
+            "configurações" | "configuracoes" | "ajustes" | "ajustes do sistema" | "settings" | "preferências do sistema" => ("Ajustes do Sistema", &["/System/Applications/System Settings.app", "/System/Applications/System Preferences.app"]),
+            "terminal" | "prompt de comando" | "console" => ("Terminal", &["/System/Applications/Utilities/Terminal.app", "/Applications/Utilities/Terminal.app"]),
+            "edge" | "microsoft edge" => ("Microsoft Edge", &["/Applications/Microsoft Edge.app"]),
+            "gerenciador de tarefas" | "task manager" | "monitor de atividade" | "activity monitor" => ("Monitor de Atividade", &["/System/Applications/Utilities/Activity Monitor.app", "/Applications/Utilities/Activity Monitor.app"]),
+            "paint" | "preview" | "pré-visualização" => ("Pré-Visualização", &["/System/Applications/Preview.app"]),
+            _ => return None,
+        }
+        let path = bundles.iter().find(|p| Path::new(p).exists())?
+        return Some((display.to_owned(), (*path).to_owned()))
+    }
+}
+
+/// The program that opens `protocol:` links, as (name, what to launch).
+pub func Option<(String, String)> scheme_handler(protocol: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        let id = output("xdg-mime", &["query", "default", &format!("x-scheme-handler/{protocol}")])
+            .filter(|s| !s.is_empty())
+            .or_else(|| (protocol == "http" || protocol == "https").then(|| output("xdg-settings", &["get", "default-web-browser"])).flatten())
+            .filter(|s| !s.is_empty())?
+        let path = desktop_file(id.lines().next().unwrap_or("").trim())?
+        let entry = read_entry(&path)?
+        return Some((entry.local_name.unwrap_or(entry.name), path.to_string_lossy().into_owned()))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let app = launch_services::handler(protocol)?
+        let app = app.trim_end_matches('/').to_owned()
+        let name = Path::new(&app).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Navegador".into())
+        return Some((name, app))
+    }
+}
+
+/// Opens an app (a .desktop entry or an .app bundle), a file or a link.
+pub func bool launch(target: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        if target.ends_with(".desktop") && Path::new(target).is_file() {
+            if ok("gio", &["launch", target]) {
+                return true
+            }
+            let id = Path::new(target).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+            if ok("gtk-launch", &[&id]) || ok("kioclient5", &["exec", target]) || ok("kioclient", &["exec", target]) {
+                return true
+            }
+            let Some(entry) = read_entry(Path::new(target)) else { return false }
+            let args = exec_args(&entry.exec)
+            let Some((program, rest)) = args.split_first() else { return false }
+            return Command::new(program).args(rest).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok()
+        }
+        return ok("xdg-open", &[target]) || ok("gio", &["open", target])
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return ok("open", &[target])
+    }
+}
+
+/// Asks an app to close, the way its own Quit does (unsaved work is asked about, never lost).
+pub func bool close(display: &str, target: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        mut names = vec![display.to_owned()]
+        mut program = None
+        if target.ends_with(".desktop") {
+            if let Some(entry) = read_entry(Path::new(target)) {
+                names.push(entry.name.clone())
+                if let Some(local) = entry.local_name.clone() {
+                    names.push(local)
+                }
+                let args = exec_args(&entry.exec)
+                if args.first().is_some_and(|a| a.ends_with("flatpak")) {
+                    if let Some(app) = args.iter().skip(1).find(|a| !a.starts_with('-') && *a != "run") {
+                        return ok("flatpak", &["kill", app])
+                    }
+                }
+                program = args.first().cloned()
+            }
+        }
+        for name in &names {
+            if ok("wmctrl", &["-c", name]) {
+                return true
+            }
+        }
+        let bin = program.unwrap_or_else(|| target.to_owned())
+        let exe = Path::new(&bin).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or(bin)
+        // The kernel keeps 15 characters of a process name.
+        let short: String = exe.chars().take(15).collect()
+        return ok("pkill", &["-TERM", "-x", &short])
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let app = if target.ends_with(".app") {
+            Path::new(target).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| display.to_owned())
+        } else {
+            display.to_owned()
+        }
+        let script = format!("tell application \"{}\" to quit", app.replace('"', ""))
+        return ok("osascript", &["-e", &script])
+    }
+}
+
+/// Locks the session.
+pub func bool lock_screen() {
+    #[cfg(target_os = "linux")]
+    {
+        return ok("loginctl", &["lock-session"])
+            || ok("xdg-screensaver", &["lock"])
+            || ok("gnome-screensaver-command", &["-l"])
+            || ok("dm-tool", &["lock"])
+            || ok("xflock4", &[])
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return ok("osascript", &["-e", "tell application \"System Events\" to keystroke \"q\" using {control down, command down}"])
+            || ok("pmset", &["displaysleepnow"])
+    }
+}
+
+/// Play, pause, next or previous on the app playing now. `None` when nothing can play.
+pub func Option<bool> media(command: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        let verb = match command {
+            "play" => "Play",
+            "pause" => "Pause",
+            "next" => "Next",
+            _ => "Previous",
+        }
+        if let Some(players) = output("playerctl", &["-l"]) {
+            if players.lines().any(|l| !l.trim().is_empty()) {
+                return Some(ok("playerctl", &[command]))
+            }
+            return None
+        }
+        let names = output("dbus-send", &["--session", "--dest=org.freedesktop.DBus", "--type=method_call", "--print-reply", "/org/freedesktop/DBus", "org.freedesktop.DBus.ListNames"])?
+        let player = names
+            .split('"')
+            .find(|s| s.starts_with("org.mpris.MediaPlayer2."))?
+            .to_owned()
+        return Some(ok("dbus-send", &["--session", "--type=method_call", &format!("--dest={player}"), "/org/mpris/MediaPlayer2", &format!("org.mpris.MediaPlayer2.Player.{verb}")]))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let verb = match command {
+            "play" => "play",
+            "pause" => "pause",
+            "next" => "next track",
+            _ => "previous track",
+        }
+        for app in ["Spotify", "Music"] {
+            let running = output("osascript", &["-e", &format!("application \"{app}\" is running")]).is_some_and(|s| s == "true")
+            if running {
+                return Some(ok("osascript", &["-e", &format!("tell application \"{app}\" to {verb}")]))
+            }
+        }
+        return None
+    }
+}
+
+/// Changes the default output: "up", "down", "mute", "unmute" or a level 0..100.
+/// Returns the level in percent and whether it is muted.
+pub func Option<(u32, bool)> volume(change: &str, level: Option<u32>) {
+    #[cfg(target_os = "linux")]
+    {
+        func Option<(u32, bool)> read_pactl() {
+            let volume = output("pactl", &["get-sink-volume", "@DEFAULT_SINK@"])?
+            let percent = volume.split_whitespace().find_map(|w| w.strip_suffix('%').and_then(|n| n.parse::<u32>().ok()))?
+            let muted = output("pactl", &["get-sink-mute", "@DEFAULT_SINK@"]).is_some_and(|m| m.contains("yes"))
+            return Some((percent, muted))
+        }
+        func Option<(u32, bool)> read_amixer() {
+            let text = output("amixer", &["sget", "Master"])?
+            let line = text.lines().rev().find(|l| l.contains('%'))?
+            let percent = line.split('[').find_map(|p| p.split_once("%]").and_then(|(n, _)| n.parse::<u32>().ok()))?
+            return Some((percent, line.contains("[off]")))
+        }
+        if let Some((current, _)) = read_pactl() {
+            let target = match (change, level) {
+                (_, Some(n)) => Some(n.min(100)),
+                ("up", _) => Some((current + 10).min(100)),
+                ("down", _) => Some(current.saturating_sub(10)),
+                _ => None,
+            }
+            if let Some(t) = target {
+                ok("pactl", &["set-sink-volume", "@DEFAULT_SINK@", &format!("{t}%")])
+                ok("pactl", &["set-sink-mute", "@DEFAULT_SINK@", "0"]);
+            }
+            if change == "mute" || change == "unmute" {
+                ok("pactl", &["set-sink-mute", "@DEFAULT_SINK@", if change == "mute" { "1" } else { "0" }]);
+            }
+            return read_pactl()
+        }
+        read_amixer()?
+        match (change, level) {
+            (_, Some(n)) => { ok("amixer", &["-q", "sset", "Master", &format!("{}%", n.min(100)), "unmute"]); }
+            ("up", _) => { ok("amixer", &["-q", "sset", "Master", "10%+", "unmute"]); }
+            ("down", _) => { ok("amixer", &["-q", "sset", "Master", "10%-", "unmute"]); }
+            ("mute", _) => { ok("amixer", &["-q", "sset", "Master", "mute"]); }
+            _ => { ok("amixer", &["-q", "sset", "Master", "unmute"]); }
+        }
+        return read_amixer()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        func Option<(u32, bool)> read() {
+            let text = output("osascript", &["-e", "set s to get volume settings", "-e", "return (output volume of s as text) & \",\" & (output muted of s as text)"])?
+            let (level, muted) = text.split_once(',')?
+            return Some((level.trim().parse().ok()?, muted.trim() == "true"))
+        }
+        let (current, _) = read()?
+        let target = match (change, level) {
+            (_, Some(n)) => Some(n.min(100)),
+            ("up", _) => Some((current + 10).min(100)),
+            ("down", _) => Some(current.saturating_sub(10)),
+            _ => None,
+        }
+        if let Some(t) = target {
+            ok("osascript", &["-e", &format!("set volume output volume {t} without output muted")]);
+        }
+        if change == "mute" || change == "unmute" {
+            ok("osascript", &["-e", &format!("set volume output muted {}", change == "mute")]);
+        }
+        return read()
+    }
+}
+
+/// A page of the system settings, by the Windows `ms-settings:` page it stands for.
+pub func bool open_settings(page: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        let (gnome, kde) = match page {
+            "network-wifi" => ("wifi", "kcm_networkmanagement"),
+            "bluetooth" => ("bluetooth", "kcm_bluetooth"),
+            "sound" => ("sound", "kcm_pulseaudio"),
+            "display" => ("display", "kcm_kscreen"),
+            "batterysaver" => ("power", "kcm_powerdevilprofilesconfig"),
+            "notifications" => ("notifications", "kcm_notifications"),
+            "windowsupdate" => ("info-overview", "kcm_about-distro"),
+            "privacy-microphone" | "privacy" => ("privacy", "kcm_access"),
+            "personalization-background" => ("background", "kcm_wallpaper"),
+            "mousetouchpad" => ("mouse", "kcm_mouse"),
+            "typing" => ("keyboard", "kcm_keyboard"),
+            "regionlanguage" => ("region", "kcm_regionandlang"),
+            "dateandtime" => ("datetime", "kcm_clock"),
+            "appsfeatures" => ("applications", "kcm_componentchooser"),
+            "storagesense" => ("info-overview", "kcm_about-distro"),
+            _ => ("", ""),
+        }
+        if Command::new("gnome-control-center").args((!gnome.is_empty()).then_some(gnome)).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok() {
+            return true
+        }
+        if !kde.is_empty() && (Command::new("systemsettings").arg(kde).spawn().is_ok() || Command::new("kcmshell6").arg(kde).spawn().is_ok()) {
+            return true
+        }
+        return Command::new("xfce4-settings-manager").spawn().is_ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let pane = match page {
+            "network-wifi" => "com.apple.wifi-settings-extension",
+            "bluetooth" => "com.apple.BluetoothSettings",
+            "sound" => "com.apple.Sound-Settings.extension",
+            "display" => "com.apple.Displays-Settings.extension",
+            "batterysaver" => "com.apple.Battery-Settings.extension",
+            "notifications" => "com.apple.Notifications-Settings.extension",
+            "windowsupdate" => "com.apple.Software-Update-Settings.extension",
+            "privacy-microphone" => "com.apple.settings.PrivacySecurity.extension?Privacy_Microphone",
+            "privacy" => "com.apple.settings.PrivacySecurity.extension",
+            "personalization-background" => "com.apple.Wallpaper-Settings.extension",
+            "mousetouchpad" => "com.apple.Mouse-Settings.extension",
+            "typing" => "com.apple.Keyboard-Settings.extension",
+            "regionlanguage" => "com.apple.Localization-Settings.extension",
+            "dateandtime" => "com.apple.Date-Time-Settings.extension",
+            "appsfeatures" => "com.apple.LoginItems-Settings.extension",
+            "storagesense" => "com.apple.settings.Storage",
+            _ => "",
+        }
+        if pane.is_empty() {
+            return ok("open", &["-b", "com.apple.systempreferences"])
+        }
+        return ok("open", &[&format!("x-apple.systempreferences:{pane}")])
+    }
+}
+
+/// The system's screenshot tool, ready to pick an area.
+pub func bool screenshot() {
+    #[cfg(target_os = "linux")]
+    {
+        for (program, args) in [
+            ("gnome-screenshot", &["--interactive"][..]),
+            ("spectacle", &["--region"][..]),
+            ("flameshot", &["gui"][..]),
+            ("xfce4-screenshooter", &["--region"][..]),
+            ("ksnip", &["--rectarea"][..]),
+        ] {
+            if Command::new(program).args(args).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok() {
+                return true
+            }
+        }
+        return false
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return ok("open", &["-a", "Screenshot"]) || Command::new("screencapture").args(["-i", "-c"]).spawn().is_ok()
+    }
+}

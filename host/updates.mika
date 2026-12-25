@@ -1,7 +1,7 @@
 // App update check (parity with macOS Updates/AppVersionNumber.swift & UpdateFeed.swift).
 // Checks GitHub's latest release on demand using curl; sends no telemetry or personal data.
 
-use std::process::Command
+import { Command } from @process
 
 pub const CURRENT_VERSION: &str = "0.2.0"
 const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/graseeel/Versailles/releases/latest"
@@ -64,7 +64,7 @@ pub func Result<Option<Release>, String> check_latest() {
     ])
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt
+        import {CommandExt} from @os::windows::process
         cmd.creation_flags(0x0800_0000);
     }
     out = cmd.output().map_err(|_| "Não consegui verificar atualizações agora.".to_owned())?
@@ -80,7 +80,7 @@ pub func Result<Option<Release>, String> check_latest() {
 
 #[cfg(test)]
 mod tests {
-    use super::*
+    import {*} from super
 
     #[test]
     func void version_parsing_and_ordering() {

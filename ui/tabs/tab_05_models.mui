@@ -1,6 +1,6 @@
       if tab == 5 {
         Scroll(x: 0, y: 48, width: Window.width - 200, height: Window.height - 102, fadeEdges: 36) {
-          Stack(freeLayout: true, width: Window.width - 200, height: 920) {
+          Stack(freeLayout: true, width: Window.width - 200, height: 1020) {
             Text("Tema da barra", x: 24, y: 16, size: 15, weight: bold, color: #ffffff)
             Text("Escolha a aparência da pílula Dobra enquanto o MoonFall está ativo. A mudança é imediata.", x: 24, y: 40, width: Window.width - 248, size: 13, color: #ffffffcc, wrap: word)
             if pillTheme == 0 {
@@ -91,6 +91,22 @@
             Rectangle(x: 24, y: 762, width: Window.width - 248, height: 56, radius: 14, background: #ffffff0a, borderColor: #ffffff17, borderWidth: 1)
             Radio("Em cima (padrão)", selected: pillPos == 0, group: "pillPos", material: "liquid-glass", onClick: { pillPos = 0 }, x: 40, y: 776, width: 220, height: 28)
             Radio("Embaixo", selected: pillPos == 1, group: "pillPos", material: "liquid-glass", onClick: { pillPos = 1 }, x: 280, y: 776, width: 220, height: 28)
+
+            Text("Monitor da barra", x: 24, y: 842, size: 15, weight: bold, color: #ffffff)
+            Text("Em qual tela a pílula abre. Você também pode pedir à Luna: \"vai pro segundo monitor\".", x: 24, y: 866, width: Window.width - 248, size: 13, color: #ffffffcc, wrap: word)
+            Rectangle(x: 24, y: 900, width: Window.width - 248, height: 96, radius: 14, background: #ffffff0a, borderColor: #ffffff17, borderWidth: 1)
+            Radio("Onde o mouse está (padrão)", selected: pillScreen == 0, group: "pillScreen", material: "liquid-glass", onClick: { pillScreen = 0 }, x: 40, y: 914, width: 250, height: 28)
+            Radio("Monitor principal", selected: pillScreen == 9, group: "pillScreen", material: "liquid-glass", onClick: { pillScreen = 9 }, x: 300, y: 914, width: 220, height: 28)
+            Radio("Monitor 1", selected: pillScreen == 1, group: "pillScreen", material: "liquid-glass", onClick: { pillScreen = 1 }, x: 40, y: 954, width: 140, height: 28)
+            if monitorCount >= 2 {
+              Radio("Monitor 2", selected: pillScreen == 2, group: "pillScreen", material: "liquid-glass", onClick: { pillScreen = 2 }, x: 190, y: 954, width: 140, height: 28)
+            }
+            if monitorCount >= 3 {
+              Radio("Monitor 3", selected: pillScreen == 3, group: "pillScreen", material: "liquid-glass", onClick: { pillScreen = 3 }, x: 340, y: 954, width: 140, height: 28)
+            }
+            if monitorCount >= 4 {
+              Radio("Monitor 4", selected: pillScreen == 4, group: "pillScreen", material: "liquid-glass", onClick: { pillScreen = 4 }, x: 490, y: 954, width: 140, height: 28)
+            }
           }
         }
       }

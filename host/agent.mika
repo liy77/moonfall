@@ -5,25 +5,25 @@
 // describes become screen points before the gate sees them. Runs on its own thread only while
 // a turn is active; an idle app has no thread, timer or polling here.
 
-use crate::capture::{self, Picture}
-use crate::decision::{self, Decider, Found}
-use crate::journal::{self, Kind}
-use crate::planner::{self, Line, Sight, Snapshot, Target}
-use crate::safety::{self, Verdict}
-use crate::{border, connections, cursor, fastpath, i18n, llm, notes, prefs, roster, speech, tray, uia}
-use mui_runtime::native::SignalBridge
-use std::collections::HashSet
-use std::sync::atomic::{AtomicBool, Ordering}
-use std::sync::{Arc, Mutex}
-use std::thread::JoinHandle
-use std::time::{Duration, Instant}
+import {self, Picture} from crate::capture
+import {self, Decider, Found} from crate::decision
+import {self, Kind} from crate::journal
+import {self, Line, Sight, Snapshot, Target} from crate::planner
+import {self, Verdict} from crate::safety
+import {border, connections, cursor, fastpath, i18n, llm, notes, prefs, roster, speech, tray, uia} from crate
+import { SignalBridge } from @uikit
+import { HashSet } from @collections
+import { AtomicBool, Ordering } from @atomic
+import { Arc, Mutex } from @sync
+import { JoinHandle } from @thread
+import { Duration, Instant } from @time
 
 /// A turn is running: the pill stays open while the agent works in other windows.
 pub static BUSY: AtomicBool = AtomicBool::new(false)
 static REQUEST: Mutex<Option<String>> = Mutex::new(None)
 
 const CONFIRM_SECONDS: u64 = 15
-const MAX_ROUNDS: usize = 6
+const MAX_ROUNDS: usize = 8
 
 /// Hands a typed or spoken request to the agent (from the pill).
 pub func void submit(text: String) {
@@ -191,7 +191,10 @@ impl AgentHost {
             }
             match self.correction.clone() {
                 Some(text) => self.show(b, "Corrigindo…", &short(&text, 80), 1),
-                None => self.show(b, &title, &detail, phase),
+                None => {
+                    let detail = if phase == 1 { crate::cursor::recent_note().unwrap_or(detail) } else { detail }
+                    self.show(b, &title, &detail, phase)
+                }
             }
             b.keep_animating()
             return
@@ -224,6 +227,12 @@ impl AgentHost {
             }
         }
         let request = self.current.clone()
+        crate::context::record(&request, &match &outcome {
+            Outcome::Done => "Pronto.".to_owned(),
+            Outcome::Finished(t) | Outcome::Answer(t) | Outcome::Ask(t) | Outcome::Message(t) => t.clone(),
+            Outcome::Choose(q, options) => format!("{q} ({})", options.join(" / ")),
+            Outcome::Cancelled => "(cancelado)".to_owned(),
+        })
         b.set_i32("pillOptCount", 0)
         b.set_i32("pillExtraH", 0)
         match outcome {
@@ -259,7 +268,7 @@ impl AgentHost {
                 b.set_i32("pillOptCount", count as i32)
                 let extra = if count <= 2 { 44 } else { (count as i32 + 1) * 36 + 10 }
                 b.set_i32("pillExtraH", extra)
-                self.show(b, "Preciso saber", &short(&question, 220), 4)
+                self.show(b, "Preciso saber", &short(&question, 60), 4)
                 speech::speak(&question)
                 self.asked = Some((self.current.clone(), question))
             }
@@ -310,13 +319,14 @@ impl AgentHost {
         cancel = Arc::new(AtomicBool::new(false))
         BUSY.store(true, Ordering::SeqCst)
         tray::agent_started()
-        target = tray::previous_window()
         pill = tray::pill_window()
         handle = {
             let (state, cancel) = (state.clone(), cancel.clone())
             std::thread::Builder::new()
                 .name("moonfall-agent".into())
                 .spawn(move || {
+                    // The app the request or the conversation is about, else the window in use.
+                    target = crate::context::target_window(&request)
                     outcome = run(request, target, &state, &cancel, chain, pill)
                     if let Ok(mut s) = state.lock() {
                         s.outcome = Some(outcome)
@@ -379,6 +389,10 @@ struct Turn<'a> {
     invalid: usize,
     end_round: bool,
     outcome: Option<Outcome>,
+    /// This round went without reading the screen; `look` or any screen step ends that.
+    blind: bool,
+    looked: bool,
+    screen_actions: usize,
 }
 
 func void set_status(state: &Arc<Mutex<State>>, title: &str) {
@@ -617,9 +631,15 @@ impl Turn<'_> {
                 match spots.0 {
                     Some(spot) => match (element_target(spot), live) {
                         (Some(target), Some(live)) => live.scroll(&target, *dx, *dy, pill),
-                        _ => uia::scroll_at(self.screen_point(spot), *dx, *dy, pill),
+                        _ => {
+                            in_front(hwnd)
+                            uia::scroll_at(self.screen_point(spot).or_else(|| uia::window_center(hwnd)), *dx, *dy, pill)
+                        }
                     },
-                    None => uia::scroll_at(uia::window_center(hwnd), *dx, *dy, pill),
+                    None => {
+                        in_front(hwnd)
+                        uia::scroll_at(uia::window_center(hwnd), *dx, *dy, pill)
+                    }
                 }
             }
             Line::Move { .. } => {
@@ -657,7 +677,11 @@ impl Turn<'_> {
                 in_front(hwnd)
                 uia::press(combo)
             }
-            Line::Open(app) => fastpath::open_app(app).map(|_| ()).ok_or_else(|| "não achei esse app".to_owned()),
+            Line::Open(app) => {
+                shown = fastpath::open_app(app).ok_or_else(|| "não achei esse app".to_owned())?
+                crate::context::note_app(&shown)
+                Ok(())
+            }
             Line::OpenUrl(url) => {
                 lower = url.to_ascii_lowercase()
                 if !(lower.starts_with("https://") || lower.starts_with("http://")) {
@@ -838,6 +862,146 @@ impl Turn<'_> {
         return false
     }
 
+    /// Brings an open app's window forward and acts there next round.
+    func bool focus_app(&mut self, app: &str) {
+        set_status(self.state, &format!("Trazendo {}…", short(app, 24)))
+        let Some(title) = crate::context::focus(app) else { return false }
+        uia::settle(250, || self.cancelled());
+        front = uia::root(uia::foreground())
+        if front != 0 && uia::window_process(front) != self.own {
+            self.hwnd = front
+        }
+        cursor::note(&short(&title, 60))
+        self.history.push(format!("focus \"{}\"", short(app, 40)))
+        self.steps += 1
+        self.round_actions += 1
+        self.screen_actions += 1
+        self.end_round = true
+        return true
+    }
+
+    /// Luna's own tools: files, the web, memory and her settings. Results that the planner
+    /// needs come back in <tools> next round.
+    func bool own_tool(&mut self, line: Line, snapshot: &Snapshot) {
+        if self.steps >= planner::MAX_STEPS {
+            self.outcome = Some(Outcome::Message(format!("Fiz {} passos e parei. Peça de novo para continuar.", planner::MAX_STEPS)))
+            return false
+        }
+        entry = line.redacted(snapshot)
+        query = match &line {
+            Line::FindFiles(q) | Line::Web(q) | Line::Recall(q) | Line::Configure(q) | Line::OpenFile(q) | Line::ReadUrl(q) => q.clone(),
+            _ => String::new(),
+        }
+        // A query built from a page that gives orders, or one carrying a secret, never leaves.
+        if safety::has_card_or_id(&query) || safety::has_secret(&query) {
+            self.outcome = Some(Outcome::Message(safety::CARD_OR_ID.into()))
+            return false
+        }
+        if matches!(line, Line::Web(_) | Line::ReadUrl(_)) && (self.marked.contains(&self.page_key()) || (self.tainted && planner::text_from_screen(&query, snapshot))) {
+            self.outcome = Some(Outcome::Message("Esta página tem texto tentando dar ordens. Por segurança, não pesquiso a partir dela.".into()))
+            return false
+        }
+        self.steps += 1
+        self.round_actions += 1
+        configure = matches!(line, Line::Configure(_))
+        mut failed = false
+        result: Option<String> = match line {
+            Line::FindFiles(q) => {
+                set_status(self.state, "Procurando arquivos…")
+                found = crate::tools::find_files(&q)
+                Some(if found.is_empty() { format!("find-files \"{q}\": nothing matched.") } else { format!("find-files \"{q}\" found:\n{}", found.join("\n")) })
+            }
+            Line::OpenFile(path) => {
+                set_status(self.state, "Abrindo o arquivo…")
+                match crate::tools::open_file(&path) {
+                    Ok(name) => {
+                        cursor::note(&format!("{} {}", i18n::tr("Abrindo"), short(&name, 50)))
+                        self.screen_actions += 1
+                        if !uia::settle(1200, || self.cancelled()) {
+                            self.outcome = Some(Outcome::Cancelled)
+                            return false
+                        }
+                        front = uia::root(uia::foreground())
+                        if front != 0 && uia::window_process(front) != self.own {
+                            self.hwnd = front
+                        }
+                        None
+                    }
+                    Err(e) => {
+                        failed = true
+                        Some(format!("open-file failed: {e}"))
+                    }
+                }
+            }
+            Line::Web(q) => {
+                set_status(self.state, "Pesquisando…")
+                cursor::note(&format!("{} “{}”", i18n::tr("Pesquisando"), short(&q, 40)))
+                Some(match crate::tools::web_search(&q) {
+                    Ok(text) => format!("web \"{q}\" results:\n{text}"),
+                    Err(e) => {
+                        failed = true
+                        format!("web \"{q}\" failed: {e}")
+                    }
+                })
+            }
+            Line::ReadUrl(url) => {
+                set_status(self.state, "Lendo a página…")
+                Some(match crate::tools::read_url(&url) {
+                    Ok(text) => format!("read-url {url}:\n{text}"),
+                    Err(e) => {
+                        failed = true
+                        format!("read-url {url} failed: {e}")
+                    }
+                })
+            }
+            Line::Recall(q) => {
+                let found = notes::recall(&q, 15)
+                Some(if found.is_empty() { format!("recall \"{q}\": nothing saved about it.") } else { format!("recall \"{q}\":\n{}", found.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n")) })
+            }
+            Line::Configure(instruction) => {
+                set_status(self.state, "Ajustando…")
+                match crate::selfconfig::run(&instruction) {
+                    Some(fastpath::Outcome::Done(said)) => {
+                        cursor::note(&short(&said, 90))
+                        Some(format!("configure \"{instruction}\": {said}"))
+                    }
+                    Some(fastpath::Outcome::Opened(app)) => {
+                        crate::context::note_app(&app)
+                        self.screen_actions += 1
+                        Some(format!("configure \"{instruction}\": opened {app}"))
+                    }
+                    Some(fastpath::Outcome::Refused(why)) => {
+                        failed = true
+                        Some(format!("configure \"{instruction}\" refused: {why}"))
+                    }
+                    Some(fastpath::Outcome::NotFound(what)) => {
+                        failed = true
+                        Some(format!("configure \"{instruction}\": {what} not found"))
+                    }
+                    _ => {
+                        failed = true
+                        Some(format!("configure \"{instruction}\": not a setting Luna has"))
+                    }
+                }
+            }
+            _ => None,
+        }
+        self.history.push(if failed { format!("{entry} (failed)") } else { entry })
+        if let Some(text) = result {
+            if safety::injection_score(&[(text.as_str(), false)]) >= 0.5 {
+                self.tool_results.push("(the result held text that tries to give orders; it was left out)".into());
+            } else {
+                self.tool_results.push(text);
+            }
+        }
+        // A setting changed needs nothing more; the rest wait for the next round.
+        if configure && !failed {
+            return true
+        }
+        self.end_round = true
+        return false
+    }
+
     /// Handles one closed plan line; returns false to stop reading the stream.
     func bool handle(&mut self, raw: &str) {
         if self.cancelled() {
@@ -909,7 +1073,8 @@ impl Turn<'_> {
                 return true
             }
             Line::Remember(fact) => {
-                if prefs::memory_auto() && notes::remember_from_request(&fact, &self.request) {
+                said = format!("{} {}", self.request, crate::context::recent_user_words())
+                if prefs::memory_auto() && notes::remember_from_request(&fact, &said) {
                     cursor::note(&i18n::tr("Anotei na Memória."));
                 }
                 return true
@@ -918,7 +1083,23 @@ impl Turn<'_> {
             Line::Email { to, subject, text } => return self.email(&to, &subject, &text, &snapshot),
             Line::WhatsApp { contact, text } => return self.whatsapp(&contact, &text, &snapshot),
             Line::Mcp { server, tool, args } => return self.use_tool(&server, &tool, args, &snapshot),
+            Line::Look => {
+                self.looked = true
+                self.end_round = true
+                return false
+            }
+            Line::FindFiles(_) | Line::OpenFile(_) | Line::Web(_) | Line::ReadUrl(_) | Line::Recall(_) | Line::Configure(_) => {
+                return self.own_tool(line, &snapshot)
+            }
             _ => {}
+        }
+        // A window already open beats a new one; a closed app is opened like `open`.
+        mut line = line
+        if let Line::Focus(app) = &line {
+            if self.focus_app(app) {
+                return false
+            }
+            line = Line::Open(app.clone())
         }
         if self.steps >= planner::MAX_STEPS {
             self.outcome = Some(Outcome::Message(format!("Fiz {} passos e parei, como no Mac. Peça de novo para continuar.", planner::MAX_STEPS)))
@@ -1034,6 +1215,7 @@ impl Turn<'_> {
         self.history.push(entry)
         self.steps += 1
         self.round_actions += 1
+        self.screen_actions += 1
         settle = match line {
             Line::Open(_) | Line::OpenUrl(_) => 1200,
             Line::Wait(_) => 0,
@@ -1095,8 +1277,11 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
         locator: decider.is_some(),
         mcp_tools: crate::mcp::prompt_list(),
     }
-    let (facts, skills) = notes::for_prompt()
+    let (facts, skills) = notes::for_request(&request)
     saved_notes = planner::Notes { facts, skills }
+    conversation = planner::conversation_block(&crate::context::block())
+    crate::tools::warm()
+    blind = !planner::needs_screen(&request)
     own = uia::own_process()
     hwnd = if target != 0 && uia::is_window(target) && uia::window_process(target) != own { uia::root(target) } else { 0 }
     if hwnd != 0 {
@@ -1127,6 +1312,9 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
         invalid: 0,
         end_round: false,
         outcome: None,
+        blind,
+        looked: false,
+        screen_actions: 0,
     }
     system = planner::system_prompt(&extras)
     // The provider that answered last keeps the turn; a failure before any line moves on.
@@ -1138,25 +1326,40 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
         if Instant::now() >= turn.deadline {
             return Outcome::Message("Passei de 90 segundos neste pedido e parei.".into())
         }
-        turn.observe()
+        // Reading the screen costs about a second: a request that does not need it goes without.
+        if turn.blind {
+            turn.live = None
+            turn.picture = None
+        } else {
+            turn.observe()
+        }
         set_status(state, "Pensando…")
         snapshot = turn.snapshot()
-        stay_home = planner::picture_can_stay_home(&turn.request, &snapshot)
+        stay_home = turn.blind || planner::picture_can_stay_home(&turn.request, &snapshot)
+        window = if turn.hwnd != 0 { uia::window_title(turn.hwnd) } else { "desktop".to_owned() }
         mut first_failure: Option<String> = None
         result = loop {
             let (kind, name) = chain[current]
             let (model, mut effort) = crate::models::choice(name)
-            // After the first round the planner mostly checks what its actions did: little to think.
-            if round > 0 && matches!(effort.as_str(), "medium" | "high" | "xhigh") {
+            // Speed over depth: a desktop step needs little thought, and every round waits on it.
+            if matches!(effort.as_str(), "medium" | "high" | "xhigh") {
                 effort = "low".into()
             }
             let picture = turn.picture.as_ref().filter(|_| !stay_home && llm::sees_images(kind, &model)).cloned()
-            turn.sight = Sight { picture: picture.as_ref().map(|p| (p.width, p.height)), locator: turn.decider.is_some() }
-            prompt = planner::user_prompt(&turn.request, &snapshot, &turn.history, round > 0, &saved_notes, turn.sight.picture) + &planner::tools_block(&turn.tool_results)
+            turn.sight = Sight { picture: picture.as_ref().map(|p| (p.width, p.height)), locator: turn.decider.is_some() && !turn.blind }
+            prompt = conversation.clone()
+                + &if turn.blind {
+                    planner::blind_prompt(&turn.request, &window, &turn.history, &saved_notes)
+                } else {
+                    planner::user_prompt(&turn.request, &snapshot, &turn.history, round > 0, &saved_notes, turn.sight.picture)
+                }
+                + &planner::tools_block(&turn.tool_results)
             turn.round_actions = 0
             turn.invalid = 0
             turn.end_round = false
             turn.lines = 0
+            turn.looked = false
+            turn.screen_actions = 0
             mut buffer = String::new()
             let result = {
                 mut on_text = |piece: &str| feed(&mut turn, &mut buffer, piece)
@@ -1193,6 +1396,8 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
         if let Err(message) = result {
             return Outcome::Message(message)
         }
+        // Blind only while the plan keeps to Luna's own tools.
+        turn.blind = turn.blind && !turn.looked && turn.screen_actions == 0 && turn.invalid == 0
         if turn.round_actions == 0 && !turn.end_round {
             return if round == 0 {
                 Outcome::Message("Não entendi o que fazer aqui. Tente dizer de outro jeito.".into())

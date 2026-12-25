@@ -1,13 +1,19 @@
 // Cross-platform OS helpers shared across Windows, macOS, and Linux.
 
-use std::path::PathBuf
-use std::process::Command
+import { PathBuf } from @path
+import { Command } from @process
+
+/// The curl that ships with the system: `curl.exe` on Windows 10+, `curl` on macOS and Linux.
+#[cfg(target_os = "windows")]
+pub const CURL: &str = "curl.exe"
+#[cfg(not(target_os = "windows"))]
+pub const CURL: &str = "curl"
 
 /// Prevents a console window from flashing on Windows; no-op on macOS and Linux.
 pub func &mut Command no_window(cmd: &mut Command) {
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt
+        import {CommandExt} from @os::windows::process
         cmd.creation_flags(0x0800_0000);
     }
     return cmd
@@ -16,7 +22,7 @@ pub func &mut Command no_window(cmd: &mut Command) {
 /// Persistent app data directory:
 /// - Windows: `%LOCALAPPDATA%\MoonFall`
 /// - macOS:   `~/Library/Application Support/MoonFall`
-/// - Linux:   `$XDG_DATA_HOME/versailles` or `~/.local/share/versailles`
+/// - Linux:   `$XDG_DATA_HOME/moonfall` or `~/.local/share/moonfall`
 pub func PathBuf data_dir() {
     #[cfg(target_os = "windows")]
     {
@@ -37,14 +43,14 @@ pub func PathBuf data_dir() {
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
         if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-            PathBuf::from(xdg).join("versailles")
+            PathBuf::from(xdg).join("moonfall")
         } else {
             std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("."))
                 .join(".local")
                 .join("share")
-                .join("versailles")
+                .join("moonfall")
         }
     }
 }
@@ -67,7 +73,7 @@ pub func bool open_default(target: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::*
+    import {*} from super
 
     #[test]
     func void data_dir_is_non_empty() {

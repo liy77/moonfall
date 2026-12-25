@@ -5,9 +5,9 @@
 // The answer is heard after the question has been read aloud, transcribed on this PC, kept
 // in memory and never logged.
 
-use std::sync::atomic::{AtomicBool, Ordering}
-use std::sync::{Arc, Mutex}
-use std::time::{Duration, Instant}
+import { AtomicBool, Ordering } from @atomic
+import { Arc, Mutex } from @sync
+import { Duration, Instant } from @time
 
 static SPOKEN: AtomicBool = AtomicBool::new(false)
 static LISTENING: AtomicBool = AtomicBool::new(false)
@@ -131,7 +131,7 @@ func Option<bool> hear(running: &AtomicBool) {
 
 #[cfg(test)]
 mod tests {
-    use super::*
+    import {*} from super
 
     #[test]
     func void answers() {

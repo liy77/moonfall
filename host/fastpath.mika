@@ -1,6 +1,6 @@
 // FastPath for the command pill: "abre <app>" opens an app without any provider, like the
 // macOS FastPath. Requests that need the planner are not handled here yet.
-use std::path::{Path, PathBuf}
+import { Path, PathBuf } from @path
 
 #[cfg(target_os = "windows")]
 #[link(name = "shell32")]
@@ -44,9 +44,20 @@ pub(crate) func bool launch(target: &str) {
     unsafe { ShellExecuteW(0, op.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) > 32 }
 }
 
+/// Windows targets the planner and the actions use stand for the same thing here: a page of the
+/// system settings, the screenshot tool, Edge.
 #[cfg(not(target_os = "windows"))]
 pub(crate) func bool launch(target: &str) {
-    return crate::platform::open_default(target)
+    if let Some(page) = target.strip_prefix("ms-settings:") {
+        return crate::apps::open_settings(page)
+    }
+    if target == "ms-screenclip:" {
+        return crate::apps::screenshot()
+    }
+    if target.starts_with("microsoft-edge:") {
+        return crate::apps::builtin("edge").is_some_and(|(_, app)| crate::apps::launch(&app))
+    }
+    return crate::apps::launch(target)
 }
 
 /// What Windows answers for a protocol's "open" verb: 2 is the program, 4 its display name.
@@ -66,9 +77,11 @@ pub(crate) func Option<String> protocol_handler(protocol: &str, kind: u32) {
     return (!s.is_empty()).then_some(s)
 }
 
+/// The same answer from xdg-mime (Linux) or LaunchServices (macOS): 2 is what to launch, 4 the name.
 #[cfg(not(target_os = "windows"))]
-pub(crate) func Option<String> protocol_handler(_protocol: &str, _kind: u32) {
-    return None
+pub(crate) func Option<String> protocol_handler(protocol: &str, kind: u32) {
+    let (name, target) = crate::apps::scheme_handler(protocol)?
+    return Some(if kind == 4 { name } else { target })
 }
 
 /// Every way people say "the browser"; it always means the default one, never a guess.
@@ -133,7 +146,13 @@ func Option<(String, String)> resolve_spoken(name: &str) {
     return None
 }
 
+#[cfg(not(target_os = "windows"))]
+func Option<(String, String)> builtin(name: &str) {
+    return crate::apps::builtin(name)
+}
+
 /// Windows' own apps, by the names people say in pt-BR and English.
+#[cfg(target_os = "windows")]
 func Option<(&'static str, &'static str)> builtin(name: &str) {
     return Some(match name {
         "calculadora" | "calculator" | "calc" => ("Calculadora", "calc.exe"),
@@ -180,11 +199,17 @@ func void shortcuts(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
 /// Best Start menu match: same name, then a name that starts with it, then one with it as whole
 /// words ("code" finds "Visual Studio Code", "dia" never finds "Windows Media Player").
 func Option<(String, PathBuf)> find_installed(name: &str) {
-    mut all = Vec::new()
-    for dir in start_menu_dirs() {
-        shortcuts(&dir, 3, &mut all);
+    #[cfg(target_os = "windows")]
+    let all: Vec<(String, PathBuf)> = {
+        stem = |p: &PathBuf| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+        mut links = Vec::new()
+        for dir in start_menu_dirs() {
+            shortcuts(&dir, 3, &mut links);
+        }
+        links.into_iter().map(|p| (stem(&p), p)).collect()
     }
-    stem = |p: &PathBuf| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+    #[cfg(not(target_os = "windows"))]
+    let all: Vec<(String, PathBuf)> = crate::apps::installed()
     // Shortcuts nobody means by a short name: these open only when asked for by their own words.
     const ONLY_BY_NAME: [&str; 9] =
         ["media player", "command prompt for vs", "native tools", "cross tools", "readme", "documentation", "website", "manual", "release notes"]
@@ -199,8 +224,8 @@ func Option<(String, PathBuf)> find_installed(name: &str) {
         return None
     }
     for rank in 0..3 {
-        for p in &all {
-            display = stem(p)
+        for (display, p) in &all {
+            let display = display.clone()
             let lower = display.to_lowercase()
             if skip(&lower) {
                 continue
@@ -286,23 +311,16 @@ func bool close_target(display: &str, target: &str) {
             return false
         }
         const CREATE_NO_WINDOW: u32 = 0x0800_0000
-        use std::os::windows::process::CommandExt
+        import {CommandExt} from @os::windows::process
         std::process::Command::new("taskkill")
             .args(["/IM", exe])
             .creation_flags(CREATE_NO_WINDOW)
             .status()
             .is_ok_and(|s| s.success())
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "windows"))]
     {
-        script = format!("tell application \"{}\" to quit", display.replace('"', ""))
-        std::process::Command::new("osascript").args(["-e", &script]).status().is_ok_and(|s| s.success())
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = display
-        bin = Path::new(target).file_name().and_then(|s| s.to_str()).unwrap_or(target)
-        std::process::Command::new("pkill").args(["-TERM", "-x", bin]).status().is_ok_and(|s| s.success())
+        crate::apps::close(display, target)
     }
 }
 
@@ -381,8 +399,8 @@ pub func Outcome run(text: &str) {
 /// the speakers' volume, a search on a known site, the time and the date, and pages of
 /// Configurações. Anything with more to it goes to the planner.
 mod actions {
-    use super::{launch, Outcome}
-    use crate::i18n::tr
+    import {launch, Outcome} from super
+    import {tr} from crate::i18n
 
     #[derive(Debug, PartialEq, Clone, Copy)]
     pub(super) enum Media {
@@ -689,7 +707,7 @@ mod actions {
 
     #[cfg(not(target_os = "windows"))]
     unsafe func i32 LockWorkStation() {
-        return 0
+        return i32::from(crate::apps::lock_screen())
     }
 
     /// Continuous scrolling: "role a página até eu mandar você parar", "vai rolando",
@@ -742,7 +760,15 @@ mod actions {
             "a", "o", "as", "os", "da", "do", "na", "no", "um", "uma", "pra", "para", "pro", "pagina", "paginas", "tela", "site",
             "page", "down", "up", "baixo", "abaixo", "cima", "topo", "pouco", "pouquinho", "muito", "bastante", "mais",
         ]
+        /// What is scrolled ("o feed do X"): the app itself is the conversation's to resolve.
+        const CONTENT: &[&str] = &[
+            "feed", "timeline", "tl", "posts", "post", "tweets", "videos", "noticias", "lista", "chat", "conversa", "mensagens",
+            "comentarios", "resultados", "inicio", "home", "reels", "shorts", "dele", "dela", "nele", "nela", "la", "ali", "ai",
+        ]
         verb = words.iter().position(|w| VERBS.contains(w))?
+        app_words: Vec<&str> = crate::context::mentioned(&words.join(" "))
+            .map(|_| words.iter().copied().filter(|w| crate::context::mentioned(&format!("no {w}")).is_some()).collect())
+            .unwrap_or_default()
         mut up = matches!(words[verb], "sobe" | "subir")
         mut down = false
         mut amount = 700
@@ -750,7 +776,9 @@ mod actions {
             if i == verb {
                 continue
             }
-            if !WORDS.contains(w) && !matches!(*w, "por" | "favor" | "me" | "faz" | "pode" | "agora") {
+            if !WORDS.contains(w) && !CONTENT.contains(w) && !app_words.contains(w)
+                && !matches!(*w, "por" | "favor" | "me" | "faz" | "pode" | "agora" | "luna" | "ae")
+            {
                 return None
             }
             match *w {
@@ -884,7 +912,7 @@ mod actions {
     #[cfg(target_os = "windows")]
     func Option<bool> control_media(what: Media) {
         return on_com_thread(move || {
-            use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Manager
+            import {GlobalSystemMediaTransportControlsSessionManager as Manager} from windows::Media::Control
             manager = Manager::RequestAsync().ok()?.join().ok()?
             session = manager.GetCurrentSession().ok()?
             done = match what {
@@ -898,17 +926,22 @@ mod actions {
     }
 
     #[cfg(not(target_os = "windows"))]
-    func Option<bool> control_media(_what: Media) {
-        return None
+    func Option<bool> control_media(what: Media) {
+        return crate::apps::media(match what {
+            Media::Play => "play",
+            Media::Pause => "pause",
+            Media::Next => "next",
+            Media::Previous => "previous",
+        })
     }
 
     /// The default speakers' volume; returns the new level in percent and whether muted.
     #[cfg(target_os = "windows")]
     func Option<(u32, bool)> control_volume(what: Volume) {
         return on_com_thread(move || unsafe {
-            use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume
-            use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator}
-            use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL}
+            import {IAudioEndpointVolume} from windows::Win32::Media::Audio::Endpoints
+            import {eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator} from windows::Win32::Media::Audio
+            import {CoCreateInstance, CLSCTX_ALL} from windows::Win32::System::Com
             e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?
             device = e.GetDefaultAudioEndpoint(eRender, eConsole).ok()?
             v: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?
@@ -933,8 +966,14 @@ mod actions {
     }
 
     #[cfg(not(target_os = "windows"))]
-    func Option<(u32, bool)> control_volume(_what: Volume) {
-        return None
+    func Option<(u32, bool)> control_volume(what: Volume) {
+        return match what {
+            Volume::Up => crate::apps::volume("up", None),
+            Volume::Down => crate::apps::volume("down", None),
+            Volume::Mute => crate::apps::volume("mute", None),
+            Volume::Unmute => crate::apps::volume("unmute", None),
+            Volume::Set(n) => crate::apps::volume("set", Some(n)),
+        }
     }
 
     pub(super) func Option<Outcome> run(text: &str) {
@@ -990,7 +1029,7 @@ mod actions {
             }
             Action::Calculate(v) => Outcome::Done(format!("{} {}.", tr("Dá"), number_text(v))),
             Action::Scroll(dy) => {
-                if scroll_page(dy) {
+                if scroll_page(dy, text) {
                     Outcome::Done(tr(if dy < 0 { "Rolei a página para cima." } else { "Rolei a página para baixo." }))
                 } else {
                     Outcome::Done(tr("Não achei uma janela para rolar."))
@@ -998,7 +1037,7 @@ mod actions {
             }
             Action::AutoScroll(cmd) => match cmd {
                 AutoScroll::Start(step) => {
-                    if start_autoscroll(step) {
+                    if start_autoscroll(step, text) {
                         Outcome::Done(tr("Rolando a página. Me avisa quando quiser parar."))
                     } else {
                         Outcome::Done(tr("Não achei uma janela para rolar."))
@@ -1035,13 +1074,26 @@ mod actions {
         next = if dir > 0 { (mag + 45).min(360) } else { (mag - 35).max(20) }
         SCROLL_STEP.store(sign * next, std::sync::atomic::Ordering::SeqCst)
         if !SCROLL_ACTIVE.load(std::sync::atomic::Ordering::SeqCst) {
-            let _ = start_autoscroll(sign * next)
+            let _ = start_autoscroll(sign * next, "")
         }
     }
 
+    /// The window to scroll: the app the request or the conversation is about, brought forward.
+    func isize scroll_target(text: &str) {
+        hwnd = crate::context::target_window(text)
+        if hwnd != 0 && hwnd != crate::tray::previous_window() {
+            crate::uia::activate(hwnd);
+        }
+        return hwnd
+    }
+
     #[cfg(target_os = "windows")]
-    func bool start_autoscroll(step: i32) {
-        hwnd = crate::tray::previous_window()
+    func bool start_autoscroll(step: i32, text: &str) {
+        hwnd = if text.is_empty() && SCROLL_TARGET.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+            SCROLL_TARGET.load(std::sync::atomic::Ordering::SeqCst)
+        } else {
+            scroll_target(text)
+        }
         if crate::uia::window_center(hwnd).is_none() {
             return false
         }
@@ -1065,26 +1117,39 @@ mod actions {
     }
 
     #[cfg(not(target_os = "windows"))]
-    func bool start_autoscroll(_step: i32) {
-        return false
+    func bool start_autoscroll(step: i32, text: &str) {
+        hwnd = scroll_target(text)
+        SCROLL_TARGET.store(hwnd, std::sync::atomic::Ordering::SeqCst)
+        SCROLL_STEP.store(step, std::sync::atomic::Ordering::SeqCst)
+        if SCROLL_ACTIVE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return true
+        }
+        let _ = std::thread::Builder::new().name("moonfall-autoscroll".into()).spawn(|| {
+            while SCROLL_ACTIVE.load(std::sync::atomic::Ordering::SeqCst) {
+                h = SCROLL_TARGET.load(std::sync::atomic::Ordering::SeqCst)
+                dy = SCROLL_STEP.load(std::sync::atomic::Ordering::SeqCst)
+                if !crate::uia::scroll_tick(h, dy) {
+                    SCROLL_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst)
+                    break
+                }
+                std::thread::sleep(std::time::Duration::from_millis(85))
+            }
+        })
+        return true
     }
 
-    /// Turns the wheel over the window the person was using, before MoonFall came up.
-    #[cfg(target_os = "windows")]
-    func bool scroll_page(dy: i32) {
-        let Some(center) = crate::uia::window_center(crate::tray::previous_window()) else { return false }
+    /// Turns the wheel over the window of the app the conversation is about (else the one the
+    /// person was using before Luna came up).
+    func bool scroll_page(dy: i32, text: &str) {
+        hwnd = scroll_target(text)
+        let Some(center) = crate::uia::window_center(hwnd) else { return false }
         return crate::uia::scroll_at(Some(center), 0, dy, crate::tray::main_window()).is_ok()
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    func bool scroll_page(_dy: i32) {
-        return false
     }
 }
 
 #[cfg(test)]
 mod action_tests {
-    use super::actions::{parse, Action, Media, Volume}
+    import {parse, Action, Media, Volume} from super::actions
 
     #[test]
     func void named_close_parsing() {
@@ -1150,7 +1215,7 @@ mod action_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{app_name, resolve_spoken, site_in_browser, without_possessive, BROWSER}
+    import {app_name, resolve_spoken, site_in_browser, without_possessive, BROWSER} from super
 
     #[test]
     func void site_in_my_browser_is_a_site_not_an_app() {

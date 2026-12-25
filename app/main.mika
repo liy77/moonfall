@@ -3,8 +3,8 @@
 // the microphone, Parakeet, credentials, the final test and the notification-area icon.
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
-use mui_runtime::native::{self, Options, Outcome}
-use std::path::{Path, PathBuf}
+import {self, Options, Outcome} from mui_runtime::native
+import { Path, PathBuf } from @path
 
 #[path = "../host/aec.mika"]
 mod aec
@@ -12,6 +12,9 @@ mod aec
 mod agent
 #[path = "../host/approval.mika"]
 mod approval
+#[cfg(not(target_os = "windows"))]
+#[path = "../host/apps.mika"]
+mod apps
 #[path = "../host/asr.mika"]
 mod asr
 #[path = "../host/kokoro.mika"]
@@ -22,6 +25,12 @@ mod border
 mod capture
 #[path = "../host/connections.mika"]
 mod connections
+#[path = "../host/context.mika"]
+mod context
+#[path = "../host/selfconfig.mika"]
+mod selfconfig
+#[path = "../host/tools.mika"]
+mod tools
 #[path = "../host/mcp.mika"]
 mod mcp
 #[path = "../host/cursor.mika"]
@@ -61,6 +70,8 @@ mod notes
 mod planner
 #[path = "../host/prefs.mika"]
 mod prefs
+#[path = "../host/mascot_frame.mika"]
+mod mascot_frame
 #[path = "../host/providers.mika"]
 mod providers
 #[path = "../host/roster.mika"]
@@ -89,13 +100,9 @@ func void main() {
 }
 
 /// Images are read from disk by the renderer, so the embedded copies are kept in sync under
-/// %LOCALAPPDATA%\MoonFall\app (rewritten only when their bytes change).
+/// the app data folder, under `app` (rewritten only when their bytes change).
 func Result<PathBuf, String> unpack() {
-    dir = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("MoonFall")
-        .join("app")
+    dir = platform::data_dir().join("app")
     for (name, bytes) in embedded::FILES {
         path = dir.join(name)
         if std::fs::read(&path).is_ok_and(|old| old == *bytes) {
@@ -181,7 +188,10 @@ func Result<(), String> run() {
         agent_host.tick(b)
         language_host.translate_display(b);
     }
-    mut ready = |_: &str| tray::install()
+    mut ready = |_: &str| {
+        tools::warm()
+        tray::install()
+    }
     options = Options {
         base_dir: Some(Path::new(&dir)),
         seed: None,

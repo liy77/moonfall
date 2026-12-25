@@ -3,14 +3,15 @@
 // request as a data block the planner reads but can never take orders from. Nothing that
 // looks like a password, a card or an ID number is ever kept.
 
-use crate::safety
-use mui_runtime::native::SignalBridge
-use std::sync::atomic::{AtomicU32, Ordering}
-use std::sync::Mutex
-
+import {safety} from crate
+import { SignalBridge } from @uikit
+import { AtomicU32, Ordering } from @atomic
+import { Mutex } from @sync
 const ROWS: usize = 5
 const MAX_SKILLS: usize = 30
-const MAX_FACTS: usize = 60
+const MAX_FACTS: usize = 300
+/// Facts that go with one request: the most related to it first, then the newest.
+const PROMPT_FACTS: usize = 40
 const SKILL_NAME_MAX: usize = 40
 const SKILL_TEXT_MAX: usize = 600
 const FACT_MAX: usize = 160
@@ -111,7 +112,7 @@ func Option<&'static str> refuse_fact(fact: &str, list: &[String]) {
     } else if list.iter().any(|f| safety::fold(f) == safety::fold(fact)) {
         Some("Isso já está na memória.")
     } else if list.len() >= MAX_FACTS {
-        Some("A memória está cheia (60 itens). Apague algum para incluir outro.")
+        Some("A memória está cheia (300 itens). Apague algum para incluir outro.")
     } else {
         None
     }
@@ -120,15 +121,41 @@ func Option<&'static str> refuse_fact(fact: &str, list: &[String]) {
 /// A fact the agent heard in the person's own request ("meu navegador é o Firefox"). It is
 /// kept only when most of its words were in that request, so a page on screen can never
 /// write into the memory.
-pub func bool remember_from_request(fact: &str, request: &str) {
+/// Words that only frame a fact ("o usuário prefere…"), never what it is about.
+const FRAME: &[&str] = &[
+    "usuario", "usuaria", "user", "pessoa", "person", "gosta", "gostam", "prefere", "preferem", "prefers", "likes", "like", "costuma",
+    "sempre", "always", "quer", "querem", "wants", "want", "chama", "chamado", "chamada", "called", "named", "mora", "lives", "trabalha",
+    "works", "esta", "estao", "tem", "has", "have", "para", "pra", "com", "sobre", "isso", "essa", "esse", "este", "esta", "meu", "minha",
+    "seu", "sua", "seus", "suas", "dele", "dela", "their", "about", "with", "from", "that", "this", "the", "and", "uma", "um", "dos", "das",
+    "nos", "nas", "que", "usa", "usar", "uses", "use", "ver", "costumam", "normalmente", "usually", "geralmente",
+]
+
+func Vec<String> content_words(text: &str) {
+    return safety::fold(text)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3 && !FRAME.contains(w))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Saves a fact the planner wrote, only when it is about what the person said (`said` holds
+/// this request and their recent words): at least one word of its content, a third of them.
+/// A fact that restates an older one ("usa o Chrome" after "usa o Firefox") replaces it.
+pub func bool remember_from_request(fact: &str, said: &str) {
     let fact = clean(fact, FACT_MAX)
-    said = safety::fold(request)
-    words: Vec<String> = safety::fold(&fact).split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 4).map(str::to_owned).collect()
-    if words.is_empty() || words.iter().filter(|w| said.contains(w.as_str())).count() * 2 < words.len() {
+    heard = safety::fold(said)
+    words = content_words(&fact)
+    hits = words.iter().filter(|w| heard.contains(w.as_str())).count()
+    if words.is_empty() || hits == 0 || hits * 3 < words.len() {
         return false
     }
     mut list = facts()
-    if refuse_fact(&fact, &list).is_some() {
+    if let Some(i) = list.iter().position(|old| same_subject(old, &fact)) {
+        if sensitive(&fact) {
+            return false
+        }
+        list.remove(i);
+    } else if refuse_fact(&fact, &list).is_some() {
         return false
     }
     list.push(fact)
@@ -137,16 +164,103 @@ pub func bool remember_from_request(fact: &str, request: &str) {
     return true
 }
 
-/// The block that goes with a request: the facts and the skills that are on, both trimmed.
-pub func (Vec<String>, Vec<(String, String)>) for_prompt() {
+/// A fact the person dictated ("lembra que eu uso o Firefox"): kept as they said it.
+pub func Result<(), &'static str> add_fact(text: &str) {
+    fact = clean(text.trim().trim_end_matches(['.', '!']), FACT_MAX)
+    mut list = facts()
+    if let Some(i) = list.iter().position(|old| same_subject(old, &fact)) {
+        if sensitive(&fact) {
+            return Err(SENSITIVE)
+        }
+        list.remove(i);
+    } else if let Some(why) = refuse_fact(&fact, &list) {
+        return Err(why)
+    }
+    list.push(fact)
+    save_facts(&list)
+    VERSION.fetch_add(1, Ordering::SeqCst)
+    return Ok(())
+}
+
+/// Forgets the facts that best match `query`; returns the ones removed.
+pub func Vec<String> forget(query: &str) {
+    found = recall(query, 3)
+    if found.is_empty() {
+        return found
+    }
+    best = content_words(query).len().max(1)
+    // Only the facts that hold most of the words asked for.
+    removed: Vec<String> = found
+        .into_iter()
+        .filter(|f| {
+            folded = safety::fold(f)
+            content_words(query).iter().filter(|w| folded.contains(w.as_str())).count() * 2 >= best
+        })
+        .collect()
+    if removed.is_empty() {
+        return removed
+    }
+    list: Vec<String> = facts().into_iter().filter(|f| !removed.contains(f)).collect()
+    save_facts(&list)
+    VERSION.fetch_add(1, Ordering::SeqCst)
+    return removed
+}
+
+/// Two facts about the same thing: the same first content word and most of the rest shared.
+func bool same_subject(old: &str, new: &str) {
+    let (a, b) = (content_words(old), content_words(new))
+    if a.is_empty() || b.is_empty() || a[0] != b[0] {
+        return false
+    }
+    shared = b.iter().filter(|w| a.contains(w)).count()
+    return shared * 2 >= a.len().min(b.len()).max(1)
+}
+
+/// Facts that mention words of `query`, best first (Memória search and the recall tool).
+pub func Vec<String> recall(query: &str, max: usize) {
+    wanted = content_words(query)
+    mut scored: Vec<(usize, usize, String)> = facts()
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, f)| {
+            folded = safety::fold(&f)
+            score = wanted.iter().filter(|w| folded.contains(w.as_str())).count()
+            (score > 0).then_some((score, i, f))
+        })
+        .collect()
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)))
+    return scored.into_iter().take(max).map(|(_, _, f)| f).collect()
+}
+
+/// The facts for one request: those related to it, then the newest, within the prompt budget.
+func Vec<String> facts_for(request: &str) {
+    all = facts()
+    mut chosen = recall(request, PROMPT_FACTS / 2)
+    for f in all.iter().rev() {
+        if chosen.len() >= PROMPT_FACTS {
+            break
+        }
+        if !chosen.contains(f) {
+            chosen.push(f.clone());
+        }
+    }
     mut used = 0
-    facts = facts()
+    return chosen
         .into_iter()
         .take_while(|f| {
             used += f.len()
             used <= PROMPT_FACTS_MAX
         })
         .collect()
+}
+
+/// The block that goes with a request: the facts and the skills that are on, both trimmed.
+pub func (Vec<String>, Vec<(String, String)>) for_prompt() {
+    return for_request("")
+}
+
+pub func (Vec<String>, Vec<(String, String)>) for_request(request: &str) {
+    facts = facts_for(request)
     mut used = 0
     skills = skills()
         .into_iter()
@@ -337,7 +451,7 @@ impl NotesHost {
 
 #[cfg(test)]
 mod tests {
-    use super::*
+    import {*} from super
 
     #[test]
     func void facts_need_the_persons_words() {

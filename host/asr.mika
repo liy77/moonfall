@@ -6,14 +6,14 @@
 // running it) and `warm` loads them while the person is still speaking. After `KEEP_LOADED`
 // without use they are released by a thread that only sleeps, so an idle app costs no CPU.
 
-use ort::environment::Environment
-use ort::session::builder::GraphOptimizationLevel
-use ort::session::Session
-use ort::value::Tensor
-use std::fs
-use std::path::{Path, PathBuf}
-use std::sync::{Condvar, Mutex, OnceLock}
-use std::time::{Duration, Instant}
+import {Environment} from ort::environment
+import {GraphOptimizationLevel} from ort::session::builder
+import {Session} from ort::session
+import {Tensor} from ort::value
+import {fs} from std
+import { Path, PathBuf } from @path
+import { Condvar, Mutex, OnceLock } from @sync
+import { Duration, Instant } from @time
 
 /// Prediction network state: 2 LSTM layers of 640 units (input_states_1 / input_states_2).
 const STATE_LAYERS: usize = 2
@@ -359,11 +359,11 @@ func Result<String, String> run(m: &mut Models, samples: &[i16]) {
 /// only when that is close to what was written. The limits are the macOS app's (WordsBench): no
 /// word that was not said, at the price of leaving some mistakes alone.
 mod fixer {
-    use super::{ask, Answer, DecState, Encoded, Models, Step, Timed}
-    use crate::words::{plain_words, SoundKey}
-    use std::collections::HashMap
-    use std::ops::Range
-    use std::rc::Rc
+    import {ask, Answer, DecState, Encoded, Models, Step, Timed} from super
+    import {plain_words, SoundKey} from crate::words
+    import { HashMap } from @collections
+    import { Range } from @ops
+    import { Rc } from @rc
 
     /// The model is sure of a word it knows ("Discorda": -0.01), and then nobody asks it again.
     const DOUBT: f32 = -0.25

@@ -1,11 +1,11 @@
-use mui_runtime::native::SignalBridge
-use std::ffi::c_void
-use std::io::{Read, Write}
-use std::net::{TcpListener, TcpStream}
-use std::process::{Command, Stdio}
-use std::sync::{Arc, Mutex}
-use std::thread
-use std::time::{Duration, Instant}
+import { SignalBridge } from @uikit
+import { c_void } from @c
+import { Read, Write } from @io
+import { TcpListener, TcpStream } from @net
+import { Command, Stdio } from @process
+import { Arc, Mutex } from @sync
+import {thread} from std
+import { Duration, Instant } from @time
 
 // --- Windows Credential Manager (advapi32.dll) ---
 
@@ -73,7 +73,7 @@ func Option<[u8; N]> random_bytes<const N: usize>() {
 
 #[cfg(not(target_os = "windows"))]
 func Option<[u8; N]> random_bytes<const N: usize>() {
-    use std::io::Read
+    import { Read } from @io
     mut buf = [0u8; N]
     std::fs::File::open("/dev/urandom").ok()?.read_exact(&mut buf).ok()?
     return Some(buf)
@@ -202,13 +202,13 @@ func Option<LoginOutcome> poll_grok_login(
             }
             thread::sleep(std::time::Duration::from_millis(100));
         }
-        let Ok(out) = Command::new("curl.exe")
+        let Ok(out) = Command::new(crate::platform::CURL)
             .args(["-s", "--max-time", "10", &url])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .output()
         else {
-            return Some(LoginOutcome::Failed("curl.exe não encontrado neste PC.".into()))
+            return Some(LoginOutcome::Failed("curl não encontrado neste computador.".into()))
         }
         body = String::from_utf8_lossy(&out.stdout)
         if let Some(token) = json_string(&body, "accessToken") {
@@ -379,7 +379,7 @@ func void respond_http(stream: &mut TcpStream, status: u16, text: &str) {
 }
 
 func Result<(u16, String), String> post_form(url: &str, body: &str) {
-    mut child = Command::new("curl.exe")
+    mut child = Command::new(crate::platform::CURL)
         .args([
             "-sS",
             "--max-time",
@@ -398,7 +398,7 @@ func Result<(u16, String), String> post_form(url: &str, body: &str) {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| "curl.exe não encontrado neste PC.".to_owned())?
+        .map_err(|_| "curl não encontrado neste computador.".to_owned())?
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(body.as_bytes())
     }
@@ -726,7 +726,7 @@ pub(crate) func bool cred_write(host: &str, secret: &str) {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt
+        import {PermissionsExt} from @os::unix::fs
         let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600))
     }
     return true
@@ -828,7 +828,7 @@ func Option<(String, String)> curl_config(url: &str, cfg: &str, body: Option<&se
         cfg.push_str("header = \"Content-Type: application/json\"\n")
         cfg.push_str(&format!("data-binary = \"{text}\"\n"));
     }
-    mut child = Command::new("curl.exe")
+    mut child = Command::new(crate::platform::CURL)
         .args(["-sS", "--max-time", "15", "-w", "\n%{http_code}", "-K", "-", url])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -862,7 +862,7 @@ func (bool, String) jev_test(key: &str) {
     })
     cfg = format!("header = \"Authorization: Bearer {key}\"\n")
     let Some((code, reply)) = curl_config("https://api.typesafe.ai/v1/systemone", &cfg, Some(&body)) else {
-        return (false, "curl.exe não encontrado neste PC.".into())
+        return (false, "curl não encontrado neste computador.".into())
     }
     said = server_message(&reply).map(|m| format!(" O servidor disse: \u{201c}{m}\u{201d}")).unwrap_or_default()
     match code.as_str() {
@@ -891,7 +891,7 @@ func (bool, String) run_http_test(host: &str, key: &str) {
         return jev_test(key)
     }
     let (url, cfg) = test_endpoint(host, key)
-    mut child = match Command::new("curl.exe")
+    mut child = match Command::new(crate::platform::CURL)
         .args(["-sS", "-o", "NUL", "-w", "%{http_code}", "--max-time", "10", "-K", "-", url])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -899,7 +899,7 @@ func (bool, String) run_http_test(host: &str, key: &str) {
         .spawn()
     {
         Ok(c) => c,
-        Err(_) => return (false, "curl.exe não encontrado neste PC.".into()),
+        Err(_) => return (false, "curl não encontrado neste computador.".into()),
     }
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(cfg.as_bytes())
@@ -946,13 +946,13 @@ pub func Result<Vec<String>, String> list_models(host: &str) {
         ),
         _ => test_endpoint(host, &key),
     }
-    mut child = Command::new("curl.exe")
+    mut child = Command::new(crate::platform::CURL)
         .args(["-sS", "--max-time", "15", "-w", "\n%{http_code}", "-K", "-", url])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| "curl.exe não encontrado neste PC.".to_owned())?
+        .map_err(|_| "curl não encontrado neste computador.".to_owned())?
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(cfg.as_bytes())
     }

@@ -1,0 +1,19 @@
+// Standalone Astra AOT smoke test for atomic storage used by preference state.
+// This does not exercise the existing MoonFall host or imply it uses Astra yet.
+import { atomic_load, atomic_store, atomic_swap } from @atomic
+
+func main() {
+    // Independent slots represent the five on/off preference defaults.
+    atomic_store(0, 1)
+    atomic_store(1, 0)
+    atomic_store(2, 0)
+    atomic_store(3, 1)
+    atomic_store(4, 1)
+    auto old = atomic_swap(1, 1)
+    if old == 0 && atomic_load(0) == 1 && atomic_load(1) == 1 &&
+       atomic_load(2) == 0 && atomic_load(3) == 1 && atomic_load(4) == 1 {
+        println("astra-atomic-preferences: ok")
+    } else {
+        println("astra-atomic-preferences: failed")
+    }
+}

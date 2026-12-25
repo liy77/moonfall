@@ -1,0 +1,388 @@
+// Luna configures herself when asked, with no model in between: where the pill opens (top or
+// bottom, which monitor), Ajustes and its tabs, her switches and themes, switching to another
+// program or back, and what she remembers. Runs on any thread; what touches the window or the
+// UI signals is queued and applied by the tray's tick on the UI thread.
+
+import {context, notes, prefs} from crate
+import {Outcome} from crate::fastpath
+import { SignalBridge } from @uikit
+import { Mutex } from @sync
+
+enum Change {
+    Signal(&'static str, i32),
+    Settings(i32),
+    PlacePill,
+    ClosePill,
+}
+
+static PENDING: Mutex<Vec<Change>> = Mutex::new(Vec::new())
+
+func void queue(change: Change) {
+    if let Ok(mut q) = PENDING.lock() {
+        q.push(change);
+    }
+}
+
+/// Applies the queued changes; called from the tray's tick.
+pub func void apply(b: &mut SignalBridge<'_>) {
+    changes = PENDING.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
+    for change in changes {
+        match change {
+            Change::Signal(name, value) => b.set_i32(name, value),
+            Change::Settings(tab) => crate::tray::open_settings(tab),
+            Change::PlacePill => crate::tray::place_pill(),
+            Change::ClosePill => crate::tray::dismiss_pill(),
+        }
+    }
+}
+
+/// The request without Luna's name in front ("Luna, vai pro monitor 2").
+pub func String without_name(text: &str) {
+    t = text.trim()
+    folded = crate::safety::fold(t)
+    for name in ["ei luna", "oi luna", "ola luna", "hey luna", "luna", "moonfall"] {
+        if folded.starts_with(name) {
+            rest = &folded[name.len()..]
+            if rest.is_empty() || rest.starts_with([',', ' ', '.', '!', ':']) {
+                // The fold keeps byte lengths for these ASCII names, so the cut lands on the same spot.
+                cut = t.char_indices().nth(name.chars().count()).map(|(i, _)| i).unwrap_or(t.len())
+                return t[cut..].trim_start_matches([',', ' ', '.', '!', ':']).to_owned()
+            }
+        }
+    }
+    return t.to_owned()
+}
+
+func Vec<String> plain_words(text: &str) {
+    return crate::safety::fold(text)
+        .split(|c: char| !c.is_alphanumeric() && c != '-')
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+func bool has(words: &[String], list: &[&str]) {
+    return words.iter().any(|w| list.contains(&w.as_str()))
+}
+
+func bool has_phrase(words: &[String], phrase: &str) {
+    return format!(" {} ", words.join(" ")).contains(&format!(" {phrase} "))
+}
+
+/// Luna, her bar or "you".
+const SELF: &[&str] = &["voce", "vc", "ela", "se", "te", "barra", "barrinha", "pilula", "luna", "janelinha", "janela", "moonfall"]
+const MOVE: &[&str] = &[
+    "vai", "va", "ir", "move", "mova", "mover", "moves", "coloca", "coloque", "colocar", "poe", "ponha", "por", "fica", "fique", "ficar",
+    "joga", "jogue", "manda", "mande", "leva", "leve", "levar", "passa", "passe", "passar", "muda", "mude", "mudar", "troca", "troque",
+    "trocar", "posiciona", "posicione", "aparece", "aparecer", "abre", "abra", "abrir", "desce", "sobe", "volta", "volte", "voltar",
+    "move-se", "go", "put",
+]
+const DOWN: &[&str] = &["baixo", "embaixo", "rodape", "inferior", "bottom", "down"]
+const UP: &[&str] = &["cima", "topo", "superior", "top", "up"]
+const SCROLLED: &[&str] = &["pagina", "feed", "site", "rola", "rolar", "role", "timeline", "lista", "conversa", "chat", "texto", "video", "documento", "volume", "som", "brilho"]
+
+func Option<i32> pill_position(words: &[String]) {
+    if !has(words, MOVE) || has(words, SCROLLED) || has(words, &["monitor", "tela", "display", "screen", "monitores"]) {
+        return None
+    }
+    down = has(words, DOWN)
+    up = has(words, UP)
+    if down == up {
+        return None
+    }
+    // "desce"/"sobe" alone scroll the page; Luna moves only when she is the one named.
+    if !has(words, SELF) {
+        return None
+    }
+    return Some(if down { 1 } else { 0 })
+}
+
+enum MonitorTarget {
+    Number(i32),
+    Primary,
+    Pointer,
+    Next(i32),
+    Side(bool),
+}
+
+func Option<MonitorTarget> monitor_target(words: &[String]) {
+    screen = has(words, &["monitor", "monitores", "display", "screen", "tela", "telas"])
+    if !screen {
+        return None
+    }
+    // Configurações › Tela, a print, the lock screen, full screen: never Luna's monitor.
+    if has(words, &["configuracao", "configuracoes", "brilho", "resolucao", "print", "captura", "bloqueia", "trava", "cheia", "inteira", "escala", "fundo", "papel", "descanso"]) {
+        return None
+    }
+    if has_phrase(words, "do mouse") || has_phrase(words, "onde esta o mouse") || has_phrase(words, "onde ta o mouse") || has_phrase(words, "segue o mouse") || has_phrase(words, "seguir o mouse") || has_phrase(words, "siga o mouse") {
+        return Some(MonitorTarget::Pointer)
+    }
+    if has(words, &["principal", "primario", "main", "primary"]) {
+        return Some(MonitorTarget::Primary)
+    }
+    const ORDINALS: [(&str, i32); 16] = [
+        ("primeiro", 1), ("primeira", 1), ("1", 1), ("um", 1), ("segundo", 2), ("segunda", 2), ("2", 2), ("dois", 2),
+        ("terceiro", 3), ("terceira", 3), ("3", 3), ("tres", 3), ("quarto", 4), ("quarta", 4), ("4", 4), ("quatro", 4),
+    ]
+    // "monitor 2", "segundo monitor", "tela um": the number next to the screen word.
+    for (i, w) in words.iter().enumerate() {
+        if let Some((_, n)) = ORDINALS.iter().find(|(o, _)| *o == w.as_str()) {
+            near = words.get(i + 1).is_some_and(|x| matches!(x.as_str(), "monitor" | "tela" | "display" | "screen"))
+                || i > 0 && matches!(words[i - 1].as_str(), "monitor" | "tela" | "display" | "screen")
+            // "um" is also "a": only right after the screen word ("monitor um").
+            if near && !(w.as_str() == "um" && !(i > 0 && matches!(words[i - 1].as_str(), "monitor" | "tela"))) {
+                return Some(MonitorTarget::Number(*n))
+            }
+        }
+    }
+    if has(words, &["outro", "outra", "proximo", "proxima", "seguinte", "next", "other"]) {
+        return Some(MonitorTarget::Next(1))
+    }
+    if has(words, &["anterior", "previous"]) {
+        return Some(MonitorTarget::Next(-1))
+    }
+    if has(words, &["esquerdo", "esquerda", "left"]) {
+        return Some(MonitorTarget::Side(false))
+    }
+    if has(words, &["direito", "direita", "right"]) {
+        return Some(MonitorTarget::Side(true))
+    }
+    return None
+}
+
+/// Ajustes tabs by the words people use for them.
+const TABS: &[(&[&str], i32, &str)] = &[
+    (&["provedores", "provedor", "modelo", "modelos", "ia", "api", "chave", "chaves", "providers"], 0, "Provedores"),
+    (&["voz", "voice", "fala", "falar", "microfone"], 1, "Voz"),
+    (&["atalho", "atalhos", "tecla", "teclas", "shortcut"], 2, "Atalho"),
+    (&["acoes", "acao", "actions"], 3, "Ações"),
+    (&["salvaguardas", "salvaguarda", "seguranca", "safeguards"], 4, "Salvaguardas"),
+    (&["aparencia", "tema", "temas", "visual", "appearance"], 5, "Aparência"),
+    (&["privacidade", "privacy"], 6, "Privacidade"),
+    (&["geral", "general"], 7, "Geral"),
+    (&["skills", "skill", "habilidades", "habilidade", "procedimentos"], 8, "Skills"),
+    (&["memoria", "memorias", "memory", "lembrancas"], 9, "Memória"),
+    (&["historico", "history"], 10, "Histórico"),
+    (&["conexoes", "conexao", "integracoes", "connections", "contatos"], 11, "Conexões"),
+    (&["mcp", "ferramentas", "tools"], 12, "MCP"),
+    (&["downloads", "download", "baixados", "locais"], 13, "Downloads"),
+    (&["mascote", "mascotes", "carinha", "mascot"], 14, "Mascotes"),
+]
+
+/// Configurações pages of the system itself: those stay with the FastPath.
+const SYSTEM_PAGES: &[&str] = &[
+    "windows", "sistema", "computador", "pc", "notebook", "wifi", "wi-fi", "rede", "bluetooth", "som", "audio", "tela", "monitor",
+    "display", "brilho", "bateria", "energia", "notificacoes", "atualizacao", "atualizacoes", "update", "papel", "fundo", "mouse",
+    "teclado", "idioma", "data", "hora", "aplicativos", "armazenamento", "disco",
+]
+
+func Option<i32> settings_tab(words: &[String]) {
+    opens = has(words, &["abre", "abra", "abrir", "mostra", "mostre", "mostrar", "vai", "va", "ir", "entra", "entre", "open", "show", "go", "quero", "acessa", "acesse"])
+    asks = has(words, &["configuracoes", "configuracao", "config", "configs", "ajustes", "ajuste", "preferencias", "opcoes", "settings", "aba"])
+    if !opens || !asks {
+        return None
+    }
+    mine = has(words, &["sua", "suas", "seu", "seus", "luna", "moonfall", "aba"])
+    tab = TABS.iter().find(|(keys, _, _)| has(words, keys)).map(|(_, t, _)| *t)
+    if has(words, SYSTEM_PAGES) && !mine {
+        return None
+    }
+    return Some(tab.unwrap_or(-1))
+}
+
+/// Switch signals by the words for them.
+const SWITCHES: &[(&[&str], &str, &str)] = &[
+    (&["reacoes", "reacao", "emoji", "emojis", "reactions"], "reactions", "as reações"),
+    (&["borda"], "screenBorder", "a borda da tela"),
+    (&["memoria", "lembrar", "anotar"], "memAuto", "a memória automática"),
+    (&["historico"], "journalOn", "o histórico"),
+    (&["mascote", "carinha", "rostinho"], "mascot", "a mascote"),
+]
+
+func Option<(&'static str, i32, String)> switch(words: &[String]) {
+    on = has(words, &["liga", "ligue", "ligar", "ativa", "ative", "ativar", "habilita", "habilite", "habilitar", "mostra", "mostre", "acende", "acenda", "volta", "turn"])
+        && !has(words, &["desliga", "off"])
+    off = has(words, &["desliga", "desligue", "desligar", "desativa", "desative", "desativar", "desabilita", "desabilite", "esconde", "esconda", "tira", "tire", "remove", "remova", "some", "sumir", "off"])
+    if on == off || words.len() > 8 {
+        return None
+    }
+    if has(words, &["tema"]) {
+        return None
+    }
+    found = SWITCHES.iter().find(|(keys, _, _)| has(words, keys))?
+    return Some((found.1, i32::from(on), found.2.to_string()))
+}
+
+func Option<(&'static str, i32, &'static str)> theme(words: &[String]) {
+    if !has(words, &["tema", "modo", "visual", "aparencia", "theme"]) || !has(words, &["muda", "mude", "mudar", "troca", "troque", "trocar", "coloca", "coloque", "usa", "use", "poe", "ponha", "deixa", "deixe", "ativa", "ative", "liga"]) {
+        return None
+    }
+    ajustes = has(words, &["ajustes", "janela", "app", "aplicativo", "configuracoes"])
+    if ajustes {
+        if has(words, &["luar"]) { return Some(("uiTheme", 1, "Luar")) }
+        if has(words, &["eclipse"]) { return Some(("uiTheme", 2, "Eclipse")) }
+        if has_phrase(words, "lua nova") || has(words, &["padrao"]) { return Some(("uiTheme", 0, "Lua Nova")) }
+    }
+    if has(words, &["claro", "clara", "light", "branco", "branca"]) { return Some(("pillTheme", 2, "Claro")) }
+    if has(words, &["escuro", "escura", "dark", "preto", "preta"]) { return Some(("pillTheme", 1, "Escuro")) }
+    if has(words, &["vidro", "glass", "liquid", "transparente", "padrao"]) { return Some(("pillTheme", 0, "Liquid Glass")) }
+    if has(words, &["luar"]) { return Some(("uiTheme", 1, "Luar")) }
+    if has(words, &["eclipse"]) { return Some(("uiTheme", 2, "Eclipse")) }
+    return None
+}
+
+/// "troca pro Chrome", "vai pro WhatsApp", "mostra o Spotify", "volta pro anterior".
+func Option<String> switch_target(text: &str, words: &[String]) {
+    const LEADS: [&str; 22] = [
+        "troca pro ", "troca para o ", "troca para a ", "troca para ", "troque pro ", "muda pro ", "muda para o ", "muda para ", "mude para ",
+        "vai pro ", "vai para o ", "vai para a ", "va para o ", "me leva pro ", "me leva para o ", "mostra o ", "mostra a ", "mostre o ",
+        "foca no ", "foca na ", "volta pro ", "volta para o ",
+    ]
+    folded = crate::safety::fold(text.trim().trim_end_matches(['.', '!', '?']))
+    rest = LEADS.iter().find_map(|l| folded.strip_prefix(l))?.trim()
+    if rest.is_empty() || rest.split_whitespace().count() > 4 || has(words, &["monitor", "tela", "baixo", "cima", "aba", "configuracoes", "ajustes"]) {
+        return None
+    }
+    name = rest.strip_prefix("o ").or_else(|| rest.strip_prefix("a ")).unwrap_or(rest)
+    return Some(name.to_owned())
+}
+
+func Option<String> remember(text: &str) {
+    const LEADS: [&str; 12] = [
+        "lembra que ", "lembre que ", "lembre-se que ", "lembre-se de que ", "lembra de que ", "guarda que ", "guarde que ",
+        "anota que ", "anote que ", "salva que ", "memoriza que ", "remember that ",
+    ]
+    t = text.trim()
+    folded = crate::safety::fold(t)
+    lead = LEADS.iter().find(|l| folded.starts_with(*l))?
+    rest = t.chars().skip(lead.chars().count()).collect::<String>()
+    return (rest.trim().chars().count() >= 3).then(|| rest.trim().to_owned())
+}
+
+func Option<String> forget(text: &str) {
+    const LEADS: [&str; 6] = ["esquece que ", "esqueca que ", "esquece de que ", "apaga da memoria que ", "forget that ", "esquece "]
+    t = text.trim()
+    folded = crate::safety::fold(t)
+    lead = LEADS.iter().find(|l| folded.starts_with(*l))?
+    rest = t.chars().skip(lead.chars().count()).collect::<String>()
+    return (rest.trim().chars().count() >= 3).then(|| rest.trim().to_owned())
+}
+
+func bool asks_what_she_knows(words: &[String]) {
+    joined = words.join(" ")
+    return ["o que voce sabe sobre mim", "o que voce sabe de mim", "o que voce lembra de mim", "o que voce lembra sobre mim", "what do you know about me", "o que tem na sua memoria", "o que voce guardou"]
+        .iter()
+        .any(|p| joined.contains(p))
+}
+
+func Outcome done(text: impl Into<String>) {
+    return Outcome::Done(crate::i18n::tr(&text.into()))
+}
+
+/// Handles a request about Luna herself; None for anything else.
+pub func Option<Outcome> run(text: &str) {
+    let text = without_name(text)
+    words = plain_words(&text)
+    if words.is_empty() {
+        return None
+    }
+    if let Some(fact) = remember(&text) {
+        return Some(match notes::add_fact(&fact) {
+            Ok(()) => done("Anotado, vou lembrar disso."),
+            Err(why) => done(why),
+        })
+    }
+    if let Some(what) = forget(&text) {
+        removed = notes::forget(&what)
+        return Some(if removed.is_empty() { done("Não achei isso na minha memória.") } else { done(format!("Esqueci: {}", removed.join("; "))) })
+    }
+    if asks_what_she_knows(&words) {
+        facts = notes::facts()
+        return Some(if facts.is_empty() {
+            done("Ainda não guardei nada sobre você.")
+        } else {
+            recent: Vec<String> = facts.iter().rev().take(6).cloned().collect()
+            Outcome::Done(format!("{} {}", crate::i18n::tr("Sei, entre outras coisas, que:"), recent.join("; ")))
+        })
+    }
+    if let Some(target) = monitor_target(&words) {
+        return Some(move_to_monitor(target))
+    }
+    if let Some(pos) = pill_position(&words) {
+        prefs::set_signal("pillPos", pos)
+        queue(Change::Signal("pillPos", pos))
+        queue(Change::PlacePill)
+        return Some(done(if pos == 1 { "Pronto, agora eu fico embaixo." } else { "Pronto, agora eu fico em cima." }))
+    }
+    if let Some((signal, value, label)) = theme(&words) {
+        prefs::set_signal(signal, value)
+        queue(Change::Signal(signal, value))
+        return Some(Outcome::Done(format!("{} {label}.", crate::i18n::tr("Tema"))))
+    }
+    if let Some((signal, value, label)) = switch(&words) {
+        prefs::set_signal(signal, value)
+        queue(Change::Signal(signal, value))
+        return Some(Outcome::Done(format!("{} {label}.", crate::i18n::tr(if value == 1 { "Liguei" } else { "Desliguei" }))))
+    }
+    if let Some(tab) = settings_tab(&words) {
+        queue(Change::Settings(tab))
+        let label = TABS.iter().find(|(_, t, _)| *t == tab).map(|(_, _, l)| format!("Ajustes › {l}")).unwrap_or_else(|| "Ajustes".into())
+        return Some(Outcome::Opened(label))
+    }
+    if matches!(words.join(" ").as_str(), "some" | "sai" | "fecha" | "pode fechar" | "tchau" | "vai embora" | "esconde" | "se esconde" | "fecha voce" | "close") {
+        queue(Change::ClosePill)
+        return Some(done("Até já!"))
+    }
+    if has_phrase(&words, "janela anterior") || has_phrase(&words, "app anterior") || has_phrase(&words, "programa anterior") || matches!(words.join(" ").as_str(), "volta" | "volta pro anterior" | "volta para o anterior" | "volta pra onde eu estava") {
+        hwnd = crate::tray::previous_window()
+        return Some(if hwnd != 0 && crate::uia::activate(hwnd) { done("Voltei para a janela anterior.") } else { done("Não achei a janela anterior.") })
+    }
+    if let Some(name) = switch_target(&text, &words) {
+        if let Some(shown) = context::focus(&name) {
+            return Some(Outcome::Done(format!("{} {shown}.", crate::i18n::tr("Troquei para"))))
+        }
+        if let Some(opened) = crate::fastpath::open_app(&name) {
+            context::note_app(&opened)
+            return Some(Outcome::Opened(opened))
+        }
+        return None
+    }
+    return None
+}
+
+/// Moves the pill to a monitor and keeps it there for the next calls.
+func Outcome move_to_monitor(target: MonitorTarget) {
+    list = crate::tray::displays()
+    if list.is_empty() {
+        return done("Não consegui ler os monitores deste computador.")
+    }
+    count = list.len() as i32
+    current = crate::tray::pill_display().or_else(crate::tray::cursor_display).map(|i| i as i32).unwrap_or(1)
+    choice = match target {
+        MonitorTarget::Pointer => 0,
+        MonitorTarget::Primary => -1,
+        MonitorTarget::Number(n) => {
+            if n > count {
+                return Outcome::Done(if count == 1 {
+                    crate::i18n::tr("Só tem um monitor ligado neste computador.")
+                } else {
+                    format!("{} {count} {}", crate::i18n::tr("Só tem"), crate::i18n::tr("monitores ligados."))
+                })
+            }
+            n
+        }
+        MonitorTarget::Next(step) => (current - 1 + step).rem_euclid(count) + 1,
+        MonitorTarget::Side(right) => {
+            mut order: Vec<usize> = (0..list.len()).collect()
+            order.sort_by_key(|i| list[*i].bounds.0)
+            (if right { *order.last().unwrap_or(&0) } else { order[0] }) as i32 + 1
+        }
+    }
+    prefs::set_pill_monitor(choice)
+    queue(Change::PlacePill)
+    return Outcome::Done(match choice {
+        0 => crate::i18n::tr("Pronto, eu abro no monitor onde estiver o mouse."),
+        -1 => crate::i18n::tr("Pronto, agora eu fico no monitor principal."),
+        n => format!("{} {n}.", crate::i18n::tr("Pronto, agora eu fico no monitor")),
+    })
+}

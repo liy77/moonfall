@@ -1,0 +1,72 @@
+// Build with `astra native tests/astra_mascot_frame.mika -o <path>` and run
+// the resulting executable. This imports the same source as the Precise host.
+import("../host/mascot_frame.mika")
+
+// Original host branch structure, kept as a test oracle.
+func i64 original_frame(pill: bool, speaking: bool, mood: i64, tick: i64, has_gaze: bool, gx: i64, gy: i64) {
+    if pill && speaking { return 217 + tick % 8 }
+    if mood == 0 {
+        if has_gaze { return 192 + (gy + 2) * 5 + (gx + 2) }
+        return tick % 32
+    }
+    mut clamped = mood
+    if clamped < 0 { clamped = 0 }
+    if clamped > 5 { clamped = 5 }
+    return clamped * 32 + tick % 32
+}
+
+func main() {
+    mut failures = 0
+    // Speaking overrides mood and gaze only while the pill is displayed.
+    if mascot_frame(true, true, 4, 7, true, 2, 2) != 224 { failures = failures + 1 }
+    if mascot_frame(true, true, 0, 8, false, 0, 0) != 217 { failures = failures + 1 }
+    if mascot_frame(false, true, 4, 7, true, 2, 2) != 135 { failures = failures + 1 }
+    // Idle gaze covers the complete 5x5 sprite grid.
+    if mascot_frame(false, false, 0, 31, true, -2, -2) != 192 { failures = failures + 1 }
+    if mascot_frame(true, false, 0, 31, true, 0, 0) != 204 { failures = failures + 1 }
+    if mascot_frame(true, false, 0, 31, true, 2, 2) != 216 { failures = failures + 1 }
+    // Missing gaze and nonzero moods wrap at 32; mood is clamped to 0..5.
+    if mascot_frame(true, false, 0, 32, false, 0, 0) != 0 { failures = failures + 1 }
+    if mascot_frame(false, false, -1, 31, true, 2, 2) != 31 { failures = failures + 1 }
+    if mascot_frame(false, false, 1, 32, false, 0, 0) != 32 { failures = failures + 1 }
+    if mascot_frame(false, false, 5, 31, false, 0, 0) != 191 { failures = failures + 1 }
+    if mascot_frame(false, false, 6, 32, false, 0, 0) != 160 { failures = failures + 1 }
+    // Cover both booleans, clamping boundaries, wraparound and the gaze grid.
+    mut p = 0
+    while p < 2 {
+        mut s = 0
+        while s < 2 {
+            mut mood = -2
+            while mood <= 7 {
+                mut tick = 0
+                while tick < 65 {
+                    mut gaze = 0
+                    while gaze < 2 {
+                        mut gx = -2
+                        while gx <= 2 {
+                            mut gy = -2
+                            while gy <= 2 {
+                                if mascot_frame(p == 1, s == 1, mood, tick, gaze == 1, gx, gy) != original_frame(p == 1, s == 1, mood, tick, gaze == 1, gx, gy) {
+                                    failures = failures + 1
+                                }
+                                gy = gy + 1
+                            }
+                            gx = gx + 1
+                        }
+                        gaze = gaze + 1
+                    }
+                    tick = tick + 1
+                }
+                mood = mood + 1
+            }
+            s = s + 1
+        }
+        p = p + 1
+    }
+    if failures == 0 {
+        println("astra-mascot-frame: ok")
+    } else {
+        println("astra-mascot-frame: FAILED")
+        println(failures)
+    }
+}

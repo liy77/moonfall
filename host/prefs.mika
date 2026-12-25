@@ -2,14 +2,14 @@
 // while it acts, notes it may save to Memória by itself, and whether requests go to Histórico.
 // Saved in `prefs.json`; the agent thread reads them through atomics, never the UI.
 
-use mui_runtime::native::SignalBridge
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering}
+import { SignalBridge } from mui_runtime::native
+import { AtomicBool, AtomicI32, Ordering } from @atomic
 
 /// Switch signal, saved key and default. The border and self-written memory start off.
 const SWITCHES: &[(&str, &str, bool)] = &[
     ("reactions", "reactions", true),
     ("screenBorder", "screenBorder", false),
-    ("memAuto", "memoryAuto", false),
+    ("memAuto", "memoryAuto", true),
     ("journalOn", "history", true),
     ("mascot", "mascot", true),
 ]
@@ -21,13 +21,50 @@ const THEMES: &[(&str, &str, i32)] = &[
     ("pillPos", "pillPos", 0),
 ]
 
-static VALUES: [AtomicBool; 5] = [AtomicBool::new(true), AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(true), AtomicBool::new(true)]
+static VALUES: [AtomicBool; 5] = [AtomicBool::new(true), AtomicBool::new(false), AtomicBool::new(true), AtomicBool::new(true), AtomicBool::new(true)]
 static THEME_VALUES: [AtomicI32; 3] = [AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0)]
 static LOADED: AtomicBool = AtomicBool::new(false)
 
 pub func i32 pill_pos() {
     load()
     return THEME_VALUES[2].load(Ordering::SeqCst)
+}
+
+/// The monitor the pill opens on: 0 the one under the pointer, -1 the primary, N the Nth.
+static MONITOR: AtomicI32 = AtomicI32::new(0)
+
+pub func i32 pill_monitor() {
+    load()
+    return MONITOR.load(Ordering::SeqCst)
+}
+
+pub func void set_pill_monitor(value: i32) {
+    load()
+    MONITOR.store(value.clamp(-1, 16), Ordering::SeqCst)
+    save();
+}
+
+/// Applies a switch or theme by its signal name from code (Luna configuring herself); the tick
+/// then shows it in Ajustes. Returns false for an unknown name.
+pub func bool set_signal(signal: &str, value: i32) {
+    load()
+    if let Some(i) = SWITCHES.iter().position(|(s, _, _)| *s == signal) {
+        VALUES[i].store(value != 0, Ordering::SeqCst)
+    } else if let Some(i) = THEMES.iter().position(|(s, _, _)| *s == signal) {
+        THEME_VALUES[i].store(value.clamp(0, 2), Ordering::SeqCst)
+    } else {
+        return false
+    }
+    save()
+    return true
+}
+
+pub func Option<i32> signal_value(signal: &str) {
+    load()
+    if let Some(i) = SWITCHES.iter().position(|(s, _, _)| *s == signal) {
+        return Some(i32::from(VALUES[i].load(Ordering::SeqCst)))
+    }
+    return THEMES.iter().position(|(s, _, _)| *s == signal).map(|i| THEME_VALUES[i].load(Ordering::SeqCst))
 }
 
 func std::path::PathBuf path() {
@@ -46,6 +83,14 @@ func void load() {
         v = json[key].as_i64().map_or(*default, |n| (n as i32).clamp(0, 2))
         THEME_VALUES[i].store(v, Ordering::SeqCst);
     }
+    MONITOR.store(json["pillMonitor"].as_i64().map_or(0, |n| (n as i32).clamp(-1, 16)), Ordering::SeqCst);
+    // Memory used to start off and every save wrote that down: turn it on once for everyone.
+    if json.get("memoryAutoOn").is_none() {
+        VALUES[2].store(true, Ordering::SeqCst)
+        if json.is_object() {
+            save();
+        }
+    }
 }
 
 func void save() {
@@ -54,6 +99,8 @@ func void save() {
     for (i, (_, key, _)) in THEMES.iter().enumerate() {
         map.insert((*key).to_owned(), THEME_VALUES[i].load(Ordering::SeqCst).into());
     }
+    map.insert("pillMonitor".to_owned(), MONITOR.load(Ordering::SeqCst).into());
+    map.insert("memoryAutoOn".to_owned(), true.into());
     if let Ok(text) = serde_json::to_string_pretty(&serde_json::Value::Object(map)) {
         let _ = std::fs::create_dir_all(crate::tray::data_dir())
         let _ = std::fs::write(path(), text + "\n")
@@ -84,10 +131,47 @@ pub func bool history_on() {
 #[derive(Default)]
 pub struct PrefsHost {
     shown: Option<([bool; 5], [i32; 3])>,
+    /// The monitor choice and monitor count last shown in Ajustes.
+    screen: Option<(i32, i32)>,
+}
+
+/// The saved monitor (0 pointer, -1 primary, N) as Ajustes shows it (0, 9, N), and back.
+func i32 screen_signal(monitor: i32) {
+    return if monitor < 0 { 9 } else { monitor }
+}
+
+func i32 screen_choice(signal: i32) {
+    return if signal == 9 { -1 } else { signal.clamp(0, 16) }
 }
 
 impl PrefsHost {
+    func void sync_screen(&mut self, b: &mut SignalBridge<'_>) {
+        count = (crate::tray::displays().len() as i32).max(1)
+        saved = screen_signal(pill_monitor())
+        let Some((shown, shown_count)) = self.screen else {
+            b.set_i32("pillScreen", saved)
+            b.set_i32("monitorCount", count)
+            self.screen = Some((saved, count))
+            return
+        }
+        if count != shown_count {
+            b.set_i32("monitorCount", count)
+        }
+        picked = b.get_i32("pillScreen")
+        if picked != shown {
+            set_pill_monitor(screen_choice(picked))
+            self.screen = Some((picked, count))
+        } else if saved != shown {
+            // Luna moved the pill by voice: Ajustes follows.
+            b.set_i32("pillScreen", saved)
+            self.screen = Some((saved, count))
+        } else {
+            self.screen = Some((shown, count))
+        }
+    }
+
     pub func void tick(&mut self, b: &mut SignalBridge<'_>) {
+        self.sync_screen(b)
         let (shown, themes) = match &mut self.shown {
             Some(s) => s,
             None => {
@@ -105,7 +189,7 @@ impl PrefsHost {
         }
         mut changed = false
         for (i, (signal, _, _)) in SWITCHES.iter().enumerate() {
-            let on = b.get_i32(signal) != 0
+            auto on = b.get_i32(signal) != 0
             if shown[i] != on {
                 shown[i] = on
                 VALUES[i].store(on, Ordering::SeqCst)
@@ -113,7 +197,7 @@ impl PrefsHost {
             }
         }
         for (i, (signal, _, _)) in THEMES.iter().enumerate() {
-            let v = b.get_i32(signal).clamp(0, 2)
+            auto v = b.get_i32(signal).clamp(0, 2)
             if themes[i] != v {
                 themes[i] = v
                 THEME_VALUES[i].store(v, Ordering::SeqCst)
@@ -123,23 +207,21 @@ impl PrefsHost {
         pill = b.get_i32("screen") == 2 && shown[4]
         if pill || (b.get_i32("screen") == 1 && b.get_i32("tab") == 14) {
             static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new()
-            let tick = (START.get_or_init(std::time::Instant::now).elapsed().as_millis() / 83) as usize
+            auto tick = (START.get_or_init(std::time::Instant::now).elapsed().as_millis() / 83) as usize
             mood = if !pill { b.get_i32("demoFace") }
                 else if b.get_i32("pillMic") == 1 { 1 }
                 else { match b.get_i32("pillAgent") {
                     1 if b.get("pillTitle") == Some(crate::i18n::tr("Pensando…").as_str()) => 2,
                     1 => 3, 2 | 4 => 5, 3 if b.get_i32("pillReact") == 11 => 5, 3 => 4, _ => 0,
                 }}
-            frame = if pill && crate::speech::speaking() {
-                217 + (tick % 8) as i32
-            } else if mood == 0 {
-                match crate::tray::luna_gaze(pill) {
-                    Some((gx, gy)) => 192 + (gy + 2) * 5 + (gx + 2),
-                    None => (tick % 32) as i32,
-                }
-            } else {
-                mood.clamp(0, 5) * 32 + (tick % 32) as i32
-            }
+            speaking = pill && crate::speech::speaking()
+            sampled = if speaking { None } else { crate::tray::luna_gaze(pill) }
+            gaze = sampled.filter(|_| mood == 0 || (pill && crate::tray::pointer_moving()))
+            let (gx, gy) = gaze.unwrap_or((0, 0))
+            frame = crate::mascot_frame::mascot_frame(
+                pill, speaking, mood as i64, (tick % 32) as i64,
+                gaze.is_some(), gx as i64, gy as i64,
+            ) as i32
             if b.get_i32("lunaFrame") != frame { b.set_i32("lunaFrame", frame); }
             b.keep_animating();
         }

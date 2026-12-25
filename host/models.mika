@@ -3,11 +3,10 @@
 // slots this host fills and pages; the choices are saved in `models.json`. Work happens only
 // while the editor is open, and the model list is fetched once per open combo.
 
-use crate::providers
-use mui_runtime::native::SignalBridge
-use std::collections::HashMap
-use std::sync::{Arc, Mutex}
-
+import {providers} from crate
+import { SignalBridge } from @uikit
+import { HashMap } from @collections
+import { Arc, Mutex } from @sync
 const SLOTS: usize = 8
 
 /// The effort values a provider's API takes, with the label shown in the combo. "" sends none,
@@ -101,7 +100,7 @@ enum Check {
 }
 
 func Check check(name: &str) {
-    use crate::llm::Kind
+    import {Kind} from crate::llm
     match name {
         "Grok Build" => Check::Ask(Kind::Grok),
         "OpenAI Compatible" => Check::Ask(Kind::OpenAI),

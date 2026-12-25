@@ -2,14 +2,14 @@
 // Mirrors the Parakeet downloader in voice.rs: curl.exe with progress, cancel, and remove,
 // stored under %LOCALAPPDATA%\MoonFall\models\.
 
-use mui_runtime::native::SignalBridge
-use std::fs
-use std::path::{Path, PathBuf}
-use std::process::{Child, Command, Stdio}
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering}
-use std::sync::{Arc, Mutex}
-use std::thread::{self, JoinHandle}
-use std::time::Duration
+import { SignalBridge } from @uikit
+import {fs} from std
+import { Path, PathBuf } from @path
+import { Child, Command, Stdio } from @process
+import { AtomicBool, AtomicI32, Ordering } from @atomic
+import { Arc, Mutex } from @sync
+import { self, JoinHandle } from @thread
+import { Duration } from @time
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000
 
@@ -189,7 +189,7 @@ func void download_model(spec: &'static ModelSpec, dir: PathBuf, st: Arc<Downloa
         part = dir.join(format!("{name}.part"))
         let _ = fs::remove_file(&part)
 
-        mut cmd = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" })
+        mut cmd = Command::new(crate::platform::CURL)
         cmd.args(["-L", "--fail", "--silent", "--show-error", "-o"])
             .arg(&part)
             .arg(url)
@@ -199,7 +199,7 @@ func void download_model(spec: &'static ModelSpec, dir: PathBuf, st: Arc<Downloa
         crate::platform::no_window(&mut cmd)
         child = cmd.spawn()
         let Ok(child) = child else {
-            set_status(&st, "curl.exe não encontrado neste PC.")
+            set_status(&st, "curl não encontrado neste computador.")
             st.failed.store(true, Ordering::SeqCst)
             st.done.store(true, Ordering::SeqCst)
             return
@@ -443,7 +443,7 @@ impl LocalAiHost {
 
 #[cfg(test)]
 mod tests {
-    use super::*
+    import {*} from super
 
     #[test]
     func void specs_have_unique_ids_and_signals() {

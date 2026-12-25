@@ -12,13 +12,13 @@
 // - The index is built in the background when the app opens and refreshed at most every ten
 //   minutes; a lookup waits only for the very first build, and briefly.
 
-use mui_runtime::native::SignalBridge
-use std::collections::HashMap
-use std::ffi::{c_char, c_int, c_void, CStr, CString}
-use std::path::{Path, PathBuf}
-use std::sync::atomic::{AtomicBool, Ordering}
-use std::sync::{LazyLock, Mutex}
-use std::time::{Duration, Instant}
+import { SignalBridge } from @uikit
+import { HashMap } from @collections
+import { c_char, c_int, c_void, CStr, CString } from @c
+import { Path, PathBuf } from @path
+import { AtomicBool, Ordering } from @atomic
+import { LazyLock, Mutex } from @sync
+import { Duration, Instant } from @time
 
 #[cfg_attr(target_os = "windows", link(name = "winsqlite3"))]
 #[cfg_attr(not(target_os = "windows"), link(name = "sqlite3"))]
@@ -152,6 +152,32 @@ func Vec<PathBuf> locate() {
     }
     // Only the shapes browsers use, never a deep walk: vendor\[product\]User Data\<profile>,
     // vendor\<profile> (Opera) and vendor\[product\]Profiles\<profile> (Firefox family).
+    // Linux keeps profiles under ~/.config/<vendor>[/<product>]/<profile> and ~/.mozilla/firefox/<profile>,
+    // macOS under ~/Library/Application Support/<vendor>[/<product>]/<profile>.
+    #[cfg(not(target_os = "windows"))]
+    {
+        home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+        roots = if cfg!(target_os = "macos") {
+            vec![home.join("Library").join("Application Support")]
+        } else {
+            vec![std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config")), home.join(".mozilla"), home.join("snap")]
+        }
+        for root in roots {
+            for vendor in dirs(&root) {
+                profiles_in(&vendor, &mut found)
+                for p in dirs(&vendor).into_iter().chain(dirs(&vendor.join("Profiles"))) {
+                    if p.join("places.sqlite").is_file() {
+                        found.push(p.join("places.sqlite"));
+                    }
+                }
+                for product in dirs(&vendor) {
+                    profiles_in(&product, &mut found)
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
     for root in ["LOCALAPPDATA", "APPDATA"].iter().filter_map(std::env::var_os).map(PathBuf::from) {
         for vendor in dirs(&root) {
             let name = vendor.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default()
@@ -179,6 +205,7 @@ func Vec<PathBuf> locate() {
             }
         }
     }
+    }
     found.sort()
     found.dedup()
     return found
@@ -192,7 +219,7 @@ const QUERIES: [&str; 2] = [
 func Option<Vec<(String, i64)>> read_db(file: &Path) {
     path = file.to_string_lossy().replace('\\', "/").replace('%', "%25").replace('?', "%3f").replace('#', "%23")
     // `immutable`: no lock is taken and no journal is read, so the running browser is never disturbed.
-    uri = CString::new(format!("file:///{path}?immutable=1")).ok()?
+    uri = CString::new(format!("file:///{}?immutable=1", path.trim_start_matches('/'))).ok()?
     mut db = std::ptr::null_mut()
     unsafe {
         if sqlite3_open_v2(uri.as_ptr(), &mut db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, std::ptr::null()) != SQLITE_OK {
@@ -338,7 +365,7 @@ impl HistoryHost {
 
 #[cfg(test)]
 mod tests {
-    use super::*
+    import {*} from super
 
     #[test]
     func void spoken_names_map_to_hosts() {

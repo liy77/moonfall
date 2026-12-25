@@ -1,0 +1,59 @@
+// Minimal dependencies for type-checking the actual host/prefs.mika in isolation.
+extern crate self as mui_runtime;
+
+pub mod native {
+    pub struct SignalBridge<'a> {
+        pub values: std::collections::HashMap<String, i32>,
+        pub marker: std::marker::PhantomData<&'a ()>,
+    }
+    impl SignalBridge<'_> {
+        pub fn set_i32(&mut self, key: &str, value: i32) { self.values.insert(key.to_owned(), value); }
+        pub fn get_i32(&self, key: &str) -> i32 { *self.values.get(key).unwrap_or(&0) }
+        pub fn get(&self, _: &str) -> Option<&str> { None }
+        pub fn keep_animating(&mut self) {}
+    }
+}
+
+mod tray {
+    pub static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    pub fn data_dir() -> std::path::PathBuf { std::path::PathBuf::from(std::env::var_os("MOONFALL_TEST_DATA").unwrap()) }
+    pub fn luna_gaze(_: bool) -> Option<(i32, i32)> {
+        CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some((0, 0))
+    }
+}
+mod i18n {
+    pub fn tr(s: &str) -> String { s.to_owned() }
+}
+mod speech {
+    pub static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    pub fn speaking() -> bool {
+        CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        true
+    }
+}
+
+#[path = "prefs.mika"]
+mod prefs
+#[path = "mascot_frame.mika"]
+mod mascot_frame
+
+func void main() {
+    let mut bridge = native::SignalBridge { values: std::collections::HashMap::new(), marker: std::marker::PhantomData };
+    let mut host = prefs::PrefsHost::default();
+    bridge.set_i32("screen", 1);
+    bridge.set_i32("tab", 14);
+    host.tick(&mut bridge);
+    assert_eq!(bridge.get_i32("lunaFrame"), 204);
+    assert_eq!(tray::CALLS.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(speech::CALLS.load(std::sync::atomic::Ordering::SeqCst), 0);
+    bridge.set_i32("demoFace", -1);
+    host.tick(&mut bridge);
+    assert!(bridge.get_i32("lunaFrame") < 32);
+    assert_eq!(tray::CALLS.load(std::sync::atomic::Ordering::SeqCst), 1);
+    bridge.set_i32("screen", 2);
+    host.tick(&mut bridge);
+    assert!((217..=224).contains(&bridge.get_i32("lunaFrame")));
+    assert_eq!(tray::CALLS.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(speech::CALLS.load(std::sync::atomic::Ordering::SeqCst), 1);
+}

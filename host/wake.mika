@@ -6,10 +6,10 @@
 // not wake it. What is heard is transcribed on this PC by Parakeet and kept only in memory;
 // nothing is logged. The phrases are data: the suggested ones only start the list.
 
-use mui_runtime::native::SignalBridge
-use std::sync::atomic::{AtomicBool, Ordering}
-use std::sync::{Arc, Mutex}
-use std::time::{Duration, Instant}
+import { SignalBridge } from @uikit
+import { AtomicBool, Ordering } from @atomic
+import { Arc, Mutex } from @sync
+import { Duration, Instant } from @time
 
 pub const MAXIMUM_PHRASES: usize = 8
 const MAXIMUM_PHRASE_LENGTH: usize = 40
@@ -333,9 +333,8 @@ pub mod text {
 /// the name for its subject. In doubt it is no request: saying it again costs less than obeying
 /// a documentary. The macOS app's CalledByName, in its main rules.
 pub mod called {
-    use std::collections::HashSet
-    use std::sync::OnceLock
-
+    import { HashSet } from @collections
+    import { OnceLock } from @sync
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub enum Reading {
         Request,
@@ -923,7 +922,7 @@ func void trace(message: &str) {
     if std::env::var_os("MOONFALL_WAKE_TRACE").is_none() {
         return
     }
-    use std::io::Write
+    import { Write } from @io
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("moonfall-wake.log")) {
         let _ = writeln!(f, "{message}")
     }
@@ -1123,7 +1122,7 @@ impl WakeHost {
 
 #[cfg(test)]
 mod tests {
-    use super::*
+    import {*} from super
 
     func Detector detector() {
         return Detector::new(&["Versailles".into(), "Oi Versailles".into()], Sensitivity::Balanced)
@@ -1159,12 +1158,15 @@ mod tests {
         assert_eq!(d.evaluate("Aimonfall."), Some(None))
         assert_eq!(d.evaluate("Ai MoonFall, abre o YouTube"), Some(Some("abre o YouTube".into())))
         assert_eq!(d.evaluate("Hey Moon Fall"), Some(None))
-        assert_eq!(d.evaluate("Moonlight"), None);
+        assert_eq!(d.evaluate("Moonlight"), None)
+        luna = Detector::new(&["Oi Luna".into(), "Hey Luna".into()], Sensitivity::Balanced)
+        assert_eq!(luna.evaluate("Ei Luna"), Some(None))
+        assert_eq!(luna.evaluate("Ei Luna, abre o navegador"), Some(Some("abre o navegador".into())));
     }
 
     #[test]
     func void spoken_while_a_request_runs() {
-        use called::{during_turn, Spoken}
+        import {during_turn, Spoken} from called
         assert_eq!(during_turn("Para!"), Some(Spoken::Stop))
         assert_eq!(during_turn("Não, para agora."), Some(Spoken::Stop))
         assert_eq!(during_turn("cancela"), Some(Spoken::Stop))

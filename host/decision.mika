@@ -3,11 +3,11 @@
 // picture; the others (Gemini Decisions, decision models without boxes) answer a `choice` among
 // the controls read from the window. Requests go through curl.exe with the key on stdin.
 
-use crate::capture::Picture
-use crate::llm::config_string
-use crate::providers
-use std::io::Write
-use std::process::{Command, Stdio}
+import {Picture} from crate::capture
+import {config_string} from crate::llm
+import {providers} from crate
+import { Write } from @io
+import { Command, Stdio } from @process
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000
 const MAX_CHOICES: usize = 40
@@ -53,7 +53,7 @@ func &'static str session_id() {
 }
 
 func serde_json::Value questions(boxes: bool, candidates: &[(usize, String)]) {
-    use serde_json::json
+    import {json} from serde_json
     if boxes {
         json!({
             "found": { "type": "noul", "instructions": "Is the thing described in `target` visible in the screen image `screen`? 1 means clearly visible." },
@@ -78,7 +78,7 @@ struct Built {
 }
 
 func Built build(d: &Decider, key: &str, picture: &Picture, what: &str, candidates: &[(usize, String)]) {
-    use serde_json::json
+    import {json} from serde_json
     questions = questions(d.boxes(), candidates)
     match &d.wire {
         Wire::SystemOne { url, opencode } => {
@@ -159,14 +159,14 @@ pub func Result<Found, String> locate(d: &Decider, picture: &Picture, what: &str
     }
     config += "header = \"Content-Type: application/json\"\n"
     config += &format!("data-binary = {}\n", config_string(&built.body.to_string()))
-    mut command = Command::new("curl.exe")
+    mut command = Command::new(crate::platform::CURL)
     command
         .args(["-sS", "--max-time", "25", "--connect-timeout", "8", "-w", "\n%{http_code}", "-K", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
     crate::platform::no_window(&mut command)
-    mut child = command.spawn().map_err(|_| "curl.exe não encontrado neste PC.".to_owned())?
+    mut child = command.spawn().map_err(|_| "curl não encontrado neste computador.".to_owned())?
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(config.as_bytes())
     }
@@ -186,7 +186,7 @@ pub func Result<Found, String> locate(d: &Decider, picture: &Picture, what: &str
 
 #[cfg(test)]
 mod tests {
-    use super::*
+    import {*} from super
 
     func Picture pic() {
         return Picture { base64: "QUJD".into(), width: 100, height: 50, origin: (0, 0), scale: 1.0 }

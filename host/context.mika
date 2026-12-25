@@ -1,0 +1,452 @@
+// What Luna knows about the conversation so far: the last exchanges, the app the person is
+// talking about (named, opened or brought forward), and the open windows. Requests that act on
+// "the page" or "the feed" go to the app of the conversation, never to whatever was in front.
+
+import {safety, uia} from crate
+import { Mutex } from @sync
+import { Duration, Instant } from @time
+
+/// How long an app named in the conversation stays its subject.
+const SUBJECT_FOR: Duration = Duration::from_secs(20 * 60)
+const EXCHANGES: usize = 8
+
+struct State {
+    exchanges: Vec<(String, String, Instant)>,
+    subject: Option<(&'static App, Instant)>,
+    /// Apps opened or brought forward, newest last, by display name.
+    apps: Vec<String>,
+    /// The window Luna last acted on.
+    acted: isize,
+}
+
+static STATE: Mutex<State> = Mutex::new(State { exchanges: Vec::new(), subject: None, apps: Vec::new(), acted: 0 })
+
+/// An app or site people name, how its window shows in a title, and its program.
+pub struct App {
+    pub name: &'static str,
+    spoken: &'static [&'static str],
+    titles: &'static [&'static str],
+    programs: &'static [&'static str],
+    /// A site: its tab may sit in any browser.
+    web: bool,
+}
+
+const APPS: &[App] = &[
+    App { name: "X", spoken: &["x", "twitter", "tuiter", "xis"], titles: &["/ x", "x.com", "twitter"], programs: &[], web: true },
+    App { name: "YouTube", spoken: &["youtube", "yt"], titles: &["youtube"], programs: &[], web: true },
+    App { name: "Instagram", spoken: &["instagram", "insta"], titles: &["instagram"], programs: &[], web: true },
+    App { name: "Facebook", spoken: &["facebook", "face"], titles: &["facebook"], programs: &[], web: true },
+    App { name: "TikTok", spoken: &["tiktok", "tik tok"], titles: &["tiktok"], programs: &[], web: true },
+    App { name: "Reddit", spoken: &["reddit"], titles: &["reddit"], programs: &[], web: true },
+    App { name: "LinkedIn", spoken: &["linkedin"], titles: &["linkedin"], programs: &[], web: true },
+    App { name: "Threads", spoken: &["threads"], titles: &["threads"], programs: &[], web: true },
+    App { name: "Bluesky", spoken: &["bluesky", "bsky"], titles: &["bluesky"], programs: &[], web: true },
+    App { name: "Twitch", spoken: &["twitch"], titles: &["twitch"], programs: &[], web: true },
+    App { name: "Netflix", spoken: &["netflix"], titles: &["netflix"], programs: &[], web: true },
+    App { name: "Gmail", spoken: &["gmail", "email", "e-mail"], titles: &["gmail", "caixa de entrada", "inbox"], programs: &[], web: true },
+    App { name: "GitHub", spoken: &["github"], titles: &["github"], programs: &[], web: true },
+    App { name: "ChatGPT", spoken: &["chatgpt", "chat gpt"], titles: &["chatgpt"], programs: &["chatgpt"], web: true },
+    App { name: "Google", spoken: &["google"], titles: &["pesquisa google", "google search"], programs: &[], web: true },
+    App { name: "WhatsApp", spoken: &["whatsapp", "zap", "zapzap"], titles: &["whatsapp"], programs: &["whatsapp"], web: true },
+    App { name: "Telegram", spoken: &["telegram"], titles: &["telegram"], programs: &["telegram"], web: true },
+    App { name: "Discord", spoken: &["discord"], titles: &["discord"], programs: &["discord"], web: true },
+    App { name: "Spotify", spoken: &["spotify"], titles: &["spotify"], programs: &["spotify"], web: true },
+    App { name: "Slack", spoken: &["slack"], titles: &["slack"], programs: &["slack"], web: true },
+    App { name: "Notion", spoken: &["notion"], titles: &["notion"], programs: &["notion"], web: true },
+    App { name: "Outlook", spoken: &["outlook"], titles: &["outlook"], programs: &["outlook", "olk"], web: true },
+    App { name: "Google Chrome", spoken: &["chrome", "google chrome"], titles: &[], programs: &["chrome"], web: false },
+    App { name: "Microsoft Edge", spoken: &["edge", "microsoft edge"], titles: &[], programs: &["msedge"], web: false },
+    App { name: "Firefox", spoken: &["firefox"], titles: &[], programs: &["firefox"], web: false },
+    App { name: "Brave", spoken: &["brave"], titles: &[], programs: &["brave"], web: false },
+    App { name: "Opera", spoken: &["opera"], titles: &[], programs: &["opera"], web: false },
+    App { name: "Word", spoken: &["word"], titles: &[], programs: &["winword"], web: false },
+    App { name: "Excel", spoken: &["excel", "planilha"], titles: &[], programs: &["excel"], web: false },
+    App { name: "PowerPoint", spoken: &["powerpoint", "apresentacao"], titles: &[], programs: &["powerpnt"], web: false },
+    App { name: "Visual Studio Code", spoken: &["vscode", "vs code", "visual studio code"], titles: &[], programs: &["code"], web: false },
+    App { name: "Cursor", spoken: &["cursor"], titles: &[], programs: &["cursor"], web: false },
+    App { name: "Explorador de Arquivos", spoken: &["explorador", "explorer", "arquivos", "pastas"], titles: &[], programs: &["explorer"], web: false },
+    App { name: "Bloco de Notas", spoken: &["bloco de notas", "notepad"], titles: &[], programs: &["notepad"], web: false },
+    App { name: "Terminal", spoken: &["terminal", "powershell", "prompt"], titles: &[], programs: &["windowsterminal", "powershell", "cmd", "pwsh"], web: false },
+    App { name: "Steam", spoken: &["steam"], titles: &[], programs: &["steam", "steamwebhelper"], web: false },
+    App { name: "OBS", spoken: &["obs"], titles: &[], programs: &["obs64", "obs"], web: false },
+]
+
+const BROWSERS: &[&str] = &["chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "safari", "chromium", "zen"]
+
+/// Folded words, with "tik tok" and similar pairs kept as one more entry.
+func Vec<String> words(text: &str) {
+    return safety::fold(text).split(|c: char| !c.is_alphanumeric() && c != '-').filter(|w| !w.is_empty()).map(str::to_owned).collect()
+}
+
+/// The app a request names, if any. A lone "x" counts only after a word that points at a place
+/// ("no x", "do x", "o x", "pro x"), so a letter in a sentence never becomes the X site.
+pub func Option<&'static App> mentioned(text: &str) {
+    w = words(text)
+    joined = format!(" {} ", w.join(" "))
+    for app in APPS {
+        for s in app.spoken {
+            if *s == "x" || *s == "face" || *s == "zap" {
+                hit = w.windows(2).any(|p| p[1] == *s && matches!(p[0].as_str(), "no" | "do" | "o" | "pro" | "para" | "pelo" | "na" | "da" | "abre" | "abra" | "rola" | "rolar" | "feed" | "timeline"))
+                if hit {
+                    return Some(app)
+                }
+            } else if joined.contains(&format!(" {s} ")) {
+                return Some(app)
+            }
+        }
+    }
+    return None
+}
+
+pub func Option<&'static App> by_name(name: &str) {
+    folded = safety::fold(name.trim())
+    return APPS.iter().find(|a| safety::fold(a.name) == folded || a.spoken.iter().any(|s| *s == folded))
+}
+
+/// Remembers what was asked and answered, and the app the request named.
+pub func void record(request: &str, reply: &str) {
+    if let Ok(mut s) = STATE.lock() {
+        now = Instant::now()
+        s.exchanges.push((short(request, 200), short(reply, 200), now))
+        if s.exchanges.len() > EXCHANGES {
+            s.exchanges.remove(0);
+        }
+        if let Some(app) = mentioned(request) {
+            s.subject = Some((app, now))
+        }
+    }
+}
+
+/// An app was opened or brought forward: it becomes the subject.
+pub func void note_app(display: &str) {
+    if let Ok(mut s) = STATE.lock() {
+        if let Some(app) = by_name(display).or_else(|| mentioned(display)) {
+            s.subject = Some((app, Instant::now()))
+        }
+        s.apps.retain(|a| a != display)
+        s.apps.push(display.to_owned())
+        if s.apps.len() > 6 {
+            s.apps.remove(0);
+        }
+    }
+}
+
+/// The app the conversation is about, while it is fresh.
+pub func Option<&'static App> subject() {
+    return STATE.lock().ok().and_then(|s| s.subject).filter(|(_, at)| at.elapsed() < SUBJECT_FOR).map(|(app, _)| app)
+}
+
+/// The person's own recent words (requests only), for checking facts Luna wants to keep.
+pub func String recent_user_words() {
+    return STATE.lock().map(|s| s.exchanges.iter().map(|(r, _, _)| r.as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default()
+}
+
+/// The conversation block for the planner: the last exchanges, the subject and the apps.
+pub func String block() {
+    let Ok(s) = STATE.lock() else { return String::new() }
+    mut out = String::new()
+    if let Some((app, at)) = s.subject.filter(|(_, at)| at.elapsed() < SUBJECT_FOR) {
+        out += &format!("Subject app: {} (named or used {} min ago). \"The page\", \"the feed\", \"it\", \"there\" mean this app unless the user names another.\n", app.name, at.elapsed().as_secs() / 60)
+    }
+    if !s.apps.is_empty() {
+        out += &format!("Apps opened or brought forward this session, oldest to newest: {}.\n", s.apps.join(", "))
+    }
+    recent: Vec<String> = s
+        .exchanges
+        .iter()
+        .filter(|(_, _, at)| at.elapsed() < Duration::from_secs(60 * 60))
+        .map(|(r, a, _)| if a.is_empty() { format!("user: {r}") } else { format!("user: {r}\nluna: {a}") })
+        .collect()
+    if !recent.is_empty() {
+        out += &format!("Conversation so far, oldest to newest:\n{}\n", recent.join("\n"))
+    }
+    return out
+}
+
+func String short(text: &str, max: usize) {
+    if text.chars().count() <= max { text.to_owned() } else { text.chars().take(max - 1).collect::<String>() + "…" }
+}
+
+/// An open top-level window.
+#[derive(Clone, Debug)]
+pub struct Window {
+    pub id: isize,
+    pub title: String,
+    /// Program name in lower case, without ".exe".
+    pub program: String,
+}
+
+func bool matches(app: &App, w: &Window) {
+    title = safety::fold(&w.title)
+    program = safety::fold(&w.program)
+    return app.programs.iter().any(|p| program == *p)
+        || (!app.web && program == safety::fold(app.name))
+        || app.titles.iter().any(|t| title.contains(t))
+}
+
+func bool is_browser(w: &Window) {
+    program = safety::fold(&w.program)
+    return BROWSERS.iter().any(|b| program == *b || program.ends_with(&format!(" {b}")) || program.starts_with(&format!("{b} ")))
+        || matches!(program.as_str(), "google chrome" | "microsoft edge" | "brave browser")
+}
+
+/// The window of `app`, front-most first: by its program, its title, or its tab in a browser.
+pub func Option<Window> find(app: &'static App) {
+    list = windows()
+    if let Some(w) = list.iter().find(|w| matches(app, w)) {
+        return Some(w.clone())
+    }
+    if app.web {
+        for w in list.iter().filter(|w| is_browser(w)) {
+            if select_tab(w, app) {
+                return Some(Window { title: app.name.to_owned(), ..w.clone() })
+            }
+        }
+    }
+    return None
+}
+
+/// The window a request about "the page" acts on: the app it names, else the subject of the
+/// conversation, else the one the person was using.
+pub func isize target_window(text: &str) {
+    previous = crate::tray::previous_window()
+    named = mentioned(text)
+    mut app = named.or_else(subject)
+    // The person went to another window since Luna last acted: that one is what they mean now.
+    if named.is_none() {
+        acted = STATE.lock().map(|s| s.acted).unwrap_or(0)
+        if let Some(subject_app) = app {
+            moved = previous != 0 && acted != 0 && previous != acted
+            if moved && !windows().iter().any(|w| w.id == previous && matches(subject_app, w)) {
+                if let Ok(mut s) = STATE.lock() {
+                    s.subject = None
+                }
+                app = None
+            }
+        }
+    }
+    target = app.and_then(find).map(|w| w.id).unwrap_or(previous)
+    if let Ok(mut s) = STATE.lock() {
+        s.acted = target
+        if let Some(app) = app {
+            s.subject = Some((app, Instant::now()))
+        }
+    }
+    return target
+}
+
+/// Brings `name`'s window forward ("troca pro Chrome"); None when it is not open.
+pub func Option<String> focus(name: &str) {
+    folded = safety::fold(name.trim())
+    window = match by_name(name).or_else(|| mentioned(name)) {
+        Some(app) => find(app),
+        None => windows().into_iter().find(|w| w.program == folded || safety::fold(&w.title).contains(&folded)),
+    }?
+    if !activate(&window) {
+        return None
+    }
+    if let Ok(mut s) = STATE.lock() {
+        s.acted = window.id
+    }
+    display = by_name(name).map(|a| a.name.to_owned()).unwrap_or_else(|| short(&window.title, 40))
+    note_app(&display)
+    return Some(display)
+}
+
+// --- Windows ---
+
+#[cfg(target_os = "windows")]
+#[link(name = "user32")]
+extern "system" {
+    fn EnumWindows(f: unsafe extern "system" fn(isize, isize) -> i32, data: isize) -> i32;
+    fn IsWindowVisible(hwnd: isize) -> i32;
+    fn GetWindow(hwnd: isize, cmd: u32) -> isize;
+    fn GetWindowLongPtrW(hwnd: isize, index: i32) -> isize;
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" func i32 collect(hwnd: isize, list: isize) {
+    const GW_OWNER: u32 = 4
+    const GWL_EXSTYLE: i32 = -20
+    const WS_EX_TOOLWINDOW: isize = 0x80
+    unsafe {
+        if IsWindowVisible(hwnd) != 0 && GetWindow(hwnd, GW_OWNER) == 0 && GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW == 0 {
+            (*(list as *mut Vec<isize>)).push(hwnd)
+        }
+    }
+    return 1
+}
+
+/// Open app windows, front-most first, without Luna's own.
+#[cfg(target_os = "windows")]
+pub func Vec<Window> windows() {
+    mut handles: Vec<isize> = Vec::new()
+    unsafe { EnumWindows(collect, &mut handles as *mut Vec<isize> as isize) };
+    own = uia::own_process()
+    return handles
+        .into_iter()
+        .filter(|h| uia::window_process(*h) != own)
+        .filter_map(|h| {
+            title = uia::window_title(h)
+            if title.trim().is_empty() {
+                return None
+            }
+            program = uia::process_name(uia::window_process(h))
+            if program == "applicationframehost" && title == "Configurações" {
+                return Some(Window { id: h, title, program: "settings".into() })
+            }
+            (program != "textinputhost" && program != "shellexperiencehost").then_some(Window { id: h, title, program })
+        })
+        .collect()
+}
+
+#[cfg(target_os = "windows")]
+func bool activate(w: &Window) {
+    return uia::activate(w.id)
+}
+
+/// Selects the browser tab of `app` with UI Automation, on a thread of its own (COM).
+#[cfg(target_os = "windows")]
+func bool select_tab(w: &Window, app: &'static App) {
+    hwnd = w.id
+    return std::thread::spawn(move || {
+        uia::init_thread()
+        let Ok(observer) = uia::Observer::new() else { return false }
+        let Ok(live) = observer.observe(hwnd) else { return false }
+        found = live.snapshot.elements.iter().position(|e| {
+            name = safety::fold(&e.name)
+            e.role == "tab" && (app.titles.iter().any(|t| name.contains(t)) || name.split(|c: char| !c.is_alphanumeric()).any(|n| app.spoken.contains(&n) && n.len() > 1))
+        })
+        let Some(i) = found else { return false }
+        uia::activate(hwnd)
+        live.click(&crate::planner::Target::Element(i), "left", 1, crate::tray::pill_window()).is_ok()
+    })
+    .join()
+    .unwrap_or(false)
+}
+
+// --- Linux (EWMH through wmctrl) ---
+
+#[cfg(target_os = "linux")]
+pub func Vec<Window> windows() {
+    out = std::process::Command::new("wmctrl").args(["-lp"]).output().ok().filter(|o| o.status.success())
+    let Some(out) = out else { return Vec::new() }
+    own = std::process::id()
+    text = String::from_utf8_lossy(&out.stdout).into_owned()
+    // wmctrl lists bottom to top; the front-most window comes first here.
+    mut list: Vec<Window> = text
+        .lines()
+        .filter_map(|line| {
+            mut parts = line.split_whitespace()
+            id = isize::from_str_radix(parts.next()?.trim_start_matches("0x"), 16).ok()?
+            desktop = parts.next()?
+            pid: u32 = parts.next()?.parse().ok()?
+            _host = parts.next()?
+            title = parts.collect::<Vec<_>>().join(" ")
+            if desktop == "-1" || pid == own || title.is_empty() {
+                return None
+            }
+            program = std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|s| s.trim().to_lowercase()).unwrap_or_default()
+            Some(Window { id, title, program })
+        })
+        .collect()
+    list.reverse()
+    return list
+}
+
+#[cfg(target_os = "linux")]
+func bool activate(w: &Window) {
+    return std::process::Command::new("wmctrl").args(["-ia", &format!("0x{:08x}", w.id)]).status().is_ok_and(|s| s.success())
+}
+
+/// Walks the browser's tabs with Ctrl+Tab until the window title shows `app` (browsers put the
+/// active tab's title in it), at most 40 tabs; the first tab stays selected when none is.
+#[cfg(target_os = "linux")]
+func bool select_tab(w: &Window, app: &'static App) {
+    id = format!("{}", w.id)
+    title = || {
+        std::process::Command::new("xdotool").args(["getwindowname", &id]).output().ok()
+            .map(|o| safety::fold(&String::from_utf8_lossy(&o.stdout)))
+            .unwrap_or_default()
+    }
+    shows = |t: &str| app.titles.iter().any(|x| t.contains(x))
+    if !activate(w) {
+        return false
+    }
+    first = title()
+    if first.is_empty() {
+        return false
+    }
+    if shows(&first) {
+        return true
+    }
+    for _ in 0..40 {
+        sent = std::process::Command::new("xdotool").args(["key", "--window", &id, "--clearmodifiers", "ctrl+Tab"]).status()
+        if !sent.is_ok_and(|s| s.success()) {
+            return false
+        }
+        std::thread::sleep(Duration::from_millis(90))
+        now = title()
+        if shows(&now) {
+            return true
+        }
+        if now == first {
+            return false
+        }
+    }
+    return false
+}
+
+// --- macOS (System Events) ---
+
+#[cfg(target_os = "macos")]
+pub func Vec<Window> windows() {
+    // The front-most app first; a window is known by its app's process id, as in `uia`.
+    script = "set out to \"\"\ntell application \"System Events\"\nset front to first application process whose frontmost is true\nset procs to {front} & (every application process whose visible is true and frontmost is false)\nrepeat with p in procs\nset n to name of p\nset u to unix id of p\nrepeat with w in (every window of p)\nset out to out & u & tab & n & tab & (name of w) & linefeed\nend repeat\nend repeat\nend tell\nreturn out"
+    out = std::process::Command::new("osascript").args(["-e", script]).output().ok().filter(|o| o.status.success())
+    let Some(out) = out else { return Vec::new() }
+    own = std::process::id() as isize
+    return String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            mut parts = line.splitn(3, '\t')
+            pid: isize = parts.next()?.trim().parse().ok()?
+            program = parts.next()?
+            title = parts.next()?
+            (pid != own && !title.is_empty()).then(|| Window { id: pid, title: title.to_owned(), program: program.to_lowercase() })
+        })
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+func bool activate(w: &Window) {
+    return crate::uia::activate(w.id)
+}
+
+/// Chromium browsers and Safari expose their tabs to AppleScript: the first tab whose title or
+/// address shows `app` becomes active and its window comes forward.
+#[cfg(target_os = "macos")]
+func bool select_tab(w: &Window, app: &'static App) {
+    browser = match safety::fold(&w.program).as_str() {
+        "google chrome" => "Google Chrome",
+        "microsoft edge" => "Microsoft Edge",
+        "brave browser" => "Brave Browser",
+        "arc" => "Arc",
+        "safari" => "Safari",
+        "vivaldi" => "Vivaldi",
+        "opera" => "Opera",
+        _ => return false,
+    }
+    needles: Vec<String> = app.titles.iter().map(|t| format!("\"{}\"", t.replace('"', ""))).collect()
+    let (title_of, select) = if browser == "Safari" {
+        ("name of t", "set current tab of w to t")
+    } else {
+        ("title of t", "set active tab index of w to i")
+    }
+    script = format!(
+        "set needles to {{{}}}\ntell application \"{browser}\"\nrepeat with w in windows\nset i to 0\nrepeat with t in tabs of w\nset i to i + 1\nset label to ({title_of}) & \" \" & (URL of t)\nignoring case\nrepeat with n in needles\nif label contains n then\n{select}\nset index of w to 1\nactivate\nreturn \"ok\"\nend if\nend repeat\nend ignoring\nend repeat\nend repeat\nend tell\nreturn \"\"",
+        needles.join(", ")
+    )
+    out = std::process::Command::new("osascript").args(["-e", &script]).output()
+    return out.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "ok")
+}

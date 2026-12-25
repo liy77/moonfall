@@ -1,0 +1,296 @@
+// Luna's own fast tools, used by the planner without touching the screen: find files in the
+// person's folders (an in-memory index kept fresh in the background), open one, search the web
+// and read a page. Results go back to the planner as untrusted data, like a page's text.
+
+import {safety} from crate
+import { Mutex } from @sync
+import { Duration, Instant, SystemTime } from @time
+import { Path, PathBuf } from @path
+
+const MAX_ENTRIES: usize = 120_000
+const MAX_DEPTH: usize = 7
+const STALE: Duration = Duration::from_secs(10 * 60)
+
+struct Entry {
+    path: PathBuf,
+    /// Folded file name and parent folder name, for matching.
+    name: String,
+    folder: String,
+    modified: u64,
+    dir: bool,
+}
+
+struct Index {
+    entries: Vec<Entry>,
+    built: Option<Instant>,
+    building: bool,
+}
+
+static INDEX: Mutex<Index> = Mutex::new(Index { entries: Vec::new(), built: None, building: false })
+
+/// The folders people keep their things in.
+func Vec<PathBuf> roots() {
+    home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
+    let Some(home) = home else { return Vec::new() }
+    mut roots: Vec<PathBuf> = ["Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music", "Área de Trabalho", "Documentos", "Imagens", "Vídeos", "Músicas", "Movies", "Projects", "Projetos"]
+        .iter()
+        .map(|d| home.join(d))
+        .filter(|p| p.is_dir())
+        .collect()
+    if let Ok(entries) = std::fs::read_dir(&home) {
+        for e in entries.flatten() {
+            name = e.file_name().to_string_lossy().into_owned()
+            if name.starts_with("OneDrive") && e.path().is_dir() {
+                roots.push(e.path());
+            }
+        }
+    }
+    roots.push(home)
+    return roots
+}
+
+func bool skipped(name: &str) {
+    return name.starts_with('.')
+        || matches!(name, "node_modules" | "AppData" | "target" | "Library" | "__pycache__" | "venv" | ".venv" | "bin" | "obj" | "dist" | "build" | "$RECYCLE.BIN" | "System Volume Information")
+}
+
+func void walk(dir: &Path, depth: usize, out: &mut Vec<Entry>, seen: &mut std::collections::HashSet<PathBuf>) {
+    if out.len() >= MAX_ENTRIES || !seen.insert(dir.to_path_buf()) {
+        return
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return }
+    folder = safety::fold(&dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+    for e in entries.flatten() {
+        if out.len() >= MAX_ENTRIES {
+            return
+        }
+        name = e.file_name().to_string_lossy().into_owned()
+        if skipped(&name) {
+            continue
+        }
+        let Ok(meta) = e.metadata() else { continue }
+        modified = meta.modified().ok().and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())
+        path = e.path()
+        is_dir = meta.is_dir()
+        out.push(Entry { path: path.clone(), name: safety::fold(&name), folder: folder.clone(), modified, dir: is_dir })
+        if is_dir && depth > 0 {
+            walk(&path, depth - 1, out, seen);
+        }
+    }
+}
+
+func void rebuild() {
+    mut entries = Vec::new()
+    mut seen = std::collections::HashSet::new()
+    mut list = roots()
+    // The home folder last and shallow: the named folders above already went deep.
+    home = list.pop()
+    for root in &list {
+        walk(root, MAX_DEPTH, &mut entries, &mut seen);
+    }
+    if let Some(home) = home {
+        walk(&home, 1, &mut entries, &mut seen);
+    }
+    if let Ok(mut index) = INDEX.lock() {
+        index.entries = entries
+        index.built = Some(Instant::now())
+        index.building = false
+    }
+}
+
+/// Builds the file index in the background when it is missing or old.
+pub func void warm() {
+    {
+        let Ok(mut index) = INDEX.lock() else { return }
+        fresh = index.built.is_some_and(|t| t.elapsed() < STALE)
+        if fresh || index.building {
+            return
+        }
+        index.building = true
+    }
+    let _ = std::thread::Builder::new().name("moonfall-files".into()).spawn(rebuild)
+}
+
+func String when(secs: u64) {
+    now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    age = now.saturating_sub(secs)
+    return match age {
+        0..=3599 => format!("{} min ago", age / 60),
+        3600..=86_399 => format!("{} h ago", age / 3600),
+        _ => format!("{} days ago", age / 86_400),
+    }
+}
+
+/// Files and folders whose name (or folder) holds every word of `query`, best and newest first.
+pub func Vec<String> find_files(query: &str) {
+    wanted: Vec<String> = safety::fold(query)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 2 && !matches!(*w, "de" | "do" | "da" | "o" | "a" | "os" | "as" | "meu" | "minha" | "arquivo" | "arquivos" | "file" | "the"))
+        .map(str::to_owned)
+        .collect()
+    if wanted.is_empty() {
+        return Vec::new()
+    }
+    // A first search waits for the index, at most a few seconds.
+    started = Instant::now()
+    loop {
+        warm()
+        ready = INDEX.lock().map(|i| i.built.is_some()).unwrap_or(false)
+        if ready || started.elapsed() > Duration::from_secs(6) {
+            break
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    let Ok(index) = INDEX.lock() else { return Vec::new() }
+    mut hits: Vec<(usize, u64, &Entry)> = index
+        .entries
+        .iter()
+        .filter_map(|e| {
+            in_name = wanted.iter().filter(|w| e.name.contains(w.as_str())).count()
+            in_folder = wanted.iter().filter(|w| !e.name.contains(w.as_str()) && e.folder.contains(w.as_str())).count()
+            (in_name + in_folder == wanted.len() && in_name > 0).then_some((in_name * 2 + in_folder, e.modified, e))
+        })
+        .collect()
+    hits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)))
+    return hits
+        .into_iter()
+        .take(12)
+        .map(|(_, modified, e)| format!("{}{} ({})", e.path.display(), if e.dir { " [folder]" } else { "" }, when(modified)))
+        .collect()
+}
+
+/// Opens a file or folder with its default app; only inside the person's folders.
+pub func Result<String, String> open_file(path: &str) {
+    p = PathBuf::from(path.trim().trim_matches('"'))
+    if !p.exists() {
+        return Err("esse arquivo não existe mais".into())
+    }
+    canonical = std::fs::canonicalize(&p).map_err(|_| "não consegui abrir esse caminho".to_owned())?
+    home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).and_then(|h| std::fs::canonicalize(h).ok())
+    if !home.is_some_and(|h| canonical.starts_with(&h)) {
+        return Err("só abro arquivos das suas pastas".into())
+    }
+    ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
+    if matches!(ext.as_str(), "exe" | "bat" | "cmd" | "ps1" | "vbs" | "msi" | "scr" | "com" | "sh" | "command" | "app" | "lnk" | "reg" | "js" | "jar") {
+        return Err("por segurança, não executo programas e scripts por aqui".into())
+    }
+    if !crate::fastpath::launch(&p.to_string_lossy()) {
+        return Err("o sistema não abriu o arquivo".into())
+    }
+    return Ok(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_owned()))
+}
+
+func std::process::Command curl() {
+    mut command = std::process::Command::new(crate::platform::CURL)
+    #[cfg(target_os = "windows")]
+    {
+        import {CommandExt} from @os::windows::process
+        command.creation_flags(0x0800_0000);
+    }
+    command.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+    return command
+}
+
+func String encode(query: &str) {
+    mut out = String::new()
+    for b in query.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    return out
+}
+
+func String decode(text: &str) {
+    bytes = text.as_bytes()
+    mut out = Vec::with_capacity(bytes.len())
+    mut i = 0
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(v) = u8::from_str_radix(&text[i + 1..i + 3], 16) {
+                out.push(v)
+                i += 3
+                continue
+            }
+        }
+        out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] })
+        i += 1
+    }
+    return String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Text without tags, scripts, styles and entities, on single spaces.
+func String strip_html(html: &str) {
+    mut text = String::with_capacity(html.len() / 2)
+    lower = html.to_ascii_lowercase()
+    mut i = 0
+    while i < html.len() {
+        if lower[i..].starts_with("<script") || lower[i..].starts_with("<style") || lower[i..].starts_with("<noscript") || lower[i..].starts_with("<svg") {
+            close = if lower[i..].starts_with("<script") { "</script>" } else if lower[i..].starts_with("<style") { "</style>" } else if lower[i..].starts_with("<svg") { "</svg>" } else { "</noscript>" }
+            i = lower[i..].find(close).map_or(html.len(), |p| i + p + close.len())
+            continue
+        }
+        if html.as_bytes()[i] == b'<' {
+            i = html[i..].find('>').map_or(html.len(), |p| i + p + 1)
+            text.push(' ')
+            continue
+        }
+        ch = html[i..].chars().next().unwrap_or(' ')
+        text.push(ch)
+        i += ch.len_utf8()
+    }
+    text = text
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&lt;", "‹")
+        .replace("&gt;", "›")
+    return text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A quick web search: the first results' titles, addresses and summaries.
+pub func Result<String, String> web_search(query: &str) {
+    url = format!("https://html.duckduckgo.com/html/?q={}&kl=br-pt", encode(query.trim()))
+    out = curl()
+        .args(["-sL", "-m", "7", "-A", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36", &url])
+        .output()
+        .map_err(|_| "curl não encontrado neste computador".to_owned())?
+    html = String::from_utf8_lossy(&out.stdout).into_owned()
+    mut results = Vec::new()
+    for block in html.split("class=\"result__body").skip(1).take(8) {
+        raw = block.split("class=\"result__a\" href=\"").nth(1).and_then(|s| s.split('"').next()).unwrap_or("")
+        link = match raw.split("uddg=").nth(1) {
+            Some(rest) => decode(rest.split('&').next().unwrap_or("")),
+            None => raw.replace("&amp;", "&"),
+        }
+        title = block.split("class=\"result__a\"").nth(1).and_then(|s| s.split_once('>')).map(|(_, t)| t.split("</a>").next().unwrap_or("")).map(strip_html).unwrap_or_default()
+        snippet = block.split("class=\"result__snippet\"").nth(1).and_then(|s| s.split_once('>')).map(|(_, t)| t.split("</a>").next().unwrap_or("")).map(strip_html).unwrap_or_default()
+        if !title.is_empty() && link.starts_with("http") {
+            results.push(format!("- {title}\n  {link}\n  {snippet}"));
+        }
+    }
+    if results.is_empty() {
+        return Err("a pesquisa não trouxe resultados".into())
+    }
+    return Ok(results.join("\n"))
+}
+
+/// The readable text of a web page, cut to a size the planner can take.
+pub func Result<String, String> read_url(url: &str) {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("endereço inválido".into())
+    }
+    out = curl()
+        .args(["-sL", "-m", "9", "--max-filesize", "4000000", "-A", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36", url])
+        .output()
+        .map_err(|_| "curl não encontrado neste computador".to_owned())?
+    if out.stdout.is_empty() {
+        return Err("a página não respondeu".into())
+    }
+    text = strip_html(&String::from_utf8_lossy(&out.stdout))
+    return Ok(text.chars().take(6000).collect())
+}

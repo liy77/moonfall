@@ -4,14 +4,14 @@
 // or token ever appears in a process list; Claude Code gets the prompt on stdin too. Nothing is
 // logged. Each call may carry one screen picture.
 
-use crate::capture::Picture
-use crate::providers
-use std::collections::HashSet
-use std::io::{BufRead, BufReader, Write}
-use std::process::{Command, Stdio}
-use std::sync::atomic::{AtomicBool, Ordering}
-use std::sync::{Arc, Mutex}
-use std::time::{Duration, Instant}
+import {Picture} from crate::capture
+import {providers} from crate
+import { HashSet } from @collections
+import { BufRead, BufReader, Write } from @io
+import { Command, Stdio } from @process
+import { AtomicBool, Ordering } from @atomic
+import { Arc, Mutex } from @sync
+import { Duration, Instant } from @time
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000
 const HTTP_MARK: &str = "__VERSAILLES_HTTP__"
@@ -183,7 +183,7 @@ func &'static str openai_base(key: &str) {
 }
 
 func Request build(kind: Kind, key: &str, model: &str, effort: &str, system: &str, user: &str, picture: Option<&Picture>) {
-    use serde_json::json
+    import {json} from serde_json
     match kind {
         Kind::Grok | Kind::OpenAI => {
             content = match picture {
@@ -423,13 +423,13 @@ func Result<(), Failure> http(
     }
     config += "header = \"Content-Type: application/json\"\nheader = \"Accept: text/event-stream\"\n"
     config += &format!("data-binary = {}\n", config_string(&request.body.to_string()))
-    mut command = Command::new("curl.exe")
+    mut command = Command::new(crate::platform::CURL)
     command
         .args(["-sS", "-N", "--max-time", "75", "--connect-timeout", "10", "-w", &format!("\n{HTTP_MARK}%{{http_code}}\n"), "-K", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-    mut child = spawn_hidden(&mut command).map_err(|_| Failure::plain("curl.exe não encontrado neste PC."))?
+    mut child = spawn_hidden(&mut command).map_err(|_| Failure::plain("curl não encontrado neste computador."))?
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(config.as_bytes())
     }
@@ -567,22 +567,45 @@ func Option<std::path::PathBuf> on_path(file: &str) {
 
 pub func Option<ClaudeProgram> find_claude() {
     exe = |p: std::path::PathBuf| p.is_file().then(|| ClaudeProgram { program: p, prefix: Vec::new() })
-    if let Some(home) = env_path("USERPROFILE") {
-        for candidate in [home.join(".local").join("bin").join("claude.exe"), home.join(".claude").join("local").join("claude.exe")] {
+    binary = if cfg!(windows) { "claude.exe" } else { "claude" }
+    if let Some(home) = env_path(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
+        for candidate in [home.join(".local").join("bin").join(binary), home.join(".claude").join("local").join(binary)] {
             if let Some(found) = exe(candidate) {
                 return Some(found)
             }
         }
     }
-    if let Some(found) = on_path("claude.exe") {
+    if let Some(found) = on_path(binary) {
         return Some(ClaudeProgram { program: found, prefix: Vec::new() })
     }
-    script = env_path("APPDATA")
-        .map(|a| a.join("npm").join("node_modules").join("@anthropic-ai").join("claude-code").join("cli.js"))
-        .filter(|p| p.is_file())?
-    node = on_path("node.exe")
-        .or_else(|| env_path("ProgramFiles").map(|p| p.join("nodejs").join("node.exe")).filter(|p| p.is_file()))?
-    return Some(ClaudeProgram { program: node, prefix: vec![script.to_string_lossy().into_owned()] })
+    #[cfg(not(windows))]
+    {
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            if let Some(found) = exe(std::path::PathBuf::from(dir).join("claude")) {
+                return Some(found)
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        script = env_path("APPDATA")
+            .map(|a| a.join("npm").join("node_modules").join("@anthropic-ai").join("claude-code").join("cli.js"))
+            .filter(|p| p.is_file())?
+        node = on_path("node.exe")
+            .or_else(|| env_path("ProgramFiles").map(|p| p.join("nodejs").join("node.exe")).filter(|p| p.is_file()))?
+        return Some(ClaudeProgram { program: node, prefix: vec![script.to_string_lossy().into_owned()] })
+    }
+    #[cfg(not(windows))]
+    {
+        let home = env_path("HOME")?
+        let script = [home.join(".npm-global").join("lib"), std::path::PathBuf::from("/usr/local/lib"), std::path::PathBuf::from("/usr/lib"), std::path::PathBuf::from("/opt/homebrew/lib")]
+            .into_iter()
+            .map(|lib| lib.join("node_modules").join("@anthropic-ai").join("claude-code").join("cli.js"))
+            .find(|p| p.is_file())?
+        let node = on_path("node")
+            .or_else(|| ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"].into_iter().map(std::path::PathBuf::from).find(|p| p.is_file()))?
+        return Some(ClaudeProgram { program: node, prefix: vec![script.to_string_lossy().into_owned()] })
+    }
 }
 
 /// The child sees only what it needs to run and find its own login; never an Anthropic key,
@@ -594,6 +617,7 @@ func Command claude_command(program: &ClaudeProgram) {
     const KEEP: &[&str] = &[
         "PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
         "TEMP", "TMP", "USERNAME", "USERDOMAIN", "COMPUTERNAME", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "CLAUDE_CONFIG_DIR",
+        "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
         "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
     ]
     for name in KEEP {
@@ -634,7 +658,7 @@ pub func ClaudeState claude_state() {
 }
 
 func String claude_message(user: &str, picture: Option<&Picture>) {
-    use serde_json::json
+    import {json} from serde_json
     mut blocks = Vec::new()
     if let Some(p) = picture {
         blocks.push(json!({ "type": "image", "source": { "type": "base64", "media_type": "image/jpeg", "data": p.base64 } }));
@@ -773,7 +797,7 @@ func Result<(), Failure> claude_code(
 
 #[cfg(test)]
 mod tests {
-    use super::*
+    import {*} from super
 
     func Picture picture() {
         return Picture { base64: "QUJD".into(), width: 10, height: 10, origin: (0, 0), scale: 1.0 }

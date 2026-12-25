@@ -6,10 +6,10 @@
 
 #[cfg(target_os = "windows")]
 mod win {
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender}
-use std::sync::Mutex
-use std::thread::JoinHandle
-use std::time::{Duration, Instant}
+import { channel, Receiver, RecvTimeoutError, Sender } from @mpsc
+import { Mutex } from @sync
+import { JoinHandle } from @thread
+import { Duration, Instant } from @time
 
 type Hwnd = isize
 
@@ -34,7 +34,7 @@ struct Blend {
     format: u8,
 }
 
-use crate::tray::PillBitmapInfo as BitmapInfo
+import {PillBitmapInfo as BitmapInfo} from crate::tray
 
 #[repr(C)]
 struct WndClass {
@@ -952,7 +952,7 @@ func f32 signed_distance(x: f32, y: f32, unit: f32) {
 }
 
 #[cfg(target_os = "windows")]
-pub use win::{glide, note, pointer, tap, Session, PER_MONITOR_AWARE_V2}
+pub import {glide, note, pointer, tap, Session, PER_MONITOR_AWARE_V2} from win
 
 #[cfg(not(target_os = "windows"))]
 pub const PER_MONITOR_AWARE_V2: isize = -4
@@ -967,11 +967,50 @@ impl Session {
 }
 #[cfg(not(target_os = "windows"))]
 pub func (i32, i32) pointer() {
-    return (0, 0)
+    return crate::uia::pointer()
 }
+
+/// Off Windows the agent acts with the person's own pointer: it glides there in view.
 #[cfg(not(target_os = "windows"))]
-pub func void glide(_x: i32, _y: i32) {}
+pub func void glide(x: i32, y: i32) {
+    let (fx, fy) = pointer()
+    if (fx - x).abs() + (fy - y).abs() < 4 {
+        return
+    }
+    for i in 1..=10 {
+        t = i as f32 / 10.
+        ease = 1. - (1. - t) * (1. - t)
+        let _ = crate::uia::move_pointer(fx + ((x - fx) as f32 * ease) as i32, fy + ((y - fy) as f32 * ease) as i32)
+        std::thread::sleep(std::time::Duration::from_millis(14));
+    }
+}
+
+/// The click itself is what the person sees off Windows.
 #[cfg(not(target_os = "windows"))]
 pub func void tap() {}
+
 #[cfg(not(target_os = "windows"))]
-pub func void note(_text: &str) {}
+static NOTE: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None)
+
+/// The step's comment shows in the pill off Windows, where there is no balloon window.
+#[cfg(not(target_os = "windows"))]
+pub func void note(text: &str) {
+    text: String = text.split_whitespace().collect::<Vec<_>>().join(" ")
+    if text.is_empty() {
+        return
+    }
+    if let Ok(mut slot) = NOTE.lock() {
+        *slot = Some((text, std::time::Instant::now()))
+    }
+}
+
+/// The last comment, while it is fresh (4 s), for the pill.
+#[cfg(not(target_os = "windows"))]
+pub func Option<String> recent_note() {
+    return NOTE.lock().ok().and_then(|s| s.as_ref().filter(|(_, t)| t.elapsed().as_secs() < 4).map(|(n, _)| n.clone()))
+}
+
+#[cfg(target_os = "windows")]
+pub func Option<String> recent_note() {
+    return None
+}

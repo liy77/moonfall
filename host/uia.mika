@@ -4,12 +4,12 @@
 
 #[cfg(target_os = "windows")]
 mod win {
-use crate::planner::{Element, Snapshot, Target}
-use std::time::{Duration, Instant}
-use windows::Win32::Foundation::HWND
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED}
-use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_BSTR, VT_I4}
-use windows::Win32::UI::Accessibility::*
+import {Element, Snapshot, Target} from crate::planner
+import { Duration, Instant } from @time
+import {HWND} from windows::Win32::Foundation
+import {CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED} from windows::Win32::System::Com
+import {VARIANT, VT_BOOL, VT_BSTR, VT_I4} from windows::Win32::System::Variant
+import {*} from windows::Win32::UI::Accessibility
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -875,77 +875,682 @@ mod tests {
 }
 
 #[cfg(target_os = "windows")]
-pub use win::{
+pub import {
     activate, click_at, desktop, drag, escape_pressed, foreground, init_thread, is_window,
     move_to, own_process, press, process_name, root, scroll_at, scroll_tick, type_text, window_center, window_process,
     window_title, Live, Observer, UnderPoint,
-}
+} from win
 
 #[cfg(not(target_os = "windows"))]
-pub use non_win::{
-    activate, click_at, desktop, drag, escape_pressed, foreground, init_thread, is_window,
-    move_to, own_process, press, process_name, root, scroll_at, scroll_tick, type_text, window_center, window_process,
-    window_title, Live, Observer, UnderPoint,
-}
+pub import {
+    activate, bounds, click_at, desktop, drag, escape_pressed, foreground, init_thread, is_window, move_pointer,
+    move_to, own_process, pointer, press, process_name, root, scroll_at, scroll_tick, type_text, window_center,
+    window_process, window_title, Live, Observer, UnderPoint,
+} from non_win
 
+// Linux and macOS: windows are known by their X11 window id (Linux) or their app's process id
+// (macOS); input goes through xdotool (X11) or Quartz events (macOS). No accessibility tree is
+// read there: the planner works from the screen picture, by its pixels.
 #[cfg(not(target_os = "windows"))]
 mod non_win {
-    use crate::planner::{Element, Snapshot, Target}
+    import {Snapshot, Target} from crate::planner
+    import { Command, Stdio } from @process
+    import { Duration } from @time
+
     pub func void init_thread() {}
-    pub func isize foreground() { return 0 }
-    pub func isize desktop() { return 0 }
     pub func u32 own_process() { return std::process::id() }
-    pub func u32 window_process(_hwnd: isize) { return 0 }
-    pub func isize root(_hwnd: isize) { return 0 }
-    pub func bool is_window(_hwnd: isize) { return false }
-    pub func String window_title(_hwnd: isize) { return String::new() }
-    pub func String process_name(_pid: u32) { return String::new() }
-    pub func bool escape_pressed() { return false }
+
+    /// A helper program's trimmed output, when it ran and succeeded.
+    func Option<String> run(program: &str, args: &[&str]) {
+        out = Command::new(program).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?
+        if !out.status.success() {
+            return None
+        }
+        return Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    }
+
+    func Result<(), String> exec(program: &str, args: &[&str]) {
+        return match Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status() {
+            Ok(s) if s.success() => Ok(()),
+            Ok(_) => Err(format!("{program} não conseguiu agir nesta tela")),
+            Err(_) => Err(format!("instale o {program} para a Luna agir nas janelas")),
+        }
+    }
+
+    /// The whole screen: the primary monitor (as the UI thread last read it), for `desktop()`.
+    func Option<(i32, i32, i32, i32)> primary_bounds() {
+        return crate::tray::primary_bounds()
+    }
+
+    pub func isize desktop() { return -1 }
+    pub func isize root(hwnd: isize) { return hwnd }
+
+    /// A window's screen rectangle (left, top, right, bottom).
+    pub func Option<(i32, i32, i32, i32)> bounds(hwnd: isize) {
+        if hwnd == -1 {
+            return primary_bounds()
+        }
+        return sys::bounds(hwnd)
+    }
+
+    pub func Option<(i32, i32)> window_center(hwnd: isize) {
+        let (l, t, r, b) = bounds(hwnd)?
+        return Some(((l + r) / 2, (t + b) / 2))
+    }
+
+    pub func String process_name(pid: u32) {
+        if pid == 0 {
+            return String::new()
+        }
+        #[cfg(target_os = "linux")]
+        {
+            return std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|s| s.trim().to_owned()).unwrap_or_default()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            path = run("ps", &["-p", &pid.to_string(), "-o", "comm="]).unwrap_or_default()
+            return path.rsplit('/').next().unwrap_or("").to_owned()
+        }
+    }
+
+    pub import {activate, escape_pressed, foreground, is_window, window_process, window_title} from sys
+
+    pub func Result<(), String> press(combo: &str) {
+        return sys::press(combo)
+    }
+
+    /// Where the pointer is on screen.
+    pub func (i32, i32) pointer() {
+        return sys::pointer().unwrap_or((0, 0))
+    }
+
+    /// Puts the pointer on a screen point, without clicking.
+    pub func Result<(), String> move_pointer(x: i32, y: i32) {
+        return sys::move_to(x, y)
+    }
+
+    pub func Result<(), String> type_text(text: &str) {
+        if text.is_empty() {
+            return Ok(())
+        }
+        return sys::type_text(text)
+    }
+
+    pub func Result<(), String> click_at(x: i32, y: i32, button: &str, count: u32, _pill: isize) {
+        crate::cursor::glide(x, y)
+        return sys::click(x, y, button, count.clamp(1, 3))
+    }
+
+    pub func Result<(), String> move_to(x: i32, y: i32, _pill: isize) {
+        crate::cursor::glide(x, y)
+        return sys::move_to(x, y)
+    }
+
+    pub func Result<(), String> drag(from: (i32, i32), to: (i32, i32), _pill: isize) {
+        crate::cursor::glide(from.0, from.1)
+        return sys::drag(from, to)
+    }
+
+    /// Turns the wheel over a point, or wherever the pointer is; about 100 pixels a notch,
+    /// positive DY scrolls down.
+    pub func Result<(), String> scroll_at(point: Option<(i32, i32)>, dx: i32, dy: i32, _pill: isize) {
+        if let Some((x, y)) = point {
+            crate::cursor::glide(x, y)
+            sys::move_to(x, y)?
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        return sys::wheel(dx, dy)
+    }
+
+    /// One smooth wheel step over a window for auto-scroll; the pointer moves there only when
+    /// it is outside the window.
+    pub func bool scroll_tick(hwnd: isize, dy: i32) {
+        let Some((l, t, r, b)) = bounds(hwnd) else { return false }
+        let (px, py) = crate::cursor::pointer()
+        if px < l || px > r || py < t || py > b {
+            if sys::move_to((l + r) / 2, (t + b) / 2).is_err() {
+                return false
+            }
+        }
+        return dy == 0 || sys::wheel(0, dy).is_ok()
+    }
+
     pub struct Observer;
+
     pub struct Live {
         pub snapshot: Snapshot,
         pub hwnd: isize,
         pub texts: Vec<(String, bool)>,
     }
-    impl Observer {
-        pub func Result<Self, String> new() { return Ok(Self) }
-        pub func Result<Live, String> observe(&self, _hwnd: isize) {
-            return Err("Accessibility backend not yet wired on this OS".into())
-        }
-        pub func Option<UnderPoint> element_at(&self, _x: i32, _y: i32) { return None }
-    }
-    impl Live {
-        pub func Option<(i32, i32)> screen_point(&self, _target: &Target) { return None }
-        pub func bool still_there(&self, _id: usize) { return false }
-        pub func Result<(), String> click(&self, _target: &Target, _button: &str, _count: u32, _pill: isize) {
-            return Err("Accessibility backend not yet wired on this OS".into())
-        }
-        pub func Result<(), String> scroll(&self, _target: &Target, _dx: i32, _dy: i32, _pill: isize) {
-            return Err("Accessibility backend not yet wired on this OS".into())
-        }
-        pub func Result<(), String> focus(&self, _target: &Target, _pill: isize) {
-            return Err("Accessibility backend not yet wired on this OS".into())
-        }
-        pub func void point_to(&self, _target: &Target) {}
-        pub func Result<(), String> set_value(&self, _id: usize, _text: &str) {
-            return Err("Accessibility backend not yet wired on this OS".into())
-        }
-    }
+
     pub struct UnderPoint {
         pub role: String,
         pub name: String,
         pub password: bool,
         pub process: u32,
     }
-    pub func Result<(), String> press(_combo: &str) { return Err("Not yet wired on this OS".into()) }
-    pub func Result<(), String> type_text(_text: &str) { return Err("Not yet wired on this OS".into()) }
-    pub func bool activate(_hwnd: isize) { return false }
-    pub func Result<(), String> click_at(_x: i32, _y: i32, _button: &str, _count: u32, _pill: isize) { return Err("Not yet wired on this OS".into()) }
-    pub func Result<(), String> scroll_at(_point: Option<(i32, i32)>, _dx: i32, _dy: i32, _pill: isize) { return Err("Not yet wired on this OS".into()) }
-    pub func bool scroll_tick(_hwnd: isize, _dy: i32) { return false }
-    pub func Option<(i32, i32)> window_center(_hwnd: isize) { return None }
-    pub func Result<(), String> move_to(_x: i32, _y: i32, _pill: isize) { return Err("Not yet wired on this OS".into()) }
-    pub func Result<(), String> drag(_from: (i32, i32), _to: (i32, i32), _pill: isize) { return Err("Not yet wired on this OS".into()) }
+
+    impl Observer {
+        pub func Result<Self, String> new() { return Ok(Self) }
+
+        /// The window in front by its app and title; its contents come from the picture.
+        pub func Result<Live, String> observe(&self, hwnd: isize) {
+            if hwnd != -1 && !is_window(hwnd) {
+                return Err("a janela fechou".into())
+            }
+            app = if hwnd == -1 { "desktop".to_owned() } else { process_name(window_process(hwnd)) }
+            window = if hwnd == -1 { String::new() } else { window_title(hwnd) }
+            return Ok(Live { snapshot: Snapshot { app, window, elements: Vec::new(), truncated: false }, hwnd, texts: Vec::new() })
+        }
+
+        /// What is under a point: the window there, by its app.
+        pub func Option<UnderPoint> element_at(&self, x: i32, y: i32) {
+            hwnd = sys::window_at(x, y)?
+            pid = window_process(hwnd)
+            return Some(UnderPoint { role: "window".into(), name: window_title(hwnd), password: false, process: pid })
+        }
+    }
+
+    impl Live {
+        /// Only the focused place exists without elements: it is where the keyboard goes.
+        pub func Option<(i32, i32)> screen_point(&self, target: &Target) {
+            return match target {
+                Target::Focused => window_center(self.hwnd),
+                _ => None,
+            }
+        }
+
+        pub func bool still_there(&self, id: usize) { return id < self.snapshot.elements.len() }
+
+        pub func Result<(), String> click(&self, target: &Target, button: &str, count: u32, pill: isize) {
+            let (x, y) = self.screen_point(target).ok_or("esse elemento não está nesta tela")?
+            return click_at(x, y, button, count, pill)
+        }
+
+        pub func Result<(), String> scroll(&self, target: &Target, dx: i32, dy: i32, pill: isize) {
+            return scroll_at(self.screen_point(target), dx, dy, pill)
+        }
+
+        /// Typing goes to the focused place of the window in front.
+        pub func Result<(), String> focus(&self, target: &Target, _pill: isize) {
+            return match target {
+                Target::Focused => {
+                    if self.hwnd > 0 && !activate(self.hwnd) {
+                        return Err("não consegui trazer a janela para frente".into())
+                    }
+                    Ok(())
+                }
+                _ => Err("esse elemento não está nesta tela".into()),
+            }
+        }
+
+        pub func void point_to(&self, target: &Target) {
+            if let Some((x, y)) = self.screen_point(target) {
+                crate::cursor::glide(x, y);
+            }
+        }
+
+        pub func Result<(), String> set_value(&self, _id: usize, _text: &str) {
+            return Err("sem leitura de elementos aqui: use type no campo focado".into())
+        }
+    }
+
+    // --- Linux: X11 through xdotool and wmctrl; Esc read from the keyboard map ---
+
+    #[cfg(target_os = "linux")]
+    mod sys {
+        import {exec, run} from super
+        import { c_char, c_int, c_ulong, c_void } from @c
+        import { Mutex } from @sync
+
+        #[link(name = "X11")]
+        extern "C" {
+            fn XOpenDisplay(name: *const c_char) -> *mut c_void;
+            fn XKeysymToKeycode(display: *mut c_void, keysym: c_ulong) -> u8;
+            fn XQueryKeymap(display: *mut c_void, keys: *mut c_char) -> c_int;
+        }
+
+        struct Display(*mut c_void);
+        unsafe impl Send for Display {}
+        static DISPLAY: Mutex<Option<Display>> = Mutex::new(None)
+
+        pub func bool escape_pressed() {
+            let Ok(mut slot) = DISPLAY.lock() else { return false }
+            if slot.is_none() {
+                d = unsafe { XOpenDisplay(std::ptr::null()) }
+                if d.is_null() {
+                    return false
+                }
+                *slot = Some(Display(d))
+            }
+            let Some(Display(d)) = slot.as_ref() else { return false }
+            unsafe {
+                code = XKeysymToKeycode(*d, 0xff1b)
+                mut keys = [0 as c_char; 32]
+                XQueryKeymap(*d, keys.as_mut_ptr())
+                return code != 0 && (keys[(code / 8) as usize] as u8) & (1 << (code % 8)) != 0
+            }
+        }
+
+        pub func isize foreground() {
+            return run("xdotool", &["getactivewindow"]).and_then(|s| s.parse().ok()).unwrap_or(0)
+        }
+
+        pub func Option<(i32, i32)> pointer() {
+            out = run("xdotool", &["getmouselocation", "--shell"])?
+            value = |key: &str| out.lines().find_map(|l| l.strip_prefix(key)).and_then(|v| v.trim().parse::<i32>().ok())
+            return Some((value("X=")?, value("Y=")?))
+        }
+
+        pub func u32 window_process(hwnd: isize) {
+            if hwnd <= 0 {
+                return 0
+            }
+            return run("xdotool", &["getwindowpid", &hwnd.to_string()]).and_then(|s| s.parse().ok()).unwrap_or(0)
+        }
+
+        pub func bool is_window(hwnd: isize) {
+            return hwnd > 0 && run("xdotool", &["getwindowname", &hwnd.to_string()]).is_some()
+        }
+
+        pub func String window_title(hwnd: isize) {
+            if hwnd <= 0 {
+                return String::new()
+            }
+            return run("xdotool", &["getwindowname", &hwnd.to_string()]).unwrap_or_default()
+        }
+
+        pub func bool activate(hwnd: isize) {
+            if hwnd <= 0 {
+                return false
+            }
+            id = hwnd.to_string()
+            return exec("xdotool", &["windowactivate", "--sync", &id]).is_ok()
+                || exec("wmctrl", &["-ia", &format!("0x{hwnd:08x}")]).is_ok()
+        }
+
+        pub func Option<(i32, i32, i32, i32)> bounds(hwnd: isize) {
+            if hwnd <= 0 {
+                return None
+            }
+            out = run("xdotool", &["getwindowgeometry", "--shell", &hwnd.to_string()])?
+            value = |key: &str| out.lines().find_map(|l| l.strip_prefix(key)).and_then(|v| v.trim().parse::<i32>().ok())
+            let (x, y, w, h) = (value("X=")?, value("Y=")?, value("WIDTH=")?, value("HEIGHT=")?)
+            return Some((x, y, x + w, y + h))
+        }
+
+        /// The top window at a point: wmctrl lists them bottom to top with their geometry.
+        pub func Option<isize> window_at(x: i32, y: i32) {
+            out = run("wmctrl", &["-lG"])?
+            mut found = None
+            for line in out.lines() {
+                p: Vec<&str> = line.split_whitespace().collect()
+                if p.len() < 6 || p[1] == "-1" {
+                    continue
+                }
+                id = isize::from_str_radix(p[0].trim_start_matches("0x"), 16).ok()
+                g: Vec<i32> = p[2..6].iter().filter_map(|v| v.parse().ok()).collect()
+                if let (Some(id), 4) = (id, g.len()) {
+                    if x >= g[0] && x < g[0] + g[2] && y >= g[1] && y < g[1] + g[3] {
+                        found = Some(id)
+                    }
+                }
+            }
+            return found
+        }
+
+        /// The xdotool key name of a canonical key.
+        func String key_name(key: &str) {
+            return match key {
+                "return" => "Return".into(),
+                "escape" => "Escape".into(),
+                "tab" => "Tab".into(),
+                "space" => "space".into(),
+                "backspace" => "BackSpace".into(),
+                "delete" => "Delete".into(),
+                "home" => "Home".into(),
+                "end" => "End".into(),
+                "page-up" => "Prior".into(),
+                "page-down" => "Next".into(),
+                "up" => "Up".into(),
+                "down" => "Down".into(),
+                "left" => "Left".into(),
+                "right" => "Right".into(),
+                "comma" => "comma".into(),
+                "period" => "period".into(),
+                "slash" => "slash".into(),
+                "backslash" => "backslash".into(),
+                "minus" => "minus".into(),
+                "equal" => "equal".into(),
+                "left-bracket" => "bracketleft".into(),
+                "right-bracket" => "bracketright".into(),
+                "semicolon" => "semicolon".into(),
+                "quote" => "apostrophe".into(),
+                "grave" => "grave".into(),
+                "ctrl" => "ctrl".into(),
+                "alt" => "alt".into(),
+                "shift" => "shift".into(),
+                "win" | "cmd" => "super".into(),
+                k if k.len() > 1 && k.starts_with('f') && k[1..].chars().all(|c| c.is_ascii_digit()) => k.to_uppercase(),
+                k => k.to_owned(),
+            }
+        }
+
+        pub func Result<(), String> press(combo: &str) {
+            keys = combo.split('+').map(key_name).collect::<Vec<_>>().join("+")
+            return exec("xdotool", &["key", "--clearmodifiers", &keys])
+        }
+
+        pub func Result<(), String> type_text(text: &str) {
+            return exec("xdotool", &["type", "--clearmodifiers", "--delay", "6", "--", text])
+        }
+
+        func &'static str button_number(button: &str) {
+            return match button {
+                "right" => "3",
+                "middle" => "2",
+                _ => "1",
+            }
+        }
+
+        pub func Result<(), String> move_to(x: i32, y: i32) {
+            return exec("xdotool", &["mousemove", "--sync", &x.to_string(), &y.to_string()])
+        }
+
+        pub func Result<(), String> click(x: i32, y: i32, button: &str, count: u32) {
+            return exec("xdotool", &["mousemove", "--sync", &x.to_string(), &y.to_string(), "click", "--repeat", &count.to_string(), "--delay", "80", button_number(button)])
+        }
+
+        pub func Result<(), String> drag(from: (i32, i32), to: (i32, i32)) {
+            move_to(from.0, from.1)?
+            exec("xdotool", &["mousedown", "1"])?
+            for i in 1..=12 {
+                x = from.0 + (to.0 - from.0) * i / 12
+                y = from.1 + (to.1 - from.1) * i / 12
+                if let Err(e) = move_to(x, y) {
+                    let _ = exec("xdotool", &["mouseup", "1"])
+                    return Err(e)
+                }
+                std::thread::sleep(std::time::Duration::from_millis(16));
+            }
+            return exec("xdotool", &["mouseup", "1"])
+        }
+
+        /// X11 wheels click: buttons 4/5 vertical, 6/7 horizontal, one notch each.
+        pub func Result<(), String> wheel(dx: i32, dy: i32) {
+            notches = |d: i32| ((d.abs() as f32 / 100.).round() as i32).max(if d != 0 { 1 } else { 0 })
+            if dy != 0 {
+                exec("xdotool", &["click", "--repeat", &notches(dy).to_string(), "--delay", "12", if dy > 0 { "5" } else { "4" }])?
+            }
+            if dx != 0 {
+                exec("xdotool", &["click", "--repeat", &notches(dx).to_string(), "--delay", "12", if dx > 0 { "7" } else { "6" }])?
+            }
+            return Ok(())
+        }
+    }
+
+    // --- macOS: Quartz events for input, System Events for apps and their windows ---
+
+    #[cfg(target_os = "macos")]
+    mod sys {
+        import {run} from super
+        import { c_void } from @c
+        import { Duration } from @time
+
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct CGPoint {
+            x: f64,
+            y: f64,
+        }
+
+        #[link(name = "ApplicationServices", kind = "framework")]
+        extern "C" {
+            fn CGEventCreateMouseEvent(source: *const c_void, kind: u32, point: CGPoint, button: u32) -> *mut c_void;
+            fn CGEventCreateKeyboardEvent(source: *const c_void, key: u16, down: bool) -> *mut c_void;
+            fn CGEventCreateScrollWheelEvent2(source: *const c_void, units: u32, count: u32, w1: i32, w2: i32, w3: i32) -> *mut c_void;
+            fn CGEventKeyboardSetUnicodeString(event: *mut c_void, length: usize, text: *const u16);
+            fn CGEventSetFlags(event: *mut c_void, flags: u64);
+            fn CGEventSetIntegerValueField(event: *mut c_void, field: u32, value: i64);
+            fn CGEventPost(tap: u32, event: *mut c_void);
+            fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
+            fn CGWarpMouseCursorPosition(point: CGPoint) -> i32;
+            fn CGEventCreate(source: *const c_void) -> *mut c_void;
+            fn CGEventGetLocation(event: *const c_void) -> CGPoint;
+        }
+
+        #[link(name = "CoreFoundation", kind = "framework")]
+        extern "C" {
+            fn CFRelease(object: *const c_void);
+        }
+
+        extern "C" {
+            fn kill(pid: i32, signal: i32) -> i32;
+        }
+
+        const HID: u32 = 0
+        const CLICK_STATE: u32 = 1
+
+        func bool post(event: *mut c_void) {
+            if event.is_null() {
+                return false
+            }
+            unsafe {
+                CGEventPost(HID, event)
+                CFRelease(event)
+            }
+            return true
+        }
+
+        func Result<(), String> refused() {
+            return Err("o macOS bloqueou: libere o MoonFall em Ajustes do Sistema › Privacidade › Acessibilidade".into())
+        }
+
+        pub func bool escape_pressed() {
+            return unsafe { CGEventSourceKeyState(0, 53) }
+        }
+
+        pub func Option<(i32, i32)> pointer() {
+            unsafe {
+                event = CGEventCreate(std::ptr::null())
+                if event.is_null() {
+                    return None
+                }
+                p = CGEventGetLocation(event)
+                CFRelease(event)
+                return Some((p.x.round() as i32, p.y.round() as i32))
+            }
+        }
+
+        func Option<String> script(source: &str) {
+            return run("osascript", &["-e", source])
+        }
+
+        pub func isize foreground() {
+            return script("tell application \"System Events\" to get unix id of first application process whose frontmost is true")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0)
+        }
+
+        pub func u32 window_process(hwnd: isize) {
+            return if hwnd > 0 { hwnd as u32 } else { 0 }
+        }
+
+        pub func bool is_window(hwnd: isize) {
+            return hwnd > 0 && unsafe { kill(hwnd as i32, 0) } == 0
+        }
+
+        pub func String window_title(hwnd: isize) {
+            if hwnd <= 0 {
+                return String::new()
+            }
+            return script(&format!(
+                "tell application \"System Events\" to tell (first application process whose unix id is {hwnd})\nif (count of windows) > 0 then\nreturn name of front window\nelse\nreturn name\nend if\nend tell"
+            ))
+            .unwrap_or_default()
+        }
+
+        pub func bool activate(hwnd: isize) {
+            if hwnd <= 0 {
+                return false
+            }
+            return script(&format!("tell application \"System Events\" to set frontmost of (first application process whose unix id is {hwnd}) to true")).is_some()
+        }
+
+        pub func Option<(i32, i32, i32, i32)> bounds(hwnd: isize) {
+            if hwnd <= 0 {
+                return None
+            }
+            out = script(&format!(
+                "tell application \"System Events\" to tell (first application process whose unix id is {hwnd})\nset p to position of front window\nset s to size of front window\nreturn ((item 1 of p) as text) & \",\" & ((item 2 of p) as text) & \",\" & ((item 1 of s) as text) & \",\" & ((item 2 of s) as text)\nend tell"
+            ))?
+            v: Vec<i32> = out.split(',').filter_map(|n| n.trim().parse::<f64>().ok()).map(|n| n.round() as i32).collect()
+            if v.len() != 4 {
+                return None
+            }
+            return Some((v[0], v[1], v[0] + v[2], v[1] + v[3]))
+        }
+
+        pub func Option<isize> window_at(x: i32, y: i32) {
+            front = foreground()
+            let (l, t, r, b) = bounds(front)?
+            return (x >= l && x < r && y >= t && y < b).then_some(front)
+        }
+
+        /// The macOS virtual key code of a canonical key.
+        func Option<u16> key_code(key: &str) {
+            return Some(match key {
+                "a" => 0, "s" => 1, "d" => 2, "f" => 3, "h" => 4, "g" => 5, "z" => 6, "x" => 7, "c" => 8, "v" => 9,
+                "b" => 11, "q" => 12, "w" => 13, "e" => 14, "r" => 15, "y" => 16, "t" => 17, "1" => 18, "2" => 19,
+                "3" => 20, "4" => 21, "6" => 22, "5" => 23, "equal" => 24, "9" => 25, "7" => 26, "minus" => 27,
+                "8" => 28, "0" => 29, "right-bracket" => 30, "o" => 31, "u" => 32, "left-bracket" => 33, "i" => 34,
+                "p" => 35, "return" => 36, "l" => 37, "j" => 38, "quote" => 39, "k" => 40, "semicolon" => 41,
+                "backslash" => 42, "comma" => 43, "slash" => 44, "n" => 45, "m" => 46, "period" => 47, "tab" => 48,
+                "space" => 49, "grave" => 50, "backspace" => 51, "escape" => 53, "f17" => 64, "f18" => 79, "f19" => 80,
+                "f5" => 96, "f6" => 97, "f7" => 98, "f3" => 99, "f8" => 100, "f9" => 101, "f11" => 103, "f13" => 105,
+                "f16" => 106, "f14" => 107, "f10" => 109, "f12" => 111, "f15" => 113, "home" => 115, "page-up" => 116,
+                "delete" => 117, "f4" => 118, "end" => 119, "f2" => 120, "page-down" => 121, "f1" => 122,
+                "left" => 123, "right" => 124, "down" => 125, "up" => 126,
+                _ => return None,
+            })
+        }
+
+        /// Shortcuts are written the Windows way: ctrl (and win) stand for Command on a Mac.
+        pub func Result<(), String> press(combo: &str) {
+            parts: Vec<&str> = combo.split('+').collect()
+            let Some((key, mods)) = parts.split_last() else { return Err("tecla vazia".into()) }
+            code = key_code(key).ok_or_else(|| format!("tecla desconhecida: {key}"))?
+            mut flags: u64 = 0
+            for m in mods {
+                flags |= match *m {
+                    "ctrl" | "win" | "cmd" => 1 << 20,
+                    "shift" => 1 << 17,
+                    "alt" => 1 << 19,
+                    _ => 0,
+                }
+            }
+            unsafe {
+                down = CGEventCreateKeyboardEvent(std::ptr::null(), code, true)
+                up = CGEventCreateKeyboardEvent(std::ptr::null(), code, false)
+                if down.is_null() || up.is_null() {
+                    return refused()
+                }
+                CGEventSetFlags(down, flags)
+                CGEventSetFlags(up, flags)
+                post(down)
+                post(up);
+            }
+            return Ok(())
+        }
+
+        pub func Result<(), String> type_text(text: &str) {
+            for line in text.split_inclusive('\n') {
+                let (body, newline) = match line.strip_suffix('\n') {
+                    Some(body) => (body, true),
+                    None => (line, false),
+                }
+                units: Vec<u16> = body.encode_utf16().collect()
+                for chunk in units.chunks(16) {
+                    unsafe {
+                        down = CGEventCreateKeyboardEvent(std::ptr::null(), 0, true)
+                        up = CGEventCreateKeyboardEvent(std::ptr::null(), 0, false)
+                        if down.is_null() || up.is_null() {
+                            return refused()
+                        }
+                        CGEventKeyboardSetUnicodeString(down, chunk.len(), chunk.as_ptr())
+                        CGEventKeyboardSetUnicodeString(up, chunk.len(), chunk.as_ptr())
+                        post(down)
+                        post(up);
+                    }
+                    std::thread::sleep(Duration::from_millis(8));
+                }
+                if newline {
+                    press("return")?
+                }
+            }
+            return Ok(())
+        }
+
+        func bool mouse(kind: u32, x: i32, y: i32, button: u32, clicks: i64) {
+            unsafe {
+                event = CGEventCreateMouseEvent(std::ptr::null(), kind, CGPoint { x: x as f64, y: y as f64 }, button)
+                if event.is_null() {
+                    return false
+                }
+                if clicks > 0 {
+                    CGEventSetIntegerValueField(event, CLICK_STATE, clicks)
+                }
+                return post(event)
+            }
+        }
+
+        pub func Result<(), String> move_to(x: i32, y: i32) {
+            unsafe { CGWarpMouseCursorPosition(CGPoint { x: x as f64, y: y as f64 }) };
+            return if mouse(5, x, y, 0, 0) { Ok(()) } else { refused() }
+        }
+
+        pub func Result<(), String> click(x: i32, y: i32, button: &str, count: u32) {
+            let (down, up, number) = match button {
+                "right" => (3, 4, 1),
+                "middle" => (25, 26, 2),
+                _ => (1, 2, 0),
+            }
+            move_to(x, y)?
+            for n in 1..=count as i64 {
+                if !mouse(down, x, y, number, n) || !mouse(up, x, y, number, n) {
+                    return refused()
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            return Ok(())
+        }
+
+        pub func Result<(), String> drag(from: (i32, i32), to: (i32, i32)) {
+            move_to(from.0, from.1)?
+            if !mouse(1, from.0, from.1, 0, 1) {
+                return refused()
+            }
+            for i in 1..=12 {
+                x = from.0 + (to.0 - from.0) * i / 12
+                y = from.1 + (to.1 - from.1) * i / 12
+                mouse(6, x, y, 0, 0)
+                std::thread::sleep(Duration::from_millis(16));
+            }
+            return if mouse(2, to.0, to.1, 0, 1) { Ok(()) } else { refused() }
+        }
+
+        /// Pixel wheel events; positive DY scrolls down, so the wheel turns the other way.
+        pub func Result<(), String> wheel(dx: i32, dy: i32) {
+            unsafe {
+                event = CGEventCreateScrollWheelEvent2(std::ptr::null(), 0, 2, -dy, -dx, 0)
+                if event.is_null() {
+                    return refused()
+                }
+                post(event);
+            }
+            return Ok(())
+        }
+    }
 }
 
 /// Waits for the screen to settle after an action, ending early on cancel.

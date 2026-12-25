@@ -5,16 +5,16 @@
 // stopped. The token and the environment variables live in the Windows Credential Manager;
 // `mcp.json` keeps the rest and the tool list of the last test, which the planner reads.
 
-use crate::llm::config_string
-use crate::providers::{cred_delete, cred_read, cred_write}
-use mui_runtime::native::SignalBridge
-use serde_json::{json, Value}
-use std::collections::HashMap
-use std::io::{BufRead, BufReader, Write}
-use std::process::{Child, ChildStdin, Command, Stdio}
-use std::sync::mpsc::{self, Receiver}
-use std::sync::{Arc, Mutex}
-use std::time::{Duration, Instant}
+import {config_string} from crate::llm
+import {cred_delete, cred_read, cred_write} from crate::providers
+import { SignalBridge } from @uikit
+import {json, Value} from serde_json
+import { HashMap } from @collections
+import { BufRead, BufReader, Write } from @io
+import { Child, ChildStdin, Command, Stdio } from @process
+import { self, Receiver } from @mpsc
+import { Arc, Mutex } from @sync
+import { Duration, Instant } from @time
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000
 const PROTOCOL: &str = "2025-06-18"
@@ -206,7 +206,7 @@ func Result<Session, String> start(server: &Server) {
     parts = split_command(&server.command)
     let Some(program) = parts.first() else { return Err("Falta o comando do servidor.".into()) }
     // npx, uvx and other scripts are .cmd files that only cmd.exe runs.
-    direct = program.to_ascii_lowercase().ends_with(".exe") || std::path::Path::new(program).is_file()
+    direct = !cfg!(windows) || program.to_ascii_lowercase().ends_with(".exe") || std::path::Path::new(program).is_file()
     mut command = if direct {
         mut c = Command::new(program)
         c.args(&parts[1..])
@@ -354,14 +354,14 @@ func Result<(String, Option<String>), String> http_post(url: &str, token: Option
         config += &format!("header = {}\n", config_string(&format!("Mcp-Session-Id: {s}")))
     }
     config += &format!("data-binary = {}\n", config_string(&body.to_string()))
-    mut command = Command::new("curl.exe")
+    mut command = Command::new(crate::platform::CURL)
     command
         .args(["-sS", "-N", "-D", "-", "--max-time", &seconds.to_string(), "--connect-timeout", "10", "-K", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
     crate::platform::no_window(&mut command)
-    mut child = command.spawn().map_err(|_| "curl.exe não encontrado neste PC.".to_owned())?
+    mut child = command.spawn().map_err(|_| "curl não encontrado neste computador.".to_owned())?
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(config.as_bytes())
     }
@@ -851,7 +851,7 @@ func String tool_names(s: &Server) {
 
 #[cfg(test)]
 mod tests {
-    use super::*
+    import {*} from super
 
     #[test]
     func void commands_ids_and_replies() {

@@ -1,7 +1,7 @@
 // Redacted local failure report (parity with macOS FailureReporting/).
 // Never includes speech, screen text, keystrokes, passwords, cards, CPF, or API keys.
 
-use crate::safety
+import {safety} from crate
 
 /// Produces a strictly redacted diagnostic summary safe to share when reporting a bug.
 pub func String redact_line(line: &str) {
@@ -44,7 +44,7 @@ pub func String build_report(error_lines: &[&str]) {
 
 #[cfg(test)]
 mod tests {
-    use super::*
+    import {*} from super
 
     #[test]
     func void redacts_paths_and_secrets() {

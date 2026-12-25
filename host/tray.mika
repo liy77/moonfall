@@ -2,12 +2,11 @@
 // close-to-tray, global shortcut and launch-at-login.
 #[cfg(target_os = "windows")]
 mod imp {
-use crate::fastpath
-use mui_runtime::native::{desktop_glass, SignalBridge}
-use std::ffi::c_void
-use std::path::PathBuf
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, AtomicU8, Ordering}
-
+import {fastpath} from crate
+import { desktop_glass, SignalBridge } from @uikit
+import { c_void } from @c
+import { PathBuf } from @path
+import { AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, AtomicU8, Ordering } from @atomic
 type Hwnd = isize
 type WndProc = unsafe extern "system" fn(Hwnd, u32, usize, isize) -> isize
 type SubclassProc = unsafe extern "system" fn(Hwnd, u32, usize, isize, usize, usize) -> isize
@@ -149,6 +148,12 @@ struct MonitorInfo {
 }
 
 #[repr(C)]
+struct MonitorInfoEx {
+    info: MonitorInfo,
+    device: [u16; 32],
+}
+
+#[repr(C)]
 #[derive(Default)]
 struct PillSize {
     cx: i32,
@@ -255,6 +260,7 @@ extern "system" {
     fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
     fn MonitorFromPoint(point: Point, flags: u32) -> isize;
     fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfo) -> i32;
+    fn EnumDisplayMonitors(dc: isize, clip: *const Rect, f: unsafe extern "system" fn(isize, isize, *mut Rect, isize) -> i32, data: isize) -> i32;
     fn GetDpiForWindow(hwnd: Hwnd) -> u32;
     fn GetDC(hwnd: Hwnd) -> isize;
     fn SetTimer(hwnd: Hwnd, id: usize, ms: u32, f: usize) -> usize;
@@ -360,6 +366,15 @@ pub func isize main_window() {
     return MAIN.load(Ordering::SeqCst)
 }
 
+static LAST_CURSOR: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(i64::MIN)
+static LAST_MOVE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None)
+
+/// Whether the mouse moved in the last 1.5 s, as seen by `luna_gaze`: Luna's eyes follow a
+/// moving pointer in every mood, and her mood animation plays again once it rests.
+pub func bool pointer_moving() {
+    return LAST_MOVE.lock().ok().and_then(|t| *t).is_some_and(|t| t.elapsed().as_millis() < 1500)
+}
+
 /// Quantized 5x5 gaze direction (-2..=2, -2..=2) from Luna's center toward the mouse pointer.
 pub func Option<(i32, i32)> luna_gaze(pill: bool) {
     #[cfg(windows)]
@@ -377,6 +392,12 @@ pub func Option<(i32, i32)> luna_gaze(pill: bool) {
             (rect.left as f32 + 32.0 * scale, rect.top as f32 + 30.0 * scale)
         } else {
             (rect.right as f32 - 410.0 * scale, rect.top as f32 + 270.0 * scale)
+        }
+        packed = ((cursor.x as i64) << 32) | (cursor.y as u32 as i64)
+        if LAST_CURSOR.swap(packed, Ordering::Relaxed) != packed {
+            if let Ok(mut t) = LAST_MOVE.lock() {
+                *t = Some(std::time::Instant::now())
+            }
         }
         dx = cursor.x as f32 - cx
         dy = cursor.y as f32 - cy
@@ -396,6 +417,8 @@ static TASKBAR_CREATED: AtomicIsize = AtomicIsize::new(0)
 /// Next UI tick: 1 = open Ajustes, 2 = the pill just opened, 3 = the pill just closed.
 static REQUEST: AtomicU8 = AtomicU8::new(0)
 static PILL: AtomicBool = AtomicBool::new(false)
+// Avoid presenting a partially resized window during the transition to the pill.
+static PILL_RESIZING: AtomicBool = AtomicBool::new(false)
 static PREVIOUS: AtomicIsize = AtomicIsize::new(0)
 /// The hidden window shows the empty screen, so opening the pill does not tear down Ajustes.
 static IDLE: AtomicBool = AtomicBool::new(false)
@@ -1164,7 +1187,7 @@ func void plog(tag: &str, start: std::time::Instant) {
     if !*ON.get_or_init(|| std::env::var_os("MOCIDA_PROFILE").is_some()) {
         return
     }
-    use std::io::Write
+    import { Write } from @io
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("mocida-profile.log")) {
         let _ = writeln!(f, "{tag} {:.2}", start.elapsed().as_secs_f64() * 1000.)
     }
@@ -1253,6 +1276,9 @@ unsafe func void draw_layer(hwnd: Hwnd, mem: isize, pixels: &mut [u32], w: i32, 
 /// behind it. Only the composed canvas and the text fields are printed: the window's other
 /// children are invisible hit targets, and printing them all repainted the canvas once per child.
 func void present_pill_frame(hwnd: Hwnd) {
+    if PILL_RESIZING.load(Ordering::SeqCst) {
+        return
+    }
     mut client = Rect::default()
     unsafe { GetClientRect(hwnd, &mut client) };
     let (w, h) = (client.right - client.left, client.bottom - client.top)
@@ -1325,10 +1351,153 @@ func void present_pill_frame(hwnd: Hwnd) {
     }
 }
 
+/// A monitor, in the order Windows numbers them in Configurações › Tela (\\.\DISPLAYn).
+/// Rectangles are left, top, right, bottom in physical pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct Display {
+    pub number: i32,
+    pub work: (i32, i32, i32, i32),
+    pub bounds: (i32, i32, i32, i32),
+    pub primary: bool,
+}
+
+unsafe extern "system" func i32 collect_monitor(monitor: isize, _: isize, _: *mut Rect, list: isize) {
+    unsafe { (*(list as *mut Vec<isize>)).push(monitor) }
+    return 1
+}
+
+/// The monitors, first to last as numbered by Windows.
+pub func Vec<Display> displays() {
+    mut handles: Vec<isize> = Vec::new()
+    unsafe { EnumDisplayMonitors(0, std::ptr::null(), collect_monitor, &mut handles as *mut Vec<isize> as isize) };
+    mut list = Vec::new()
+    for (i, monitor) in handles.iter().enumerate() {
+        mut ex = MonitorInfoEx { info: MonitorInfo::default(), device: [0; 32] }
+        ex.info.size = std::mem::size_of::<MonitorInfoEx>() as u32
+        if unsafe { GetMonitorInfoW(*monitor, &mut ex as *mut MonitorInfoEx as *mut MonitorInfo) } == 0 {
+            continue
+        }
+        end = ex.device.iter().position(|&c| c == 0).unwrap_or(32)
+        name = String::from_utf16_lossy(&ex.device[..end])
+        digits = name.len() - name.trim_end_matches(|c: char| c.is_ascii_digit()).len()
+        number = name[name.len() - digits..].parse::<i32>().unwrap_or(100 + i as i32)
+        r = |r: Rect| (r.left, r.top, r.right, r.bottom)
+        list.push(Display { number, work: r(ex.info.work), bounds: r(ex.info.monitor), primary: ex.info.flags & 1 != 0 })
+    }
+    list.sort_by_key(|d| d.number)
+    return list
+}
+
+/// The 1-based position in `displays()` of the monitor under the pointer.
+pub func Option<usize> cursor_display() {
+    mut cursor = Point::default()
+    unsafe { GetCursorPos(&mut cursor) };
+    return displays().iter().position(|d| inside(d.bounds, cursor.x, cursor.y)).map(|i| i + 1)
+}
+
+/// The 1-based position in `displays()` of the monitor the pill is on, while it is open.
+pub func Option<usize> pill_display() {
+    main = MAIN.load(Ordering::SeqCst)
+    if main == 0 || !PILL.load(Ordering::SeqCst) {
+        return None
+    }
+    mut r = Rect::default()
+    unsafe { GetWindowRect(main, &mut r) };
+    let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+    return displays().iter().position(|d| inside(d.bounds, cx, cy)).map(|i| i + 1)
+}
+
+func bool inside(r: (i32, i32, i32, i32), x: i32, y: i32) {
+    return x >= r.0 && x < r.2 && y >= r.1 && y < r.3
+}
+
+/// Extra pill height in logical pixels (answers, options), as the tick last applied it.
+static PILL_EXTRA_H: AtomicI32 = AtomicI32::new(0)
+
+/// Where the pill goes: the monitor chosen in Ajustes or by voice (else the one under the
+/// pointer), centred, at its top or bottom.
+func (i32, i32, i32, i32) pill_rect(main: Hwnd) {
+    list = displays()
+    mut cursor = Point::default()
+    unsafe { GetCursorPos(&mut cursor) };
+    choice = crate::prefs::pill_monitor()
+    display = if choice >= 1 { list.get(choice as usize - 1) } else if choice == -1 { list.iter().find(|d| d.primary) } else { None }
+        .or_else(|| list.iter().find(|d| inside(d.bounds, cursor.x, cursor.y)))
+        .or(list.first())
+        .copied()
+    work = match display {
+        Some(d) => d.work,
+        None => {
+            mut info = MonitorInfo { size: std::mem::size_of::<MonitorInfo>() as u32, ..Default::default() }
+            unsafe { GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &mut info) };
+            (info.work.left, info.work.top, info.work.right, info.work.bottom)
+        }
+    }
+    // The DPI of the monitor the pill goes to, so it keeps its size when it changes screens.
+    target = Point { x: (work.0 + work.2) / 2, y: (work.1 + work.3) / 2 }
+    dpi = monitor_dpi(unsafe { MonitorFromPoint(target, MONITOR_DEFAULTTONEAREST) }).unwrap_or_else(|| unsafe { GetDpiForWindow(main) })
+    scale = dpi.max(96) as f32 / 96.
+    extra = PILL_EXTRA_H.load(Ordering::SeqCst) as f32
+    let (w, h) = ((PILL_W * scale).round() as i32, ((PILL_H + extra) * scale).round() as i32)
+    let x = work.0 + (work.2 - work.0 - w) / 2
+    margin = (PILL_TOP * scale).round() as i32
+    let y = if crate::prefs::pill_pos() == 1 { work.3 - h - margin } else { work.1 + margin }
+    return (x, y, w, h)
+}
+
+#[link(name = "shcore")]
+extern "system" {
+    fn GetDpiForMonitor(monitor: isize, kind: i32, x: *mut u32, y: *mut u32) -> i32;
+}
+
+func Option<u32> monitor_dpi(monitor: isize) {
+    let (mut x, mut y) = (0u32, 0u32)
+    return (unsafe { GetDpiForMonitor(monitor, 0, &mut x, &mut y) } == 0 && x > 0).then_some(x)
+}
+
+/// Moves the open pill to where its monitor and position preferences say, at its current height.
+pub func void place_pill() {
+    main = MAIN.load(Ordering::SeqCst)
+    if main == 0 || !PILL.load(Ordering::SeqCst) {
+        return
+    }
+    let (x, y, w, h) = pill_rect(main)
+    unsafe {
+        SetWindowPos(main, HWND_TOPMOST, x, y, w, h, 0x0010)
+        LAYER_DIRTY.store(true, Ordering::SeqCst)
+        InvalidateRect(main, std::ptr::null(), 1);
+    }
+}
+
+/// Ajustes on one of its tabs (or the last one, for -1), closing the pill first.
+static PENDING_TAB: AtomicI32 = AtomicI32::new(-1)
+
+pub func void open_settings(tab: i32) {
+    if PILL.load(Ordering::SeqCst) {
+        close_pill();
+    }
+    PENDING_TAB.store(tab, Ordering::SeqCst)
+    REQUEST.store(1, Ordering::SeqCst)
+    show_main();
+}
+
+/// Closes the pill from code (the person asked Luna to go away).
+pub func void dismiss_pill() {
+    close_pill();
+}
+
 func void open_pill() {
     main = MAIN.load(Ordering::SeqCst)
     if main == 0 || PILL.swap(true, Ordering::SeqCst) {
         return
+    }
+    PILL_RESIZING.store(true, Ordering::SeqCst)
+    front = unsafe { GetForegroundWindow() }
+    if front != main {
+        PREVIOUS.store(front, Ordering::SeqCst);
+    }
+    if unsafe { IsIconic(main) } != 0 {
+        unsafe { ShowWindow(main, SW_RESTORE) };
     }
     KEEP.store(false, Ordering::SeqCst)
     reshape = !SHAPED.load(Ordering::SeqCst)
@@ -1346,25 +1515,8 @@ func void open_pill() {
         }
     }
     crate::history::refresh_if_stale()
-    // The agent acts on the window the person was using when they called the pill.
-    front = unsafe { GetForegroundWindow() }
-    if front != main {
-        PREVIOUS.store(front, Ordering::SeqCst);
-    }
-    mut cursor = Point::default()
-    mut info = MonitorInfo { size: std::mem::size_of::<MonitorInfo>() as u32, ..Default::default() }
-    unsafe {
-        GetCursorPos(&mut cursor)
-        GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &mut info);
-    }
-    scale = unsafe { GetDpiForWindow(main) }.max(96) as f32 / 96.
-    let (w, h) = ((PILL_W * scale).round() as i32, (PILL_H * scale).round() as i32)
-    x = info.work.left + (info.work.right - info.work.left - w) / 2
-    y = if crate::prefs::pill_pos() == 1 {
-        info.work.bottom - h - (PILL_TOP * scale).round() as i32
-    } else {
-        info.work.top + (PILL_TOP * scale).round() as i32
-    }
+    PILL_EXTRA_H.store(0, Ordering::SeqCst)
+    let (x, y, w, h) = pill_rect(main)
     REQUEST.store(2, Ordering::SeqCst)
     unsafe {
         mut flags = SWP_SHOWWINDOW
@@ -1379,6 +1531,8 @@ func void open_pill() {
         }
         SetWindowDisplayAffinity(main, 0)
         SetWindowPos(main, HWND_TOPMOST, x, y, w, h, flags)
+        PILL_RESIZING.store(false, Ordering::SeqCst)
+        LAYER_DIRTY.store(true, Ordering::SeqCst)
         InvalidateRect(main, std::ptr::null(), 1)
         frame_timer(main, Some(pill_frame_ms()))
         SetForegroundWindow(main)
@@ -1858,6 +2012,10 @@ impl TrayHost {
                 } else if request == 1 {
                     b.set_i32("screen", 1);
                 }
+                tab = PENDING_TAB.swap(-1, Ordering::SeqCst)
+                if request == 1 && (0..=14).contains(&tab) {
+                    b.set_i32("tab", tab);
+                }
             }
             5 => {
                 if !PILL.load(Ordering::SeqCst) && b.get_i32("screen") == 1 {
@@ -1898,20 +2056,12 @@ impl TrayHost {
             _ => {}
         }
         PILL_LIGHT.store(b.get_i32("pillTheme") == 2, Ordering::Relaxed)
+        super::update_pill_extra(b)
+        crate::selfconfig::apply(b)
         if b.get_i32("screen") == 2 {
-            static LAST_EXTRA_H: AtomicI32 = AtomicI32::new(0)
             let extra = b.get_i32("pillExtraH").clamp(0, 260)
-            if LAST_EXTRA_H.swap(extra, Ordering::SeqCst) != extra {
-                let main = MAIN.load(Ordering::SeqCst)
-                if main != 0 {
-                    let scale = unsafe { GetDpiForWindow(main) }.max(96) as f32 / 96.
-                    let w = (PILL_W * scale).round() as i32
-                    let h = ((PILL_H + extra as f32) * scale).round() as i32
-                    unsafe {
-                        SetWindowPos(main, HWND_TOPMOST, 0, 0, w, h, 0x0002 | 0x0010)
-                        InvalidateRect(main, std::ptr::null(), 1);
-                    }
-                }
+            if PILL_EXTRA_H.swap(extra, Ordering::SeqCst) != extra {
+                place_pill();
             }
         }
         if b.get_i32("pillClose") == 1 {
@@ -1926,40 +2076,7 @@ impl TrayHost {
                 if let Ok(mut t) = LAST_REQUEST.lock() {
                     *t = Some(std::time::Instant::now())
                 }
-                match fastpath::run(&text) {
-                    fastpath::Outcome::Opened(app) => {
-                        crate::journal::record(&text, crate::journal::Kind::Done, &format!("Abriu {app}"))
-                        said = format!("{} {app}…", crate::i18n::tr("Abrindo"))
-                        crate::speech::speak(&said)
-                        crate::cursor::note(&said)
-                        b.set("pillDetail", said)
-                        b.set_i32("pillAgent", 3)
-                        b.set("pillText", "");
-                    }
-                    fastpath::Outcome::NotFound(mut app) => {
-                        crate::journal::record(&text, crate::journal::Kind::Failed, "")
-                        if app.chars().count() > 28 {
-                            app = app.chars().take(27).collect::<String>() + "…"
-                        }
-                        let said = format!("Não achei “{app}” neste PC.")
-                        crate::speech::speak(&said)
-                        b.set("pillDetail", said)
-                        b.set_i32("pillAgent", 3);
-                    }
-                    fastpath::Outcome::Done(said) => {
-                        crate::journal::record(&text, crate::journal::Kind::Done, &said)
-                        crate::speech::speak(&said)
-                        b.set("pillDetail", said)
-                        b.set_i32("pillAgent", 3)
-                        b.set("pillText", "");
-                    }
-                    fastpath::Outcome::Refused(why) => {
-                        crate::journal::record(&text, crate::journal::Kind::Failed, why)
-                        crate::speech::speak(&crate::i18n::tr(why))
-                        notice(b, why);
-                    }
-                    fastpath::Outcome::Unsupported => crate::agent::submit(text),
-                }
+                super::route_request(b, &text);
             }
         }
         if b.get_i32("hideWindow") == 1 {
@@ -2006,23 +2123,67 @@ impl TrayHost {
 }
 }
 
+
 #[cfg(not(target_os = "windows"))]
 mod imp {
-    use mui_runtime::native::SignalBridge
-    use std::path::PathBuf
-    use std::sync::atomic::{AtomicBool, Ordering}
-    use std::sync::Mutex
-    use std::time::Instant
+    import { SignalBridge } from @uikit
+    import {desktop} from mui_runtime::native
+    import { AsRawFd } from @os::unix::io
+    import { PathBuf } from @path
+    import { AtomicBool, AtomicI32, AtomicI64, AtomicIsize, AtomicU8, Ordering } from @atomic
+    import { Mutex } from @sync
+    import { Duration, Instant } from @time
 
+    /// The pill, in logical points like the desktop API off Windows.
+    const PILL_W: i32 = 460
+    const PILL_H: i32 = 60
+    const PILL_TOP: i32 = 16
+    /// The hidden window holds the pill's screen, so opening it does not tear Ajustes down.
+    const SCREEN_IDLE: i32 = 2
+
+    /// Next UI tick: 1 open Ajustes, 2 the pill opens, 3 the pill closes.
+    static REQUEST: AtomicU8 = AtomicU8::new(0)
     static PILL: AtomicBool = AtomicBool::new(false)
+    static IDLE: AtomicBool = AtomicBool::new(false)
+    static PREVIOUS: AtomicIsize = AtomicIsize::new(0)
+    static PENDING_TAB: AtomicI32 = AtomicI32::new(-1)
+    static PILL_EXTRA_H: AtomicI32 = AtomicI32::new(0)
+    static LISTEN_ON_OPEN: AtomicBool = AtomicBool::new(false)
+    static PENDING_REQUEST: Mutex<Option<String>> = Mutex::new(None)
     static LAST_REQUEST: Mutex<Option<Instant>> = Mutex::new(None)
     static PENDING_NOTICE: Mutex<Option<String>> = Mutex::new(None)
+    /// The window's own frame and whether it was shown, from before it became the pill.
+    static SAVED: Mutex<Option<(desktop::Rect, bool)>> = Mutex::new(None)
+    /// What the UI tick last read of the desktop: GTK and AppKit answer only on that thread.
+    static FRAME: Mutex<Option<desktop::Rect>> = Mutex::new(None)
+    static CURSOR: Mutex<Option<(i32, i32)>> = Mutex::new(None)
+    static DISPLAYS: Mutex<Vec<Display>> = Mutex::new(Vec::new())
+    static LAST_CURSOR: AtomicI64 = AtomicI64::new(i64::MIN)
+    static LAST_MOVE: Mutex<Option<Instant>> = Mutex::new(None)
 
-    pub struct SingleInstance(#[allow(dead_code)] isize);
+    extern "C" {
+        fn flock(fd: i32, operation: i32) -> i32;
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    const LOCK_EX: i32 = 2
+    const LOCK_NB: i32 = 4
+
+    // --- One instance: a second launch asks the running one to show Ajustes and leaves. ---
+
+    pub struct SingleInstance(#[allow(dead_code)] Option<std::fs::File>);
 
     impl SingleInstance {
         pub func Option<Self> acquire() {
-            return Some(Self(0))
+            dir = data_dir()
+            let _ = std::fs::create_dir_all(&dir)
+            let Ok(file) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("instance.lock")) else {
+                return Some(Self(None))
+            }
+            if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } == 0 {
+                return Some(Self(Some(file)))
+            }
+            let _ = std::fs::write(dir.join("show-request"), b"1")
+            return None
         }
     }
 
@@ -2034,7 +2195,9 @@ mod imp {
         return data_dir().join("onboarded").is_file()
     }
 
-    pub func void start_idle() {}
+    pub func void start_idle() {
+        IDLE.store(true, Ordering::SeqCst)
+    }
 
     pub func void notice(b: &mut SignalBridge<'_>, text: &str) {
         b.set("pillAgentText", text)
@@ -2043,26 +2206,76 @@ mod imp {
         }
     }
 
+    /// The target app's icon lives in the Windows pill only.
     pub func void set_app_icon(_target: &str) {}
     pub func void clear_app_icon() {}
+    /// The listening level animates the notification-area icon, which only Windows has.
     pub func void set_listening(_level: Option<i32>) {}
 
     pub func void fatal(message: &str) {
-        eprintln!("MoonFall fatal: {message}");
-    }
-
-    pub func void open_pill_with(_text: String) {
-        PILL.store(true, Ordering::SeqCst)
-        if let Ok(mut g) = LAST_REQUEST.lock() {
-            *g = Some(Instant::now())
+        eprintln!("MoonFall: {message}");
+        #[cfg(target_os = "macos")]
+        {
+            text = message.replace('\\', "\\\\").replace('"', "\\\"")
+            let _ = std::process::Command::new("osascript")
+                .args(["-e", &format!("display alert \"MoonFall\" message \"{text}\" as critical")])
+                .status()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            shown = std::process::Command::new("zenity").args(["--error", "--title=MoonFall", &format!("--text={message}")]).status().is_ok_and(|s| s.success())
+            if !shown {
+                let _ = std::process::Command::new("notify-send").args(["-u", "critical", "MoonFall", message]).status()
+            }
         }
     }
 
-    pub func void wake_with(_request: Option<String>) {
-        PILL.store(true, Ordering::SeqCst)
-        if let Ok(mut g) = LAST_REQUEST.lock() {
-            *g = Some(Instant::now())
+    // --- The pill ---
+
+    func void open_pill() {
+        if PILL.swap(true, Ordering::SeqCst) {
+            return
         }
+        front = crate::uia::foreground()
+        if front != 0 && crate::uia::window_process(front) != std::process::id() {
+            PREVIOUS.store(front, Ordering::SeqCst);
+        }
+        PILL_EXTRA_H.store(0, Ordering::SeqCst)
+        crate::history::refresh_if_stale()
+        REQUEST.store(2, Ordering::SeqCst)
+    }
+
+    func void close_pill() {
+        if PILL.swap(false, Ordering::SeqCst) {
+            REQUEST.store(3, Ordering::SeqCst);
+        }
+    }
+
+    /// Opens the pill and sends `text` as a request (Histórico › Repetir).
+    pub func void open_pill_with(text: String) {
+        if crate::agent::BUSY.load(Ordering::SeqCst) {
+            return
+        }
+        if let Ok(mut slot) = PENDING_REQUEST.lock() {
+            *slot = Some(text)
+        }
+        open_pill();
+    }
+
+    /// Called by the name listener, on its own thread: the pill opens on the next UI tick.
+    pub func void wake_with(request: Option<String>) {
+        if crate::agent::BUSY.load(Ordering::SeqCst) || PILL.load(Ordering::SeqCst) {
+            return
+        }
+        match request {
+            Some(text) => {
+                if let Ok(mut slot) = PENDING_REQUEST.lock() {
+                    *slot = Some(text)
+                }
+            }
+            None => LISTEN_ON_OPEN.store(true, Ordering::SeqCst),
+        }
+        open_pill();
     }
 
     pub func Option<Instant> last_request() {
@@ -2073,39 +2286,686 @@ mod imp {
         return PILL.load(Ordering::SeqCst)
     }
 
+    /// The pill shares the app's window; the input backends here act around it by themselves.
     pub func isize pill_window() {
         return 0
     }
 
-    pub func isize previous_window() {
+    pub func isize main_window() {
         return 0
     }
 
+    pub func isize previous_window() {
+        front = crate::uia::foreground()
+        if front != 0 && crate::uia::window_process(front) != std::process::id() {
+            PREVIOUS.store(front, Ordering::SeqCst);
+            return front
+        }
+        return PREVIOUS.load(Ordering::SeqCst)
+    }
+
+    /// Whether the mouse moved in the last 1.5 s, as seen by `luna_gaze`.
+    pub func bool pointer_moving() {
+        return LAST_MOVE.lock().ok().and_then(|t| *t).is_some_and(|t| t.elapsed().as_millis() < 1500)
+    }
+
+    /// Quantized 5x5 gaze direction (-2..=2, -2..=2) from Luna's center toward the pointer.
+    pub func Option<(i32, i32)> luna_gaze(pill: bool) {
+        frame = (*FRAME.lock().ok()?)?
+        let (x, y) = (*CURSOR.lock().ok()?)?
+        let (cx, cy) = if pill {
+            (frame.x as f32 + 32.0, frame.y as f32 + 30.0)
+        } else {
+            ((frame.x + frame.width) as f32 - 410.0, frame.y as f32 + 270.0)
+        }
+        packed = ((x as i64) << 32) | (y as u32 as i64)
+        if LAST_CURSOR.swap(packed, Ordering::Relaxed) != packed {
+            if let Ok(mut t) = LAST_MOVE.lock() {
+                *t = Some(Instant::now())
+            }
+        }
+        radius = if pill { 180.0 } else { 240.0 }
+        gx = (((x as f32 - cx) / radius).clamp(-1.0, 1.0) * 2.0).round() as i32
+        gy = (((y as f32 - cy) / radius).clamp(-1.0, 1.0) * 2.0).round() as i32
+        return Some((gx.clamp(-2, 2), gy.clamp(-2, 2)))
+    }
+
     pub func void agent_started() {}
-    pub func void agent_finished() {}
-    pub func void relaunch() {}
-    pub func void wait_for_previous() {}
+
+    pub func void agent_finished() {
+        if let Ok(mut t) = LAST_REQUEST.lock() {
+            *t = Some(Instant::now())
+        }
+    }
+
+    // --- Monitors ---
+
+    /// A monitor by its place in the desktop's order (1-based `number`).
+    #[derive(Clone, Copy, Debug)]
+    pub struct Display {
+        pub number: i32,
+        /// Left, top, right, bottom without panels and docks.
+        pub work: (i32, i32, i32, i32),
+        pub bounds: (i32, i32, i32, i32),
+        pub primary: bool,
+    }
+
+    func (i32, i32, i32, i32) edges(r: desktop::Rect) {
+        return (r.x, r.y, r.x + r.width, r.y + r.height)
+    }
+
+    func bool inside(r: (i32, i32, i32, i32), x: i32, y: i32) {
+        return x >= r.0 && x < r.2 && y >= r.1 && y < r.3
+    }
+
+    pub func Vec<Display> displays() {
+        return DISPLAYS.lock().map(|d| d.clone()).unwrap_or_default()
+    }
+
+    /// The primary screen's rectangle (left, top, right, bottom), for whole-screen pictures.
+    pub func Option<(i32, i32, i32, i32)> primary_bounds() {
+        list = displays()
+        return list.iter().find(|d| d.primary).or(list.first()).map(|d| d.bounds)
+    }
+
+    pub func Option<usize> cursor_display() {
+        let (x, y) = (*CURSOR.lock().ok()?)?
+        return displays().iter().position(|d| inside(d.bounds, x, y)).map(|i| i + 1)
+    }
+
+    pub func Option<usize> pill_display() {
+        if !PILL.load(Ordering::SeqCst) {
+            return None
+        }
+        f = (*FRAME.lock().ok()?)?
+        let (cx, cy) = (f.x + f.width / 2, f.y + f.height / 2)
+        return displays().iter().position(|d| inside(d.bounds, cx, cy)).map(|i| i + 1)
+    }
+
+    /// Where the pill goes: the monitor chosen in Ajustes or by voice (else the one under the
+    /// pointer), centred, at its top or bottom.
+    func Option<desktop::Rect> pill_rect() {
+        list = displays()
+        cursor = CURSOR.lock().ok().and_then(|c| *c).unwrap_or((0, 0))
+        choice = crate::prefs::pill_monitor()
+        display = if choice >= 1 { list.get(choice as usize - 1) } else if choice == -1 { list.iter().find(|d| d.primary) } else { None }
+            .or_else(|| list.iter().find(|d| inside(d.bounds, cursor.0, cursor.1)))
+            .or(list.first())
+        work = display?.work
+        let (w, h) = (PILL_W, PILL_H + PILL_EXTRA_H.load(Ordering::SeqCst))
+        let x = work.0 + (work.2 - work.0 - w) / 2
+        let y = if crate::prefs::pill_pos() == 1 { work.3 - h - PILL_TOP } else { work.1 + PILL_TOP }
+        return Some(desktop::Rect { x, y, width: w, height: h })
+    }
+
+    /// Puts the open pill where it belongs now (monitor, top or bottom, height). UI thread only.
+    pub func void place_pill() {
+        if !PILL.load(Ordering::SeqCst) {
+            return
+        }
+        if let Some(r) = pill_rect() {
+            desktop::set_window_frame(r);
+        }
+    }
+
+    /// Ajustes on one of its tabs (or the last one, for -1), closing the pill first.
+    pub func void open_settings(tab: i32) {
+        PENDING_TAB.store(tab, Ordering::SeqCst)
+        REQUEST.store(1, Ordering::SeqCst)
+    }
+
+    pub func void dismiss_pill() {
+        close_pill();
+    }
+
+    // --- Launch ---
+
+    pub func void relaunch() {
+        let Ok(exe) = std::env::current_exe() else { return }
+        spawned = std::process::Command::new(exe).args(["--after", &std::process::id().to_string(), "--tab", "7"]).spawn()
+        if spawned.is_ok() {
+            std::process::exit(0);
+        }
+    }
+
+    /// `--after PID`: wait (up to 10 s) for the copy that started this one to exit.
+    pub func void wait_for_previous() {
+        mut args = std::env::args()
+        while let Some(arg) = args.next() {
+            if arg != "--after" {
+                continue
+            }
+            let Some(pid) = args.next().and_then(|p| p.parse::<i32>().ok()) else { return }
+            started = Instant::now()
+            while unsafe { kill(pid, 0) } == 0 && started.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            return
+        }
+    }
+
+    /// The shortcut is registered by the tick, where the person's choice is.
     pub func void install() {}
+
+    /// Versailles only ever shipped on Windows: there is nothing to move here.
     pub func void migrate_from_versailles() {}
+
+    func Option<PathBuf> login_item() {
+        home = PathBuf::from(std::env::var_os("HOME")?)
+        #[cfg(target_os = "macos")]
+        {
+            return Some(home.join("Library/LaunchAgents/app.moonfall.MoonFall.plist"))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config"))
+            return Some(config.join("autostart/moonfall.desktop"))
+        }
+    }
+
+    func bool launch_at_login() {
+        return login_item().is_some_and(|p| p.is_file())
+    }
+
+    func void set_launch_at_login(on: bool) {
+        let Some(path) = login_item() else { return }
+        if !on {
+            let _ = std::fs::remove_file(&path)
+            return
+        }
+        let Ok(binary) = std::env::current_exe() else { return }
+        let exe = binary.to_string_lossy().into_owned()
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let escaped = exe.replace('&', "&amp;").replace('<', "&lt;")
+            let body = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n<key>Label</key><string>app.moonfall.MoonFall</string>\n<key>ProgramArguments</key><array><string>{escaped}</string><string>--background</string></array>\n<key>RunAtLoad</key><true/>\n</dict>\n</plist>\n"
+            )
+            let _ = std::fs::write(&path, body)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let body = format!("[Desktop Entry]\nType=Application\nName=MoonFall\nExec=\"{}\" --background\nX-GNOME-Autostart-enabled=true\n", exe.replace('"', "\\\""))
+            let _ = std::fs::write(&path, body)
+        }
+    }
+
+    // --- Global shortcut: XGrabKey on X11, a Carbon hot key on macOS ---
+
+    #[cfg(target_os = "linux")]
+    mod hotkey {
+        import { c_int, c_uint, c_ulong, c_void } from @c
+        import { AtomicBool, AtomicU32, AtomicUsize, Ordering } from @atomic
+        import { Mutex } from @sync
+
+        #[link(name = "X11")]
+        extern "C" {
+            fn XOpenDisplay(name: *const i8) -> *mut c_void;
+            fn XDefaultRootWindow(display: *mut c_void) -> c_ulong;
+            fn XKeysymToKeycode(display: *mut c_void, keysym: c_ulong) -> u8;
+            fn XGrabKey(display: *mut c_void, key: c_int, modifiers: c_uint, window: c_ulong, owner: c_int, pointer: c_int, keyboard: c_int) -> c_int;
+            fn XUngrabKey(display: *mut c_void, key: c_int, modifiers: c_uint, window: c_ulong) -> c_int;
+            fn XPending(display: *mut c_void) -> c_int;
+            fn XNextEvent(display: *mut c_void, event: *mut c_void) -> c_int;
+            fn XSync(display: *mut c_void, discard: c_int) -> c_int;
+            fn XSetErrorHandler(handler: Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int>) -> Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int>;
+        }
+
+        static WANTED: Mutex<Option<(c_uint, c_ulong)>> = Mutex::new(None)
+        static GENERATION: AtomicU32 = AtomicU32::new(0)
+        static PRESSED: AtomicBool = AtomicBool::new(false)
+        static STARTED: AtomicBool = AtomicBool::new(false)
+        static FAILED: AtomicBool = AtomicBool::new(false)
+        static OURS: AtomicUsize = AtomicUsize::new(0)
+        static PREVIOUS: AtomicUsize = AtomicUsize::new(0)
+
+        /// Errors on the shortcut's own connection (a key taken by another app) are noted; the
+        /// rest go on to the handler that was there (GTK's).
+        unsafe extern "C" func c_int on_error(display: *mut c_void, event: *mut c_void) {
+            if display as usize == OURS.load(Ordering::SeqCst) {
+                FAILED.store(true, Ordering::SeqCst)
+                return 0
+            }
+            previous = PREVIOUS.load(Ordering::SeqCst)
+            if previous != 0 {
+                handler: unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int = std::mem::transmute(previous)
+                return handler(display, event)
+            }
+            return 0
+        }
+
+        /// The X11 modifier mask and keysym of a shortcut chosen in Ajustes.
+        func Option<(c_uint, c_ulong)> parse(mods: &str, key: &str) {
+            mut mask: c_uint = 0
+            for part in mods.split_whitespace() {
+                mask |= match part {
+                    "Ctrl" => 4,
+                    "Alt" => 8,
+                    "Shift" => 1,
+                    "Super" | "Win" | "Cmd" => 64,
+                    _ => return None,
+                }
+            }
+            keysym: c_ulong = match key {
+                "Espaço" => 0x20,
+                k if k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric() => k.as_bytes()[0].to_ascii_lowercase() as c_ulong,
+                _ => return None,
+            }
+            return (mask != 0).then_some((mask, keysym))
+        }
+
+        /// Grabs the shortcut; false when it cannot be read or another app holds it.
+        pub func bool register(mods: &str, key: &str) {
+            let Some(want) = parse(mods, key) else { return false }
+            if let Ok(mut slot) = WANTED.lock() {
+                *slot = Some(want)
+            }
+            FAILED.store(false, Ordering::SeqCst)
+            GENERATION.fetch_add(1, Ordering::SeqCst)
+            if !STARTED.swap(true, Ordering::SeqCst) {
+                let _ = std::thread::Builder::new().name("moonfall-hotkey".into()).spawn(listen)
+            }
+            // The grab is answered by the X server within a few frames.
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            return !FAILED.load(Ordering::SeqCst)
+        }
+
+        pub func bool pressed() {
+            return PRESSED.swap(false, Ordering::SeqCst)
+        }
+
+        func void listen() {
+            unsafe {
+                display = XOpenDisplay(std::ptr::null())
+                if display.is_null() {
+                    FAILED.store(true, Ordering::SeqCst)
+                    return
+                }
+                OURS.store(display as usize, Ordering::SeqCst)
+                previous = XSetErrorHandler(Some(on_error))
+                PREVIOUS.store(previous.map_or(0, |f| f as usize), Ordering::SeqCst)
+                root = XDefaultRootWindow(display)
+                mut seen = u32::MAX
+                mut grabbed: Option<(c_int, c_uint)> = None
+                // Caps Lock and Num Lock must not keep the shortcut from working.
+                variants: [c_uint; 4] = [0, 2, 16, 18]
+                mut event = [0u64; 24]
+                loop {
+                    generation = GENERATION.load(Ordering::SeqCst)
+                    if generation != seen {
+                        seen = generation
+                        if let Some((code, mask)) = grabbed.take() {
+                            for v in variants {
+                                XUngrabKey(display, code, mask | v, root);
+                            }
+                        }
+                        if let Some((mask, keysym)) = WANTED.lock().ok().and_then(|w| *w) {
+                            let code = XKeysymToKeycode(display, keysym) as c_int
+                            if code == 0 {
+                                FAILED.store(true, Ordering::SeqCst)
+                            } else {
+                                for v in variants {
+                                    XGrabKey(display, code, mask | v, root, 1, 1, 1);
+                                }
+                                grabbed = Some((code, mask))
+                            }
+                        }
+                        XSync(display, 0);
+                    }
+                    while XPending(display) > 0 {
+                        XNextEvent(display, event.as_mut_ptr().cast())
+                        // KeyPress
+                        if (event[0] as u32 as i32) == 2 {
+                            PRESSED.store(true, Ordering::SeqCst);
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    mod hotkey {
+        import { c_void } from @c
+        import { AtomicBool, AtomicUsize, Ordering } from @atomic
+
+        #[repr(C)]
+        struct EventTypeSpec {
+            class: u32,
+            kind: u32,
+        }
+
+        #[repr(C)]
+        struct EventHotKeyID {
+            signature: u32,
+            id: u32,
+        }
+
+        #[link(name = "Carbon", kind = "framework")]
+        extern "C" {
+            fn GetApplicationEventTarget() -> *mut c_void;
+            fn InstallEventHandler(
+                target: *mut c_void, handler: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32, count: u32,
+                list: *const EventTypeSpec, user: *mut c_void, out: *mut *mut c_void,
+            ) -> i32;
+            fn RegisterEventHotKey(code: u32, modifiers: u32, id: EventHotKeyID, target: *mut c_void, options: u32, out: *mut *mut c_void) -> i32;
+            fn UnregisterEventHotKey(hotkey: *mut c_void) -> i32;
+        }
+
+        static PRESSED: AtomicBool = AtomicBool::new(false)
+        static INSTALLED: AtomicBool = AtomicBool::new(false)
+        static CURRENT: AtomicUsize = AtomicUsize::new(0)
+
+        unsafe extern "C" func i32 on_hotkey(_next: *mut c_void, _event: *mut c_void, _user: *mut c_void) {
+            PRESSED.store(true, Ordering::SeqCst)
+            return 0
+        }
+
+        func Option<u32> key_code(key: &str) {
+            if key == "Espaço" {
+                return Some(49)
+            }
+            return Some(match key.to_ascii_lowercase().as_str() {
+                "a" => 0, "s" => 1, "d" => 2, "f" => 3, "h" => 4, "g" => 5, "z" => 6, "x" => 7, "c" => 8, "v" => 9,
+                "b" => 11, "q" => 12, "w" => 13, "e" => 14, "r" => 15, "y" => 16, "t" => 17, "1" => 18, "2" => 19,
+                "3" => 20, "4" => 21, "6" => 22, "5" => 23, "9" => 25, "7" => 26, "8" => 28, "0" => 29, "o" => 31,
+                "u" => 32, "i" => 34, "p" => 35, "l" => 37, "j" => 38, "k" => 40, "n" => 45, "m" => 46,
+                _ => return None,
+            })
+        }
+
+        /// Registers the shortcut with the app's Carbon event target. UI thread only.
+        pub func bool register(mods: &str, key: &str) {
+            mut mask = 0u32
+            for part in mods.split_whitespace() {
+                mask |= match part {
+                    "Cmd" | "Super" | "Win" => 0x100,
+                    "Shift" => 0x200,
+                    "Alt" => 0x800,
+                    "Ctrl" => 0x1000,
+                    _ => return false,
+                }
+            }
+            let Some(code) = key_code(key) else { return false }
+            if mask == 0 {
+                return false
+            }
+            unsafe {
+                target = GetApplicationEventTarget()
+                if !INSTALLED.swap(true, Ordering::SeqCst) {
+                    // kEventClassKeyboard, kEventHotKeyPressed
+                    spec = EventTypeSpec { class: 0x6b65_7962, kind: 5 }
+                    InstallEventHandler(target, on_hotkey, 1, &spec, std::ptr::null_mut(), std::ptr::null_mut());
+                }
+                old = CURRENT.swap(0, Ordering::SeqCst)
+                if old != 0 {
+                    UnregisterEventHotKey(old as *mut c_void);
+                }
+                mut hotkey: *mut c_void = std::ptr::null_mut()
+                status = RegisterEventHotKey(code, mask, EventHotKeyID { signature: 0x4d6f_6f6e, id: 1 }, target, 0, &mut hotkey)
+                if status != 0 || hotkey.is_null() {
+                    return false
+                }
+                CURRENT.store(hotkey as usize, Ordering::SeqCst)
+            }
+            return true
+        }
+
+        pub func bool pressed() {
+            return PRESSED.swap(false, Ordering::SeqCst)
+        }
+    }
+
+    // --- Signals shared with versailles.mui ---
 
     #[derive(Default)]
     pub struct TrayHost {
         initialized: bool,
+        screen_before_pill: i32,
+        launch: i32,
+        hotkey: Option<(String, String)>,
+        escape_down: bool,
+        last_displays: Option<Instant>,
     }
 
     impl TrayHost {
+        /// The desktop as GTK or AppKit see it, for the other threads.
+        func void sample(&mut self) {
+            if let Ok(mut f) = FRAME.lock() {
+                *f = desktop::window_frame()
+            }
+            if let Ok(mut c) = CURSOR.lock() {
+                *c = desktop::cursor_position()
+            }
+            if self.last_displays.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+                self.last_displays = Some(Instant::now())
+                list: Vec<Display> = desktop::monitors()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, m)| Display { number: i as i32 + 1, work: edges(m.work), bounds: edges(m.bounds), primary: m.primary })
+                    .collect()
+                if let Ok(mut d) = DISPLAYS.lock() {
+                    *d = list
+                }
+            }
+        }
+
+        /// The pill gives the window its own frame and style back (and its screen).
+        func void leave_pill(&mut self, b: &mut SignalBridge<'_>) {
+            b.set_i32("pillMic", 0)
+            saved = SAVED.lock().ok().and_then(|mut s| s.take())
+            desktop::set_window_style(0)
+            visible = saved.is_some_and(|s| s.1)
+            if let Some((frame, _)) = saved {
+                desktop::set_window_frame(frame);
+            }
+            back = if visible || self.screen_before_pill == 0 {
+                self.screen_before_pill
+            } else {
+                IDLE.store(true, Ordering::SeqCst)
+                SCREEN_IDLE
+            }
+            b.set_i32("screen", back)
+            desktop::show_window(visible, false);
+        }
+
         pub func void tick(&mut self, b: &mut SignalBridge<'_>) {
             if !self.initialized {
                 self.initialized = true
-                b.set_i32("launchAtLogin", 0);
+                self.launch = i32::from(launch_at_login())
+                b.set_i32("launchAtLogin", self.launch);
+            }
+            self.sample()
+            show_request = data_dir().join("show-request")
+            if show_request.is_file() {
+                let _ = std::fs::remove_file(&show_request)
+                let _ = REQUEST.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+            }
+            if hotkey::pressed() {
+                if PILL.load(Ordering::SeqCst) { close_pill() } else { open_pill() }
+            }
+            // Esc closes the open pill, as the global Esc does on Windows; the agent watches
+            // for it by itself while it works.
+            escape = PILL.load(Ordering::SeqCst) && crate::uia::escape_pressed()
+            if escape && !self.escape_down && !crate::agent::BUSY.load(Ordering::SeqCst) {
+                close_pill();
+            }
+            self.escape_down = escape
+            match REQUEST.swap(0, Ordering::SeqCst) {
+                1 => {
+                    if PILL.swap(false, Ordering::SeqCst) {
+                        self.leave_pill(b);
+                    }
+                    IDLE.store(false, Ordering::SeqCst)
+                    b.set_i32("screen", 1)
+                    tab = PENDING_TAB.swap(-1, Ordering::SeqCst)
+                    if (0..=14).contains(&tab) {
+                        b.set_i32("tab", tab);
+                    }
+                    desktop::show_window(true, true);
+                }
+                2 => {
+                    if let Ok(mut saved) = SAVED.lock() {
+                        if saved.is_none() {
+                            if let Some(frame) = desktop::window_frame() {
+                                *saved = Some((frame, desktop::window_visible()))
+                            }
+                        }
+                    }
+                    self.screen_before_pill = if IDLE.swap(false, Ordering::SeqCst) { 0 } else { b.get_i32("screen") }
+                    b.set_i32("screen", 2)
+                    b.set_i32("pillMic", 0)
+                    b.set_i32("pillAgent", 0)
+                    b.set("pillTitle", "Digite seu pedido")
+                    b.set("pillText", "")
+                    b.set_i32("pillReact", 0)
+                    if let Some(text) = PENDING_REQUEST.lock().ok().and_then(|mut s| s.take()) {
+                        b.set("pillText", text)
+                        b.set_i32("pillSubmit", 1);
+                    } else if LISTEN_ON_OPEN.swap(false, Ordering::SeqCst) {
+                        b.set_i32("pillMic", 1);
+                    }
+                    desktop::set_window_style(desktop::TOPMOST | desktop::UNDECORATED | desktop::NO_TASKBAR)
+                    place_pill()
+                    desktop::show_window(true, true);
+                }
+                3 => self.leave_pill(b),
+                _ => {}
+            }
+            super::update_pill_extra(b)
+            crate::selfconfig::apply(b)
+            if b.get_i32("screen") == 2 {
+                let extra = b.get_i32("pillExtraH").clamp(0, 260)
+                if PILL_EXTRA_H.swap(extra, Ordering::SeqCst) != extra {
+                    place_pill();
+                }
+            }
+            if b.get_i32("pillClose") == 1 {
+                b.set_i32("pillClose", 0)
+                close_pill();
+            }
+            if b.get_i32("pillSubmit") == 1 {
+                b.set_i32("pillSubmit", 0)
+                let text = b.get("pillText").unwrap_or_default().trim().to_owned()
+                if !text.is_empty() && !crate::agent::BUSY.load(Ordering::SeqCst) {
+                    if let Ok(mut t) = LAST_REQUEST.lock() {
+                        *t = Some(Instant::now())
+                    }
+                    super::route_request(b, &text);
+                }
+            }
+            if b.get_i32("hideWindow") == 1 {
+                b.set_i32("hideWindow", 0)
+                desktop::show_window(false, false);
             }
             if b.get_i32("onboardingDone") != 0 && !onboarded() {
                 dir = data_dir()
                 let _ = std::fs::create_dir_all(&dir)
                 let _ = std::fs::write(dir.join("onboarded"), b"1")
             }
+            launch = b.get_i32("launchAtLogin")
+            if launch != self.launch {
+                self.launch = launch
+                set_launch_at_login(launch == 1);
+            }
+            shortcut = (b.get("shortcutA").unwrap_or_default().to_owned(), b.get("shortcutB").unwrap_or_default().to_owned())
+            if self.hotkey.as_ref() != Some(&shortcut) {
+                note = if shortcut.0.is_empty() || hotkey::register(&shortcut.0, &shortcut.1) {
+                    ""
+                } else {
+                    "Outro app já usa essa combinação, ou o sistema não deixa. Escolha outra."
+                }
+                b.set("shortcutNote", note)
+                self.hotkey = Some(shortcut)
+            }
         }
     }
 }
 
-pub use imp::*
+pub import {*} from imp
+
+/// Extra pill height for `text` wrapped at `width` logical pixels: the bar holds two lines,
+/// and grows up to six. Estimated a little wide so a line never reaches the buttons.
+func i32 text_extra(text: &str, width: f32, size: f32) {
+    chars = text.chars().count() as f32
+    if chars == 0. {
+        return 0
+    }
+    per_line = (width / (size * 0.56)).max(8.) * 0.88
+    lines = (chars / per_line).ceil().clamp(1., 6.) as i32
+    if lines <= 2 {
+        return 0
+    }
+    return (lines - 2) * (size * 1.25).ceil() as i32 + 6
+}
+
+/// The pill grows with what it shows: what is being heard, the safety question, the answer.
+func void update_pill_extra(b: &mut mui_runtime::native::SignalBridge<'_>) {
+    if b.get_i32("screen") != 2 || b.get_i32("pillOptCount") != 0 {
+        return
+    }
+    agent = b.get_i32("pillAgent")
+    detail = b.get("pillDetail").unwrap_or_default().to_owned()
+    want = if agent == 0 && b.get_i32("pillMic") == 1 {
+        text_extra(b.get("pillText").unwrap_or_default(), 236., 15.)
+    } else if agent == 2 {
+        text_extra(&detail, 200., 13.)
+    } else if agent >= 3 {
+        text_extra(&detail, if b.get_i32("pillConverse") == 1 { 288. } else { 256. }, 15.)
+    } else {
+        0
+    }
+    if b.get_i32("pillExtraH") != want {
+        b.set_i32("pillExtraH", want);
+    }
+}
+
+/// A request from the pill: Luna's own settings first, then the instant answers, else the agent.
+/// Each exchange goes into the conversation the next request is read with.
+func void route_request(b: &mut mui_runtime::native::SignalBridge<'_>, text: &str) {
+    import {fastpath} from crate
+    routed = crate::selfconfig::without_name(text)
+    outcome = crate::selfconfig::run(&routed).unwrap_or_else(|| fastpath::run(&routed))
+    match outcome {
+        fastpath::Outcome::Opened(app) => {
+            crate::journal::record(text, crate::journal::Kind::Done, &format!("Abriu {app}"))
+            said = format!("{} {app}…", crate::i18n::tr("Abrindo"))
+            crate::context::note_app(&app)
+            crate::context::record(text, &said)
+            crate::speech::speak(&said)
+            crate::cursor::note(&said)
+            b.set("pillDetail", said)
+            b.set_i32("pillAgent", 3)
+            b.set("pillText", "");
+        }
+        fastpath::Outcome::NotFound(mut app) => {
+            crate::journal::record(text, crate::journal::Kind::Failed, "")
+            if app.chars().count() > 28 {
+                app = app.chars().take(27).collect::<String>() + "…"
+            }
+            let said = format!("Não achei “{app}” neste computador.")
+            crate::context::record(text, &said)
+            crate::speech::speak(&said)
+            b.set("pillDetail", said)
+            b.set_i32("pillAgent", 3);
+        }
+        fastpath::Outcome::Done(said) => {
+            crate::journal::record(text, crate::journal::Kind::Done, &said)
+            crate::context::record(text, &said)
+            crate::speech::speak(&said)
+            b.set("pillDetail", said)
+            b.set_i32("pillAgent", 3)
+            b.set("pillText", "");
+        }
+        fastpath::Outcome::Refused(why) => {
+            crate::journal::record(text, crate::journal::Kind::Failed, why)
+            crate::speech::speak(&crate::i18n::tr(why))
+            notice(b, why);
+        }
+        fastpath::Outcome::Unsupported => crate::agent::submit(routed),
+    }
+}

@@ -4,13 +4,12 @@
 // `providers.json`; the Claude risk notice acceptance is kept there too. The lists in Ajustes
 // are filled from here into fixed row slots.
 
-use crate::decision::{Decider, Wire}
-use crate::i18n
-use crate::llm::{self, ClaudeState, Kind}
-use crate::providers
-use mui_runtime::native::SignalBridge
-use std::sync::{Arc, Mutex}
-
+import {Decider, Wire} from crate::decision
+import {i18n} from crate
+import {self, ClaudeState, Kind} from crate::llm
+import {providers} from crate
+import { SignalBridge } from @uikit
+import { Arc, Mutex } from @sync
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Group {
     Decision,
@@ -539,7 +538,7 @@ impl RosterHost {
 
 #[cfg(test)]
 mod tests {
-    use super::*
+    import {*} from super
 
     #[test]
     func void saved_orders_keep_every_provider_once() {

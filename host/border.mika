@@ -6,10 +6,10 @@
 
 #[cfg(target_os = "windows")]
 mod win {
-use std::sync::atomic::{AtomicBool, Ordering}
-use std::sync::Arc
-use std::thread::JoinHandle
-use std::time::{Duration, Instant}
+import { AtomicBool, Ordering } from @atomic
+import { Arc } from @sync
+import { JoinHandle } from @thread
+import { Duration, Instant } from @time
 
 type Hwnd = isize
 
@@ -80,7 +80,7 @@ struct Msg {
     private: u32,
 }
 
-use crate::tray::PillBitmapInfo as BitmapInfo
+import {PillBitmapInfo as BitmapInfo} from crate::tray
 
 #[link(name = "user32")]
 extern "system" {
@@ -373,7 +373,7 @@ func void run(stop: &AtomicBool) {
 
 #[cfg(test)]
 mod tests {
-    use super::*
+    import {*} from super
 
     #[test]
     func void glow_is_bright_at_the_edge_and_gone_inside() {
@@ -406,14 +406,489 @@ mod tests {
 }
 
 #[cfg(target_os = "windows")]
-pub use win::Session
+pub import {Session} from win
 
 #[cfg(not(target_os = "windows"))]
-pub struct Session;
+pub import {Session, while_hidden} from portable
 
+/// The same frame on Linux (an X11 window shaped into a ring that takes no clicks) and macOS
+/// (a clear, click-through NSWindow with a layer border, kept off screen sharing). Neither
+/// system can leave a window out of MoonFall's own screenshots, so the frame steps aside
+/// while one is taken (`while_hidden`).
 #[cfg(not(target_os = "windows"))]
+mod portable {
+import { AtomicBool, Ordering } from @atomic
+import { Arc } from @sync
+import { JoinHandle } from @thread
+import { Duration, Instant } from @time
+
+const PERIOD: f32 = 2.4
+const FRAME: Duration = Duration::from_millis(33)
+/// Ring thickness in points.
+const THICKNESS: f64 = 5.
+
+func std::ffi::CString cstr(text: &str) {
+    return std::ffi::CString::new(text).unwrap_or_default()
+}
+
+static ACTIVE: AtomicBool = AtomicBool::new(false)
+static CAPTURING: AtomicBool = AtomicBool::new(false)
+static HIDDEN: AtomicBool = AtomicBool::new(false)
+
+/// Runs `take` with the frame off the screen, so a screenshot never shows it.
+pub func T while_hidden<T>(take: impl FnOnce() -> T) {
+    if !ACTIVE.load(Ordering::SeqCst) {
+        return take()
+    }
+    CAPTURING.store(true, Ordering::SeqCst)
+    deadline = Instant::now() + Duration::from_millis(150)
+    while !HIDDEN.load(Ordering::SeqCst) && ACTIVE.load(Ordering::SeqCst) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(4))
+    }
+    result = take()
+    CAPTURING.store(false, Ordering::SeqCst)
+    return result
+}
+
+pub struct Session {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
 impl Session {
     pub func Self start() {
-        return Self
+        stop = Arc::new(AtomicBool::new(false))
+        flag = stop.clone()
+        thread = std::thread::Builder::new().name("moonfall-border".into()).spawn(move || run(&flag)).ok()
+        return Self { stop, thread }
     }
+}
+
+impl Drop for Session {
+    func void drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst)
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join()
+        }
+    }
+}
+
+/// Opacity of the breathing frame at `elapsed` seconds: 0.55..1.
+func f64 breath(elapsed: f32) {
+    return (0.775 - 0.225 * (elapsed / PERIOD * std::f32::consts::TAU).cos()) as f64
+}
+
+/// Drives the frame: shows it, breathes, steps aside for screenshots, fades out on stop.
+func void run(stop: &AtomicBool) {
+    let Some(mut frame) = Frame::open() else { return }
+    ACTIVE.store(true, Ordering::SeqCst)
+    started = Instant::now()
+    mut shown = true
+    while !stop.load(Ordering::SeqCst) {
+        capturing = CAPTURING.load(Ordering::SeqCst)
+        if capturing && shown {
+            frame.hide()
+            shown = false
+            HIDDEN.store(true, Ordering::SeqCst)
+        } else if !capturing && !shown {
+            HIDDEN.store(false, Ordering::SeqCst)
+            frame.show()
+            shown = true
+        }
+        if shown {
+            frame.alpha(breath(started.elapsed().as_secs_f32()))
+        }
+        std::thread::sleep(FRAME)
+    }
+    if shown {
+        from = breath(started.elapsed().as_secs_f32())
+        for k in (0..8).rev() {
+            frame.alpha(from * k as f64 / 8.)
+            std::thread::sleep(FRAME)
+        }
+    }
+    ACTIVE.store(false, Ordering::SeqCst)
+    HIDDEN.store(false, Ordering::SeqCst)
+    frame.close();
+}
+
+#[cfg(target_os = "linux")]
+import {Frame} from x11
+
+#[cfg(target_os = "linux")]
+mod x11 {
+    import { c_char, c_int, c_long, c_uint, c_ulong, c_void } from @c
+    import {THICKNESS, cstr} from super
+
+    #[repr(C)]
+    struct VisualInfo {
+        visual: *mut c_void,
+        visual_id: c_ulong,
+        screen: c_int,
+        depth: c_int,
+        class: c_int,
+        red_mask: c_ulong,
+        green_mask: c_ulong,
+        blue_mask: c_ulong,
+        colormap_size: c_int,
+        bits_per_rgb: c_int,
+    }
+
+    #[repr(C)]
+    struct WindowAttributes {
+        background_pixmap: c_ulong,
+        background_pixel: c_ulong,
+        border_pixmap: c_ulong,
+        border_pixel: c_ulong,
+        bit_gravity: c_int,
+        win_gravity: c_int,
+        backing_store: c_int,
+        backing_planes: c_ulong,
+        backing_pixel: c_ulong,
+        save_under: c_int,
+        event_mask: c_long,
+        do_not_propagate_mask: c_long,
+        override_redirect: c_int,
+        colormap: c_ulong,
+        cursor: c_ulong,
+    }
+
+    #[repr(C)]
+    struct Rectangle {
+        x: i16,
+        y: i16,
+        width: u16,
+        height: u16,
+    }
+
+    #[link(name = "X11")]
+    extern "C" {
+        fn XOpenDisplay(name: *const c_char) -> *mut c_void;
+        fn XDefaultScreen(display: *mut c_void) -> c_int;
+        fn XRootWindow(display: *mut c_void, screen: c_int) -> c_ulong;
+        fn XMatchVisualInfo(display: *mut c_void, screen: c_int, depth: c_int, class: c_int, info: *mut VisualInfo) -> c_int;
+        fn XCreateColormap(display: *mut c_void, window: c_ulong, visual: *mut c_void, alloc: c_int) -> c_ulong;
+        fn XCreateWindow(
+            display: *mut c_void, parent: c_ulong, x: c_int, y: c_int, width: c_uint, height: c_uint, border: c_uint,
+            depth: c_int, class: c_uint, visual: *mut c_void, mask: c_ulong, attributes: *mut WindowAttributes,
+        ) -> c_ulong;
+        fn XMapRaised(display: *mut c_void, window: c_ulong) -> c_int;
+        fn XUnmapWindow(display: *mut c_void, window: c_ulong) -> c_int;
+        fn XDestroyWindow(display: *mut c_void, window: c_ulong) -> c_int;
+        fn XFreeColormap(display: *mut c_void, colormap: c_ulong) -> c_int;
+        fn XInternAtom(display: *mut c_void, name: *const c_char, only_if_exists: c_int) -> c_ulong;
+        fn XChangeProperty(display: *mut c_void, window: c_ulong, property: c_ulong, kind: c_ulong, format: c_int, mode: c_int, data: *const u8, count: c_int) -> c_int;
+        fn XSync(display: *mut c_void, discard: c_int) -> c_int;
+        fn XFlush(display: *mut c_void) -> c_int;
+        fn XCloseDisplay(display: *mut c_void) -> c_int;
+    }
+
+    #[link(name = "Xext")]
+    extern "C" {
+        fn XShapeCombineRectangles(display: *mut c_void, window: c_ulong, kind: c_int, x: c_int, y: c_int, rects: *const Rectangle, count: c_int, op: c_int, ordering: c_int);
+    }
+
+    const TRUE_COLOR: c_int = 4
+    const INPUT_OUTPUT: c_uint = 1
+    const CW_BACK_PIXEL: c_ulong = 1 << 1
+    const CW_BORDER_PIXEL: c_ulong = 1 << 3
+    const CW_OVERRIDE_REDIRECT: c_ulong = 1 << 9
+    const CW_COLORMAP: c_ulong = 1 << 13
+    const SHAPE_BOUNDING: c_int = 0
+    const SHAPE_INPUT: c_int = 2
+    const SHAPE_SET: c_int = 0
+    const XA_CARDINAL: c_ulong = 6
+    const XA_ATOM: c_ulong = 4
+
+    pub struct Frame {
+        display: *mut c_void,
+        window: c_ulong,
+        colormap: c_ulong,
+        opacity: c_ulong,
+    }
+
+    /// The monitor MoonFall is on, in X pixels: the pill's, else the pointer's, else the primary.
+    func Option<(i32, i32, i32, i32)> monitor() {
+        list = crate::tray::displays()
+        at = crate::tray::pill_display().or_else(crate::tray::cursor_display)
+        bounds = at.and_then(|n| list.get(n - 1)).or_else(|| list.iter().find(|d| d.primary)).or(list.first())?.bounds
+        scale = std::env::var("GDK_SCALE").ok().and_then(|s| s.parse::<i32>().ok()).filter(|s| *s > 0).unwrap_or(1)
+        return Some((bounds.0 * scale, bounds.1 * scale, (bounds.2 - bounds.0) * scale, (bounds.3 - bounds.1) * scale))
+    }
+
+    impl Frame {
+        pub func Option<Self> open() {
+            let (x, y, w, h) = monitor()?
+            if w < 64 || h < 64 {
+                return None
+            }
+            unsafe {
+                display = XOpenDisplay(std::ptr::null())
+                if display.is_null() {
+                    return None
+                }
+                screen = XDefaultScreen(display)
+                root = XRootWindow(display, screen)
+                mut info: VisualInfo = std::mem::zeroed()
+                argb = XMatchVisualInfo(display, screen, 32, TRUE_COLOR, &mut info) != 0
+                mut attributes: WindowAttributes = std::mem::zeroed()
+                attributes.override_redirect = 1
+                mut mask = CW_OVERRIDE_REDIRECT | CW_BACK_PIXEL | CW_BORDER_PIXEL
+                mut colormap = 0
+                let (depth, visual) = if argb {
+                    colormap = XCreateColormap(display, root, info.visual, 0)
+                    attributes.colormap = colormap
+                    attributes.background_pixel = 0xFF66_F2FF
+                    mask |= CW_COLORMAP
+                    (32, info.visual)
+                } else {
+                    attributes.background_pixel = 0x0066_F2FF
+                    (0, std::ptr::null_mut())
+                }
+                window = XCreateWindow(display, root, x, y, w as c_uint, h as c_uint, 0, depth, INPUT_OUTPUT, visual, mask, &mut attributes)
+                if window == 0 {
+                    XCloseDisplay(display)
+                    return None
+                }
+                t = (THICKNESS * std::env::var("GDK_SCALE").ok().and_then(|s| s.parse::<f64>().ok()).unwrap_or(1.)).round().max(2.) as i32
+                ring = [
+                    Rectangle { x: 0, y: 0, width: w as u16, height: t as u16 },
+                    Rectangle { x: 0, y: (h - t) as i16, width: w as u16, height: t as u16 },
+                    Rectangle { x: 0, y: 0, width: t as u16, height: h as u16 },
+                    Rectangle { x: (w - t) as i16, y: 0, width: t as u16, height: h as u16 },
+                ]
+                XShapeCombineRectangles(display, window, SHAPE_BOUNDING, 0, 0, ring.as_ptr(), ring.len() as c_int, SHAPE_SET, 0)
+                XShapeCombineRectangles(display, window, SHAPE_INPUT, 0, 0, std::ptr::null(), 0, SHAPE_SET, 0)
+                kind = XInternAtom(display, cstr("_NET_WM_WINDOW_TYPE").as_ptr(), 0)
+                notification = XInternAtom(display, cstr("_NET_WM_WINDOW_TYPE_NOTIFICATION").as_ptr(), 0)
+                XChangeProperty(display, window, kind, XA_ATOM, 32, 0, &notification as *const c_ulong as *const u8, 1)
+                opacity = XInternAtom(display, cstr("_NET_WM_WINDOW_OPACITY").as_ptr(), 0)
+                XMapRaised(display, window)
+                XSync(display, 0)
+                return Some(Self { display, window, colormap, opacity })
+            }
+        }
+
+        pub func void alpha(&mut self, a: f64) {
+            value: c_ulong = (a.clamp(0., 1.) * 0xFFFF_FFFFu32 as f64) as c_ulong
+            unsafe {
+                XChangeProperty(self.display, self.window, self.opacity, XA_CARDINAL, 32, 0, &value as *const c_ulong as *const u8, 1)
+                XFlush(self.display);
+            }
+        }
+
+        pub func void hide(&mut self) {
+            unsafe {
+                XUnmapWindow(self.display, self.window)
+                XSync(self.display, 0);
+            }
+        }
+
+        pub func void show(&mut self) {
+            unsafe {
+                XMapRaised(self.display, self.window)
+                XFlush(self.display);
+            }
+        }
+
+        pub func void close(self) {
+            unsafe {
+                XDestroyWindow(self.display, self.window)
+                if self.colormap != 0 {
+                    XFreeColormap(self.display, self.colormap);
+                }
+                XCloseDisplay(self.display);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+import {Frame} from appkit
+
+#[cfg(target_os = "macos")]
+mod appkit {
+    import { c_char, c_void } from @c
+    import {THICKNESS, cstr} from super
+
+    type Id = *mut c_void
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Rect {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    }
+
+    #[link(name = "objc")]
+    extern "C" {
+        fn objc_getClass(name: *const c_char) -> Id;
+        fn sel_registerName(name: *const c_char) -> Id;
+        fn objc_msgSend();
+        #[cfg(target_arch = "x86_64")]
+        fn objc_msgSend_stret();
+    }
+
+    #[link(name = "AppKit", kind = "framework")]
+    extern "C" {}
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGColorCreateSRGB(r: f64, g: f64, b: f64, a: f64) -> *const c_void;
+        fn CGColorRelease(color: *const c_void);
+    }
+
+    #[link(name = "System")]
+    extern "C" {
+        static _dispatch_main_q: c_void;
+        fn dispatch_sync_f(queue: *const c_void, context: *mut c_void, work: unsafe extern "C" fn(*mut c_void));
+        fn pthread_main_np() -> i32;
+    }
+
+    func Id sel(name: &str) {
+        return unsafe { sel_registerName(cstr(name).as_ptr()) }
+    }
+
+    func Id class(name: &str) {
+        return unsafe { objc_getClass(cstr(name).as_ptr()) }
+    }
+
+    unsafe func Id send(target: Id, selector: &str) {
+        f: unsafe extern "C" fn(Id, Id) -> Id = std::mem::transmute(objc_msgSend as unsafe extern "C" fn())
+        return f(target, sel(selector))
+    }
+
+    unsafe func void send_id(target: Id, selector: &str, value: Id) {
+        f: unsafe extern "C" fn(Id, Id, Id) = std::mem::transmute(objc_msgSend as unsafe extern "C" fn())
+        f(target, sel(selector), value)
+    }
+
+    unsafe func void send_long(target: Id, selector: &str, value: isize) {
+        f: unsafe extern "C" fn(Id, Id, isize) = std::mem::transmute(objc_msgSend as unsafe extern "C" fn())
+        f(target, sel(selector), value)
+    }
+
+    unsafe func void send_bool(target: Id, selector: &str, value: bool) {
+        f: unsafe extern "C" fn(Id, Id, i8) = std::mem::transmute(objc_msgSend as unsafe extern "C" fn())
+        f(target, sel(selector), value as i8)
+    }
+
+    unsafe func void send_float(target: Id, selector: &str, value: f64) {
+        f: unsafe extern "C" fn(Id, Id, f64) = std::mem::transmute(objc_msgSend as unsafe extern "C" fn())
+        f(target, sel(selector), value)
+    }
+
+    unsafe func Rect send_rect(target: Id, selector: &str) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            mut out = Rect::default()
+            f: unsafe extern "C" fn(*mut Rect, Id, Id) = std::mem::transmute(objc_msgSend_stret as unsafe extern "C" fn())
+            f(&mut out, target, sel(selector))
+            return out
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            f: unsafe extern "C" fn(Id, Id) -> Rect = std::mem::transmute(objc_msgSend as unsafe extern "C" fn())
+            return f(target, sel(selector))
+        }
+    }
+
+    /// One step run on the main thread, where AppKit lives.
+    struct Step {
+        kind: u8,
+        window: Id,
+        value: f64,
+    }
+
+    unsafe extern "C" func void perform(context: *mut c_void) {
+        step = &mut *(context as *mut Step)
+        match step.kind {
+            0 => {
+                screen = send(class("NSScreen"), "mainScreen")
+                if screen.is_null() {
+                    return
+                }
+                frame = send_rect(screen, "frame")
+                allocated = send(class("NSWindow"), "alloc")
+                init: unsafe extern "C" fn(Id, Id, Rect, usize, usize, i8) -> Id = std::mem::transmute(objc_msgSend as unsafe extern "C" fn())
+                window = init(allocated, sel("initWithContentRect:styleMask:backing:defer:"), frame, 0, 2, 0)
+                if window.is_null() {
+                    return
+                }
+                send_bool(window, "setReleasedWhenClosed:", false)
+                send_bool(window, "setOpaque:", false)
+                send_bool(window, "setHasShadow:", false)
+                send_bool(window, "setIgnoresMouseEvents:", true)
+                send_id(window, "setBackgroundColor:", send(class("NSColor"), "clearColor"))
+                send_long(window, "setLevel:", 1000)
+                send_long(window, "setCollectionBehavior:", 1 | 16 | 64)
+                send_long(window, "setSharingType:", 0)
+                view = send(window, "contentView")
+                send_bool(view, "setWantsLayer:", true)
+                layer = send(view, "layer")
+                if !layer.is_null() {
+                    color = CGColorCreateSRGB(0.40, 0.95, 1.0, 1.0)
+                    send_float(layer, "setBorderWidth:", THICKNESS)
+                    send_float(layer, "setCornerRadius:", 10.)
+                    send_id(layer, "setBorderColor:", color as Id)
+                    CGColorRelease(color)
+                }
+                send_float(window, "setAlphaValue:", 0.)
+                send_id(window, "orderFrontRegardless", std::ptr::null_mut())
+                step.window = window
+            }
+            1 => send_float(step.window, "setAlphaValue:", step.value),
+            2 => send_id(step.window, "orderOut:", std::ptr::null_mut()),
+            3 => send_id(step.window, "orderFrontRegardless", std::ptr::null_mut()),
+            _ => {
+                send_id(step.window, "orderOut:", std::ptr::null_mut())
+                send(step.window, "close")
+                send(step.window, "release");
+            }
+        }
+    }
+
+    func Id on_main(kind: u8, window: Id, value: f64) {
+        mut step = Step { kind, window, value }
+        unsafe {
+            if pthread_main_np() != 0 {
+                perform(&mut step as *mut Step as *mut c_void)
+            } else {
+                dispatch_sync_f(&_dispatch_main_q as *const c_void, &mut step as *mut Step as *mut c_void, perform)
+            }
+        }
+        return step.window
+    }
+
+    pub struct Frame {
+        window: Id,
+    }
+
+    unsafe impl Send for Frame {}
+
+    impl Frame {
+        pub func Option<Self> open() {
+            window = on_main(0, std::ptr::null_mut(), 0.)
+            return (!window.is_null()).then_some(Self { window })
+        }
+
+        pub func void alpha(&mut self, a: f64) {
+            on_main(1, self.window, a.clamp(0., 1.));
+        }
+
+        pub func void hide(&mut self) {
+            on_main(2, self.window, 0.);
+        }
+
+        pub func void show(&mut self) {
+            on_main(3, self.window, 0.);
+        }
+
+        pub func void close(self) {
+            on_main(4, self.window, 0.);
+        }
+    }
+}
 }
