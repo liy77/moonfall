@@ -431,6 +431,8 @@ pub func void start_idle() {
 }
 /// The light pill theme ("Claro") needs a dark caret.
 static PILL_LIGHT: AtomicBool = AtomicBool::new(false)
+/// The desktop behind a glass pill is light, so it needs the light inks.
+static BEHIND_LIGHT: AtomicBool = AtomicBool::new(false)
 /// Microphone level (0..100) while the pill listens, -1 otherwise.
 static LISTEN_LEVEL: AtomicI32 = AtomicI32::new(-1)
 /// The level the waves show, eased toward LISTEN_LEVEL frame by frame (f32 bits).
@@ -1272,6 +1274,36 @@ unsafe func void draw_layer(hwnd: Hwnd, mem: isize, pixels: &mut [u32], w: i32, 
     if !MASCOT.load(Ordering::Relaxed) { draw_app_icon(pixels, w, h, scale); }
 }
 
+/// Light inks on the light theme, and on Liquid Glass over a light desktop.
+func void choose_ink(b: &Bridge) {
+    theme = b.get_i32("pillTheme")
+    light = theme == 2 || (theme == 0 && BEHIND_LIGHT.load(Ordering::Relaxed))
+    if PILL_LIGHT.swap(light, Ordering::Relaxed) != light {
+        LAYER_DIRTY.store(true, Ordering::SeqCst)
+    }
+    if b.get_i32("pillInk") != i32::from(light) {
+        b.set_i32("pillInk", i32::from(light))
+    }
+}
+
+/// Remembers whether the desktop behind the pill is light; the margin avoids flicker.
+func void sense_backdrop(pixels: &[u32]) {
+    let (mut sum, mut n) = (0u64, 0u64)
+    for p in pixels.iter().step_by(61) {
+        let [_, r, g, b] = p.to_be_bytes().map(|v| v as u64)
+        sum += (299 * r + 587 * g + 114 * b) / 1000
+        n += 1
+    }
+    if n > 0 {
+        mean = sum / n
+        if mean > 165 {
+            BEHIND_LIGHT.store(true, Ordering::Relaxed)
+        } else if mean < 135 {
+            BEHIND_LIGHT.store(false, Ordering::Relaxed)
+        }
+    }
+}
+
 /// Draws the pill into a per-pixel alpha layer, over Mocida's Liquid Glass of the desktop
 /// behind it. Only the composed canvas and the text fields are printed: the window's other
 /// children are invisible hit targets, and printing them all repainted the canvas once per child.
@@ -1293,6 +1325,9 @@ func void present_pill_frame(hwnd: Hwnd) {
     desktop_glass::follow(hwnd, request_present)
     backdrop = desktop_glass::backdrop()
     plog("pill-backdrop", t0)
+    if let Some(back) = backdrop.as_ref() {
+        sense_backdrop(&back.pixels)
+    }
 
     unsafe {
         screen = GetDC(0)
@@ -2062,7 +2097,7 @@ impl TrayHost {
             }
             _ => {}
         }
-        PILL_LIGHT.store(b.get_i32("pillTheme") == 2, Ordering::Relaxed)
+        choose_ink(b)
         super::update_pill_extra(b)
         crate::selfconfig::apply(b)
         if b.get_i32("screen") == 2 {
@@ -2957,8 +2992,9 @@ mod imp {
                     #[cfg(target_os = "linux")]
                     {
                         PILL_LIGHT.store(b.get_i32("pillTheme") == 2, Ordering::Relaxed)
+                    b.set_i32("pillInk", i32::from(b.get_i32("pillTheme") == 2))
                         desktop_glass::set_pill_overlay(Some(paint_waves))
-                        desktop_glass::set_see_through(true, b.get_i32("pillTheme") == 2)
+                        desktop_glass::set_see_through(true, PILL_LIGHT.load(Ordering::Relaxed))
                     }
                     place_pill()
                     desktop::show_window(true, true);
@@ -2984,7 +3020,8 @@ mod imp {
                 #[cfg(target_os = "linux")]
                 {
                     PILL_LIGHT.store(b.get_i32("pillTheme") == 2, Ordering::Relaxed)
-                    desktop_glass::set_see_through(true, b.get_i32("pillTheme") == 2)
+                    b.set_i32("pillInk", i32::from(b.get_i32("pillTheme") == 2))
+                    desktop_glass::set_see_through(true, PILL_LIGHT.load(Ordering::Relaxed))
                 }
                 if b.get_i32("pillMic") != 1 && !b.get("pillHint").unwrap_or_default().is_empty() {
                     b.set("pillHint", "");
