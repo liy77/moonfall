@@ -538,12 +538,18 @@ impl Balloon {
         }
         pixels = canvas.pixels()
         if let Some(back) = mui_runtime::native::desktop_glass::capture_rect(x, y, w, h) {
+            // Dark text over a light desktop, white text over a dark one.
+            light = back.pixels.iter().map(|p| {
+                let [_, r, g, b] = p.to_be_bytes().map(|v| v as u64)
+                (299 * r + 587 * g + 114 * b) / 1000
+            }).sum::<u64>() / (back.pixels.len().max(1) as u64) > 140
+            let (tr, tg, tb): (u32, u32, u32) = if light { (0x15, 0x17, 0x1b) } else { (255, 255, 255) }
             // Text layer (premultiplied white) goes on top of the Liquid Glass balloon + arrow.
             for py in 0..h {
                 for qx in 0..w {
                     i = (py * w + qx) as usize
                     c = (coverage[i].clamp(0., 1.) * 255.).round() as u32
-                    pixels[i] = (c << 24) | (c << 16) | (c << 8) | c
+                    pixels[i] = (c << 24) | ((tr * c / 255) << 16) | ((tg * c / 255) << 8) | (tb * c / 255)
                 }
             }
             mui_runtime::native::desktop_glass::paint_shape(pixels, &back, s, radius * 0.85, sdf);
