@@ -905,9 +905,21 @@ enum Mode {
     Turn,
 }
 
+/// When the person last talked over a spoken reply: what they are saying is still wanted.
+static BARGED: Mutex<Option<Instant>> = Mutex::new(None)
+/// Loud frames in a row (40 ms each) that count as the person and not leftover echo.
+const BARGE_FRAMES: u32 = 7
+
+func bool barged() {
+    return BARGED.lock().is_ok_and(|b| b.is_some_and(|t| t.elapsed() < Duration::from_secs(10)))
+}
+
 func Mode mode(settings: &Mutex<Settings>) {
     if crate::approval::listening() {
         return Mode::Off
+    }
+    if barged() {
+        return Mode::Turn
     }
     // A request running or a reply being spoken can be corrected or stopped aloud at any time.
     if crate::agent::BUSY.load(Ordering::SeqCst) || crate::speech::speaking() {
@@ -934,6 +946,7 @@ func void listen(running: &AtomicBool, settings: &Mutex<Settings>) {
     mut utterances = crate::voice::Utterances::new()
     mut floor = 15f32
     mut was = Mode::Off
+    mut loud = 0u32
     while running.load(Ordering::SeqCst) {
         now = mode(settings)
         if now != was {
@@ -955,7 +968,12 @@ func void listen(running: &AtomicBool, settings: &Mutex<Settings>) {
             if let Ok(mut b) = buffer.lock() {
                 b.clear();
             }
-            mic = Some(crate::voice::open_mic(crate::voice::mic_options(now == Mode::Name), buffer.clone()))
+            mut options = crate::voice::mic_options(now == Mode::Name)
+            // Talking over the reply only works with her own voice taken out of the microphone.
+            if now == Mode::Turn {
+                options.cancel_echo = true
+            }
+            mic = Some(crate::voice::open_mic(options, buffer.clone()))
             continue
         }
         if let Some(error) = m.error.lock().ok().and_then(|mut e| e.take()) {
@@ -971,11 +989,23 @@ func void listen(running: &AtomicBool, settings: &Mutex<Settings>) {
         ready = utterances.feed_at(level, &buffer, END_PAUSE, LONGEST, speech, (speech - 10).max(6))
         // Talking over a running request pauses it at once, before the words are recognized.
         crate::agent::HOLD.store(now == Mode::Turn && (utterances.hearing() || ready.is_some()), Ordering::SeqCst)
+        // Don't wait for the sentence to end: the reply goes quiet as soon as they talk over it.
+        loud = if now == Mode::Turn && crate::speech::speaking() && level >= speech { loud + 1 } else { 0 }
+        if loud == BARGE_FRAMES {
+            trace("talked over the reply")
+            if let Ok(mut b) = BARGED.lock() {
+                *b = Some(Instant::now())
+            }
+            crate::speech::stop()
+        }
         let Some(utterance) = ready else { continue }
         let Ok(heard) = crate::voice::transcribe_now(&utterance) else { continue }
         drop(utterance)
         trace(&format!("{now:?} heard: {heard:?}"))
-        if heard.trim().is_empty() || mode(settings) != now {
+        if let Ok(mut b) = BARGED.lock() {
+            *b = None
+        }
+        if heard.trim().is_empty() || (now != Mode::Turn && mode(settings) != now) {
             continue
         }
         current = settings.lock().map(|s| s.clone()).unwrap_or_default()
@@ -1086,7 +1116,7 @@ impl WakeHost {
         }
         // Also on while a request runs or a reply is spoken, wake or not, so the person can
         // correct or stop it aloud.
-        should = (s.active() || crate::agent::BUSY.load(Ordering::SeqCst) || crate::speech::speaking()) && self.parakeet
+        should = (s.active() || crate::agent::BUSY.load(Ordering::SeqCst) || crate::speech::speaking() || barged()) && self.parakeet
         if should != self.listener.is_some() {
             crate::voice::hold_parakeet(should)
             self.listener = should.then(|| Listener::start(self.settings.clone()))

@@ -770,6 +770,11 @@ mod actions {
             "feed", "timeline", "tl", "posts", "post", "tweets", "videos", "noticias", "lista", "chat", "conversa", "mensagens",
             "comentarios", "resultados", "inicio", "home", "reels", "shorts", "dele", "dela", "nele", "nela", "la", "ali", "ai",
         ]
+        // The recognizer often writes "rola a página" as "olha a página".
+        heard = words.join(" ")
+        if ["olha a pagina", "olha a pagina do navegador", "olha a pagina do meu navegador"].contains(&heard.as_str()) {
+            return Some(700)
+        }
         verb = words.iter().position(|w| VERBS.contains(w))?
         app_words: Vec<&str> = crate::context::mentioned(&words.join(" "))
             .map(|_| words.iter().copied().filter(|w| crate::context::mentioned(&format!("no {w}")).is_some()).collect())
@@ -1187,6 +1192,8 @@ mod actions {
         hwnd = scroll_target(text)
         let Some(center) = crate::uia::window_center(hwnd) else { return false }
         before = crate::context::look(hwnd)
+        // Luna's own pointer travels to the page, so the person sees what she is doing.
+        _pointer = crate::cursor::Session::start()
         if crate::uia::scroll_at(Some(center), 0, dy, crate::tray::main_window()).is_err() {
             return false
         }
@@ -1264,6 +1271,7 @@ mod action_tests {
         assert_eq!(parse("sobe um pouco"), Some(Action::Scroll(-300)))
         assert_eq!(parse("rolar para baixo"), Some(Action::Scroll(700)))
         assert_eq!(parse("Rola a página no navegador"), Some(Action::Scroll(700)))
+        assert_eq!(parse("Olha a página do meu navegador."), Some(Action::Scroll(700)))
         assert_eq!(parse("Abra o último site sobre foguetes que abri"), Some(Action::LastSite("foguetes".into())))
         assert_eq!(parse("Tá, é pra você rolar a página pra mim."), Some(Action::Scroll(700)))
         assert_eq!(parse("vai no FariU e rola a página"), None)
