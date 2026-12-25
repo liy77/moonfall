@@ -11,6 +11,7 @@ const SWITCHES: &[(&str, &str, bool)] = &[
     ("screenBorder", "screenBorder", false),
     ("memAuto", "memoryAuto", false),
     ("journalOn", "history", true),
+    ("mascot", "mascot", true),
 ];
 
 /// Theme pickers (0..=2): the floating bar and the Ajustes window.
@@ -19,7 +20,7 @@ const THEMES: &[(&str, &str, i32)] = &[
     ("uiTheme", "uiTheme", 0),
 ];
 
-static VALUES: [AtomicBool; 4] = [AtomicBool::new(true), AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(true)];
+static VALUES: [AtomicBool; 5] = [AtomicBool::new(true), AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(true), AtomicBool::new(true)];
 static THEME_VALUES: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
 static LOADED: AtomicBool = AtomicBool::new(false);
 
@@ -76,7 +77,7 @@ pub fn history_on() -> bool {
 
 #[derive(Default)]
 pub struct PrefsHost {
-    shown: Option<([bool; 4], [i32; 2])>,
+    shown: Option<([bool; 5], [i32; 2])>,
 }
 
 impl PrefsHost {
@@ -85,7 +86,7 @@ impl PrefsHost {
             Some(s) => s,
             None => {
                 load();
-                let values: [bool; 4] = std::array::from_fn(|i| VALUES[i].load(Ordering::SeqCst));
+                let values: [bool; 5] = std::array::from_fn(|i| VALUES[i].load(Ordering::SeqCst));
                 for ((signal, _, _), on) in SWITCHES.iter().zip(values) {
                     b.set_i32(signal, i32::from(on));
                 }
@@ -112,6 +113,27 @@ impl PrefsHost {
                 THEME_VALUES[i].store(v, Ordering::SeqCst);
                 changed = true;
             }
+        }
+        let pill = b.get_i32("screen") == 2 && shown[4];
+        if pill || (b.get_i32("screen") == 1 && b.get_i32("tab") == 14) {
+            static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+            let tick = (START.get_or_init(std::time::Instant::now).elapsed().as_millis() / 180) as usize;
+            let mood = if !pill { b.get_i32("demoFace") }
+                else if b.get_i32("pillMic") == 1 { 1 }
+                else { match b.get_i32("pillAgent") {
+                    1 if b.get("pillTitle") == Some(crate::i18n::tr("Pensando…").as_str()) => 2,
+                    1 => 3, 2 | 4 => 5, 3 if b.get_i32("pillReact") == 11 => 5, 3 => 4, _ => 0,
+                }};
+            let frames: &[i32] = match mood {
+                1 => &[6,6,6,0,6,6,6,6,6,3],
+                2 => &[2,2,2,2,3,5,5,5,5,9],
+                3 => &[1,1,8,4,4,8,3,0],
+                4 => &[7,7,7,0,7,7,7,0],
+                5 => &[9,9,9,9,3],
+                _ => &[0,0,0,0,1,1,1,0,0,3,0,0,0,4,4,4,0,0],
+            };
+            let frame = frames[tick % frames.len()];
+            if b.get_i32("lunaFrame") != frame { b.set_i32("lunaFrame", frame); }
         }
         if changed {
             save();

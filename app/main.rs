@@ -130,7 +130,7 @@ fn run() -> Result<(), String> {
         SOURCE.to_owned()
     };
     let mut args = std::env::args().skip_while(|a| a != "--tab").skip(1);
-    let source = match args.next().and_then(|t| t.parse::<u8>().ok()).filter(|t| *t <= 11) {
+    let source = match args.next().and_then(|t| t.parse::<u8>().ok()).filter(|t| *t <= 14) {
         Some(tab) => source.replacen("mut tab = signal(0)", &format!("mut tab = signal({tab})"), 1),
         None => source,
     };

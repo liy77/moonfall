@@ -355,6 +355,7 @@ pub fn notice(b: &mut SignalBridge<'_>, text: &str) {
 
 /// The icon of the app currently being opened (premultiplied BGRA, `APP_ICON_SIZE` square) and
 /// when it was set.
+static MASCOT: AtomicBool = AtomicBool::new(true);
 static APP_ICON: std::sync::Mutex<Option<(Vec<u32>, std::time::Instant)>> = std::sync::Mutex::new(None);
 const APP_ICON_SIZE: i32 = 64;
 const APP_ICON_SECONDS: u64 = 30;
@@ -1134,7 +1135,7 @@ unsafe fn draw_layer(hwnd: Hwnd, mem: isize, pixels: &mut [u32], w: i32, h: i32,
         let scaled = |c: u32| (c * alpha + 127) / 255;
         *pixel = (alpha << 24) | (scaled(r) << 16) | (scaled(g) << 8) | scaled(b);
     }
-    draw_app_icon(pixels, w, h, scale);
+    if !MASCOT.load(Ordering::Relaxed) { draw_app_icon(pixels, w, h, scale); }
 }
 
 /// Draws the pill into a per-pixel alpha layer, over Mocida's Liquid Glass of the desktop
@@ -1706,6 +1707,7 @@ impl TrayHost {
             self.launch = i32::from(launch_at_login());
             b.set_i32("launchAtLogin", self.launch);
         }
+        MASCOT.store(b.get_i32("mascot") == 1, Ordering::Relaxed);
         let icon = i32::from(app_icon_shown());
         if b.get_i32("pillAppIcon") != icon {
             b.set_i32("pillAppIcon", icon);
