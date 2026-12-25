@@ -3,7 +3,7 @@
 //! Saved in `prefs.json`; the agent thread reads them through atomics, never the UI.
 
 use mui_runtime::native::SignalBridge;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 /// Switch signal, saved key and default. The border and self-written memory start off.
 const SWITCHES: &[(&str, &str, bool)] = &[
@@ -13,7 +13,14 @@ const SWITCHES: &[(&str, &str, bool)] = &[
     ("journalOn", "history", true),
 ];
 
+/// Theme pickers (0..=2): the floating bar and the Ajustes window.
+const THEMES: &[(&str, &str, i32)] = &[
+    ("pillTheme", "pillTheme", 0),
+    ("uiTheme", "uiTheme", 0),
+];
+
 static VALUES: [AtomicBool; 4] = [AtomicBool::new(true), AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(true)];
+static THEME_VALUES: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
 static LOADED: AtomicBool = AtomicBool::new(false);
 
 fn path() -> std::path::PathBuf {
@@ -28,11 +35,18 @@ fn load() {
     for (i, (_, key, default)) in SWITCHES.iter().enumerate() {
         VALUES[i].store(json[key].as_bool().unwrap_or(*default), Ordering::SeqCst);
     }
+    for (i, (_, key, default)) in THEMES.iter().enumerate() {
+        let v = json[key].as_i64().map_or(*default, |n| (n as i32).clamp(0, 2));
+        THEME_VALUES[i].store(v, Ordering::SeqCst);
+    }
 }
 
 fn save() {
-    let map: serde_json::Map<String, serde_json::Value> =
+    let mut map: serde_json::Map<String, serde_json::Value> =
         SWITCHES.iter().enumerate().map(|(i, (_, key, _))| ((*key).to_owned(), VALUES[i].load(Ordering::SeqCst).into())).collect();
+    for (i, (_, key, _)) in THEMES.iter().enumerate() {
+        map.insert((*key).to_owned(), THEME_VALUES[i].load(Ordering::SeqCst).into());
+    }
     if let Ok(text) = serde_json::to_string_pretty(&serde_json::Value::Object(map)) {
         let _ = std::fs::create_dir_all(crate::tray::data_dir());
         let _ = std::fs::write(path(), text + "\n");
@@ -62,12 +76,12 @@ pub fn history_on() -> bool {
 
 #[derive(Default)]
 pub struct PrefsHost {
-    shown: Option<[bool; 4]>,
+    shown: Option<([bool; 4], [i32; 2])>,
 }
 
 impl PrefsHost {
     pub fn tick(&mut self, b: &mut SignalBridge<'_>) {
-        let shown = match &mut self.shown {
+        let (shown, themes) = match &mut self.shown {
             Some(s) => s,
             None => {
                 load();
@@ -75,7 +89,11 @@ impl PrefsHost {
                 for ((signal, _, _), on) in SWITCHES.iter().zip(values) {
                     b.set_i32(signal, i32::from(on));
                 }
-                self.shown.insert(values)
+                let tvals: [i32; 2] = std::array::from_fn(|i| THEME_VALUES[i].load(Ordering::SeqCst));
+                for ((signal, _, _), v) in THEMES.iter().zip(tvals) {
+                    b.set_i32(signal, v);
+                }
+                self.shown.insert((values, tvals))
             }
         };
         let mut changed = false;
@@ -84,6 +102,14 @@ impl PrefsHost {
             if shown[i] != on {
                 shown[i] = on;
                 VALUES[i].store(on, Ordering::SeqCst);
+                changed = true;
+            }
+        }
+        for (i, (signal, _, _)) in THEMES.iter().enumerate() {
+            let v = b.get_i32(signal).clamp(0, 2);
+            if themes[i] != v {
+                themes[i] = v;
+                THEME_VALUES[i].store(v, Ordering::SeqCst);
                 changed = true;
             }
         }

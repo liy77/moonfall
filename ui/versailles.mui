@@ -1,7 +1,7 @@
 // Versailles para Windows: espelho de Sources/VersaillesMac/AppShell (ShellView, SetupChoices, MareScenes,
 // GlassControls, ProviderList, ActionStyleSettingsView, ConfirmationSettingsView, PillThemePicker,
 // FailureReportingViews) e dos textos de VersaillesRuntime/Onboarding/OnboardingStrings.swift.
-// Cores Dobra (modo escuro): véu #111c22, destaque #a8edff, reflexo #65f3ff, grafite #142449, fundo #060b1c.
+// Cores Dobra (modo escuro): véu #111c22, destaque #c8d6ff, reflexo #65f3ff, grafite #142449, fundo #060b1c.
 App() {
   title: "MoonFall"
   width: 1064
@@ -9,7 +9,7 @@ App() {
   minWidth: 1064
   minHeight: 600
   maxZoom: 1.6
-  background: #121c21
+  background: #0c0e14
   entry: MoonFallApp
 }
 
@@ -392,6 +392,7 @@ view MoonFallApp() {
   mut guardKind5 = signal(0)
   mut guardKind6 = signal(0)
   mut pillTheme = signal(0)
+  mut uiTheme = signal(0)
   mut logDeleted = signal(0)
   mut autoUpdate = signal(1)
   mut updateNote = signal("")
@@ -541,10 +542,20 @@ view MoonFallApp() {
   mut waP6 = signal("")
 
   Stack(freeLayout: true, width: Window.width, height: Window.height) {
-    // SetupGlass: véu escuro com o brilho em diagonal do SetupLight (oculto na cápsula).
+    // Fundo lunar do MoonFall (oculto na cápsula): 0 = Lua Nova, 1 = Luar, 2 = Eclipse.
     if screen != 2 {
-      Rectangle(x: 0, y: 0, width: Window.width, height: Window.height, gradientFrom: #1a262c, gradientTo: #0e161a, gradientDir: diagonal)
-      Rectangle(x: -160, y: Window.height - 350, width: Window.width + 316, height: 520, radius: 260, gradientFrom: #59929812, gradientTo: #00000000, gradientDir: diagonal)
+      if uiTheme == 0 {
+        Rectangle(x: 0, y: 0, width: Window.width, height: Window.height, gradientFrom: #141724, gradientTo: #090b12, gradientDir: diagonal)
+        Rectangle(x: -160, y: Window.height - 350, width: Window.width + 316, height: 520, radius: 260, gradientFrom: #b8c7ff14, gradientTo: #00000000, gradientDir: diagonal)
+      }
+      if uiTheme == 1 {
+        Rectangle(x: 0, y: 0, width: Window.width, height: Window.height, gradientFrom: #232838, gradientTo: #151823, gradientDir: diagonal)
+        Rectangle(x: -160, y: Window.height - 350, width: Window.width + 316, height: 520, radius: 260, gradientFrom: #dbe4ff1c, gradientTo: #00000000, gradientDir: diagonal)
+      }
+      if uiTheme == 2 {
+        Rectangle(x: 0, y: 0, width: Window.width, height: Window.height, gradientFrom: #0f0d12, gradientTo: #060508, gradientDir: diagonal)
+        Rectangle(x: -160, y: Window.height - 350, width: Window.width + 316, height: 520, radius: 260, gradientFrom: #f2c48d14, gradientTo: #00000000, gradientDir: diagonal)
+      }
       Rectangle(x: 0, y: 0, width: Window.width, height: 1, background: #ffffff38)
     }
 
@@ -560,7 +571,7 @@ view MoonFallApp() {
       Text("MoonFall", x: 113, y: 26, size: 17, weight: bold, color: #ffffff)
 
       if page == 0 {
-        Rectangle(x: 736, y: 34, width: 29, height: 7, radius: 4, background: #a8edff)
+        Rectangle(x: 736, y: 34, width: 29, height: 7, radius: 4, background: #c8d6ff)
         Rectangle(x: 771, y: 34, width: 7, height: 7, radius: 4, background: #ffffff24)
         Rectangle(x: 784, y: 34, width: 7, height: 7, radius: 4, background: #ffffff24)
         Rectangle(x: 797, y: 34, width: 7, height: 7, radius: 4, background: #ffffff24)
@@ -568,44 +579,44 @@ view MoonFallApp() {
         Rectangle(x: 823, y: 34, width: 7, height: 7, radius: 4, background: #ffffff24)
       }
       if page == 2 {
-        Rectangle(x: 736, y: 34, width: 7, height: 7, radius: 4, background: #a8edff)
-        Rectangle(x: 749, y: 34, width: 29, height: 7, radius: 4, background: #a8edff)
+        Rectangle(x: 736, y: 34, width: 7, height: 7, radius: 4, background: #c8d6ff)
+        Rectangle(x: 749, y: 34, width: 29, height: 7, radius: 4, background: #c8d6ff)
         Rectangle(x: 784, y: 34, width: 7, height: 7, radius: 4, background: #ffffff24)
         Rectangle(x: 797, y: 34, width: 7, height: 7, radius: 4, background: #ffffff24)
         Rectangle(x: 810, y: 34, width: 7, height: 7, radius: 4, background: #ffffff24)
         Rectangle(x: 823, y: 34, width: 7, height: 7, radius: 4, background: #ffffff24)
       }
       if page == 3 {
-        Rectangle(x: 736, y: 34, width: 7, height: 7, radius: 4, background: #a8edff)
-        Rectangle(x: 749, y: 34, width: 7, height: 7, radius: 4, background: #a8edff)
-        Rectangle(x: 762, y: 34, width: 29, height: 7, radius: 4, background: #a8edff)
+        Rectangle(x: 736, y: 34, width: 7, height: 7, radius: 4, background: #c8d6ff)
+        Rectangle(x: 749, y: 34, width: 7, height: 7, radius: 4, background: #c8d6ff)
+        Rectangle(x: 762, y: 34, width: 29, height: 7, radius: 4, background: #c8d6ff)
         Rectangle(x: 797, y: 34, width: 7, height: 7, radius: 4, background: #ffffff24)
         Rectangle(x: 810, y: 34, width: 7, height: 7, radius: 4, background: #ffffff24)
         Rectangle(x: 823, y: 34, width: 7, height: 7, radius: 4, background: #ffffff24)
       }
       if page == 4 {
-        Rectangle(x: 736, y: 34, width: 7, height: 7, radius: 4, background: #a8edff)
-        Rectangle(x: 749, y: 34, width: 7, height: 7, radius: 4, background: #a8edff)
-        Rectangle(x: 762, y: 34, width: 7, height: 7, radius: 4, background: #a8edff)
-        Rectangle(x: 775, y: 34, width: 29, height: 7, radius: 4, background: #a8edff)
+        Rectangle(x: 736, y: 34, width: 7, height: 7, radius: 4, background: #c8d6ff)
+        Rectangle(x: 749, y: 34, width: 7, height: 7, radius: 4, background: #c8d6ff)
+        Rectangle(x: 762, y: 34, width: 7, height: 7, radius: 4, background: #c8d6ff)
+        Rectangle(x: 775, y: 34, width: 29, height: 7, radius: 4, background: #c8d6ff)
         Rectangle(x: 810, y: 34, width: 7, height: 7, radius: 4, background: #ffffff24)
         Rectangle(x: 823, y: 34, width: 7, height: 7, radius: 4, background: #ffffff24)
       }
       if page == 5 {
-        Rectangle(x: 736, y: 34, width: 7, height: 7, radius: 4, background: #a8edff)
-        Rectangle(x: 749, y: 34, width: 7, height: 7, radius: 4, background: #a8edff)
-        Rectangle(x: 762, y: 34, width: 7, height: 7, radius: 4, background: #a8edff)
-        Rectangle(x: 775, y: 34, width: 7, height: 7, radius: 4, background: #a8edff)
-        Rectangle(x: 788, y: 34, width: 29, height: 7, radius: 4, background: #a8edff)
+        Rectangle(x: 736, y: 34, width: 7, height: 7, radius: 4, background: #c8d6ff)
+        Rectangle(x: 749, y: 34, width: 7, height: 7, radius: 4, background: #c8d6ff)
+        Rectangle(x: 762, y: 34, width: 7, height: 7, radius: 4, background: #c8d6ff)
+        Rectangle(x: 775, y: 34, width: 7, height: 7, radius: 4, background: #c8d6ff)
+        Rectangle(x: 788, y: 34, width: 29, height: 7, radius: 4, background: #c8d6ff)
         Rectangle(x: 823, y: 34, width: 7, height: 7, radius: 4, background: #ffffff24)
       }
       if page == 6 {
-        Rectangle(x: 736, y: 34, width: 7, height: 7, radius: 4, background: #a8edff)
-        Rectangle(x: 749, y: 34, width: 7, height: 7, radius: 4, background: #a8edff)
-        Rectangle(x: 762, y: 34, width: 7, height: 7, radius: 4, background: #a8edff)
-        Rectangle(x: 775, y: 34, width: 7, height: 7, radius: 4, background: #a8edff)
-        Rectangle(x: 788, y: 34, width: 7, height: 7, radius: 4, background: #a8edff)
-        Rectangle(x: 801, y: 34, width: 29, height: 7, radius: 4, background: #a8edff)
+        Rectangle(x: 736, y: 34, width: 7, height: 7, radius: 4, background: #c8d6ff)
+        Rectangle(x: 749, y: 34, width: 7, height: 7, radius: 4, background: #c8d6ff)
+        Rectangle(x: 762, y: 34, width: 7, height: 7, radius: 4, background: #c8d6ff)
+        Rectangle(x: 775, y: 34, width: 7, height: 7, radius: 4, background: #c8d6ff)
+        Rectangle(x: 788, y: 34, width: 7, height: 7, radius: 4, background: #c8d6ff)
+        Rectangle(x: 801, y: 34, width: 29, height: 7, radius: 4, background: #c8d6ff)
       }
 
       // ---------------------------------------------------------------- 1. Boas-vindas
@@ -748,7 +759,7 @@ view MoonFallApp() {
                  onClick: { demoAction = 1 })
         }
         if demoDone == 1 {
-          Text("${demoNote}", x: 48, y: 286, width: 316, size: 12, color: #a8edff, wrap: word)
+          Text("${demoNote}", x: 48, y: 286, width: 316, size: 12, color: #c8d6ff, wrap: word)
         } else {
           Text("${demoNote}", x: 48, y: 286, width: 316, size: 12, color: #ffbd7a, wrap: word)
         }
@@ -830,91 +841,99 @@ view MoonFallApp() {
     // AJUSTES: barra lateral com as 8 abas do Mac (SettingsTab) e, abaixo, Skills, Memória, Histórico e Conexões (8 a 11)
     // =====================================================================================
     if screen == 1 {
-      Glass(x: 12, y: 12, width: 188, height: Window.height - 24, radius: 22, effect: "liquid-glass", tint: #0b1622, tintOpacity: 0.62, blur: 8, refraction: 0.6, bevel: 10) {}
+      if uiTheme == 0 {
+        Glass(x: 12, y: 12, width: 188, height: Window.height - 24, radius: 22, effect: "liquid-glass", tint: #0e111c, tintOpacity: 0.68, blur: 8, refraction: 0.6, bevel: 10) {}
+      }
+      if uiTheme == 1 {
+        Glass(x: 12, y: 12, width: 188, height: Window.height - 24, radius: 22, effect: "liquid-glass", tint: #1a1f2e, tintOpacity: 0.62, blur: 8, refraction: 0.6, bevel: 10) {}
+      }
+      if uiTheme == 2 {
+        Glass(x: 12, y: 12, width: 188, height: Window.height - 24, radius: 22, effect: "liquid-glass", tint: #0b0a0e, tintOpacity: 0.72, blur: 8, refraction: 0.6, bevel: 10) {}
+      }
       Image("assets/ribbon.png", x: 28, y: 28, width: 24, height: 24, fillMode: fit)
       Text("Ajustes", x: 60, y: 30, size: 16, weight: bold, color: #ffffff)
       if tab == 0 {
-        Rectangle(x: 22, y: 64, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #a8edff59, borderWidth: 1)
-        Rectangle(x: 22, y: 72, width: 3, height: 16, radius: 2, background: #a8edff)
+        Rectangle(x: 22, y: 64, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #c8d6ff59, borderWidth: 1)
+        Rectangle(x: 22, y: 72, width: 3, height: 16, radius: 2, background: #c8d6ff)
       }
       Button("Provedores", variant: "row", size: 13, x: 22, y: 64, width: 168, height: 32, radius: 10, onClick: { tab = 0 })
       Image("assets/sidebar/providers.png", x: 33, y: 72, width: 16, height: 16, fillMode: fit)
       if tab == 1 {
-        Rectangle(x: 22, y: 99, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #a8edff59, borderWidth: 1)
-        Rectangle(x: 22, y: 107, width: 3, height: 16, radius: 2, background: #a8edff)
+        Rectangle(x: 22, y: 99, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #c8d6ff59, borderWidth: 1)
+        Rectangle(x: 22, y: 107, width: 3, height: 16, radius: 2, background: #c8d6ff)
       }
       Button("Voz", variant: "row", size: 13, x: 22, y: 99, width: 168, height: 32, radius: 10, onClick: { tab = 1 })
       Image("assets/sidebar/voice.png", x: 33, y: 107, width: 16, height: 16, fillMode: fit)
       if tab == 2 {
-        Rectangle(x: 22, y: 134, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #a8edff59, borderWidth: 1)
-        Rectangle(x: 22, y: 142, width: 3, height: 16, radius: 2, background: #a8edff)
+        Rectangle(x: 22, y: 134, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #c8d6ff59, borderWidth: 1)
+        Rectangle(x: 22, y: 142, width: 3, height: 16, radius: 2, background: #c8d6ff)
       }
       Button("Atalho", variant: "row", size: 13, x: 22, y: 134, width: 168, height: 32, radius: 10, onClick: { tab = 2 })
       Image("assets/sidebar/shortcut.png", x: 33, y: 142, width: 16, height: 16, fillMode: fit)
       if tab == 3 {
-        Rectangle(x: 22, y: 169, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #a8edff59, borderWidth: 1)
-        Rectangle(x: 22, y: 177, width: 3, height: 16, radius: 2, background: #a8edff)
+        Rectangle(x: 22, y: 169, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #c8d6ff59, borderWidth: 1)
+        Rectangle(x: 22, y: 177, width: 3, height: 16, radius: 2, background: #c8d6ff)
       }
       Button("Ações", variant: "row", size: 13, x: 22, y: 169, width: 168, height: 32, radius: 10, onClick: { tab = 3 })
       Image("assets/sidebar/actions.png", x: 33, y: 177, width: 16, height: 16, fillMode: fit)
       if tab == 4 {
-        Rectangle(x: 22, y: 204, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #a8edff59, borderWidth: 1)
-        Rectangle(x: 22, y: 212, width: 3, height: 16, radius: 2, background: #a8edff)
+        Rectangle(x: 22, y: 204, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #c8d6ff59, borderWidth: 1)
+        Rectangle(x: 22, y: 212, width: 3, height: 16, radius: 2, background: #c8d6ff)
       }
       Button("Salvaguardas", variant: "row", size: 13, x: 22, y: 204, width: 168, height: 32, radius: 10, onClick: { tab = 4 })
       Image("assets/sidebar/safeguards.png", x: 33, y: 212, width: 16, height: 16, fillMode: fit)
       if tab == 5 {
-        Rectangle(x: 22, y: 239, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #a8edff59, borderWidth: 1)
-        Rectangle(x: 22, y: 247, width: 3, height: 16, radius: 2, background: #a8edff)
+        Rectangle(x: 22, y: 239, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #c8d6ff59, borderWidth: 1)
+        Rectangle(x: 22, y: 247, width: 3, height: 16, radius: 2, background: #c8d6ff)
       }
       Button("Aparência", variant: "row", size: 13, x: 22, y: 239, width: 168, height: 32, radius: 10, onClick: { tab = 5 })
       Image("assets/sidebar/appearance.png", x: 33, y: 247, width: 16, height: 16, fillMode: fit)
       if tab == 6 {
-        Rectangle(x: 22, y: 274, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #a8edff59, borderWidth: 1)
-        Rectangle(x: 22, y: 282, width: 3, height: 16, radius: 2, background: #a8edff)
+        Rectangle(x: 22, y: 274, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #c8d6ff59, borderWidth: 1)
+        Rectangle(x: 22, y: 282, width: 3, height: 16, radius: 2, background: #c8d6ff)
       }
       Button("Privacidade", variant: "row", size: 13, x: 22, y: 274, width: 168, height: 32, radius: 10, onClick: { tab = 6 })
       Image("assets/sidebar/privacy.png", x: 33, y: 282, width: 16, height: 16, fillMode: fit)
       if tab == 7 {
-        Rectangle(x: 22, y: 309, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #a8edff59, borderWidth: 1)
-        Rectangle(x: 22, y: 317, width: 3, height: 16, radius: 2, background: #a8edff)
+        Rectangle(x: 22, y: 309, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #c8d6ff59, borderWidth: 1)
+        Rectangle(x: 22, y: 317, width: 3, height: 16, radius: 2, background: #c8d6ff)
       }
       Button("Geral", variant: "row", size: 13, x: 22, y: 309, width: 168, height: 32, radius: 10, onClick: { tab = 7 })
       Image("assets/sidebar/general.png", x: 33, y: 317, width: 16, height: 16, fillMode: fit)
       Rectangle(x: 32, y: 348, width: 148, height: 1, background: #ffffff1a)
       if tab == 8 {
-        Rectangle(x: 22, y: 356, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #a8edff59, borderWidth: 1)
-        Rectangle(x: 22, y: 364, width: 3, height: 16, radius: 2, background: #a8edff)
+        Rectangle(x: 22, y: 356, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #c8d6ff59, borderWidth: 1)
+        Rectangle(x: 22, y: 364, width: 3, height: 16, radius: 2, background: #c8d6ff)
       }
       Button("Skills", variant: "row", size: 13, x: 22, y: 356, width: 168, height: 32, radius: 10, onClick: { tab = 8 })
       Image("assets/sidebar/skills.png", x: 33, y: 364, width: 16, height: 16, fillMode: fit)
       if tab == 9 {
-        Rectangle(x: 22, y: 391, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #a8edff59, borderWidth: 1)
-        Rectangle(x: 22, y: 399, width: 3, height: 16, radius: 2, background: #a8edff)
+        Rectangle(x: 22, y: 391, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #c8d6ff59, borderWidth: 1)
+        Rectangle(x: 22, y: 399, width: 3, height: 16, radius: 2, background: #c8d6ff)
       }
       Button("Memória", variant: "row", size: 13, x: 22, y: 391, width: 168, height: 32, radius: 10, onClick: { tab = 9 })
       Image("assets/sidebar/memory.png", x: 33, y: 399, width: 16, height: 16, fillMode: fit)
       if tab == 10 {
-        Rectangle(x: 22, y: 426, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #a8edff59, borderWidth: 1)
-        Rectangle(x: 22, y: 434, width: 3, height: 16, radius: 2, background: #a8edff)
+        Rectangle(x: 22, y: 426, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #c8d6ff59, borderWidth: 1)
+        Rectangle(x: 22, y: 434, width: 3, height: 16, radius: 2, background: #c8d6ff)
       }
       Button("Histórico", variant: "row", size: 13, x: 22, y: 426, width: 168, height: 32, radius: 10, onClick: { tab = 10 })
       Image("assets/sidebar/history.png", x: 33, y: 434, width: 16, height: 16, fillMode: fit)
       if tab == 11 {
-        Rectangle(x: 22, y: 461, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #a8edff59, borderWidth: 1)
-        Rectangle(x: 22, y: 469, width: 3, height: 16, radius: 2, background: #a8edff)
+        Rectangle(x: 22, y: 461, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #c8d6ff59, borderWidth: 1)
+        Rectangle(x: 22, y: 469, width: 3, height: 16, radius: 2, background: #c8d6ff)
       }
       Button("Conexões", variant: "row", size: 13, x: 22, y: 461, width: 168, height: 32, radius: 10, onClick: { tab = 11 })
       Image("assets/sidebar/connections.png", x: 33, y: 469, width: 16, height: 16, fillMode: fit)
       if tab == 12 {
-        Rectangle(x: 22, y: 496, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #a8edff59, borderWidth: 1)
-        Rectangle(x: 22, y: 504, width: 3, height: 16, radius: 2, background: #a8edff)
+        Rectangle(x: 22, y: 496, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #c8d6ff59, borderWidth: 1)
+        Rectangle(x: 22, y: 504, width: 3, height: 16, radius: 2, background: #c8d6ff)
       }
       Button("MCP", variant: "row", size: 13, x: 22, y: 496, width: 168, height: 32, radius: 10, onClick: { tab = 12 })
       Image("assets/sidebar/mcp.png", x: 33, y: 504, width: 16, height: 16, fillMode: fit)
       if tab == 13 {
-        Rectangle(x: 22, y: 531, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #a8edff59, borderWidth: 1)
-        Rectangle(x: 22, y: 539, width: 3, height: 16, radius: 2, background: #a8edff)
+        Rectangle(x: 22, y: 531, width: 168, height: 32, radius: 10, background: #ffffff1f, borderColor: #c8d6ff59, borderWidth: 1)
+        Rectangle(x: 22, y: 539, width: 3, height: 16, radius: 2, background: #c8d6ff)
       }
       Button("Downloads", variant: "row", size: 13, x: 22, y: 531, width: 168, height: 32, radius: 10, onClick: { tab = 13 })
       Image("assets/sidebar/downloads.png", x: 33, y: 539, width: 16, height: 16, fillMode: fit)
@@ -937,17 +956,17 @@ view MoonFallApp() {
         } else {
           Button("Testar microfone", material: "liquid-glass", size: 13, x: 686, y: 106, width: 130, height: 32, onClick: { micTest = 1 })
         }
-        ProgressBar(value: micLevel, max: 100, x: 344, y: 148, width: 472, height: 6, tint: #a8edff)
+        ProgressBar(value: micLevel, max: 100, x: 344, y: 148, width: 472, height: 6, tint: #c8d6ff)
         Text("${micStatus}", x: 344, y: 158, width: 472, size: 11, color: #ffbd7a)
         Rectangle(x: 344, y: 178, width: 472, height: 114, radius: 14, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
         Radio("", selected: voice == 0, group: "voice0", material: "liquid-glass", onClick: { voice = 0 },
               x: 356, y: 190, width: 24, height: 24)
         Text("Parakeet", x: 388, y: 191, size: 14, weight: bold, color: #ffffff)
-        Text("recomendado para o seu PC", x: 640, y: 193, size: 11, weight: bold, color: #a8edff)
+        Text("recomendado para o seu PC", x: 640, y: 193, size: 11, weight: bold, color: #c8d6ff)
         Text("Transcrição local com ONNX Runtime, sem chave e sem nuvem. O modelo é baixado uma vez e fica neste PC.",
              x: 388, y: 213, width: 412, size: 13, color: #ffffffcc, wrap: word)
         if parakeetDownloading == 1 {
-          ProgressBar(value: parakeetProgress, max: 100, x: 388, y: 256, width: 290, height: 6, tint: #a8edff)
+          ProgressBar(value: parakeetProgress, max: 100, x: 388, y: 256, width: 290, height: 6, tint: #c8d6ff)
           Text("${parakeetStatus}", x: 388, y: 266, width: 290, size: 11, color: #ffffffcc)
           Button("Cancelar", material: "liquid-glass", size: 13, x: 712, y: 250, width: 92, height: 32,
                  onClick: { parakeetAction = 2 })
@@ -968,7 +987,7 @@ view MoonFallApp() {
         Text("Usa sua própria chave de API em um serviço compatível com OpenAI.", x: 388, y: 323, width: 412, size: 13, color: #ffffffcc, wrap: word)
         if voice == 1 {
           Text("Seu áudio será enviado ao provedor. Adicione e ative OpenAI Speech-to-Text em Provedores.",
-               x: 388, y: 344, width: 412, size: 12, color: #a8edff, wrap: word)
+               x: 388, y: 344, width: 412, size: 12, color: #c8d6ff, wrap: word)
         }
         Switch(value: speakReplies, material: "liquid-glass", x: 344, y: 378, width: 38, height: 23)
         Text("Responder com voz · voz natural da xAI, nunca a do Windows", x: 391, y: 380, size: 13, color: #ffffff)
@@ -988,7 +1007,7 @@ view MoonFallApp() {
             if dCount >= 1 {
               Stack(freeLayout: true, x: 330, y: dY1, width: 486, height: 40) {
                 if dL1 == 1 {
-                  Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #ffffff26, borderColor: #a8edff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                  Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
                 } else {
                   if dP1 == 1 {
                     Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
@@ -1024,7 +1043,7 @@ view MoonFallApp() {
                 }
                 if dR1 != "" {
                   Text("${dN1}", x: 72, y: 4, size: 13, weight: bold, color: #ffffff)
-                  Text("${dR1}", x: 72, y: 22, size: 10, weight: bold, color: #a8edff)
+                  Text("${dR1}", x: 72, y: 22, size: 10, weight: bold, color: #c8d6ff)
                 } else {
                   Text("${dN1}", x: 72, y: 11, size: 13, weight: bold, color: #ffffff)
                 }
@@ -1042,7 +1061,7 @@ view MoonFallApp() {
             if dCount >= 2 {
               Stack(freeLayout: true, x: 330, y: dY2, width: 486, height: 40) {
                 if dL2 == 1 {
-                  Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #ffffff26, borderColor: #a8edff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                  Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
                 } else {
                   if dP2 == 1 {
                     Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
@@ -1078,7 +1097,7 @@ view MoonFallApp() {
                 }
                 if dR2 != "" {
                   Text("${dN2}", x: 72, y: 4, size: 13, weight: bold, color: #ffffff)
-                  Text("${dR2}", x: 72, y: 22, size: 10, weight: bold, color: #a8edff)
+                  Text("${dR2}", x: 72, y: 22, size: 10, weight: bold, color: #c8d6ff)
                 } else {
                   Text("${dN2}", x: 72, y: 11, size: 13, weight: bold, color: #ffffff)
                 }
@@ -1096,7 +1115,7 @@ view MoonFallApp() {
             if dCount >= 3 {
               Stack(freeLayout: true, x: 330, y: dY3, width: 486, height: 40) {
                 if dL3 == 1 {
-                  Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #ffffff26, borderColor: #a8edff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                  Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
                 } else {
                   if dP3 == 1 {
                     Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
@@ -1132,7 +1151,7 @@ view MoonFallApp() {
                 }
                 if dR3 != "" {
                   Text("${dN3}", x: 72, y: 4, size: 13, weight: bold, color: #ffffff)
-                  Text("${dR3}", x: 72, y: 22, size: 10, weight: bold, color: #a8edff)
+                  Text("${dR3}", x: 72, y: 22, size: 10, weight: bold, color: #c8d6ff)
                 } else {
                   Text("${dN3}", x: 72, y: 11, size: 13, weight: bold, color: #ffffff)
                 }
@@ -1150,7 +1169,7 @@ view MoonFallApp() {
             if dCount >= 4 {
               Stack(freeLayout: true, x: 330, y: dY4, width: 486, height: 40) {
                 if dL4 == 1 {
-                  Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #ffffff26, borderColor: #a8edff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                  Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
                 } else {
                   if dP4 == 1 {
                     Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
@@ -1186,7 +1205,7 @@ view MoonFallApp() {
                 }
                 if dR4 != "" {
                   Text("${dN4}", x: 72, y: 4, size: 13, weight: bold, color: #ffffff)
-                  Text("${dR4}", x: 72, y: 22, size: 10, weight: bold, color: #a8edff)
+                  Text("${dR4}", x: 72, y: 22, size: 10, weight: bold, color: #c8d6ff)
                 } else {
                   Text("${dN4}", x: 72, y: 11, size: 13, weight: bold, color: #ffffff)
                 }
@@ -1204,7 +1223,7 @@ view MoonFallApp() {
             if dCount >= 5 {
               Stack(freeLayout: true, x: 330, y: dY5, width: 486, height: 40) {
                 if dL5 == 1 {
-                  Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #ffffff26, borderColor: #a8edff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                  Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
                 } else {
                   if dP5 == 1 {
                     Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
@@ -1240,7 +1259,7 @@ view MoonFallApp() {
                 }
                 if dR5 != "" {
                   Text("${dN5}", x: 72, y: 4, size: 13, weight: bold, color: #ffffff)
-                  Text("${dR5}", x: 72, y: 22, size: 10, weight: bold, color: #a8edff)
+                  Text("${dR5}", x: 72, y: 22, size: 10, weight: bold, color: #c8d6ff)
                 } else {
                   Text("${dN5}", x: 72, y: 11, size: 13, weight: bold, color: #ffffff)
                 }
@@ -1262,7 +1281,7 @@ view MoonFallApp() {
             if tCount >= 1 {
               Stack(freeLayout: true, x: 330, y: tY1, width: 486, height: 40) {
                 if tL1 == 1 {
-                  Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #ffffff26, borderColor: #a8edff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                  Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
                 } else {
                   if tP1 == 1 {
                     Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
@@ -1298,7 +1317,7 @@ view MoonFallApp() {
                 }
                 if tR1 != "" {
                   Text("${tN1}", x: 72, y: 4, size: 13, weight: bold, color: #ffffff)
-                  Text("${tR1}", x: 72, y: 22, size: 10, weight: bold, color: #a8edff)
+                  Text("${tR1}", x: 72, y: 22, size: 10, weight: bold, color: #c8d6ff)
                 } else {
                   Text("${tN1}", x: 72, y: 11, size: 13, weight: bold, color: #ffffff)
                 }
@@ -1316,7 +1335,7 @@ view MoonFallApp() {
             if tCount >= 2 {
               Stack(freeLayout: true, x: 330, y: tY2, width: 486, height: 40) {
                 if tL2 == 1 {
-                  Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #ffffff26, borderColor: #a8edff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                  Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
                 } else {
                   if tP2 == 1 {
                     Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
@@ -1352,7 +1371,7 @@ view MoonFallApp() {
                 }
                 if tR2 != "" {
                   Text("${tN2}", x: 72, y: 4, size: 13, weight: bold, color: #ffffff)
-                  Text("${tR2}", x: 72, y: 22, size: 10, weight: bold, color: #a8edff)
+                  Text("${tR2}", x: 72, y: 22, size: 10, weight: bold, color: #c8d6ff)
                 } else {
                   Text("${tN2}", x: 72, y: 11, size: 13, weight: bold, color: #ffffff)
                 }
@@ -1370,7 +1389,7 @@ view MoonFallApp() {
             if tCount >= 3 {
               Stack(freeLayout: true, x: 330, y: tY3, width: 486, height: 40) {
                 if tL3 == 1 {
-                  Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #ffffff26, borderColor: #a8edff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                  Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
                 } else {
                   if tP3 == 1 {
                     Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
@@ -1406,7 +1425,7 @@ view MoonFallApp() {
                 }
                 if tR3 != "" {
                   Text("${tN3}", x: 72, y: 4, size: 13, weight: bold, color: #ffffff)
-                  Text("${tR3}", x: 72, y: 22, size: 10, weight: bold, color: #a8edff)
+                  Text("${tR3}", x: 72, y: 22, size: 10, weight: bold, color: #c8d6ff)
                 } else {
                   Text("${tN3}", x: 72, y: 11, size: 13, weight: bold, color: #ffffff)
                 }
@@ -1424,7 +1443,7 @@ view MoonFallApp() {
             if tCount >= 4 {
               Stack(freeLayout: true, x: 330, y: tY4, width: 486, height: 40) {
                 if tL4 == 1 {
-                  Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #ffffff26, borderColor: #a8edff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                  Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
                 } else {
                   if tP4 == 1 {
                     Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
@@ -1460,7 +1479,7 @@ view MoonFallApp() {
                 }
                 if tR4 != "" {
                   Text("${tN4}", x: 72, y: 4, size: 13, weight: bold, color: #ffffff)
-                  Text("${tR4}", x: 72, y: 22, size: 10, weight: bold, color: #a8edff)
+                  Text("${tR4}", x: 72, y: 22, size: 10, weight: bold, color: #c8d6ff)
                 } else {
                   Text("${tN4}", x: 72, y: 11, size: 13, weight: bold, color: #ffffff)
                 }
@@ -1478,7 +1497,7 @@ view MoonFallApp() {
             if tCount >= 5 {
               Stack(freeLayout: true, x: 330, y: tY5, width: 486, height: 40) {
                 if tL5 == 1 {
-                  Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #ffffff26, borderColor: #a8edff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                  Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
                 } else {
                   if tP5 == 1 {
                     Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
@@ -1514,7 +1533,7 @@ view MoonFallApp() {
                 }
                 if tR5 != "" {
                   Text("${tN5}", x: 72, y: 4, size: 13, weight: bold, color: #ffffff)
-                  Text("${tR5}", x: 72, y: 22, size: 10, weight: bold, color: #a8edff)
+                  Text("${tR5}", x: 72, y: 22, size: 10, weight: bold, color: #c8d6ff)
                 } else {
                   Text("${tN5}", x: 72, y: 11, size: 13, weight: bold, color: #ffffff)
                 }
@@ -1532,7 +1551,7 @@ view MoonFallApp() {
             if tCount >= 6 {
               Stack(freeLayout: true, x: 330, y: tY6, width: 486, height: 40) {
                 if tL6 == 1 {
-                  Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #ffffff26, borderColor: #a8edff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                  Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
                 } else {
                   if tP6 == 1 {
                     Rectangle(x: 0, y: 0, width: 486, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
@@ -1568,7 +1587,7 @@ view MoonFallApp() {
                 }
                 if tR6 != "" {
                   Text("${tN6}", x: 72, y: 4, size: 13, weight: bold, color: #ffffff)
-                  Text("${tR6}", x: 72, y: 22, size: 10, weight: bold, color: #a8edff)
+                  Text("${tR6}", x: 72, y: 22, size: 10, weight: bold, color: #c8d6ff)
                 } else {
                   Text("${tN6}", x: 72, y: 11, size: 13, weight: bold, color: #ffffff)
                 }
@@ -1590,7 +1609,7 @@ view MoonFallApp() {
             Text("⠿", x: 332, y: 197, size: 15, color: #ffffff59)
             Image("assets/providers/grok.png", x: 356, y: 199, width: 16, height: 16, fillMode: fit)
             Text("Grok Build", x: 380, y: 197, size: 14, weight: bold, color: #ffffff)
-            Text("${stGrok}", x: 626, y: 199, size: 12, weight: bold, color: #a8edff)
+            Text("${stGrok}", x: 626, y: 199, size: 12, weight: bold, color: #c8d6ff)
             Button("›", material: "liquid-glass", size: 16, x: 784, y: 192, width: 30, height: 30, radius: 15,
                    onClick: { editing = 1; editChatGPT = 0; editGrok = 1; editName = "Grok Build"; editHost = "api.cursor.sh"; providerNote = "" })
             Rectangle(x: 330, y: 229, width: 486, height: 1, background: #ffffff1a)
@@ -1649,7 +1668,7 @@ view MoonFallApp() {
                 Image("assets/providers/openai.png", x: 348, y: 246, width: 24, height: 24, fillMode: fit)
                 Rectangle(x: 366, y: 264, width: 12, height: 12, radius: 6, background: #30d158, borderColor: #121c21, borderWidth: 2)
                 Text("Conectado ao ChatGPT", x: 390, y: 238, size: 15, weight: bold, color: #ffffff)
-                Text("${chatgptEmail}", x: 390, y: 258, width: 408, size: 12, color: #a8edff)
+                Text("${chatgptEmail}", x: 390, y: 258, width: 408, size: 12, color: #c8d6ff)
                 Text("Você está usando seu plano do ChatGPT para gerar texto sem chave de API.",
                      x: 390, y: 276, width: 408, size: 12, color: #ffffffcc, wrap: word)
                 Button("Testar conexão", material: "liquid-glass", size: 13, x: 330, y: 336, width: 132, height: 32,
@@ -1671,7 +1690,7 @@ view MoonFallApp() {
               }
             } else {
               if editClaude == 1 {
-                Text("${claudeState}", x: 330, y: 224, width: 486, size: 13, weight: bold, color: #a8edff)
+                Text("${claudeState}", x: 330, y: 224, width: 486, size: 13, weight: bold, color: #c8d6ff)
                 Text("Usar a assinatura do Claude dentro de outros apps vai contra os termos atuais da Anthropic. A sua conta do Claude pode ser limitada ou suspensa. O MoonFall não guarda nem vê o seu login: ele usa o Claude Code que você já tem instalado. Se preferir sem risco, use uma chave de API.",
                      x: 330, y: 248, width: 486, size: 12, color: #ffbd7a, wrap: word)
                 Switch(value: claudeConsent, material: "liquid-glass", x: 330, y: 334, width: 38, height: 23)
@@ -1693,12 +1712,12 @@ view MoonFallApp() {
           }
           if editGrok == 1 {
             if grokConnected == 1 {
-              Text("${providerNote}", x: 330, y: 444, width: 486, size: 12, color: #a8edff, wrap: word)
+              Text("${providerNote}", x: 330, y: 444, width: 486, size: 12, color: #c8d6ff, wrap: word)
             } else {
-              Text("${providerNote}", x: 330, y: 382, width: 486, size: 12, color: #a8edff, wrap: word)
+              Text("${providerNote}", x: 330, y: 382, width: 486, size: 12, color: #c8d6ff, wrap: word)
             }
           } else {
-            Text("${providerNote}", x: 330, y: 382, width: 486, size: 12, color: #a8edff, wrap: word)
+            Text("${providerNote}", x: 330, y: 382, width: 486, size: 12, color: #c8d6ff, wrap: word)
           }
           Text("Modelo", x: 330, y: 462, size: 12, color: #ffffffcc)
           if comboOpen == 1 {
@@ -1911,7 +1930,7 @@ view MoonFallApp() {
                  onClick: { shortcutA = "Alt"; shortcutB = "Espaço"; recording = 0 })
           Button("Ctrl + Alt + V", material: "liquid-glass", size: 13, x: 620, y: 248, width: 120, height: 32,
                  onClick: { shortcutA = "Ctrl Alt"; shortcutB = "V"; recording = 0 })
-          Text("Pressione Esc ou clique de novo para manter o atalho anterior.", x: 392, y: 294, width: 424, size: 12, color: #a8edff, wrap: word)
+          Text("Pressione Esc ou clique de novo para manter o atalho anterior.", x: 392, y: 294, width: 424, size: 12, color: #c8d6ff, wrap: word)
         }
         Text("${shortcutNote}", x: 392, y: 330, width: 424, size: 12, color: #ffbd7a, wrap: word)
       }
@@ -1984,7 +2003,7 @@ view MoonFallApp() {
             if dCount >= 1 {
               Stack(freeLayout: true, x: 24, y: dY1, width: Window.width - 248, height: 40) {
                 if dL1 == 1 {
-                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #a8edff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
                 } else {
                   if dP1 == 1 {
                     Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
@@ -2041,7 +2060,7 @@ view MoonFallApp() {
             if dCount >= 2 {
               Stack(freeLayout: true, x: 24, y: dY2, width: Window.width - 248, height: 40) {
                 if dL2 == 1 {
-                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #a8edff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
                 } else {
                   if dP2 == 1 {
                     Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
@@ -2098,7 +2117,7 @@ view MoonFallApp() {
             if dCount >= 3 {
               Stack(freeLayout: true, x: 24, y: dY3, width: Window.width - 248, height: 40) {
                 if dL3 == 1 {
-                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #a8edff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
                 } else {
                   if dP3 == 1 {
                     Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
@@ -2155,7 +2174,7 @@ view MoonFallApp() {
             if dCount >= 4 {
               Stack(freeLayout: true, x: 24, y: dY4, width: Window.width - 248, height: 40) {
                 if dL4 == 1 {
-                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #a8edff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
                 } else {
                   if dP4 == 1 {
                     Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
@@ -2212,7 +2231,7 @@ view MoonFallApp() {
             if dCount >= 5 {
               Stack(freeLayout: true, x: 24, y: dY5, width: Window.width - 248, height: 40) {
                 if dL5 == 1 {
-                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #a8edff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
                 } else {
                   if dP5 == 1 {
                     Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
@@ -2276,7 +2295,7 @@ view MoonFallApp() {
             if tCount >= 1 {
               Stack(freeLayout: true, x: 24, y: tY1, width: Window.width - 248, height: 40) {
                 if tL1 == 1 {
-                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #a8edff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
                 } else {
                   if tP1 == 1 {
                     Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
@@ -2333,7 +2352,7 @@ view MoonFallApp() {
             if tCount >= 2 {
               Stack(freeLayout: true, x: 24, y: tY2, width: Window.width - 248, height: 40) {
                 if tL2 == 1 {
-                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #a8edff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
                 } else {
                   if tP2 == 1 {
                     Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
@@ -2390,7 +2409,7 @@ view MoonFallApp() {
             if tCount >= 3 {
               Stack(freeLayout: true, x: 24, y: tY3, width: Window.width - 248, height: 40) {
                 if tL3 == 1 {
-                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #a8edff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
                 } else {
                   if tP3 == 1 {
                     Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
@@ -2447,7 +2466,7 @@ view MoonFallApp() {
             if tCount >= 4 {
               Stack(freeLayout: true, x: 24, y: tY4, width: Window.width - 248, height: 40) {
                 if tL4 == 1 {
-                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #a8edff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
                 } else {
                   if tP4 == 1 {
                     Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
@@ -2504,7 +2523,7 @@ view MoonFallApp() {
             if tCount >= 5 {
               Stack(freeLayout: true, x: 24, y: tY5, width: Window.width - 248, height: 40) {
                 if tL5 == 1 {
-                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #a8edff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
                 } else {
                   if tP5 == 1 {
                     Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
@@ -2561,7 +2580,7 @@ view MoonFallApp() {
             if tCount >= 6 {
               Stack(freeLayout: true, x: 24, y: tY6, width: Window.width - 248, height: 40) {
                 if tL6 == 1 {
-                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #a8edff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
                 } else {
                   if tP6 == 1 {
                     Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
@@ -2622,7 +2641,7 @@ view MoonFallApp() {
             Text("⠿", x: 26, y: 169, size: 15, color: #ffffff59)
             Image("assets/providers/grok.png", x: 50, y: 171, width: 16, height: 16, fillMode: fit)
             Text("Grok Build", x: 74, y: 169, size: 14, weight: bold, color: #ffffff)
-            Text("${stGrok}", x: 650, y: 171, size: 12, weight: bold, color: #a8edff)
+            Text("${stGrok}", x: 650, y: 171, size: 12, weight: bold, color: #c8d6ff)
             Button("›", material: "liquid-glass", size: 16, x: Window.width - 256, y: 164, width: 30, height: 30, radius: 15,
                    onClick: { editing = 1; editChatGPT = 0; editGrok = 1; editName = "Grok Build"; editHost = "api.cursor.sh"; providerNote = "" })
             Rectangle(x: 24, y: 201, width: Window.width - 248, height: 1, background: #ffffff1a)
@@ -2643,12 +2662,12 @@ view MoonFallApp() {
             Text("Qwen3 4B", x: 92, y: 168, size: 14, weight: bold, color: #ffffff)
             Text("Entendimento, memória e decisões · GGUF Q4_K_M", x: 92, y: 190, width: 468, size: 12, color: #ffffffcc)
             if qwenDownloading == 1 {
-              ProgressBar(value: qwenProgress, max: 100, x: 92, y: 212, width: 588, height: 5, tint: #a8edff)
+              ProgressBar(value: qwenProgress, max: 100, x: 92, y: 212, width: 588, height: 5, tint: #c8d6ff)
               Text("${qwenStatus}", x: 520, y: 168, width: 200, size: 11, color: #ffffffcc)
               Button("Cancelar", material: "liquid-glass", size: 13, x: 736, y: 176, width: 92, height: 32, onClick: { qwenAction = 2 })
             } else {
               if qwenReady == 1 {
-                Text("Salvo neste PC", x: 604, y: 184, size: 12, weight: bold, color: #a8edff)
+                Text("Salvo neste PC", x: 604, y: 184, size: 12, weight: bold, color: #c8d6ff)
                 Button("Remover", material: "liquid-glass", size: 13, x: 736, y: 176, width: 92, height: 32, onClick: { qwenAction = 3 })
               } else {
                 Text("${qwenStatus}", x: 440, y: 168, width: 240, size: 11, color: #ffbd7a)
@@ -2662,12 +2681,12 @@ view MoonFallApp() {
             Text("ShowUI 2B", x: 92, y: 244, size: 14, weight: bold, color: #ffffff)
             Text("Visão da tela e identificação de botões · GGUF Q4_K_M", x: 92, y: 266, width: 468, size: 12, color: #ffffffcc)
             if showuiDownloading == 1 {
-              ProgressBar(value: showuiProgress, max: 100, x: 92, y: 288, width: 588, height: 5, tint: #a8edff)
+              ProgressBar(value: showuiProgress, max: 100, x: 92, y: 288, width: 588, height: 5, tint: #c8d6ff)
               Text("${showuiStatus}", x: 520, y: 244, width: 200, size: 11, color: #ffffffcc)
               Button("Cancelar", material: "liquid-glass", size: 13, x: 736, y: 252, width: 92, height: 32, onClick: { showuiAction = 2 })
             } else {
               if showuiReady == 1 {
-                Text("Salvo neste PC", x: 604, y: 260, size: 12, weight: bold, color: #a8edff)
+                Text("Salvo neste PC", x: 604, y: 260, size: 12, weight: bold, color: #c8d6ff)
                 Button("Remover", material: "liquid-glass", size: 13, x: 736, y: 252, width: 92, height: 32, onClick: { showuiAction = 3 })
               } else {
                 Text("${showuiStatus}", x: 440, y: 244, width: 240, size: 11, color: #ffbd7a)
@@ -2680,7 +2699,7 @@ view MoonFallApp() {
             Image("assets/models/windows.png", x: 46, y: 328, width: 24, height: 24, fillMode: fit)
             Text("API nativa do Windows", x: 92, y: 320, size: 14, weight: bold, color: #ffffff)
             Text("Executar ações na tela com UI Automation, cliques e atalhos.", x: 92, y: 342, width: 508, size: 12, color: #ffffffcc)
-            Text("Integrado", x: 748, y: 332, size: 12, weight: bold, color: #a8edff)
+            Text("Integrado", x: 748, y: 332, size: 12, weight: bold, color: #c8d6ff)
             // 4. Kokoro — Resposta falada
             Rectangle(x: 24, y: 378, width: Window.width - 248, height: 68, radius: 14, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
             Rectangle(x: 38, y: 392, width: 40, height: 40, radius: 11, background: #ffffff0e, borderColor: #ffffff1a, borderWidth: 1)
@@ -2688,12 +2707,12 @@ view MoonFallApp() {
             Text("Kokoro", x: 92, y: 388, size: 14, weight: bold, color: #ffffff)
             Text("Resposta falada local (ONNX), sem chave de API.", x: 92, y: 410, width: 468, size: 12, color: #ffffffcc)
             if kokoroDownloading == 1 {
-              ProgressBar(value: kokoroProgress, max: 100, x: 92, y: 432, width: 588, height: 5, tint: #a8edff)
+              ProgressBar(value: kokoroProgress, max: 100, x: 92, y: 432, width: 588, height: 5, tint: #c8d6ff)
               Text("${kokoroStatus}", x: 520, y: 388, width: 200, size: 11, color: #ffffffcc)
               Button("Cancelar", material: "liquid-glass", size: 13, x: 736, y: 396, width: 92, height: 32, onClick: { kokoroAction = 2 })
             } else {
               if kokoroReady == 1 {
-                Text("Salvo neste PC", x: 604, y: 404, size: 12, weight: bold, color: #a8edff)
+                Text("Salvo neste PC", x: 604, y: 404, size: 12, weight: bold, color: #c8d6ff)
                 Button("Remover", material: "liquid-glass", size: 13, x: 736, y: 396, width: 92, height: 32, onClick: { kokoroAction = 3 })
               } else {
                 Text("${kokoroStatus}", x: 440, y: 388, width: 240, size: 11, color: #ffbd7a)
@@ -2747,7 +2766,7 @@ view MoonFallApp() {
                 Image("assets/providers/openai.png", x: 42, y: 232, width: 24, height: 24, fillMode: fit)
                 Rectangle(x: 60, y: 250, width: 12, height: 12, radius: 6, background: #30d158, borderColor: #121c21, borderWidth: 2)
                 Text("Conectado ao ChatGPT", x: 84, y: 224, size: 15, weight: bold, color: #ffffff)
-                Text("${chatgptEmail}", x: 84, y: 244, width: 738, size: 12, color: #a8edff)
+                Text("${chatgptEmail}", x: 84, y: 244, width: 738, size: 12, color: #c8d6ff)
                 Text("Você está usando seu plano do ChatGPT para gerar texto sem chave de API.",
                      x: 84, y: 262, width: 738, size: 12, color: #ffffffcc, wrap: word)
                 Button("Testar conexão", material: "liquid-glass", size: 13, x: 24, y: 322, width: 132, height: 32,
@@ -2769,7 +2788,7 @@ view MoonFallApp() {
               }
             } else {
               if editClaude == 1 {
-                Text("${claudeState}", x: 24, y: 210, width: Window.width - 248, size: 13, weight: bold, color: #a8edff)
+                Text("${claudeState}", x: 24, y: 210, width: Window.width - 248, size: 13, weight: bold, color: #c8d6ff)
                 Text("Usar a assinatura do Claude dentro de outros apps vai contra os termos atuais da Anthropic. A sua conta do Claude pode ser limitada ou suspensa. O MoonFall não guarda nem vê o seu login: ele usa o Claude Code que você já tem instalado. Se preferir sem risco, use uma chave de API.",
                      x: 24, y: 236, width: Window.width - 248, size: 12, color: #ffbd7a, wrap: word)
                 Switch(value: claudeConsent, material: "liquid-glass", x: 24, y: 292, width: 38, height: 23)
@@ -2789,7 +2808,7 @@ view MoonFallApp() {
               }
             }
           }
-          Text("${providerNote}", x: 24, y: 368, width: Window.width - 248, size: 12, color: #a8edff, wrap: word)
+          Text("${providerNote}", x: 24, y: 368, width: Window.width - 248, size: 12, color: #c8d6ff, wrap: word)
           Text("Modelo", x: 24, y: 400, size: 12, color: #ffffffcc)
           if comboOpen == 1 {
             Button("${modelName}", material: "liquid-glass", tint: #1f6feb, tintOpacity: 0.6, size: 13, x: 24, y: 418, width: 392, height: 34, radius: 17, onClick: { comboTap = 1 })
@@ -2994,18 +3013,18 @@ view MoonFallApp() {
             } else {
               Button("Testar microfone", material: "liquid-glass", size: 13, x: 710, y: 22, width: 130, height: 32, onClick: { micTest = 1 })
             }
-            ProgressBar(value: micLevel, max: 100, x: 24, y: 64, width: Window.width - 248, height: 6, tint: #a8edff)
+            ProgressBar(value: micLevel, max: 100, x: 24, y: 64, width: Window.width - 248, height: 6, tint: #c8d6ff)
             Text("${micStatus}", x: 24, y: 74, width: Window.width - 248, size: 11, color: #ffbd7a)
             Text("A recomendação considera o processador, a memória e a versão do Windows deste PC.", x: 24, y: 98, size: 13, color: #ffffffcc)
             Rectangle(x: 24, y: 124, width: Window.width - 248, height: 112, radius: 14, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
             Radio("", selected: voice == 0, group: "voice1", material: "liquid-glass", onClick: { voice = 0 },
                   x: 36, y: 136, width: 24, height: 24)
             Text("Parakeet", x: 68, y: 137, size: 14, weight: bold, color: #ffffff)
-            Text("recomendado para o seu PC", x: 664, y: 139, size: 11, weight: bold, color: #a8edff)
+            Text("recomendado para o seu PC", x: 664, y: 139, size: 11, weight: bold, color: #c8d6ff)
             Text("Transcrição local com ONNX Runtime, sem chave e sem nuvem. O modelo é baixado uma vez e fica neste PC.",
                  x: 68, y: 159, width: 756, size: 13, color: #ffffffcc, wrap: word)
             if parakeetDownloading == 1 {
-              ProgressBar(value: parakeetProgress, max: 100, x: 68, y: 202, width: 620, height: 6, tint: #a8edff)
+              ProgressBar(value: parakeetProgress, max: 100, x: 68, y: 202, width: 620, height: 6, tint: #c8d6ff)
               Text("${parakeetStatus}", x: 68, y: 212, width: 620, size: 11, color: #ffffffcc)
               Button("Cancelar", material: "liquid-glass", size: 13, x: 736, y: 196, width: 92, height: 32,
                      onClick: { parakeetAction = 2 })
@@ -3026,7 +3045,7 @@ view MoonFallApp() {
             Text("Usa sua própria chave de API em um serviço compatível com OpenAI.", x: 68, y: 273, width: 756, size: 13, color: #ffffffcc, wrap: word)
             if voice == 1 {
               Text("Seu áudio será enviado ao provedor. Adicione e ative OpenAI Speech-to-Text em Provedores.",
-                   x: 68, y: 294, width: 756, size: 12, color: #a8edff, wrap: word)
+                   x: 68, y: 294, width: 756, size: 12, color: #c8d6ff, wrap: word)
             }
             Switch(value: speakReplies, material: "liquid-glass", x: 24, y: 328, width: 38, height: 23)
             Text("Responder com voz", x: 71, y: 330, size: 13, weight: bold, color: #ffffff)
@@ -3038,7 +3057,7 @@ view MoonFallApp() {
               // Vozes disponíveis: uma por botão, quatro por linha; a escolhida fica destacada.
               if ttsVoiceCount >= 1 {
                 if ttsVoiceIdx == 0 {
-                  Button("", material: "liquid-glass", tint: #a8edff, tintOpacity: 0.45, x: 71, y: 410, width: 166, height: 32, radius: 16, onClick: { ttsChoose = 1 })
+                  Button("", material: "liquid-glass", tint: #c8d6ff, tintOpacity: 0.45, x: 71, y: 410, width: 166, height: 32, radius: 16, onClick: { ttsChoose = 1 })
                 } else {
                   Button("", material: "liquid-glass", x: 71, y: 410, width: 166, height: 32, radius: 16, onClick: { ttsChoose = 1 })
                 }
@@ -3046,7 +3065,7 @@ view MoonFallApp() {
               }
               if ttsVoiceCount >= 2 {
                 if ttsVoiceIdx == 1 {
-                  Button("", material: "liquid-glass", tint: #a8edff, tintOpacity: 0.45, x: 249, y: 410, width: 166, height: 32, radius: 16, onClick: { ttsChoose = 2 })
+                  Button("", material: "liquid-glass", tint: #c8d6ff, tintOpacity: 0.45, x: 249, y: 410, width: 166, height: 32, radius: 16, onClick: { ttsChoose = 2 })
                 } else {
                   Button("", material: "liquid-glass", x: 249, y: 410, width: 166, height: 32, radius: 16, onClick: { ttsChoose = 2 })
                 }
@@ -3054,7 +3073,7 @@ view MoonFallApp() {
               }
               if ttsVoiceCount >= 3 {
                 if ttsVoiceIdx == 2 {
-                  Button("", material: "liquid-glass", tint: #a8edff, tintOpacity: 0.45, x: 427, y: 410, width: 166, height: 32, radius: 16, onClick: { ttsChoose = 3 })
+                  Button("", material: "liquid-glass", tint: #c8d6ff, tintOpacity: 0.45, x: 427, y: 410, width: 166, height: 32, radius: 16, onClick: { ttsChoose = 3 })
                 } else {
                   Button("", material: "liquid-glass", x: 427, y: 410, width: 166, height: 32, radius: 16, onClick: { ttsChoose = 3 })
                 }
@@ -3062,7 +3081,7 @@ view MoonFallApp() {
               }
               if ttsVoiceCount >= 4 {
                 if ttsVoiceIdx == 3 {
-                  Button("", material: "liquid-glass", tint: #a8edff, tintOpacity: 0.45, x: 605, y: 410, width: 166, height: 32, radius: 16, onClick: { ttsChoose = 4 })
+                  Button("", material: "liquid-glass", tint: #c8d6ff, tintOpacity: 0.45, x: 605, y: 410, width: 166, height: 32, radius: 16, onClick: { ttsChoose = 4 })
                 } else {
                   Button("", material: "liquid-glass", x: 605, y: 410, width: 166, height: 32, radius: 16, onClick: { ttsChoose = 4 })
                 }
@@ -3070,7 +3089,7 @@ view MoonFallApp() {
               }
               if ttsVoiceCount >= 5 {
                 if ttsVoiceIdx == 4 {
-                  Button("", material: "liquid-glass", tint: #a8edff, tintOpacity: 0.45, x: 71, y: 448, width: 166, height: 32, radius: 16, onClick: { ttsChoose = 5 })
+                  Button("", material: "liquid-glass", tint: #c8d6ff, tintOpacity: 0.45, x: 71, y: 448, width: 166, height: 32, radius: 16, onClick: { ttsChoose = 5 })
                 } else {
                   Button("", material: "liquid-glass", x: 71, y: 448, width: 166, height: 32, radius: 16, onClick: { ttsChoose = 5 })
                 }
@@ -3078,7 +3097,7 @@ view MoonFallApp() {
               }
               if ttsVoiceCount >= 6 {
                 if ttsVoiceIdx == 5 {
-                  Button("", material: "liquid-glass", tint: #a8edff, tintOpacity: 0.45, x: 249, y: 448, width: 166, height: 32, radius: 16, onClick: { ttsChoose = 6 })
+                  Button("", material: "liquid-glass", tint: #c8d6ff, tintOpacity: 0.45, x: 249, y: 448, width: 166, height: 32, radius: 16, onClick: { ttsChoose = 6 })
                 } else {
                   Button("", material: "liquid-glass", x: 249, y: 448, width: 166, height: 32, radius: 16, onClick: { ttsChoose = 6 })
                 }
@@ -3086,7 +3105,7 @@ view MoonFallApp() {
               }
               if ttsVoiceCount >= 7 {
                 if ttsVoiceIdx == 6 {
-                  Button("", material: "liquid-glass", tint: #a8edff, tintOpacity: 0.45, x: 427, y: 448, width: 166, height: 32, radius: 16, onClick: { ttsChoose = 7 })
+                  Button("", material: "liquid-glass", tint: #c8d6ff, tintOpacity: 0.45, x: 427, y: 448, width: 166, height: 32, radius: 16, onClick: { ttsChoose = 7 })
                 } else {
                   Button("", material: "liquid-glass", x: 427, y: 448, width: 166, height: 32, radius: 16, onClick: { ttsChoose = 7 })
                 }
@@ -3094,7 +3113,7 @@ view MoonFallApp() {
               }
               if ttsVoiceCount >= 8 {
                 if ttsVoiceIdx == 7 {
-                  Button("", material: "liquid-glass", tint: #a8edff, tintOpacity: 0.45, x: 605, y: 448, width: 166, height: 32, radius: 16, onClick: { ttsChoose = 8 })
+                  Button("", material: "liquid-glass", tint: #c8d6ff, tintOpacity: 0.45, x: 605, y: 448, width: 166, height: 32, radius: 16, onClick: { ttsChoose = 8 })
                 } else {
                   Button("", material: "liquid-glass", x: 605, y: 448, width: 166, height: 32, radius: 16, onClick: { ttsChoose = 8 })
                 }
@@ -3107,12 +3126,12 @@ view MoonFallApp() {
               Text("Kokoro (ONNX · 115 MB)", x: 87, y: 420, size: 13, weight: bold, color: #ffffff)
               Text("Voz local no seu PC, sem enviar texto para API externa.", x: 87, y: 440, width: 540, size: 11, color: #ffffffcc)
               if kokoroDownloading == 1 {
-                ProgressBar(value: kokoroProgress, max: 100, x: 87, y: 468, width: 540, height: 6, tint: #a8edff)
+                ProgressBar(value: kokoroProgress, max: 100, x: 87, y: 468, width: 540, height: 6, tint: #c8d6ff)
                 Text("${kokoroStatus}", x: 87, y: 477, width: 540, size: 11, color: #ffffffcc)
                 Button("Cancelar", material: "liquid-glass", size: 13, x: 734, y: 448, width: 92, height: 32, onClick: { kokoroAction = 2 })
               } else {
                 if kokoroReady == 1 {
-                  Text("Já está neste PC (115 MB).", x: 87, y: 466, size: 12, color: #a8edff)
+                  Text("Já está neste PC (115 MB).", x: 87, y: 466, size: 12, color: #c8d6ff)
                   Button("Remover", material: "liquid-glass", size: 13, x: 734, y: 448, width: 92, height: 32, onClick: { kokoroAction = 3 })
                 } else {
                   Text("${kokoroStatus}", x: 87, y: 466, width: 540, size: 11, color: #ffbd7a)
@@ -3224,7 +3243,7 @@ view MoonFallApp() {
               Text("Acionar pela voz", x: 83, y: 11, size: 13, weight: bold, color: #ffffff)
               Text("Diga o nome para abrir o MoonFall já com o pedido: “MoonFall, abre o YouTube”. O microfone fica ligado e tudo é transcrito neste PC.", x: 83, y: 31, width: 741, size: 11, color: #ffffffa6, wrap: word)
               if wakeOn == 1 {
-                Text("${wakeState}", x: 24, y: 72, width: Window.width - 248, size: 11, color: #a8edff)
+                Text("${wakeState}", x: 24, y: 72, width: Window.width - 248, size: 11, color: #c8d6ff)
                 Text("Frases que chamam", x: 24, y: 96, size: 13, weight: bold, color: #ffffff)
                 if wakeP0 != "" {
                   Rectangle(x: 24, y: 120, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
@@ -3309,7 +3328,7 @@ view MoonFallApp() {
                  onClick: { shortcutA = "Alt"; shortcutB = "Espaço"; recording = 0 })
           Button("Ctrl + Alt + V", material: "liquid-glass", size: 13, x: 252, y: 214, width: 120, height: 32,
                  onClick: { shortcutA = "Ctrl Alt"; shortcutB = "V"; recording = 0 })
-          Text("Pressione Esc ou clique de novo para manter o atalho anterior.", x: 24, y: 260, width: Window.width - 248, size: 12, color: #a8edff, wrap: word)
+          Text("Pressione Esc ou clique de novo para manter o atalho anterior.", x: 24, y: 260, width: Window.width - 248, size: 12, color: #c8d6ff, wrap: word)
         }
         Text("${shortcutNote}", x: 24, y: 300, width: Window.width - 248, size: 12, color: #ffbd7a, wrap: word)
         if demoRunning == 1 {
@@ -3318,7 +3337,7 @@ view MoonFallApp() {
           Button("Testar abertura da Calculadora", material: "liquid-glass", size: 13, x: 24, y: 340, width: 232, height: 32, onClick: { demoAction = 1 })
         }
         if demoDone == 1 {
-          Text("${demoNote}", x: 268, y: 342, width: 572, size: 12, color: #a8edff, wrap: word)
+          Text("${demoNote}", x: 268, y: 342, width: 572, size: 12, color: #c8d6ff, wrap: word)
         } else {
           Text("${demoNote}", x: 268, y: 342, width: 572, size: 12, color: #ffbd7a, wrap: word)
         }
@@ -3326,16 +3345,16 @@ view MoonFallApp() {
       if tab == 3 {
         Text("Como escrever", x: 24, y: 80, size: 15, weight: bold, color: #ffffff)
         if typing == 0 {
-          Rectangle(x: 24, y: 108, width: 400, height: 92, radius: 14, background: #ffffff12, borderColor: #a8edff, borderWidth: 2)
+          Rectangle(x: 24, y: 108, width: 400, height: 92, radius: 14, background: #ffffff12, borderColor: #c8d6ff, borderWidth: 2)
         } else {
           Rectangle(x: 24, y: 108, width: 400, height: 92, radius: 14, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
         }
         Radio("", selected: typing == 0, group: "typing", material: "liquid-glass", onClick: { typing = 0 }, x: 36, y: 120, width: 24, height: 24)
         Text("Digitar rápido", x: 68, y: 121, size: 14, weight: bold, color: #ffffff)
-        Text("Padrão", x: 364, y: 123, size: 11, weight: bold, color: #a8edff)
+        Text("Padrão", x: 364, y: 123, size: 11, weight: bold, color: #c8d6ff)
         Text("Escreve na tela em ritmo rápido para você acompanhar o texto aparecendo.", x: 68, y: 144, width: 340, size: 12, color: #ffffffcc, wrap: word)
         if typing == 1 {
-          Rectangle(x: 440, y: 108, width: 400, height: 92, radius: 14, background: #ffffff12, borderColor: #a8edff, borderWidth: 2)
+          Rectangle(x: 440, y: 108, width: 400, height: 92, radius: 14, background: #ffffff12, borderColor: #c8d6ff, borderWidth: 2)
         } else {
           Rectangle(x: 440, y: 108, width: 400, height: 92, radius: 14, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
         }
@@ -3345,16 +3364,16 @@ view MoonFallApp() {
         Text("Textos acima de 800 caracteres e apps que bloqueiam a inserção entram de uma vez pelo teclado.", x: 24, y: 210, width: Window.width - 248, size: 11, color: #ffffffa6, wrap: word)
         Text("Onde agir", x: 24, y: 278, size: 15, weight: bold, color: #ffffff)
         if acting == 0 {
-          Rectangle(x: 24, y: 306, width: 400, height: 92, radius: 14, background: #ffffff12, borderColor: #a8edff, borderWidth: 2)
+          Rectangle(x: 24, y: 306, width: 400, height: 92, radius: 14, background: #ffffff12, borderColor: #c8d6ff, borderWidth: 2)
         } else {
           Rectangle(x: 24, y: 306, width: 400, height: 92, radius: 14, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
         }
         Radio("", selected: acting == 0, group: "acting", material: "liquid-glass", onClick: { acting = 0 }, x: 36, y: 318, width: 24, height: 24)
         Text("Agir na frente da tela", x: 68, y: 319, size: 14, weight: bold, color: #ffffff)
-        Text("Padrão", x: 364, y: 321, size: 11, weight: bold, color: #a8edff)
+        Text("Padrão", x: 364, y: 321, size: 11, weight: bold, color: #c8d6ff)
         Text("Traz o app para a frente e mostra o cursor azul antes de clicar.", x: 68, y: 342, width: 340, size: 12, color: #ffffffcc, wrap: word)
         if acting == 1 {
-          Rectangle(x: 440, y: 306, width: 400, height: 92, radius: 14, background: #ffffff12, borderColor: #a8edff, borderWidth: 2)
+          Rectangle(x: 440, y: 306, width: 400, height: 92, radius: 14, background: #ffffff12, borderColor: #c8d6ff, borderWidth: 2)
         } else {
           Rectangle(x: 440, y: 306, width: 400, height: 92, radius: 14, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
         }
@@ -3414,7 +3433,7 @@ view MoonFallApp() {
               if guardKind1 == 1 {
                 Text("Bloqueado", x: 640, y: 423, size: 12, weight: bold, color: #ff8a80)
               } else {
-                Text("Pede autorização", x: 640, y: 423, size: 12, weight: bold, color: #a8edff)
+                Text("Pede autorização", x: 640, y: 423, size: 12, weight: bold, color: #c8d6ff)
               }
               Button("×", material: "liquid-glass", size: 14, x: Window.width - 260, y: 418, width: 26, height: 26, radius: 13, onClick: { guardRemove = 1 })
             }
@@ -3424,7 +3443,7 @@ view MoonFallApp() {
               if guardKind2 == 1 {
                 Text("Bloqueado", x: 640, y: 463, size: 12, weight: bold, color: #ff8a80)
               } else {
-                Text("Pede autorização", x: 640, y: 463, size: 12, weight: bold, color: #a8edff)
+                Text("Pede autorização", x: 640, y: 463, size: 12, weight: bold, color: #c8d6ff)
               }
               Button("×", material: "liquid-glass", size: 14, x: Window.width - 260, y: 458, width: 26, height: 26, radius: 13, onClick: { guardRemove = 2 })
             }
@@ -3434,7 +3453,7 @@ view MoonFallApp() {
               if guardKind3 == 1 {
                 Text("Bloqueado", x: 640, y: 503, size: 12, weight: bold, color: #ff8a80)
               } else {
-                Text("Pede autorização", x: 640, y: 503, size: 12, weight: bold, color: #a8edff)
+                Text("Pede autorização", x: 640, y: 503, size: 12, weight: bold, color: #c8d6ff)
               }
               Button("×", material: "liquid-glass", size: 14, x: Window.width - 260, y: 498, width: 26, height: 26, radius: 13, onClick: { guardRemove = 3 })
             }
@@ -3444,7 +3463,7 @@ view MoonFallApp() {
               if guardKind4 == 1 {
                 Text("Bloqueado", x: 640, y: 543, size: 12, weight: bold, color: #ff8a80)
               } else {
-                Text("Pede autorização", x: 640, y: 543, size: 12, weight: bold, color: #a8edff)
+                Text("Pede autorização", x: 640, y: 543, size: 12, weight: bold, color: #c8d6ff)
               }
               Button("×", material: "liquid-glass", size: 14, x: Window.width - 260, y: 538, width: 26, height: 26, radius: 13, onClick: { guardRemove = 4 })
             }
@@ -3454,7 +3473,7 @@ view MoonFallApp() {
               if guardKind5 == 1 {
                 Text("Bloqueado", x: 640, y: 583, size: 12, weight: bold, color: #ff8a80)
               } else {
-                Text("Pede autorização", x: 640, y: 583, size: 12, weight: bold, color: #a8edff)
+                Text("Pede autorização", x: 640, y: 583, size: 12, weight: bold, color: #c8d6ff)
               }
               Button("×", material: "liquid-glass", size: 14, x: Window.width - 260, y: 578, width: 26, height: 26, radius: 13, onClick: { guardRemove = 5 })
             }
@@ -3464,7 +3483,7 @@ view MoonFallApp() {
               if guardKind6 == 1 {
                 Text("Bloqueado", x: 640, y: 623, size: 12, weight: bold, color: #ff8a80)
               } else {
-                Text("Pede autorização", x: 640, y: 623, size: 12, weight: bold, color: #a8edff)
+                Text("Pede autorização", x: 640, y: 623, size: 12, weight: bold, color: #c8d6ff)
               }
               Button("×", material: "liquid-glass", size: 14, x: Window.width - 260, y: 618, width: 26, height: 26, radius: 13, onClick: { guardRemove = 6 })
             }
@@ -3476,51 +3495,94 @@ view MoonFallApp() {
         }
       }
       if tab == 5 {
-        Text("Tema da barra", x: 24, y: 80, size: 15, weight: bold, color: #ffffff)
-        Text("Escolha a aparência da pílula Dobra enquanto o MoonFall está ativo. A mudança é imediata.", x: 24, y: 104, width: Window.width - 248, size: 13, color: #ffffffcc, wrap: word)
-        if pillTheme == 0 {
-          Rectangle(x: 24, y: 140, width: 264, height: 214, radius: 18, background: #ffffff12, borderColor: #a8edff, borderWidth: 2)
-        } else {
-          Rectangle(x: 24, y: 140, width: 264, height: 214, radius: 18, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
+        Scroll(x: 0, y: 48, width: Window.width - 200, height: Window.height - 102, fadeEdges: 36) {
+          Stack(freeLayout: true, width: Window.width - 200, height: 800) {
+            Text("Tema da barra", x: 24, y: 16, size: 15, weight: bold, color: #ffffff)
+            Text("Escolha a aparência da pílula Dobra enquanto o MoonFall está ativo. A mudança é imediata.", x: 24, y: 40, width: Window.width - 248, size: 13, color: #ffffffcc, wrap: word)
+            if pillTheme == 0 {
+              Rectangle(x: 24, y: 76, width: 264, height: 214, radius: 18, background: #ffffff12, borderColor: #c8d6ff, borderWidth: 2)
+            } else {
+              Rectangle(x: 24, y: 76, width: 264, height: 214, radius: 18, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
+            }
+            Rectangle(x: 38, y: 90, width: 236, height: 100, radius: 12, gradientFrom: #2e3554, gradientTo: #101322, gradientDir: diagonal)
+            Glass(x: 52, y: 118, width: 208, height: 44, radius: 22, effect: "liquid-glass", tint: #0e111c, tintOpacity: 0.60, blur: 8, refraction: 0.95, bevel: 16) {}
+            Image("assets/ribbon.png", x: 62, y: 126, width: 28, height: 28, fillMode: fit)
+            Text("abre a Calculadora", x: 98, y: 131, size: 13, weight: medium, color: #ffffff)
+            Radio("Liquid Glass", selected: pillTheme == 0, group: "pill", material: "liquid-glass", onClick: { pillTheme = 0 }, x: 38, y: 202, width: 236, height: 28)
+            Text("Transparente, igual ao vidro da tela inicial (padrão).", x: 38, y: 238, width: 236, size: 12, color: #ffffffcc, wrap: word)
+            if pillTheme == 1 {
+              Rectangle(x: 300, y: 76, width: 264, height: 214, radius: 18, background: #ffffff12, borderColor: #c8d6ff, borderWidth: 2)
+            } else {
+              Rectangle(x: 300, y: 76, width: 264, height: 214, radius: 18, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
+            }
+            Rectangle(x: 314, y: 90, width: 236, height: 100, radius: 12, gradientFrom: #2e3554, gradientTo: #101322, gradientDir: diagonal)
+            Rectangle(x: 328, y: 118, width: 208, height: 44, radius: 22, gradientFrom: #1b1f33, gradientTo: #090b14, gradientDir: vertical, borderColor: #ffffff38, borderWidth: 1)
+            Image("assets/ribbon.png", x: 338, y: 126, width: 28, height: 28, fillMode: fit)
+            Text("abre a Calculadora", x: 374, y: 131, size: 13, weight: medium, color: #ffffff)
+            Radio("Escuro", selected: pillTheme == 1, group: "pill", material: "liquid-glass", onClick: { pillTheme = 1 }, x: 314, y: 202, width: 236, height: 28)
+            Text("Noite lunar clássica.", x: 314, y: 238, width: 236, size: 12, color: #ffffffcc, wrap: word)
+            if pillTheme == 2 {
+              Rectangle(x: 576, y: 76, width: 264, height: 214, radius: 18, background: #ffffff12, borderColor: #c8d6ff, borderWidth: 2)
+            } else {
+              Rectangle(x: 576, y: 76, width: 264, height: 214, radius: 18, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
+            }
+            Rectangle(x: 590, y: 90, width: 236, height: 100, radius: 12, gradientFrom: #2e3554, gradientTo: #101322, gradientDir: diagonal)
+            Rectangle(x: 604, y: 118, width: 208, height: 44, radius: 22, gradientFrom: #f6f8ff, gradientTo: #e4e8f4, gradientDir: vertical, borderColor: #ffffffcc, borderWidth: 1)
+            Image("assets/ribbon.png", x: 614, y: 126, width: 28, height: 28, fillMode: fit)
+            Text("abre a Calculadora", x: 650, y: 131, size: 13, weight: medium, color: #0e111c)
+            Radio("Claro", selected: pillTheme == 2, group: "pill", material: "liquid-glass", onClick: { pillTheme = 2 }, x: 590, y: 202, width: 236, height: 28)
+            Text("Claro suave, com transparência discreta.", x: 590, y: 238, width: 236, size: 12, color: #ffffffcc, wrap: word)
+            Text("Com Efeitos de transparência desligados nas Configurações do Windows, Liquid Glass e Claro usam fundo sólido.", x: 24, y: 306, width: Window.width - 248, size: 11, color: #ffffffa6, wrap: word)
+
+            Text("Tema dos Ajustes", x: 24, y: 344, size: 15, weight: bold, color: #ffffff)
+            Text("Escolha o fundo lunar da janela de configurações.", x: 24, y: 368, width: Window.width - 248, size: 13, color: #ffffffcc, wrap: word)
+            if uiTheme == 0 {
+              Rectangle(x: 24, y: 400, width: 264, height: 196, radius: 18, background: #ffffff12, borderColor: #c8d6ff, borderWidth: 2)
+            } else {
+              Rectangle(x: 24, y: 400, width: 264, height: 196, radius: 18, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
+            }
+            Rectangle(x: 38, y: 414, width: 236, height: 84, radius: 12, gradientFrom: #141724, gradientTo: #090b12, gradientDir: diagonal, borderColor: #ffffff1f, borderWidth: 1)
+            Rectangle(x: 48, y: 424, width: 52, height: 64, radius: 8, background: #ffffff10, borderColor: #ffffff1c, borderWidth: 1)
+            Rectangle(x: 110, y: 432, width: 148, height: 12, radius: 6, background: #c8d6ff40)
+            Rectangle(x: 110, y: 452, width: 116, height: 10, radius: 5, background: #ffffff1c)
+            Radio("Lua Nova", selected: uiTheme == 0, group: "uiTheme", material: "liquid-glass", onClick: { uiTheme = 0 }, x: 38, y: 510, width: 236, height: 28)
+            Text("Noite profunda com brilho prateado (padrão).", x: 38, y: 544, width: 236, size: 12, color: #ffffffcc, wrap: word)
+
+            if uiTheme == 1 {
+              Rectangle(x: 300, y: 400, width: 264, height: 196, radius: 18, background: #ffffff12, borderColor: #c8d6ff, borderWidth: 2)
+            } else {
+              Rectangle(x: 300, y: 400, width: 264, height: 196, radius: 18, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
+            }
+            Rectangle(x: 314, y: 414, width: 236, height: 84, radius: 12, gradientFrom: #232838, gradientTo: #151823, gradientDir: diagonal, borderColor: #ffffff26, borderWidth: 1)
+            Rectangle(x: 324, y: 424, width: 52, height: 64, radius: 8, background: #ffffff14, borderColor: #ffffff24, borderWidth: 1)
+            Rectangle(x: 386, y: 432, width: 148, height: 12, radius: 6, background: #dbe4ff55)
+            Rectangle(x: 386, y: 452, width: 116, height: 10, radius: 5, background: #ffffff24)
+            Radio("Luar", selected: uiTheme == 1, group: "uiTheme", material: "liquid-glass", onClick: { uiTheme = 1 }, x: 314, y: 510, width: 236, height: 28)
+            Text("Cinza-prata lunar, mais suave e iluminado.", x: 314, y: 544, width: 236, size: 12, color: #ffffffcc, wrap: word)
+
+            if uiTheme == 2 {
+              Rectangle(x: 576, y: 400, width: 264, height: 196, radius: 18, background: #ffffff12, borderColor: #c8d6ff, borderWidth: 2)
+            } else {
+              Rectangle(x: 576, y: 400, width: 264, height: 196, radius: 18, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
+            }
+            Rectangle(x: 590, y: 414, width: 236, height: 84, radius: 12, gradientFrom: #0f0d12, gradientTo: #060508, gradientDir: diagonal, borderColor: #ffffff1c, borderWidth: 1)
+            Rectangle(x: 600, y: 424, width: 52, height: 64, radius: 8, background: #ffffff0c, borderColor: #ffffff18, borderWidth: 1)
+            Rectangle(x: 662, y: 432, width: 148, height: 12, radius: 6, background: #f2c48d44)
+            Rectangle(x: 662, y: 452, width: 116, height: 10, radius: 5, background: #ffffff1a)
+            Radio("Eclipse", selected: uiTheme == 2, group: "uiTheme", material: "liquid-glass", onClick: { uiTheme = 2 }, x: 590, y: 510, width: 236, height: 28)
+            Text("Preto quase puro com toque de âmbar lunar.", x: 590, y: 544, width: 236, size: 12, color: #ffffffcc, wrap: word)
+
+            Rectangle(x: 24, y: 618, width: Window.width - 248, height: 62, radius: 12, background: #ffffff0a)
+            Switch(value: reactions, material: "liquid-glass", x: 36, y: 628, width: 38, height: 23)
+            Text("Reagir com emojis", x: 83, y: 629, size: 13, weight: bold, color: #ffffff)
+            Text("A pílula mostra um emoji que combina com o momento: confete ao terminar uma tarefa grande, coração quando você agradece.",
+                 x: 83, y: 649, width: 560, size: 11, color: #ffffffa6, wrap: word)
+            Image("assets/emoji/party.png", x: 680, y: 633, width: 32, height: 32, fillMode: fit)
+            Image("assets/emoji/heart.png", x: 718, y: 633, width: 32, height: 32, fillMode: fit)
+            Image("assets/emoji/check.png", x: 756, y: 633, width: 32, height: 32, fillMode: fit)
+            Image("assets/emoji/laugh.png", x: 794, y: 633, width: 32, height: 32, fillMode: fit)
+          }
         }
-        Rectangle(x: 38, y: 154, width: 236, height: 100, radius: 12, gradientFrom: #3a6ea8, gradientTo: #1b2a4a, gradientDir: diagonal)
-        Glass(x: 52, y: 182, width: 208, height: 44, radius: 22, effect: "liquid-glass", tint: #0b1326, tintOpacity: 0.57, blur: 8, refraction: 0.95, bevel: 16) {}
-        Image("assets/ribbon.png", x: 62, y: 190, width: 28, height: 28, fillMode: fit)
-        Text("abre a Calculadora", x: 98, y: 195, size: 13, weight: medium, color: #ffffff)
-        Radio("Liquid Glass", selected: pillTheme == 0, group: "pill", material: "liquid-glass", onClick: { pillTheme = 0 }, x: 38, y: 266, width: 236, height: 28)
-        Text("Transparente, igual ao vidro da tela inicial (padrão).", x: 38, y: 302, width: 236, size: 12, color: #ffffffcc, wrap: word)
-        if pillTheme == 1 {
-          Rectangle(x: 300, y: 140, width: 264, height: 214, radius: 18, background: #ffffff12, borderColor: #a8edff, borderWidth: 2)
-        } else {
-          Rectangle(x: 300, y: 140, width: 264, height: 214, radius: 18, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
-        }
-        Rectangle(x: 314, y: 154, width: 236, height: 100, radius: 12, gradientFrom: #3a6ea8, gradientTo: #1b2a4a, gradientDir: diagonal)
-        Rectangle(x: 328, y: 182, width: 208, height: 44, radius: 22, gradientFrom: #142449, gradientTo: #060b1c, gradientDir: vertical, borderColor: #ffffff38, borderWidth: 1)
-        Image("assets/ribbon.png", x: 338, y: 190, width: 28, height: 28, fillMode: fit)
-        Text("abre a Calculadora", x: 374, y: 195, size: 13, weight: medium, color: #ffffff)
-        Radio("Escuro", selected: pillTheme == 1, group: "pill", material: "liquid-glass", onClick: { pillTheme = 1 }, x: 314, y: 266, width: 236, height: 28)
-        Text("Azul-escuro clássico.", x: 314, y: 302, width: 236, size: 12, color: #ffffffcc, wrap: word)
-        if pillTheme == 2 {
-          Rectangle(x: 576, y: 140, width: 264, height: 214, radius: 18, background: #ffffff12, borderColor: #a8edff, borderWidth: 2)
-        } else {
-          Rectangle(x: 576, y: 140, width: 264, height: 214, radius: 18, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
-        }
-        Rectangle(x: 590, y: 154, width: 236, height: 100, radius: 12, gradientFrom: #3a6ea8, gradientTo: #1b2a4a, gradientDir: diagonal)
-        Rectangle(x: 604, y: 182, width: 208, height: 44, radius: 22, gradientFrom: #f6fcff, gradientTo: #e4eef4, gradientDir: vertical, borderColor: #ffffffcc, borderWidth: 1)
-        Image("assets/ribbon.png", x: 614, y: 190, width: 28, height: 28, fillMode: fit)
-        Text("abre a Calculadora", x: 650, y: 195, size: 13, weight: medium, color: #0b1326)
-        Radio("Claro", selected: pillTheme == 2, group: "pill", material: "liquid-glass", onClick: { pillTheme = 2 }, x: 590, y: 266, width: 236, height: 28)
-        Text("Claro suave, com transparência discreta.", x: 590, y: 302, width: 236, size: 12, color: #ffffffcc, wrap: word)
-        Text("Com Efeitos de transparência desligados nas Configurações do Windows, Liquid Glass e Claro usam fundo sólido.", x: 24, y: 370, width: Window.width - 248, size: 11, color: #ffffffa6, wrap: word)
-        Rectangle(x: 24, y: 400, width: Window.width - 248, height: 62, radius: 12, background: #ffffff0a)
-        Switch(value: reactions, material: "liquid-glass", x: 36, y: 410, width: 38, height: 23)
-        Text("Reagir com emojis", x: 83, y: 411, size: 13, weight: bold, color: #ffffff)
-        Text("A pílula mostra um emoji que combina com o momento: confete ao terminar uma tarefa grande, coração quando você agradece.",
-             x: 83, y: 431, width: 560, size: 11, color: #ffffffa6, wrap: word)
-        Image("assets/emoji/party.png", x: 680, y: 415, width: 32, height: 32, fillMode: fit)
-        Image("assets/emoji/heart.png", x: 718, y: 415, width: 32, height: 32, fillMode: fit)
-        Image("assets/emoji/check.png", x: 756, y: 415, width: 32, height: 32, fillMode: fit)
-        Image("assets/emoji/laugh.png", x: 794, y: 415, width: 32, height: 32, fillMode: fit)
       }
       if tab == 6 {
         Text("Privacidade e falhas", x: 24, y: 80, size: 15, weight: bold, color: #ffffff)
@@ -3530,7 +3592,7 @@ view MoonFallApp() {
         Button("Apagar registro", material: "liquid-glass", size: 13, x: 700, y: 117, width: 128, height: 32, onClick: { logDeleted = 1 })
         Text("Guarda data, versão e detalhes técnicos dos erros. Nada sai do PC sozinho. Desligar apaga o registro.", x: 24, y: 166, width: Window.width - 248, size: 11, color: #ffffffa6, wrap: word)
         if logDeleted == 1 {
-          Text("Registro apagado.", x: 24, y: 186, size: 11, color: #a8edff)
+          Text("Registro apagado.", x: 24, y: 186, size: 11, color: #c8d6ff)
         }
         Rectangle(x: 24, y: 214, width: Window.width - 248, height: 50, radius: 12, background: #ffffff0a)
         Switch(value: browserHistory, material: "liquid-glass", x: 36, y: 227, width: 38, height: 23)
@@ -3538,7 +3600,7 @@ view MoonFallApp() {
         Text("Para abrir sites pelo nome (como “abre o X”), o MoonFall lê no seu PC os endereços que você mais visita. Nada sai do seu computador.", x: 24, y: 272, width: Window.width - 248, size: 11, color: #ffffffa6, wrap: word)
         Text("Como o MoonFall vê a tela", x: 24, y: 316, size: 15, weight: bold, color: #ffffff)
         Text("Usa a gravação de tela do Windows (Windows.Graphics.Capture), a mesma das ferramentas de captura, só quando um pedido precisa da tela. A imagem não leva o cursor nem as janelas do MoonFall, e fica na memória.", x: 24, y: 340, width: Window.width - 248, size: 11, color: #ffffffcc, wrap: word)
-        Text("${captureSource}", x: 24, y: 380, width: Window.width - 248, size: 11, color: #a8edff)
+        Text("${captureSource}", x: 24, y: 380, width: Window.width - 248, size: 11, color: #c8d6ff)
       }
       if tab == 7 {
         Rectangle(x: 24, y: 80, width: Window.width - 248, height: 74, radius: 14, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
@@ -3575,28 +3637,28 @@ view MoonFallApp() {
         Button("简体中文", material: "liquid-glass", size: 13, x: 300, y: 440, width: 264, height: 40, onClick: { langPick = 8 })
         Image("assets/flags/cn.png", x: 314, y: 449, width: 33, height: 22, fillMode: fit)
         if langIndex == 0 {
-          Rectangle(x: 24, y: 344, width: 264, height: 40, radius: 12, background: #a8edff1c, borderColor: #a8edff, borderWidth: 2)
+          Rectangle(x: 24, y: 344, width: 264, height: 40, radius: 12, background: #c8d6ff1c, borderColor: #c8d6ff, borderWidth: 2)
         }
         if langIndex == 1 {
-          Rectangle(x: 300, y: 344, width: 264, height: 40, radius: 12, background: #a8edff1c, borderColor: #a8edff, borderWidth: 2)
+          Rectangle(x: 300, y: 344, width: 264, height: 40, radius: 12, background: #c8d6ff1c, borderColor: #c8d6ff, borderWidth: 2)
         }
         if langIndex == 2 {
-          Rectangle(x: 576, y: 344, width: 264, height: 40, radius: 12, background: #a8edff1c, borderColor: #a8edff, borderWidth: 2)
+          Rectangle(x: 576, y: 344, width: 264, height: 40, radius: 12, background: #c8d6ff1c, borderColor: #c8d6ff, borderWidth: 2)
         }
         if langIndex == 3 {
-          Rectangle(x: 24, y: 392, width: 264, height: 40, radius: 12, background: #a8edff1c, borderColor: #a8edff, borderWidth: 2)
+          Rectangle(x: 24, y: 392, width: 264, height: 40, radius: 12, background: #c8d6ff1c, borderColor: #c8d6ff, borderWidth: 2)
         }
         if langIndex == 4 {
-          Rectangle(x: 300, y: 392, width: 264, height: 40, radius: 12, background: #a8edff1c, borderColor: #a8edff, borderWidth: 2)
+          Rectangle(x: 300, y: 392, width: 264, height: 40, radius: 12, background: #c8d6ff1c, borderColor: #c8d6ff, borderWidth: 2)
         }
         if langIndex == 5 {
-          Rectangle(x: 576, y: 392, width: 264, height: 40, radius: 12, background: #a8edff1c, borderColor: #a8edff, borderWidth: 2)
+          Rectangle(x: 576, y: 392, width: 264, height: 40, radius: 12, background: #c8d6ff1c, borderColor: #c8d6ff, borderWidth: 2)
         }
         if langIndex == 6 {
-          Rectangle(x: 24, y: 440, width: 264, height: 40, radius: 12, background: #a8edff1c, borderColor: #a8edff, borderWidth: 2)
+          Rectangle(x: 24, y: 440, width: 264, height: 40, radius: 12, background: #c8d6ff1c, borderColor: #c8d6ff, borderWidth: 2)
         }
         if langIndex == 7 {
-          Rectangle(x: 300, y: 440, width: 264, height: 40, radius: 12, background: #a8edff1c, borderColor: #a8edff, borderWidth: 2)
+          Rectangle(x: 300, y: 440, width: 264, height: 40, radius: 12, background: #c8d6ff1c, borderColor: #c8d6ff, borderWidth: 2)
         }
         Text("O MoonFall reinicia sozinho para trocar o idioma.", x: 24, y: 490, size: 11, color: #ffffffa6)
       }
@@ -3731,7 +3793,7 @@ view MoonFallApp() {
           if jKind1 == 3 {
             Text("${jResult1}", x: 120, y: 207, width: 560, size: 11, color: #ffbd7a)
           } else {
-            Text("${jResult1}", x: 120, y: 207, width: 560, size: 11, color: #a8edff)
+            Text("${jResult1}", x: 120, y: 207, width: 560, size: 11, color: #c8d6ff)
           }
           Button("Repetir", material: "liquid-glass", size: 12, x: 700, y: 190, width: 92, height: 30, radius: 15, onClick: { jRepeat = 1 })
           Button("×", material: "liquid-glass", size: 14, x: Window.width - 260, y: 192, width: 26, height: 26, radius: 13, onClick: { jRemove = 1 })
@@ -3743,7 +3805,7 @@ view MoonFallApp() {
           if jKind2 == 3 {
             Text("${jResult2}", x: 120, y: 253, width: 560, size: 11, color: #ffbd7a)
           } else {
-            Text("${jResult2}", x: 120, y: 253, width: 560, size: 11, color: #a8edff)
+            Text("${jResult2}", x: 120, y: 253, width: 560, size: 11, color: #c8d6ff)
           }
           Button("Repetir", material: "liquid-glass", size: 12, x: 700, y: 236, width: 92, height: 30, radius: 15, onClick: { jRepeat = 2 })
           Button("×", material: "liquid-glass", size: 14, x: Window.width - 260, y: 238, width: 26, height: 26, radius: 13, onClick: { jRemove = 2 })
@@ -3755,7 +3817,7 @@ view MoonFallApp() {
           if jKind3 == 3 {
             Text("${jResult3}", x: 120, y: 299, width: 560, size: 11, color: #ffbd7a)
           } else {
-            Text("${jResult3}", x: 120, y: 299, width: 560, size: 11, color: #a8edff)
+            Text("${jResult3}", x: 120, y: 299, width: 560, size: 11, color: #c8d6ff)
           }
           Button("Repetir", material: "liquid-glass", size: 12, x: 700, y: 282, width: 92, height: 30, radius: 15, onClick: { jRepeat = 3 })
           Button("×", material: "liquid-glass", size: 14, x: Window.width - 260, y: 284, width: 26, height: 26, radius: 13, onClick: { jRemove = 3 })
@@ -3767,7 +3829,7 @@ view MoonFallApp() {
           if jKind4 == 3 {
             Text("${jResult4}", x: 120, y: 345, width: 560, size: 11, color: #ffbd7a)
           } else {
-            Text("${jResult4}", x: 120, y: 345, width: 560, size: 11, color: #a8edff)
+            Text("${jResult4}", x: 120, y: 345, width: 560, size: 11, color: #c8d6ff)
           }
           Button("Repetir", material: "liquid-glass", size: 12, x: 700, y: 328, width: 92, height: 30, radius: 15, onClick: { jRepeat = 4 })
           Button("×", material: "liquid-glass", size: 14, x: Window.width - 260, y: 330, width: 26, height: 26, radius: 13, onClick: { jRemove = 4 })
@@ -3779,7 +3841,7 @@ view MoonFallApp() {
           if jKind5 == 3 {
             Text("${jResult5}", x: 120, y: 391, width: 560, size: 11, color: #ffbd7a)
           } else {
-            Text("${jResult5}", x: 120, y: 391, width: 560, size: 11, color: #a8edff)
+            Text("${jResult5}", x: 120, y: 391, width: 560, size: 11, color: #c8d6ff)
           }
           Button("Repetir", material: "liquid-glass", size: 12, x: 700, y: 374, width: 92, height: 30, radius: 15, onClick: { jRepeat = 5 })
           Button("×", material: "liquid-glass", size: 14, x: Window.width - 260, y: 376, width: 26, height: 26, radius: 13, onClick: { jRemove = 5 })
@@ -3791,7 +3853,7 @@ view MoonFallApp() {
           if jKind6 == 3 {
             Text("${jResult6}", x: 120, y: 437, width: 560, size: 11, color: #ffbd7a)
           } else {
-            Text("${jResult6}", x: 120, y: 437, width: 560, size: 11, color: #a8edff)
+            Text("${jResult6}", x: 120, y: 437, width: 560, size: 11, color: #c8d6ff)
           }
           Button("Repetir", material: "liquid-glass", size: 12, x: 700, y: 420, width: 92, height: 30, radius: 15, onClick: { jRepeat = 6 })
           Button("×", material: "liquid-glass", size: 14, x: Window.width - 260, y: 422, width: 26, height: 26, radius: 13, onClick: { jRemove = 6 })
@@ -3815,7 +3877,7 @@ view MoonFallApp() {
           Text("Slack", x: 80, y: 155, size: 14, weight: bold, color: #ffffff)
           if slackOn == 1 {
             Rectangle(x: 80, y: 179, width: 7, height: 7, radius: 4, background: #30d158)
-            Text("${slackStatus}", x: 93, y: 174, width: 640, size: 11, color: #a8edff)
+            Text("${slackStatus}", x: 93, y: 174, width: 640, size: 11, color: #c8d6ff)
           } else {
             Text("${slackStatus}", x: 80, y: 174, width: 640, size: 11, color: #ffffffa6)
           }
@@ -3826,7 +3888,7 @@ view MoonFallApp() {
           Text("Discord", x: 80, y: 207, size: 14, weight: bold, color: #ffffff)
           if discordOn == 1 {
             Rectangle(x: 80, y: 231, width: 7, height: 7, radius: 4, background: #30d158)
-            Text("${discordStatus}", x: 93, y: 226, width: 640, size: 11, color: #a8edff)
+            Text("${discordStatus}", x: 93, y: 226, width: 640, size: 11, color: #c8d6ff)
           } else {
             Text("${discordStatus}", x: 80, y: 226, width: 640, size: 11, color: #ffffffa6)
           }
@@ -3837,7 +3899,7 @@ view MoonFallApp() {
           Text("Microsoft Teams", x: 80, y: 259, size: 14, weight: bold, color: #ffffff)
           if teamsOn == 1 {
             Rectangle(x: 80, y: 283, width: 7, height: 7, radius: 4, background: #30d158)
-            Text("${teamsStatus}", x: 93, y: 278, width: 640, size: 11, color: #a8edff)
+            Text("${teamsStatus}", x: 93, y: 278, width: 640, size: 11, color: #c8d6ff)
           } else {
             Text("${teamsStatus}", x: 80, y: 278, width: 640, size: 11, color: #ffffffa6)
           }
@@ -3848,7 +3910,7 @@ view MoonFallApp() {
           Text("E-mail", x: 80, y: 311, size: 14, weight: bold, color: #ffffff)
           if emailOn == 1 {
             Rectangle(x: 80, y: 335, width: 7, height: 7, radius: 4, background: #30d158)
-            Text("${emailStatus}", x: 93, y: 330, width: 640, size: 11, color: #a8edff)
+            Text("${emailStatus}", x: 93, y: 330, width: 640, size: 11, color: #c8d6ff)
           } else {
             Text("${emailStatus}", x: 80, y: 330, width: 640, size: 11, color: #ffffffa6)
           }
@@ -3859,7 +3921,7 @@ view MoonFallApp() {
           Text("WhatsApp", x: 80, y: 363, size: 14, weight: bold, color: #ffffff)
           if waOn == 1 {
             Rectangle(x: 80, y: 387, width: 7, height: 7, radius: 4, background: #30d158)
-            Text("${waStatus}", x: 93, y: 382, width: 640, size: 11, color: #a8edff)
+            Text("${waStatus}", x: 93, y: 382, width: 640, size: 11, color: #c8d6ff)
           } else {
             Text("${waStatus}", x: 80, y: 382, width: 640, size: 11, color: #ffffffa6)
           }
@@ -3872,7 +3934,7 @@ view MoonFallApp() {
             Image("assets/brands/slack.png", x: 24, y: 118, width: 40, height: 40, fillMode: fit)
             Text("Slack", x: 76, y: 116, size: 18, weight: bold, color: #ffffff)
             if slackOn == 1 {
-              Text("${slackStatus}", x: 76, y: 142, width: 760, size: 12, color: #a8edff)
+              Text("${slackStatus}", x: 76, y: 142, width: 760, size: 12, color: #c8d6ff)
             } else {
               Text("${slackStatus}", x: 76, y: 142, width: 760, size: 12, color: #ffffffa6)
             }
@@ -3892,7 +3954,7 @@ view MoonFallApp() {
             Image("assets/brands/discord.png", x: 24, y: 118, width: 40, height: 40, fillMode: fit)
             Text("Discord", x: 76, y: 116, size: 18, weight: bold, color: #ffffff)
             if discordOn == 1 {
-              Text("${discordStatus}", x: 76, y: 142, width: 760, size: 12, color: #a8edff)
+              Text("${discordStatus}", x: 76, y: 142, width: 760, size: 12, color: #c8d6ff)
             } else {
               Text("${discordStatus}", x: 76, y: 142, width: 760, size: 12, color: #ffffffa6)
             }
@@ -3912,7 +3974,7 @@ view MoonFallApp() {
             Image("assets/brands/teams.png", x: 24, y: 118, width: 40, height: 40, fillMode: fit)
             Text("Microsoft Teams", x: 76, y: 116, size: 18, weight: bold, color: #ffffff)
             if teamsOn == 1 {
-              Text("${teamsStatus}", x: 76, y: 142, width: 760, size: 12, color: #a8edff)
+              Text("${teamsStatus}", x: 76, y: 142, width: 760, size: 12, color: #c8d6ff)
             } else {
               Text("${teamsStatus}", x: 76, y: 142, width: 760, size: 12, color: #ffffffa6)
             }
@@ -3932,7 +3994,7 @@ view MoonFallApp() {
             Image("assets/brands/email.png", x: 24, y: 118, width: 40, height: 40, fillMode: fit)
             Text("E-mail", x: 76, y: 116, size: 18, weight: bold, color: #ffffff)
             if emailOn == 1 {
-              Text("${emailStatus}", x: 76, y: 142, width: 760, size: 12, color: #a8edff)
+              Text("${emailStatus}", x: 76, y: 142, width: 760, size: 12, color: #c8d6ff)
             } else {
               Text("${emailStatus}", x: 76, y: 142, width: 760, size: 12, color: #ffffffa6)
             }
@@ -3957,7 +4019,7 @@ view MoonFallApp() {
             Image("assets/brands/whatsapp.png", x: 24, y: 118, width: 40, height: 40, fillMode: fit)
             Text("WhatsApp", x: 76, y: 116, size: 18, weight: bold, color: #ffffff)
             if waOn == 1 {
-              Text("${waStatus}", x: 76, y: 142, width: 760, size: 12, color: #a8edff)
+              Text("${waStatus}", x: 76, y: 142, width: 760, size: 12, color: #c8d6ff)
             } else {
               Text("${waStatus}", x: 76, y: 142, width: 760, size: 12, color: #ffffffa6)
             }
@@ -4153,7 +4215,7 @@ view MoonFallApp() {
               Button("›", material: "liquid-glass", size: 16, x: Window.width - 286, y: 7, width: 30, height: 30, radius: 15, onClick: { mcpOpen = 6 })
             }
           }
-          Text("${mcpSummary}", x: 24, y: 456, width: Window.width - 248, size: 12, weight: bold, color: #a8edff)
+          Text("${mcpSummary}", x: 24, y: 456, width: Window.width - 248, size: 12, weight: bold, color: #c8d6ff)
           Text("${mcpListNote}", x: 24, y: 476, width: Window.width - 248, size: 11, color: #ffbd7a)
           Text("Servidores locais só rodam enquanto são usados. Tokens e variáveis ficam no Gerenciador de Credenciais do Windows.", x: 24, y: 496, width: Window.width - 248, size: 11, color: #ffffffa6)
         } else {
@@ -4184,7 +4246,7 @@ view MoonFallApp() {
                       x: 24, y: 270, width: Window.width - 248, height: 36, radius: 12)
           }
           if mcpSecret != "" {
-            Text("Já salvo neste PC: ${mcpSecret}. Deixe em branco para manter.", x: 24, y: 312, width: Window.width - 248, size: 11, color: #a8edff)
+            Text("Já salvo neste PC: ${mcpSecret}. Deixe em branco para manter.", x: 24, y: 312, width: Window.width - 248, size: 11, color: #c8d6ff)
           }
           Switch(value: mcpConfirm, material: "liquid-glass", x: 24, y: 338, width: 38, height: 23)
           Text("Pedir confirmação antes de qualquer ferramenta", x: 71, y: 340, size: 13, color: #ffffff)
@@ -4194,7 +4256,7 @@ view MoonFallApp() {
           if mcpExisting == 1 {
             Button("Remover", material: "liquid-glass", tint: #5a1a1a, tintOpacity: 0.7, size: 13, x: 730, y: 392, width: 110, height: 32, radius: 16, onClick: { mcpAction = 3 })
           }
-          Text("${mcpNote}", x: 24, y: 436, width: Window.width - 248, size: 12, weight: bold, color: #a8edff)
+          Text("${mcpNote}", x: 24, y: 436, width: Window.width - 248, size: 12, weight: bold, color: #c8d6ff)
           Text("${mcpTools}", x: 24, y: 458, width: Window.width - 248, size: 11, color: #ffffffa6, wrap: word)
         }
       }
@@ -4204,7 +4266,7 @@ view MoonFallApp() {
         if dlAllReady == 0 {
           Button("Baixar os que faltam", material: "liquid-glass", tint: #142449, tintOpacity: 0.95, size: 12, x: 656, y: 74, width: 184, height: 34, radius: 17, onClick: { dlAction = 1 })
         }
-        Text("${dlSummary}", x: 24, y: 136, width: Window.width - 248, size: 12, color: #a8edff)
+        Text("${dlSummary}", x: 24, y: 136, width: Window.width - 248, size: 12, color: #c8d6ff)
 
         // Parakeet TDT 0.6B v3
         Rectangle(x: 24, y: 164, width: Window.width - 248, height: 86, radius: 14, background: #ffffff0a, borderColor: #ffffff1a, borderWidth: 1)
@@ -4213,7 +4275,7 @@ view MoonFallApp() {
         Text("Parakeet TDT 0.6B v3", x: 98, y: 178, size: 14, weight: bold, color: #ffffff)
         Text("Transcrição de voz local (ONNX) · ~640 MB", x: 98, y: 200, size: 12, color: #ffffffa6)
         if parakeetDownloading == 1 {
-          Text("${parakeetStatus}", x: 98, y: 222, width: 210, size: 11, color: #a8edff)
+          Text("${parakeetStatus}", x: 98, y: 222, width: 210, size: 11, color: #c8d6ff)
           ProgressBar(value: parakeetProgress, max: 100, x: 312, y: 226, width: 280, height: 6)
           Button("Cancelar", material: "liquid-glass", size: 12, x: 726, y: 191, width: 96, height: 32, radius: 16, onClick: { parakeetAction = 2 })
         } else {
@@ -4236,7 +4298,7 @@ view MoonFallApp() {
         Text("Kokoro v1.0", x: 98, y: 274, size: 14, weight: bold, color: #ffffff)
         Text("Voz em português neste PC, sem internet · ~115 MB", x: 98, y: 296, size: 12, color: #ffffffa6)
         if kokoroDownloading == 1 {
-          Text("${kokoroStatus}", x: 98, y: 318, width: 210, size: 11, color: #a8edff)
+          Text("${kokoroStatus}", x: 98, y: 318, width: 210, size: 11, color: #c8d6ff)
           ProgressBar(value: kokoroProgress, max: 100, x: 312, y: 322, width: 280, height: 6)
           Button("Cancelar", material: "liquid-glass", size: 12, x: 726, y: 287, width: 96, height: 32, radius: 16, onClick: { kokoroAction = 2 })
         } else {
@@ -4259,7 +4321,7 @@ view MoonFallApp() {
         Text("ShowUI 2B", x: 98, y: 370, size: 14, weight: bold, color: #ffffff)
         Text("Visão local para localizar elementos na tela · ~1,2 GB", x: 98, y: 392, size: 12, color: #ffffffa6)
         if showuiDownloading == 1 {
-          Text("${showuiStatus}", x: 98, y: 414, width: 210, size: 11, color: #a8edff)
+          Text("${showuiStatus}", x: 98, y: 414, width: 210, size: 11, color: #c8d6ff)
           ProgressBar(value: showuiProgress, max: 100, x: 312, y: 418, width: 280, height: 6)
           Button("Cancelar", material: "liquid-glass", size: 12, x: 726, y: 383, width: 96, height: 32, radius: 16, onClick: { showuiAction = 2 })
         } else {
@@ -4282,7 +4344,7 @@ view MoonFallApp() {
         Text("Qwen3 4B", x: 98, y: 466, size: 14, weight: bold, color: #ffffff)
         Text("Modelo local de raciocínio e texto · ~2,4 GB", x: 98, y: 488, size: 12, color: #ffffffa6)
         if qwenDownloading == 1 {
-          Text("${qwenStatus}", x: 98, y: 510, width: 210, size: 11, color: #a8edff)
+          Text("${qwenStatus}", x: 98, y: 510, width: 210, size: 11, color: #c8d6ff)
           ProgressBar(value: qwenProgress, max: 100, x: 312, y: 514, width: 280, height: 6)
           Button("Cancelar", material: "liquid-glass", size: 12, x: 726, y: 479, width: 96, height: 32, radius: 16, onClick: { qwenAction = 2 })
         } else {
@@ -4393,7 +4455,7 @@ view MoonFallApp() {
           Text("${pillTitle}", x: 58, y: 31, width: 304, height: 18, size: 12, vAlign: center, color: #1d5f8a)
         } else {
           Text("${pillDetail}", x: 58, y: 9, width: 304, height: 22, size: 14, weight: bold, vAlign: center, color: #ffffff)
-          Text("${pillTitle}", x: 58, y: 31, width: 304, height: 18, size: 12, vAlign: center, color: #a8edff)
+          Text("${pillTitle}", x: 58, y: 31, width: 304, height: 18, size: 12, vAlign: center, color: #c8d6ff)
         }
         Button("■", material: "liquid-glass", tint: #e5484d, tintOpacity: 0.85, size: 14, x: 370, y: 12, width: 36, height: 36, radius: 18,
                onClick: { pillStop = 1; pillEnd = 1 })
