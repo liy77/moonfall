@@ -937,6 +937,7 @@ func void listen(running: &AtomicBool, settings: &Mutex<Settings>) {
     while running.load(Ordering::SeqCst) {
         now = mode(settings)
         if now != was {
+            crate::agent::HOLD.store(false, Ordering::SeqCst)
             utterances.reset()
             // The echo canceller depends on the mode: the name listens with the music filter.
             mic = None
@@ -967,7 +968,10 @@ func void listen(running: &AtomicBool, settings: &Mutex<Settings>) {
         level = m.level.load(Ordering::Relaxed)
         floor = if (level as f32) < floor { floor * 0.8 + level as f32 * 0.2 } else { floor + (level as f32 - floor) * 0.004 }
         speech = (floor.round() as i32 + SPEECH_ABOVE_FLOOR).clamp(SPEECH_RANGE.0, SPEECH_RANGE.1)
-        let Some(utterance) = utterances.feed_at(level, &buffer, END_PAUSE, LONGEST, speech, (speech - 10).max(6)) else { continue }
+        ready = utterances.feed_at(level, &buffer, END_PAUSE, LONGEST, speech, (speech - 10).max(6))
+        // Talking over a running request pauses it at once, before the words are recognized.
+        crate::agent::HOLD.store(now == Mode::Turn && (utterances.hearing() || ready.is_some()), Ordering::SeqCst)
+        let Some(utterance) = ready else { continue }
         let Ok(heard) = crate::voice::transcribe_now(&utterance) else { continue }
         drop(utterance)
         trace(&format!("{now:?} heard: {heard:?}"))

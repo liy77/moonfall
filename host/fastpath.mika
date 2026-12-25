@@ -434,6 +434,8 @@ mod actions {
         /// Scrolls the window in use; positive is down.
         Scroll(i32),
         AutoScroll(AutoScroll),
+        /// "abre o último site sobre X": the words to look for in the browser history.
+        LastSite(String),
     }
 
     #[derive(Debug, PartialEq)]
@@ -796,6 +798,20 @@ mod actions {
         return Some(if up && !down { -amount } else { amount })
     }
 
+    func Option<String> last_site(joined: &str) {
+        first = joined.split_whitespace().next()?
+        if !matches!(first, "abre" | "abra" | "abrir" | "open") {
+            return None
+        }
+        last = ["ultimo site", "ultima pagina", "ultimo video", "last site", "last page"].iter().any(|k| joined.contains(k))
+        if !last {
+            return None
+        }
+        let (_, rest) = joined.split_once(" sobre ").or_else(|| joined.split_once(" about "))?
+        topic = [" que eu ", " que abri", " que vi", " i "].iter().fold(rest, |r, cut| r.split(cut).next().unwrap_or(r)).trim()
+        return (!topic.is_empty()).then(|| topic.to_owned())
+    }
+
     pub(super) func Option<Action> parse(text: &str) {
         plain = plain(text)
         words: Vec<&str> = plain.split_whitespace().collect()
@@ -827,6 +843,9 @@ mod actions {
         }
         if let Some(m) = media(&words) {
             return Some(Action::Media(m))
+        }
+        if let Some(q) = last_site(&joined) {
+            return Some(Action::LastSite(q))
         }
         if let Some(a) = autoscroll(&words, &joined) {
             return Some(Action::AutoScroll(a))
@@ -1032,11 +1051,18 @@ mod actions {
                 }
             }
             Action::Calculate(v) => Outcome::Done(format!("{} {}.", tr("Dá"), number_text(v))),
+            Action::LastSite(query) => {
+                match crate::history::search(&query, 1).first() {
+                    Some((url, title, _)) if super::open_url(url) => Outcome::Done(format!("{} {}.", tr("Abrindo"), if title.is_empty() { url } else { title })),
+                    // Not found by words: the planner can search the history in other ways.
+                    _ => return None,
+                }
+            }
             Action::Scroll(dy) => {
                 if scroll_page(dy, text) {
                     Outcome::Done(tr(if dy < 0 { "Rolei a página para cima." } else { "Rolei a página para baixo." }))
                 } else {
-                    Outcome::Done(tr("Não achei uma janela para rolar."))
+                    Outcome::Done(tr("Tentei rolar, mas a página não se mexeu."))
                 }
             }
             Action::AutoScroll(cmd) => match cmd {
@@ -1113,6 +1139,11 @@ mod actions {
             while SCROLL_ACTIVE.load(std::sync::atomic::Ordering::SeqCst) {
                 h = SCROLL_TARGET.load(std::sync::atomic::Ordering::SeqCst)
                 dy = SCROLL_STEP.load(std::sync::atomic::Ordering::SeqCst)
+                // Paused while the person talks.
+                if crate::agent::HOLD.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(85))
+                    continue
+                }
                 if !crate::uia::scroll_tick(h, dy) {
                     SCROLL_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst)
                     break
@@ -1135,6 +1166,11 @@ mod actions {
             while SCROLL_ACTIVE.load(std::sync::atomic::Ordering::SeqCst) {
                 h = SCROLL_TARGET.load(std::sync::atomic::Ordering::SeqCst)
                 dy = SCROLL_STEP.load(std::sync::atomic::Ordering::SeqCst)
+                // Paused while the person talks.
+                if crate::agent::HOLD.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(85))
+                    continue
+                }
                 if !crate::uia::scroll_tick(h, dy) {
                     SCROLL_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst)
                     break
@@ -1150,7 +1186,16 @@ mod actions {
     func bool scroll_page(dy: i32, text: &str) {
         hwnd = scroll_target(text)
         let Some(center) = crate::uia::window_center(hwnd) else { return false }
-        return crate::uia::scroll_at(Some(center), 0, dy, crate::tray::main_window()).is_ok()
+        before = crate::context::look(hwnd)
+        if crate::uia::scroll_at(Some(center), 0, dy, crate::tray::main_window()).is_err() {
+            return false
+        }
+        if !crate::context::unchanged(hwnd, &before) {
+            return true
+        }
+        // The wheel did nothing (another pane under the pointer): try the keyboard.
+        let _ = crate::uia::press(if dy < 0 { "page-up" } else { "page-down" })
+        return !crate::context::unchanged(hwnd, &before)
     }
 }
 
@@ -1219,6 +1264,7 @@ mod action_tests {
         assert_eq!(parse("sobe um pouco"), Some(Action::Scroll(-300)))
         assert_eq!(parse("rolar para baixo"), Some(Action::Scroll(700)))
         assert_eq!(parse("Rola a página no navegador"), Some(Action::Scroll(700)))
+        assert_eq!(parse("Abra o último site sobre foguetes que abri"), Some(Action::LastSite("foguetes".into())))
         assert_eq!(parse("Tá, é pra você rolar a página pra mim."), Some(Action::Scroll(700)))
         assert_eq!(parse("vai no FariU e rola a página"), None)
         assert_eq!(parse("Quanto é 12 vezes 8?"), Some(Action::Calculate(96.0)))

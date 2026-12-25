@@ -343,6 +343,17 @@ pub func Option<Window> find(app: &'static App) {
     return None
 }
 
+/// What the window shows now, to tell whether an action really changed it.
+pub func Option<String> look(hwnd: isize) {
+    return crate::capture::window(hwnd, &[]).map(|p| p.base64)
+}
+
+/// True only when the window was seen both times and shows exactly the same.
+pub func bool unchanged(hwnd: isize, before: &Option<String>) {
+    std::thread::sleep(Duration::from_millis(250))
+    return before.is_some() && look(hwnd) == *before
+}
+
 /// The front-most browser window.
 pub func Option<isize> browser_window() {
     return windows().into_iter().find(|w| is_browser(w)).map(|w| w.id)

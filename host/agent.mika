@@ -20,6 +20,8 @@ import { Duration, Instant } from @time
 
 /// A turn is running: the pill stays open while the agent works in other windows.
 pub static BUSY: AtomicBool = AtomicBool::new(false)
+/// The person is talking: the next step waits until what they said is understood.
+pub static HOLD: AtomicBool = AtomicBool::new(false)
 static REQUEST: Mutex<Option<String>> = Mutex::new(None)
 
 const CONFIRM_SECONDS: u64 = 15
@@ -606,6 +608,13 @@ impl Turn<'_> {
             Spot::Focused => Some(Target::Focused),
             Spot::Screen(..) => None,
         }
+        held = Instant::now()
+        while HOLD.load(Ordering::SeqCst) && held.elapsed() < Duration::from_secs(12) && !self.cancelled() {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        if self.cancelled() {
+            return Err("cancelado".into())
+        }
         match line {
             Line::Click { button, count, .. } => {
                 let spot = spots.0.ok_or("sem alvo")?
@@ -627,9 +636,10 @@ impl Turn<'_> {
                 }
             }
             Line::Scroll { dx, dy, .. } => {
+                before = crate::context::look(hwnd)
                 // Without a place to scroll, the page of the window in use is scrolled.
                 // "focused" may be the address bar or nothing: the page is the window itself.
-                match spots.0.filter(|s| !matches!(element_target(s), Some(Target::Focused))) {
+                match spots.0.filter(|s| !matches!(s, Spot::Focused)) {
                     Some(spot) => match (element_target(spot), live) {
                         (Some(target), Some(live)) => live.scroll(&target, *dx, *dy, pill),
                         _ => {
@@ -641,7 +651,11 @@ impl Turn<'_> {
                         in_front(hwnd)
                         uia::scroll_at(uia::window_center(hwnd), *dx, *dy, pill)
                     }
+                }?
+                if crate::context::unchanged(hwnd, &before) {
+                    return Err("a tela não se mexeu".into())
                 }
+                Ok(())
             }
             Line::Move { .. } => {
                 let (x, y) = spots.0.and_then(|s| self.screen_point(s)).ok_or("o ponto não está visível")?
@@ -890,7 +904,8 @@ impl Turn<'_> {
         }
         entry = line.redacted(snapshot)
         query = match &line {
-            Line::FindFiles(q) | Line::Web(q) | Line::Recall(q) | Line::Configure(q) | Line::OpenFile(q) | Line::ReadUrl(q) => q.clone(),
+            Line::FindFiles(q) | Line::Web(q) | Line::Recall(q) | Line::Configure(q) | Line::OpenFile(q) | Line::ReadUrl(q) | Line::History(q) | Line::ReadFile(q) => q.clone(),
+            Line::UpdateFile { new, .. } => new.clone(),
             _ => String::new(),
         }
         // A query built from a page that gives orders, or one carrying a secret, never leaves.
@@ -958,6 +973,38 @@ impl Turn<'_> {
             Line::Recall(q) => {
                 let found = notes::recall(&q, 15)
                 Some(if found.is_empty() { format!("recall \"{q}\": nothing saved about it.") } else { format!("recall \"{q}\":\n{}", found.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n")) })
+            }
+            Line::History(q) => {
+                set_status(self.state, "Vendo o histórico…")
+                found: Vec<String> = crate::history::search(&q, 10).iter().map(|(url, title, at)| format!("- {} ({}) {}", short(title, 90), crate::tools::when(*at), safety::redact(url))).collect()
+                Some(if found.is_empty() { format!("history \"{q}\": nothing matched (or the history switch is off).") } else { format!("history \"{q}\", newest first:\n{}", found.join("\n")) })
+            }
+            Line::ReadFile(path) => {
+                set_status(self.state, "Lendo o arquivo…")
+                Some(match crate::tools::read_file(&path) {
+                    Ok(text) => format!("read-file {path}:\n{text}"),
+                    Err(e) => {
+                        failed = true
+                        format!("read-file {path} failed: {e}")
+                    }
+                })
+            }
+            Line::UpdateFile { path, old, new } => {
+                if self.marked.contains(&self.page_key()) || (self.tainted && planner::text_from_screen(&new, snapshot)) {
+                    self.outcome = Some(Outcome::Message("Esta página tem texto tentando dar ordens. Por segurança, não mudo arquivos a partir dela.".into()))
+                    return false
+                }
+                if !self.confirm(&format!("Alterar {}: “{}” por “{}”", short(&path, 60), short(&old, 40), short(&new, 40))) {
+                    self.outcome = Some(if self.cancel.load(Ordering::SeqCst) { Outcome::Cancelled } else { Outcome::Message("Tudo bem, não mudei o arquivo.".into()) })
+                    return false
+                }
+                Some(match crate::tools::update_file(&path, &old, &new) {
+                    Ok(()) => format!("update-file {path}: done."),
+                    Err(e) => {
+                        failed = true
+                        format!("update-file {path} failed: {e}")
+                    }
+                })
             }
             Line::Configure(instruction) => {
                 set_status(self.state, "Ajustando…")
@@ -1089,7 +1136,7 @@ impl Turn<'_> {
                 self.end_round = true
                 return false
             }
-            Line::FindFiles(_) | Line::OpenFile(_) | Line::Web(_) | Line::ReadUrl(_) | Line::Recall(_) | Line::Configure(_) => {
+            Line::FindFiles(_) | Line::OpenFile(_) | Line::Web(_) | Line::ReadUrl(_) | Line::Recall(_) | Line::Configure(_) | Line::History(_) | Line::ReadFile(_) | Line::UpdateFile { .. } => {
                 return self.own_tool(line, &snapshot)
             }
             _ => {}

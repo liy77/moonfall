@@ -111,7 +111,7 @@ pub func void warm() {
     let _ = std::thread::Builder::new().name("moonfall-files".into()).spawn(rebuild)
 }
 
-func String when(secs: u64) {
+pub func String when(secs: u64) {
     now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())
     age = now.saturating_sub(secs)
     return match age {
@@ -157,6 +157,44 @@ pub func Vec<String> find_files(query: &str) {
         .take(12)
         .map(|(_, modified, e)| format!("{}{} ({})", e.path.display(), if e.dir { " [folder]" } else { "" }, when(modified)))
         .collect()
+}
+
+/// A file the planner may read or change: inside the person's folders, never a hidden or
+/// credential file.
+func Result<PathBuf, String> own_file(path: &str) {
+    p = PathBuf::from(path.trim().trim_matches('"'))
+    canonical = std::fs::canonicalize(&p).map_err(|_| "esse arquivo não existe".to_owned())?
+    home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).and_then(|h| std::fs::canonicalize(h).ok()).ok_or("sem pasta pessoal")?
+    let Ok(inside) = canonical.strip_prefix(&home) else { return Err("só mexo em arquivos das suas pastas".into()) }
+    private = inside.components().any(|c| {
+        name = c.as_os_str().to_string_lossy().to_lowercase()
+        name.starts_with('.') || name == "appdata" || name == "library"
+    })
+    let name = canonical.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default()
+    secret = [".pem", ".key", ".pfx", ".p12", ".kdbx", ".keys"].iter().any(|e| name.ends_with(e)) || name.starts_with("id_rsa")
+    if private || secret {
+        return Err("por segurança, não mexo em arquivos ocultos ou de senhas".into())
+    }
+    if std::fs::metadata(&canonical).map(|m| !m.is_file() || m.len() > 1_000_000).unwrap_or(true) {
+        return Err("só leio arquivos de texto de até 1 MB".into())
+    }
+    return Ok(canonical)
+}
+
+/// The text of a file, with secrets covered and cut short.
+pub func Result<String, String> read_file(path: &str) {
+    text = std::fs::read_to_string(own_file(path)?).map_err(|_| "não é um arquivo de texto".to_owned())?
+    return Ok(safety::redact(&text.chars().take(6_000).collect::<String>()))
+}
+
+/// Replaces the one place where `old` appears. The caller has asked the person first.
+pub func Result<(), String> update_file(path: &str, old: &str, new: &str) {
+    file = own_file(path)?
+    text = std::fs::read_to_string(&file).map_err(|_| "não é um arquivo de texto".to_owned())?
+    if old.is_empty() || text.matches(old).count() != 1 {
+        return Err("o trecho antigo precisa aparecer exatamente uma vez".into())
+    }
+    return std::fs::write(&file, text.replacen(old, new, 1)).map_err(|_| "não consegui gravar o arquivo".to_owned())
 }
 
 /// Opens a file or folder with its default app; only inside the person's folders.

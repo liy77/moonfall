@@ -252,6 +252,73 @@ func Option<Vec<(String, i64)>> read_db(file: &Path) {
     }
 }
 
+/// (address, title, last visit in Unix seconds) of one history, newest first.
+func Vec<(String, String, u64)> pages(file: &Path) {
+    queries = [
+        "SELECT url, title, last_visit_time / 1000000 - 11644473600 FROM urls ORDER BY last_visit_time DESC LIMIT ?",
+        "SELECT url, title, last_visit_date / 1000000 FROM moz_places WHERE last_visit_date IS NOT NULL ORDER BY last_visit_date DESC LIMIT ?",
+    ]
+    // Always a private copy: the newest visits sit in a journal the immutable open skips.
+    copy = std::env::temp_dir().join(format!("moonfall-p-{}.db", std::process::id()))
+    source = if std::fs::copy(file, &copy).is_ok() { copy.as_path() } else { file }
+    path = source.to_string_lossy().replace('\\', "/").replace('%', "%25").replace('?', "%3f").replace('#', "%23")
+    mut rows = Vec::new()
+    if let Ok(uri) = CString::new(format!("file:///{}?immutable=1", path.trim_start_matches('/'))) {
+        unsafe {
+            mut db = std::ptr::null_mut()
+            if sqlite3_open_v2(uri.as_ptr(), &mut db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, std::ptr::null()) == SQLITE_OK {
+                for query in queries {
+                    let Ok(sql) = CString::new(query) else { continue }
+                    mut stmt = std::ptr::null_mut()
+                    if sqlite3_prepare_v2(db, sql.as_ptr(), -1, &mut stmt, std::ptr::null_mut()) != SQLITE_OK {
+                        sqlite3_finalize(stmt)
+                        continue
+                    }
+                    sqlite3_bind_int(stmt, 1, ROWS_PER_HISTORY)
+                    while sqlite3_step(stmt) == SQLITE_ROW {
+                        text = |i: c_int| {
+                            p = sqlite3_column_text(stmt, i)
+                            if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() }
+                        }
+                        rows.push((text(0), text(1), sqlite3_column_int64(stmt, 2).max(0) as u64));
+                    }
+                    sqlite3_finalize(stmt)
+                    break
+                }
+            }
+            sqlite3_close_v2(db);
+        }
+    }
+    let _ = std::fs::remove_file(&copy)
+    return rows
+}
+
+/// Visited pages whose title or address holds every word of `query`, most recent first:
+/// (address, title, last visit). Empty when the history switch is off.
+pub func Vec<(String, String, u64)> search(query: &str, max: usize) {
+    if !allowed() {
+        return Vec::new()
+    }
+    wanted: Vec<String> = crate::safety::fold(query)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty() && !matches!(*w, "de" | "do" | "da" | "o" | "a" | "os" | "as" | "um" | "uma" | "sobre" | "the" | "about"))
+        .map(str::to_owned)
+        .collect()
+    mut hits: Vec<(String, String, u64)> = locate()
+        .iter()
+        .flat_map(|f| pages(f))
+        .filter(|(url, title, _)| {
+            all = crate::safety::fold(&format!("{title} {url}"))
+            url.starts_with("http") && wanted.iter().all(|w| all.contains(w.as_str()))
+        })
+        .collect()
+    hits.sort_by(|a, b| b.2.cmp(&a.2))
+    mut seen = std::collections::HashSet::new()
+    hits.retain(|h| seen.insert(h.0.clone()))
+    hits.truncate(max)
+    return hits
+}
+
 /// Reads one history; when the browser holds the file so it cannot be opened, a private copy
 /// in the temp folder is read and deleted at once.
 func Vec<(String, i64)> visits(file: &Path) {
