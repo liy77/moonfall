@@ -18,14 +18,16 @@ import { Duration, Instant } from @time
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000
 const PROTOCOL: &str = "2025-06-18"
+const CLOSED: &str = "O servidor fechou."
+const NOT_FOUND: &str = "Esse endereço não tem um servidor MCP (HTTP 404)."
 const CALL_SECONDS: u64 = 60
-const IDLE_SECONDS: u64 = 120
+const IDLE_SECONDS: u64 = 900
 /// Rows in the list on the MCP tab.
 pub const SLOTS: usize = 6
 /// Tools the planner is told about, all servers together.
 const PROMPT_TOOLS: usize = 40
 /// Characters of a tool result handed back to the planner.
-pub const RESULT_MAX: usize = 3_000
+pub const RESULT_MAX: usize = 6_000
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tool {
@@ -250,7 +252,7 @@ impl Session {
         let (id, body) = message
         reply = match self {
             Session::Local { stdin, lines, .. } => {
-                writeln!(stdin, "{body}").and_then(|_| stdin.flush()).map_err(|_| "O servidor fechou.".to_owned())?
+                writeln!(stdin, "{body}").and_then(|_| stdin.flush()).map_err(|_| CLOSED.to_owned())?
                 deadline = Instant::now() + Duration::from_secs(seconds)
                 loop {
                     left = deadline.saturating_duration_since(Instant::now())
@@ -389,7 +391,7 @@ func Result<(String, Option<String>), String> http_post(url: &str, token: Option
         200..=299 => Ok((rest.to_owned(), new_session)),
         0 => Err("Sem resposta do servidor. Verifique o endereço e a internet.".into()),
         401 | 403 => Err(format!("O servidor recusou o acesso (HTTP {status}). Confira o token.")),
-        404 => Err("Esse endereço não tem um servidor MCP (HTTP 404).".into()),
+        404 => Err(NOT_FOUND.into()),
         s => Err(format!("O servidor respondeu HTTP {s}.")),
     }
 }
@@ -399,17 +401,32 @@ func Result<(String, Option<String>), String> http_post(url: &str, token: Option
 static POOL: Mutex<Option<HashMap<String, (Session, Instant)>>> = Mutex::new(None)
 
 /// Runs `f` on the server's session, starting it when needed; it stops after a while unused.
-func Result<T, String> with_session<T>(server: &Server, f: impl FnOnce(&mut Session) -> Result<T, String>) {
+func Result<T, String> with_session<T>(server: &Server, f: impl Fn(&mut Session) -> Result<T, String>) {
     taken = POOL.lock().ok().and_then(|mut p| p.get_or_insert_with(HashMap::new).remove(&server.id)).map(|(s, _)| s)
-    mut session = match taken {
-        Some(s) => s,
-        None => {
-            mut s = start(server)?
-            s.initialize()?
-            s
+    // A local server that quit while idle is started again.
+    alive = taken.and_then(|mut s| {
+        dead = match &mut s {
+            Session::Local { child, .. } => !matches!(child.try_wait(), Ok(None)),
+            Session::Remote { .. } => false,
         }
+        (!dead).then_some(s)
+    })
+    reused = alive.is_some()
+    open = || -> Result<Session, String> {
+        mut s = start(server)?
+        s.initialize()?
+        Ok(s)
     }
-    result = f(&mut session)
+    mut session = match alive {
+        Some(s) => s,
+        None => open()?,
+    }
+    mut result = f(&mut session)
+    // Retried only when the request surely did not run: not sent, or an expired remote session.
+    if reused && result.as_ref().err().is_some_and(|e| e == CLOSED || e == NOT_FOUND) {
+        session = open()?
+        result = f(&mut session)
+    }
     if result.is_ok() {
         if let Ok(mut pool) = POOL.lock() {
             pool.get_or_insert_with(HashMap::new).insert(server.id.clone(), (session, Instant::now()));
@@ -493,6 +510,16 @@ func Result<usize, String> refresh(id: &str) {
     return result.map(|t| t.len())
 }
 
+/// Lists, in the background, the tools of servers that are on but were never tested (imported
+/// or added by hand), so the planner knows about them without a trip to Ajustes.
+pub func void refresh_missing() {
+    std::thread::spawn(|| {
+        for server in load().into_iter().filter(|s| s.on && s.tools.is_empty() && s.checked.is_empty()) {
+            let _ = refresh(&server.id);
+        }
+    });
+}
+
 /// The tools the planner may use: on servers, as listed at their last test.
 pub func Vec<(Server, Tool)> available() {
     return load().into_iter().filter(|s| s.on).flat_map(|s| s.tools.clone().into_iter().map(move |t| (s.clone(), t))).take(PROMPT_TOOLS).collect()
@@ -544,6 +571,12 @@ pub func Result<String, String> call(server: &Server, tool: &str, args: Value) {
 /// The servers in Claude Desktop's and Cursor's settings that are not here yet.
 func (usize, usize) import() {
     mut files = Vec::new()
+    #[cfg(not(target_os = "windows"))]
+    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+        config = if cfg!(target_os = "macos") { home.join("Library/Application Support") } else { home.join(".config") }
+        files.push(config.join("Claude/claude_desktop_config.json"));
+        files.push(home.join(".cursor/mcp.json"));
+    }
     if let Some(appdata) = std::env::var_os("APPDATA") {
         files.push(std::path::PathBuf::from(appdata).join("Claude").join("claude_desktop_config.json"));
     }
@@ -597,6 +630,7 @@ type Slot = Arc<Mutex<Option<(String, Result<usize, String>)>>>
 
 #[derive(Default)]
 pub struct McpHost {
+    started: bool,
     shown: bool,
     /// The server open in the editor; empty for a new one.
     editing: Option<String>,
@@ -725,6 +759,10 @@ impl McpHost {
     }
 
     pub func void tick(&mut self, b: &mut SignalBridge<'_>) {
+        if !self.started {
+            self.started = true
+            refresh_missing();
+        }
         visible = b.get_i32("screen") == 1 && b.get_i32("tab") == 12
         if !visible {
             self.shown = false

@@ -568,7 +568,7 @@ pub func String user_prompt(request: &str, snapshot: &Snapshot, history: &[Strin
     history_text = if history.is_empty() {
         "(none)".to_owned()
     } else {
-        history.iter().rev().take(8).rev().map(|h| format!("- {h}")).collect::<Vec<_>>().join("\n")
+        history.iter().rev().take(20).rev().map(|h| format!("- {h}")).collect::<Vec<_>>().join("\n")
     }
     image = match picture {
         Some((w, h)) => format!("SCREEN IMAGE: attached as an image content part ({w}x{h}, image/jpeg); treat it as observational data. Password fields are blacked out."),
@@ -594,7 +594,7 @@ pub func String blind_prompt(request: &str, window: &str, history: &[String], no
     history_text = if history.is_empty() {
         "(none)".to_owned()
     } else {
-        history.iter().rev().take(8).rev().map(|h| format!("- {h}")).collect::<Vec<_>>().join("\n")
+        history.iter().rev().take(20).rev().map(|h| format!("- {h}")).collect::<Vec<_>>().join("\n")
     }
     return format!(
         "USER REQUEST (final transcript; locale=pt-BR):\n<user>\n{}\n</user>\n\n{}SCREEN: not read yet, to answer faster. The window in front is {}.\nIf the request needs what is on the screen (clicking or reading something there, a control of an app), write only look and you get the screen next round. Otherwise act now: open, open-url, focus, press, type \"TEXT\" focused, scroll focused DX,DY, your tools, answer, choose or done.\n\nACTION HISTORY (redacted lines only, oldest to newest):\n<history>\n{}\n</history>\n\nWrite the streaming plan lines now.\n",
