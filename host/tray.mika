@@ -2060,8 +2060,19 @@ impl TrayHost {
         crate::selfconfig::apply(b)
         if b.get_i32("screen") == 2 {
             let extra = b.get_i32("pillExtraH").clamp(0, 260)
-            if PILL_EXTRA_H.swap(extra, Ordering::SeqCst) != extra {
+            mut moved = PILL_EXTRA_H.swap(extra, Ordering::SeqCst) != extra
+            // "Onde o mouse está": the open pill goes to the monitor the pointer just entered.
+            if crate::prefs::pill_monitor() == 0 {
+                let under = cursor_display()
+                if under.is_some() && under != pill_display() {
+                    moved = true
+                }
+            }
+            if moved {
                 place_pill();
+            }
+            if b.get_i32("pillMic") != 1 && !b.get("pillHint").unwrap_or_default().is_empty() {
+                b.set("pillHint", "");
             }
         }
         if b.get_i32("pillClose") == 1 {
@@ -2127,6 +2138,8 @@ impl TrayHost {
 #[cfg(not(target_os = "windows"))]
 mod imp {
     import { SignalBridge } from @uikit
+    #[cfg(target_os = "linux")]
+    import { desktop_glass } from @uikit
     import {desktop} from mui_runtime::native
     import { AsRawFd } from @os::unix::io
     import { PathBuf } from @path
@@ -2759,6 +2772,11 @@ mod imp {
             b.set_i32("pillMic", 0)
             saved = SAVED.lock().ok().and_then(|mut s| s.take())
             desktop::set_window_style(0)
+            #[cfg(target_os = "linux")]
+            {
+                desktop_glass::set_see_through(false, false)
+                desktop_glass::stop()
+            }
             visible = saved.is_some_and(|s| s.1)
             if let Some((frame, _)) = saved {
                 desktop::set_window_frame(frame);
@@ -2830,6 +2848,8 @@ mod imp {
                         b.set_i32("pillMic", 1);
                     }
                     desktop::set_window_style(desktop::TOPMOST | desktop::UNDECORATED | desktop::NO_TASKBAR)
+                    #[cfg(target_os = "linux")]
+                    desktop_glass::set_see_through(true, b.get_i32("pillTheme") == 2)
                     place_pill()
                     desktop::show_window(true, true);
                 }
@@ -2840,8 +2860,21 @@ mod imp {
             crate::selfconfig::apply(b)
             if b.get_i32("screen") == 2 {
                 let extra = b.get_i32("pillExtraH").clamp(0, 260)
-                if PILL_EXTRA_H.swap(extra, Ordering::SeqCst) != extra {
+                mut moved = PILL_EXTRA_H.swap(extra, Ordering::SeqCst) != extra
+                // "Onde o mouse está": the open pill goes to the monitor the pointer just entered.
+                if crate::prefs::pill_monitor() == 0 {
+                    let under = cursor_display()
+                    if under.is_some() && under != pill_display() {
+                        moved = true
+                    }
+                }
+                if moved {
                     place_pill();
+                }
+                #[cfg(target_os = "linux")]
+                desktop_glass::set_see_through(true, b.get_i32("pillTheme") == 2)
+                if b.get_i32("pillMic") != 1 && !b.get("pillHint").unwrap_or_default().is_empty() {
+                    b.set("pillHint", "");
                 }
             }
             if b.get_i32("pillClose") == 1 {
