@@ -325,50 +325,63 @@ func bool select_tab(w: &Window, app: &'static App) {
     .unwrap_or(false)
 }
 
-// --- Linux (EWMH through wmctrl) ---
+// --- Linux: the same windows the desktop shows, listed by Mocida ---
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ForeignWindow {
+    id: isize,
+    pid: u32,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    title: [u8; 256],
+    program: [u8; 64],
+}
+
+#[cfg(target_os = "linux")]
+extern "C" {
+    fn UINative_ForeignList(out: *mut ForeignWindow, capacity: i32) -> i32;
+    fn UINative_ForeignActivate(id: isize) -> i32;
+}
+
+#[cfg(target_os = "linux")]
+func String c_text(bytes: &[u8]) {
+    end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len())
+    return String::from_utf8_lossy(&bytes[..end]).into_owned()
+}
 
 #[cfg(target_os = "linux")]
 pub func Vec<Window> windows() {
-    out = std::process::Command::new("wmctrl").args(["-lp"]).output().ok().filter(|o| o.status.success())
-    let Some(out) = out else { return Vec::new() }
+    mut raw = [ForeignWindow { id: 0, pid: 0, x: 0, y: 0, width: 0, height: 0, title: [0; 256], program: [0; 64] }; 64]
+    count = unsafe { UINative_ForeignList(raw.as_mut_ptr(), 64) }.clamp(0, 64) as usize
     own = std::process::id()
-    text = String::from_utf8_lossy(&out.stdout).into_owned()
-    // wmctrl lists bottom to top; the front-most window comes first here.
-    mut list: Vec<Window> = text
-        .lines()
-        .filter_map(|line| {
-            mut parts = line.split_whitespace()
-            id = isize::from_str_radix(parts.next()?.trim_start_matches("0x"), 16).ok()?
-            desktop = parts.next()?
-            pid: u32 = parts.next()?.parse().ok()?
-            _host = parts.next()?
-            title = parts.collect::<Vec<_>>().join(" ")
-            if desktop == "-1" || pid == own || title.is_empty() {
-                return None
-            }
-            program = std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|s| s.trim().to_lowercase()).unwrap_or_default()
-            Some(Window { id, title, program })
-        })
-        .collect()
-    list.reverse()
+    mut list: Vec<Window> = Vec::new()
+    for w in raw[..count].iter() {
+        if w.id == 0 || w.pid == own {
+            continue
+        }
+        caption = c_text(&w.title)
+        if caption.trim().is_empty() {
+            continue
+        }
+        list.push(Window { id: w.id, title: caption, program: c_text(&w.program) })
+    }
     return list
 }
 
 #[cfg(target_os = "linux")]
 func bool activate(w: &Window) {
-    return std::process::Command::new("wmctrl").args(["-ia", &format!("0x{:08x}", w.id)]).status().is_ok_and(|s| s.success())
+    return unsafe { UINative_ForeignActivate(w.id) != 0 }
 }
 
 /// Walks the browser's tabs with Ctrl+Tab until the window title shows `app` (browsers put the
 /// active tab's title in it), at most 40 tabs; the first tab stays selected when none is.
 #[cfg(target_os = "linux")]
 func bool select_tab(w: &Window, app: &'static App) {
-    id = format!("{}", w.id)
-    title = || {
-        std::process::Command::new("xdotool").args(["getwindowname", &id]).output().ok()
-            .map(|o| safety::fold(&String::from_utf8_lossy(&o.stdout)))
-            .unwrap_or_default()
-    }
+    title = || safety::fold(&crate::uia::window_title(w.id))
     shows = |t: &str| app.titles.iter().any(|x| t.contains(x))
     if !activate(w) {
         return false
@@ -381,8 +394,7 @@ func bool select_tab(w: &Window, app: &'static App) {
         return true
     }
     for _ in 0..40 {
-        sent = std::process::Command::new("xdotool").args(["key", "--window", &id, "--clearmodifiers", "ctrl+Tab"]).status()
-        if !sent.is_ok_and(|s| s.success()) {
+        if crate::uia::press("ctrl+tab").is_err() {
             return false
         }
         std::thread::sleep(Duration::from_millis(90))
