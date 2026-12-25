@@ -628,7 +628,8 @@ impl Turn<'_> {
             }
             Line::Scroll { dx, dy, .. } => {
                 // Without a place to scroll, the page of the window in use is scrolled.
-                match spots.0 {
+                // "focused" may be the address bar or nothing: the page is the window itself.
+                match spots.0.filter(|s| !matches!(element_target(s), Some(Target::Focused))) {
                     Some(spot) => match (element_target(spot), live) {
                         (Some(target), Some(live)) => live.scroll(&target, *dx, *dy, pill),
                         _ => {

@@ -343,6 +343,11 @@ pub func Option<Window> find(app: &'static App) {
     return None
 }
 
+/// The front-most browser window.
+pub func Option<isize> browser_window() {
+    return windows().into_iter().find(|w| is_browser(w)).map(|w| w.id)
+}
+
 /// The window a request about "the page" acts on: the app it names, else the subject of the
 /// conversation, else the one the person was using.
 pub func isize target_window(text: &str) {

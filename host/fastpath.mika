@@ -758,10 +758,10 @@ mod actions {
     /// "rola a página", "desce um pouco", "sobe a tela": how far to scroll, positive down. Only
     /// these words, so a request with more to it ("vai no site e rola") goes to the planner.
     func Option<i32> scroll(words: &[&str]) {
-        const VERBS: [&str; 9] = ["rola", "rolar", "role", "desce", "descer", "sobe", "subir", "scroll", "rolando"]
+        const VERBS: [&str; 11] = ["rola", "rolar", "role", "desce", "descer", "sobe", "subir", "scroll", "rolando", "desca", "suba"]
         const WORDS: &[&str] = &[
             "a", "o", "as", "os", "da", "do", "na", "no", "um", "uma", "pra", "para", "pro", "pagina", "paginas", "tela", "site",
-            "page", "down", "up", "baixo", "abaixo", "cima", "topo", "pouco", "pouquinho", "muito", "bastante", "mais",
+            "page", "no", "navegador", "browser", "essa", "esta", "esse", "este", "isso", "minha", "meu", "down", "up", "baixo", "abaixo", "cima", "topo", "pouco", "pouquinho", "muito", "bastante", "mais",
         ]
         /// What is scrolled ("o feed do X"): the app itself is the conversation's to resolve.
         const CONTENT: &[&str] = &[
@@ -780,7 +780,8 @@ mod actions {
                 continue
             }
             if !WORDS.contains(w) && !CONTENT.contains(w) && !app_words.contains(w)
-                && !matches!(*w, "por" | "favor" | "me" | "faz" | "pode" | "agora" | "luna" | "ae")
+                // Spoken filler: "tá, é pra você rolar a página pra mim".
+                && !matches!(*w, "por" | "favor" | "me" | "faz" | "pode" | "agora" | "luna" | "ae" | "ta" | "e" | "voce" | "mim" | "ai" | "ne" | "entao" | "so" | "ok" | "cara" | "ei" | "hei" | "ve" | "eu" | "quero" | "que")
             {
                 return None
             }
@@ -1083,7 +1084,10 @@ mod actions {
 
     /// The window to scroll: the app the request or the conversation is about, brought forward.
     func isize scroll_target(text: &str) {
-        hwnd = crate::context::target_window(text)
+        // "no navegador" names no app: the front-most browser window.
+        said = crate::safety::fold(text)
+        browser = if said.contains("navegador") || said.contains("browser") { crate::context::browser_window() } else { None }
+        hwnd = browser.unwrap_or_else(|| crate::context::target_window(text))
         if hwnd != 0 && hwnd != crate::tray::previous_window() {
             crate::uia::activate(hwnd);
         }
@@ -1194,6 +1198,14 @@ mod action_tests {
         assert_eq!(parse("abre o bluetooth"), None);
     }
 
+    /// Needs a browser in front showing a long page (run by hand, on Windows).
+    #[test]
+    #[ignore]
+    func void scrolls_the_browser_in_front() {
+        println!("{:?}", matches!(super::run("rola a página no navegador"), super::Outcome::Done(_)))
+        std::thread::sleep(std::time::Duration::from_millis(800));
+    }
+
     #[test]
     func void quick_answers() {
         assert_eq!(parse("Oi!"), Some(Action::Reply("Oi! Em que posso ajudar?")))
@@ -1206,6 +1218,8 @@ mod action_tests {
         assert_eq!(parse("rola a página"), Some(Action::Scroll(700)))
         assert_eq!(parse("sobe um pouco"), Some(Action::Scroll(-300)))
         assert_eq!(parse("rolar para baixo"), Some(Action::Scroll(700)))
+        assert_eq!(parse("Rola a página no navegador"), Some(Action::Scroll(700)))
+        assert_eq!(parse("Tá, é pra você rolar a página pra mim."), Some(Action::Scroll(700)))
         assert_eq!(parse("vai no FariU e rola a página"), None)
         assert_eq!(parse("Quanto é 12 vezes 8?"), Some(Action::Calculate(96.0)))
         assert_eq!(parse("quanto é 10 dividido por 4"), Some(Action::Calculate(2.5)))
