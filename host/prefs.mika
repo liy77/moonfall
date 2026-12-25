@@ -14,15 +14,21 @@ const SWITCHES: &[(&str, &str, bool)] = &[
     ("mascot", "mascot", true),
 ]
 
-/// Theme pickers (0..=2): the floating bar and the Ajustes window.
+/// Theme pickers (0..=2): the floating bar, the Ajustes window, and the bar position (0 top, 1 bottom).
 const THEMES: &[(&str, &str, i32)] = &[
     ("pillTheme", "pillTheme", 0),
     ("uiTheme", "uiTheme", 0),
+    ("pillPos", "pillPos", 0),
 ]
 
 static VALUES: [AtomicBool; 5] = [AtomicBool::new(true), AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(true), AtomicBool::new(true)]
-static THEME_VALUES: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)]
+static THEME_VALUES: [AtomicI32; 3] = [AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0)]
 static LOADED: AtomicBool = AtomicBool::new(false)
+
+pub func i32 pill_pos() {
+    load()
+    return THEME_VALUES[2].load(Ordering::SeqCst)
+}
 
 func std::path::PathBuf path() {
     return crate::tray::data_dir().join("prefs.json")
@@ -77,7 +83,7 @@ pub func bool history_on() {
 
 #[derive(Default)]
 pub struct PrefsHost {
-    shown: Option<([bool; 5], [i32; 2])>,
+    shown: Option<([bool; 5], [i32; 3])>,
 }
 
 impl PrefsHost {
@@ -90,7 +96,7 @@ impl PrefsHost {
                 for ((signal, _, _), on) in SWITCHES.iter().zip(values) {
                     b.set_i32(signal, i32::from(on));
                 }
-                tvals: [i32; 2] = std::array::from_fn(|i| THEME_VALUES[i].load(Ordering::SeqCst))
+                tvals: [i32; 3] = std::array::from_fn(|i| THEME_VALUES[i].load(Ordering::SeqCst))
                 for ((signal, _, _), v) in THEMES.iter().zip(tvals) {
                     b.set_i32(signal, v);
                 }
@@ -128,6 +134,11 @@ impl PrefsHost {
                 match crate::tray::luna_gaze(pill) {
                     Some((gx, gy)) => 192 + (gy + 2) * 5 + (gx + 2),
                     None => (tick % 32) as i32,
+                }
+            } else if pill && mood >= 1 && mood <= 5 {
+                match crate::tray::luna_gaze(pill) {
+                    Some((gx, gy)) => 256 + (mood - 1) * 25 + (gy + 2) * 5 + (gx + 2),
+                    None => mood.clamp(0, 5) * 32 + (tick % 32) as i32,
                 }
             } else {
                 mood.clamp(0, 5) * 32 + (tick % 32) as i32

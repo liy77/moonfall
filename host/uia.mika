@@ -564,6 +564,17 @@ pub func Result<(), String> click_at(x: i32, y: i32, button: &str, count: u32, p
     return Ok(())
 }
 
+/// The middle of a window: where a wheel turn scrolls its page.
+pub func Option<(i32, i32)> window_center(hwnd: isize) {
+    let hwnd = root(hwnd)
+    if hwnd == 0 || !is_window(hwnd) {
+        return None
+    }
+    mut rect = Rect::default()
+    unsafe { GetWindowRect(hwnd, &mut rect) };
+    return Some(((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2))
+}
+
 /// Turns the wheel over a screen point, or wherever the pointer is.
 pub func Result<(), String> scroll_at(point: Option<(i32, i32)>, dx: i32, dy: i32, pill: isize) {
     // The wheel goes to the window under the pointer, so it must stay there until sent.
@@ -844,14 +855,14 @@ mod tests {
 #[cfg(target_os = "windows")]
 pub use win::{
     activate, click_at, desktop, drag, escape_pressed, foreground, init_thread, is_window,
-    move_to, own_process, press, process_name, root, scroll_at, type_text, window_process,
+    move_to, own_process, press, process_name, root, scroll_at, type_text, window_center, window_process,
     window_title, Live, Observer, UnderPoint,
 }
 
 #[cfg(not(target_os = "windows"))]
 pub use non_win::{
     activate, click_at, desktop, drag, escape_pressed, foreground, init_thread, is_window,
-    move_to, own_process, press, process_name, root, scroll_at, type_text, window_process,
+    move_to, own_process, press, process_name, root, scroll_at, type_text, window_center, window_process,
     window_title, Live, Observer, UnderPoint,
 }
 
@@ -909,6 +920,7 @@ mod non_win {
     pub func bool activate(_hwnd: isize) { return false }
     pub func Result<(), String> click_at(_x: i32, _y: i32, _button: &str, _count: u32, _pill: isize) { return Err("Not yet wired on this OS".into()) }
     pub func Result<(), String> scroll_at(_point: Option<(i32, i32)>, _dx: i32, _dy: i32, _pill: isize) { return Err("Not yet wired on this OS".into()) }
+    pub func Option<(i32, i32)> window_center(_hwnd: isize) { return None }
     pub func Result<(), String> move_to(_x: i32, _y: i32, _pill: isize) { return Err("Not yet wired on this OS".into()) }
     pub func Result<(), String> drag(_from: (i32, i32), _to: (i32, i32), _pill: isize) { return Err("Not yet wired on this OS".into()) }
 }

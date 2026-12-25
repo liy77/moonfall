@@ -413,6 +413,8 @@ mod actions {
         Lock,
         Screenshot,
         Calculate(f64),
+        /// Scrolls the window in use; positive is down.
+        Scroll(i32),
     }
 
     /// The request without courtesy, final punctuation, accents or capitals.
@@ -608,10 +610,13 @@ mod actions {
             "obrigado", "obrigada", "muito obrigado", "muito obrigada", "brigado", "brigada", "valeu", "obrigado versailles", "obrigada versailles",
             "obrigado moonfall", "obrigada moonfall", "valeu moonfall", "thanks", "thank you", "thanks a lot", "thank you so much",
         ]
+        const LOVE: &[&str] = &["eu te amo", "eu amo voce", "eu amo você", "te amo", "amo voce", "amo você", "i love you", "love you"];
         if HELLO.contains(&joined) {
             Some("Oi! Em que posso ajudar?")
         } else if THANKS.contains(&joined) {
             Some("De nada!")
+        } else if LOVE.contains(&joined) {
+            Some("Eu também gosto muito de você. Estou aqui sempre que precisar.")
         } else {
             None
         }
@@ -678,6 +683,36 @@ mod actions {
         return 0
     }
 
+    /// "rola a página", "desce um pouco", "sobe a tela": how far to scroll, positive down. Only
+    /// these words, so a request with more to it ("vai no site e rola") goes to the planner.
+    func Option<i32> scroll(words: &[&str]) {
+        const VERBS: [&str; 9] = ["rola", "rolar", "role", "desce", "descer", "sobe", "subir", "scroll", "rolando"]
+        const WORDS: &[&str] = &[
+            "a", "o", "as", "os", "da", "do", "na", "no", "um", "uma", "pra", "para", "pro", "pagina", "paginas", "tela", "site",
+            "page", "down", "up", "baixo", "abaixo", "cima", "topo", "pouco", "pouquinho", "muito", "bastante", "mais",
+        ]
+        verb = words.iter().position(|w| VERBS.contains(w))?
+        mut up = matches!(words[verb], "sobe" | "subir")
+        mut down = false
+        mut amount = 700
+        for (i, w) in words.iter().enumerate() {
+            if i == verb {
+                continue
+            }
+            if !WORDS.contains(w) && !matches!(*w, "por" | "favor" | "me" | "faz" | "pode" | "agora") {
+                return None
+            }
+            match *w {
+                "cima" | "topo" | "up" => up = true,
+                "baixo" | "abaixo" | "down" => down = true,
+                "pouco" | "pouquinho" => amount = 300,
+                "muito" | "bastante" => amount = 1500,
+                _ => {}
+            }
+        }
+        return Some(if up && !down { -amount } else { amount })
+    }
+
     pub(super) func Option<Action> parse(text: &str) {
         plain = plain(text)
         words: Vec<&str> = plain.split_whitespace().collect()
@@ -709,6 +744,9 @@ mod actions {
         }
         if let Some(m) = media(&words) {
             return Some(Action::Media(m))
+        }
+        if let Some(dy) = scroll(&words) {
+            return Some(Action::Scroll(dy))
         }
         if let Some(v) = volume(&words) {
             return Some(Action::Volume(v))
@@ -897,7 +935,26 @@ mod actions {
                 }
             }
             Action::Calculate(v) => Outcome::Done(format!("{} {}.", tr("Dá"), number_text(v))),
+            Action::Scroll(dy) => {
+                if scroll_page(dy) {
+                    Outcome::Done(tr(if dy < 0 { "Rolei a página para cima." } else { "Rolei a página para baixo." }))
+                } else {
+                    Outcome::Done(tr("Não achei uma janela para rolar."))
+                }
+            }
         })
+    }
+
+    /// Turns the wheel over the window the person was using, before MoonFall came up.
+    #[cfg(target_os = "windows")]
+    func bool scroll_page(dy: i32) {
+        let Some(center) = crate::uia::window_center(crate::tray::previous_window()) else { return false }
+        return crate::uia::scroll_at(Some(center), 0, dy, crate::tray::main_window()).is_ok()
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    func bool scroll_page(_dy: i32) {
+        return false
     }
 }
 
@@ -954,6 +1011,10 @@ mod action_tests {
         assert_eq!(parse("trava a tela"), Some(Action::Lock))
         assert_eq!(parse("bloqueia o contato do João no WhatsApp"), None)
         assert_eq!(parse("Tira um print da tela"), Some(Action::Screenshot))
+        assert_eq!(parse("rola a página"), Some(Action::Scroll(700)))
+        assert_eq!(parse("sobe um pouco"), Some(Action::Scroll(-300)))
+        assert_eq!(parse("rolar para baixo"), Some(Action::Scroll(700)))
+        assert_eq!(parse("vai no FariU e rola a página"), None)
         assert_eq!(parse("Quanto é 12 vezes 8?"), Some(Action::Calculate(96.0)))
         assert_eq!(parse("quanto é 10 dividido por 4"), Some(Action::Calculate(2.5)))
         assert_eq!(parse("quanto é cinquenta mais 20"), Some(Action::Calculate(70.0)))

@@ -330,7 +330,7 @@ const HTCAPTION: isize = 2
 /// minimize, maximize and close buttons.
 func bool on_drag_strip(lparam: isize) {
     main = MAIN.load(Ordering::SeqCst)
-    if main == 0 || PILL.load(Ordering::SeqCst) {
+    if main == 0 {
         return false
     }
     mut pt = Point { x: (lparam as i16) as i32, y: ((lparam >> 16) as i16) as i32 }
@@ -340,6 +340,12 @@ func bool on_drag_strip(lparam: isize) {
             return false
         }
         scale = GetDpiForWindow(main).max(96) as f32 / 96.0
+        if PILL.load(Ordering::SeqCst) {
+            // Drag the pill by Luna on the left or by its top/bottom glass rim.
+            return (pt.x as f32) < 56.0 * scale
+                || (pt.y as f32) < 10.0 * scale
+                || (pt.y as f32) > rc.bottom as f32 - 10.0 * scale
+        }
         pt.y >= 0 && (pt.y as f32) < 36.0 * scale && pt.x >= 0 && (pt.x as f32) < rc.right as f32 - 124.0 * scale
     }
 }
@@ -1194,14 +1200,30 @@ unsafe func void draw_layer(hwnd: Hwnd, mem: isize, pixels: &mut [u32], w: i32, 
     plog("pill-editors", t0)
     draw_waves(pixels, w, h, scale)
     light = PILL_LIGHT.load(Ordering::Relaxed)
-    for pixel in pixels.iter_mut() {
+    let inset = 4. * scale
+    let rad = 26. * scale
+    let (wf, hf) = (w as f32, h as f32)
+    for (idx, pixel) in pixels.iter_mut().enumerate() {
+        let px = (idx as i32 % w) as f32 + 0.5
+        let py = (idx as i32 / w) as f32 + 0.5
+        // Rounded-rect mask matching Glass(x: 4, y: 4, width: 452, height: h - 8, radius: 26),
+        // so the black backing rectangle outside the pill never shows as a dark box.
+        let cx = (px - wf * 0.5).abs() - (wf * 0.5 - inset - rad)
+        let cy = (py - hf * 0.5).abs() - (hf * 0.5 - inset - rad)
+        let dist = cx.max(0.).hypot(cy.max(0.)) + cx.max(cy).min(0.) - rad
+        if dist >= 1. {
+            *pixel = 0
+            continue
+        }
+        let mask = (0.5 - dist).clamp(0., 1.)
         let (b, g, r) = (*pixel & 0xff, (*pixel >> 8) & 0xff, (*pixel >> 16) & 0xff)
         peak = r.max(g).max(b)
         if !light {
             // The layer is drawn over black, so each pixel already is its colour
             // premultiplied by a coverage of its brightest channel: dark glass bodies
             // become nearly clear over the live glass, rims and text stay solid.
-            *pixel = (peak << 24) | (r << 16) | (g << 8) | b
+            let m = |c: u32| ((c as f32 * mask).round() as u32).min(255)
+            *pixel = (m(peak) << 24) | (m(r) << 16) | (m(g) << 8) | m(b)
             continue
         }
         // Pure black (#000000) is transparent. Dark text of the light theme stays visible.
@@ -1214,6 +1236,7 @@ unsafe func void draw_layer(hwnd: Hwnd, mem: isize, pixels: &mut [u32], w: i32, 
         } else {
             160 + (peak - 110) * 95 / 145
         }
+        let alpha = ((alpha as f32 * mask).round() as u32).min(255)
         // Premultiplied BGRA, as UpdateLayeredWindow expects.
         scaled = |c: u32| (c * alpha + 127) / 255
         *pixel = (alpha << 24) | (scaled(r) << 16) | (scaled(g) << 8) | scaled(b)
@@ -1332,7 +1355,11 @@ func void open_pill() {
     scale = unsafe { GetDpiForWindow(main) }.max(96) as f32 / 96.
     let (w, h) = ((PILL_W * scale).round() as i32, (PILL_H * scale).round() as i32)
     x = info.work.left + (info.work.right - info.work.left - w) / 2
-    y = info.work.top + (PILL_TOP * scale).round() as i32
+    y = if crate::prefs::pill_pos() == 1 {
+        info.work.bottom - h - (PILL_TOP * scale).round() as i32
+    } else {
+        info.work.top + (PILL_TOP * scale).round() as i32
+    }
     REQUEST.store(2, Ordering::SeqCst)
     unsafe {
         mut flags = SWP_SHOWWINDOW
@@ -1858,6 +1885,22 @@ impl TrayHost {
             _ => {}
         }
         PILL_LIGHT.store(b.get_i32("pillTheme") == 2, Ordering::Relaxed)
+        if b.get_i32("screen") == 2 {
+            static LAST_EXTRA_H: AtomicI32 = AtomicI32::new(0)
+            let extra = b.get_i32("pillExtraH").clamp(0, 260)
+            if LAST_EXTRA_H.swap(extra, Ordering::SeqCst) != extra {
+                let main = MAIN.load(Ordering::SeqCst)
+                if main != 0 {
+                    let scale = unsafe { GetDpiForWindow(main) }.max(96) as f32 / 96.
+                    let w = (PILL_W * scale).round() as i32
+                    let h = ((PILL_H + extra as f32) * scale).round() as i32
+                    unsafe {
+                        SetWindowPos(main, HWND_TOPMOST, 0, 0, w, h, 0x0002 | 0x0010)
+                        InvalidateRect(main, std::ptr::null(), 1);
+                    }
+                }
+            }
+        }
         if b.get_i32("pillClose") == 1 {
             b.set_i32("pillClose", 0)
             unsafe { PostMessageW(TRAY.load(Ordering::SeqCst), WM_HOTKEY, ESCAPE_ID as usize, 0) };

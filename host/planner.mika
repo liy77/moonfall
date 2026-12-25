@@ -81,7 +81,11 @@ pub enum Line {
     /// A tool of a connected MCP server, with its JSON arguments.
     Mcp { server: String, tool: String, args: serde_json::Value },
     Done,
+    /// The last words of a finished turn, in the planner's own sentence (`done "TEXT"`).
+    Finish(String),
     Ask(String),
+    /// A question with answers to tap (2 to 5), and "Outro" for the person's own words.
+    Choose { question: String, options: Vec<String> },
     Answer(String),
     Cannot(String),
 }
@@ -136,7 +140,9 @@ impl Line {
             Line::WhatsApp { text, .. } => format!("whatsapp ({} chars)", text.chars().count()),
             Line::Mcp { server, tool, .. } => format!("mcp {server}.{tool}"),
             Line::Done => "done".into(),
+            Line::Finish(text) => format!("done ({} chars)", text.chars().count()),
             Line::Ask(_) => "ask".into(),
+            Line::Choose { options, .. } => format!("choose ({} options)", options.len()),
             Line::Answer(_) => "answer".into(),
             Line::Cannot(_) => "cannot".into(),
         }
@@ -273,11 +279,15 @@ No state = enabled. Secure values show only as value="⟦secure⟧".
 
 PLANNER CONTROL GRAMMAR (outside actions):
 done
+done "TEXT"
+choose "QUESTION" "OPTION" ["OPTION" ...]
 ask "QUESTION"
 answer "TEXT"
 cannot "REASON"
 
-Use done once, when no further action is needed in this turn. Use ask once, when information only the user can provide is missing. Use answer once, for a question: one or two plain sentences in its language, no link or markdown, never a password, card or ID number seen on screen. All are terminal."#,
+Use done once, when no further action is needed in this turn. Plain done is only for a bare "ok"; otherwise write done "TEXT": one short, natural sentence in the user's language, in your own words, saying what was done and, when useful, what can come next (for example: done "Pronto, deixei o rascunho aberto; quer que eu envie?"). Be warm and specific, never a stock phrase.
+Use choose when you need a decision only the user can make, above all before anything that cannot be undone or is shared, or when the request has several readings: give 2 to 5 short options the user can tap, in their language (for a yes or no: "Sim" "Não"). The person can always type another answer; do not write "Outro" yourself. Use ask only for a free answer that no short option covers, such as a name or a number. Use answer once, for a question: one or two plain sentences in its language, no link or markdown, never a password, card or ID number seen on screen. All are terminal.
+Conversation: when the person is only talking to you (small talk, a joke, how you are, a feeling such as "eu te amo", asking your opinion), do not touch the screen: answer warmly and with personality, like a calm, witty, attentive assistant, in one to three sentences, in the user's language, with done "TEXT" or answer "TEXT" as the close."#,
         steps = MAX_STEPS,
         secs = TURN_SECONDS,
         pages = SEARCH_PAGES,
@@ -702,7 +712,32 @@ pub func Result<Option<Line>, String> parse_line(raw: &str, snapshot: &Snapshot,
         Ok(text.trim().to_owned())
     }
     parsed = match command.as_str() {
-        "done" if rest.is_empty() => Line::Done,
+        "done" if rest.trim().is_empty() => Line::Done,
+        "done" => {
+            let (text, _) = take_quoted(rest).ok_or("expected quoted text")?
+            let text = text.trim().to_owned()
+            if text.is_empty() {
+                return Err("empty done text".into())
+            }
+            Line::Finish(text.chars().take(220).collect())
+        }
+        "choose" => {
+            let (question, mut after) = take_quoted(rest).ok_or("expected quoted question")?
+            mut options: Vec<String> = Vec::new()
+            while let Some((option, next)) = take_quoted(after) {
+                let option: String = option.trim().chars().take(40).collect()
+                let lower = option.to_lowercase();
+                // "Outro" is always offered by the pill itself.
+                if !option.is_empty() && lower != "outro" && lower != "other" && !options.contains(&option) && options.len() < 5 {
+                    options.push(option)
+                }
+                after = next
+            }
+            if options.len() < 2 {
+                return Err("choose needs two options".into())
+            }
+            Line::Choose { question, options }
+        }
         "ask" => Line::Ask(control(rest)?),
         "answer" => Line::Answer(control(rest)?),
         "note" => Line::Note(control(rest)?),
@@ -884,7 +919,13 @@ mod tests {
         assert_eq!(parse_line("# nota", &s, &Sight::default()).unwrap(), None)
         assert!(parse_line("click @e9", &s, &Sight::default()).is_err())
         assert!(parse_line("click 10,20", &s, &Sight::default()).is_err())
-        assert!(parse_line("done \"x\"", &s, &Sight::default()).is_err())
+        assert_eq!(parse_line("done \"Pronto, abri o e-mail.\"", &s, &Sight::default()).unwrap(), Some(Line::Finish("Pronto, abri o e-mail.".into())))
+        assert!(parse_line("done \"  \"", &s, &Sight::default()).is_err())
+        assert_eq!(
+            parse_line("choose \"Confirmo o envio?\" \"Sim\" \"Não\" \"Outro\"", &s, &Sight::default()).unwrap(),
+            Some(Line::Choose { question: "Confirmo o envio?".into(), options: vec!["Sim".into(), "Não".into()] })
+        )
+        assert!(parse_line("choose \"Qual?\" \"Só uma\"", &s, &Sight::default()).is_err())
         assert!(parse_line("ask \"\"", &s, &Sight::default()).is_err())
         assert!(parse_line("press ctrl+banana", &s, &Sight::default()).is_err())
         assert_eq!(parse_line("react party", &s, &Sight::default()).unwrap(), Some(Line::React(2)))

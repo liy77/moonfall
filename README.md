@@ -22,6 +22,18 @@
   <img src="./brand-ref/moonfall-hero.png" alt="Moonfall Hero" width="760" />
 </div>
 
+## Demo
+
+<div align="center">
+  <img src="./media/luna.gif" alt="Luna, the Moonfall mascot, cycling through her moods" width="192" />
+  <img src="./media/luna-gaze.gif" alt="Luna following the mouse pointer with her eyes" width="192" />
+  <br />
+  <img src="./media/pill-listening.gif" alt="Moonfall command bar listening with Luna" width="520" />
+</div>
+
+- **Luna** cycles through her moods and, while idle, follows the mouse pointer with her eyes (`luna-gaze.gif`).
+- The command bar in listening mode: [`pill-listening.mp4`](./media/pill-listening.mp4) (full-quality video).
+
 ## Features
 
 | Area | Capabilities |

@@ -73,6 +73,27 @@ pub func bool speaking() {
     return SPEAKING.load(Ordering::SeqCst) > 0
 }
 
+/// The reply being said, so the microphone can tell its own voice from the person's.
+static SAYING: Mutex<String> = Mutex::new(String::new())
+
+/// Whether what the microphone heard is (mostly) the reply being spoken, echoed back.
+pub func bool echo_of_reply(heard: &str) {
+    if !speaking() {
+        return false
+    }
+    reply = match SAYING.lock() {
+        Ok(s) => s.clone(),
+        Err(_) => return false,
+    }
+    words = crate::wake::called::words(heard)
+    if words.is_empty() {
+        return false
+    }
+    said = crate::wake::called::words(&reply)
+    inside = words.iter().filter(|w| said.contains(w)).count()
+    return inside * 10 >= words.len() * 7
+}
+
 func std::path::PathBuf path() {
     return crate::tray::data_dir().join("speech.json")
 }
@@ -193,6 +214,9 @@ func void say(text: &str, voice: String, on_error: Option<Arc<Mutex<Option<Strin
     }
     text: String = text.chars().take(MAX_CHARS).collect()
     stop()
+    if let Ok(mut said) = SAYING.lock() {
+        *said = text.clone()
+    }
     generation = GENERATION.load(Ordering::SeqCst)
     SPEAKING.fetch_add(1, Ordering::SeqCst)
     spawned = std::thread::Builder::new().name("moonfall-speech".into()).spawn(move || {
@@ -241,6 +265,9 @@ func void say_local(text: &str, on_error: Option<Arc<Mutex<Option<String>>>>) {
     }
     text: String = text.chars().take(MAX_CHARS).collect()
     stop()
+    if let Ok(mut said) = SAYING.lock() {
+        *said = text.clone()
+    }
     generation = GENERATION.load(Ordering::SeqCst)
     SPEAKING.fetch_add(1, Ordering::SeqCst)
     spawned = std::thread::Builder::new().name("moonfall-kokoro".into()).spawn(move || {

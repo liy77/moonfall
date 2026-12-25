@@ -853,6 +853,14 @@ impl VoiceHost {
         on_pill = b.get_i32("screen") == 2
         pill_mic = b.get_i32("pillMic")
 
+        // The "Ouvindo…" hint is a signal, not a second branch of the layout: the pill keeps one
+        // text node for the live transcript and one for this hint, and only their contents change.
+        // Switching branches here left the hint behind under the transcript after the mic stopped.
+        hint = if pill_mic == 1 && b.get("pillText").unwrap_or_default().is_empty() { "Ouvindo…" } else { "" }
+        if b.get("pillHint").unwrap_or_default() != hint {
+            b.set("pillHint", hint);
+        }
+
         if b.get_i32("pillEnd") == 1 {
             b.set_i32("pillEnd", 0)
             self.end_conversation(b);

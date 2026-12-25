@@ -907,10 +907,11 @@ enum Mode {
 }
 
 func Mode mode(settings: &Mutex<Settings>) {
-    if crate::speech::speaking() || crate::approval::listening() {
+    if crate::approval::listening() {
         return Mode::Off
     }
-    if crate::agent::BUSY.load(Ordering::SeqCst) {
+    // A request running or a reply being spoken can be corrected or stopped aloud at any time.
+    if crate::agent::BUSY.load(Ordering::SeqCst) || crate::speech::speaking() {
         return Mode::Turn
     }
     active = settings.lock().map(|s| s.active()).unwrap_or(false)
@@ -938,6 +939,8 @@ func void listen(running: &AtomicBool, settings: &Mutex<Settings>) {
         now = mode(settings)
         if now != was {
             utterances.reset()
+            // The echo canceller depends on the mode: the name listens with the music filter.
+            mic = None
             if let Ok(mut b) = buffer.lock() {
                 b.clear();
             }
@@ -952,7 +955,7 @@ func void listen(running: &AtomicBool, settings: &Mutex<Settings>) {
             if let Ok(mut b) = buffer.lock() {
                 b.clear();
             }
-            mic = Some(crate::voice::open_mic(crate::voice::mic_options(true), buffer.clone()))
+            mic = Some(crate::voice::open_mic(crate::voice::mic_options(now == Mode::Name), buffer.clone()))
             continue
         }
         if let Some(error) = m.error.lock().ok().and_then(|mut e| e.take()) {
@@ -974,6 +977,10 @@ func void listen(running: &AtomicBool, settings: &Mutex<Settings>) {
         }
         current = settings.lock().map(|s| s.clone()).unwrap_or_default()
         detector = Detector::new(&current.phrases, current.sensitivity)
+        // The reply's own voice, coming back through the microphone, is not the person speaking.
+        if now == Mode::Turn && crate::speech::echo_of_reply(&heard) {
+            continue
+        }
         if now == Mode::Turn {
             // The name is optional mid-request: "MoonFall, não, o outro" counts as "não, o outro".
             said = match detector.evaluate(&heard) {
@@ -1074,8 +1081,9 @@ impl WakeHost {
             self.checked = Some(Instant::now())
             self.parakeet = crate::voice::parakeet_ready()
         }
-        // Also on while a request runs, wake or not, so the person can correct or stop it aloud.
-        should = (s.active() || crate::agent::BUSY.load(Ordering::SeqCst)) && self.parakeet
+        // Also on while a request runs or a reply is spoken, wake or not, so the person can
+        // correct or stop it aloud.
+        should = (s.active() || crate::agent::BUSY.load(Ordering::SeqCst) || crate::speech::speaking()) && self.parakeet
         if should != self.listener.is_some() {
             crate::voice::hold_parakeet(should)
             self.listener = should.then(|| Listener::start(self.settings.clone()))

@@ -290,7 +290,41 @@ impl ModelHost {
         b.set("effortName", label)
         b.set("effortNote", note)
         b.set_i32("effortMax", max)
-        b.set_i32("effortIdx", self.effort_idx);
+        b.set_i32("effortIdx", self.effort_idx)
+        match Self::fast_pair(&model) {
+            Some((_, fast)) => {
+                b.set_i32("fastAvailable", 1)
+                b.set_i32("fastMode", if model == fast { 1 } else { 0 });
+            }
+            None => {
+                b.set_i32("fastAvailable", 0)
+                b.set_i32("fastMode", 0);
+            }
+        }
+    }
+
+    /// Returns `(normal, fast)` when a model has a fast variant:
+    /// Grok (`grok-*` -> `*-fast`), Composer (`composer-*` -> `*-fast`),
+    /// Gemini Flash (`gemini-*-flash` -> `*-flash-lite`), or any `*-fast` model.
+    func Option<(String, String)> fast_pair(model: &str) {
+        let m = model.trim()
+        if m.is_empty() { return None }
+        let lower = m.to_ascii_lowercase()
+        if lower.ends_with("-fast") {
+            let base = m[..m.len() - 5].to_owned()
+            return Some((base, m.to_owned()))
+        }
+        if lower.contains("grok") || lower.starts_with("composer-") {
+            return Some((m.to_owned(), format!("{m}-fast")))
+        }
+        if lower.starts_with("gemini-") && lower.ends_with("-flash-lite") {
+            let base = m[..m.len() - 5].to_owned()
+            return Some((base, m.to_owned()))
+        }
+        if lower.starts_with("gemini-") && lower.ends_with("-flash") {
+            return Some((m.to_owned(), format!("{m}-lite")))
+        }
+        return None
     }
 
     /// Picks the provider/model logo id (1..=9) matching `assets/providers/*.png`.
@@ -404,6 +438,19 @@ func i32 icon_for(provider: &str, model: &str) {
                 save(choices);
             }
             self.show_labels(b);
+        }
+
+        if b.get_i32("fastToggle") == 1 {
+            b.set_i32("fastToggle", 0)
+            let (model, effort) = self.current()
+            if let Some((normal, fast)) = Self::fast_pair(&model) {
+                let next = if model == fast { normal } else { fast }
+                let choices = self.choices.get_or_insert_with(load)
+                choices.insert(self.name.clone(), (next, effort))
+                save(choices)
+                self.ask_efforts()
+                self.show_labels(b);
+            }
         }
 
         probed = self.probe.as_ref().and_then(|(key, slot)| slot.lock().ok().and_then(|mut g| g.take()).map(|r| (key.clone(), r)))

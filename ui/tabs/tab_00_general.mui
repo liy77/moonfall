@@ -839,10 +839,24 @@
           if modelIcon == 9 { Image("assets/providers/grok_model.png", x: 38, y: 426, width: 18, height: 18, fillMode: fit) }
           Text("Esforço de raciocínio", x: 432, y: 400, size: 12, color: #ffffffcc)
           if effortMax > 0 {
-            Text("${effortName}", x: 640, y: 399, width: 200, size: 13, weight: bold, color: #ffffff, align: right)
-            Slider(value: effortIdx, min: 0, max: effortMax, material: "liquid-glass", x: 432, y: 418, width: 408, height: 34)
+            if fastAvailable == 1 {
+              Text("${effortName}", x: 600, y: 399, width: 196, size: 13, weight: bold, color: #ffffff, align: right)
+              Slider(value: effortIdx, min: 0, max: effortMax, material: "liquid-glass", x: 432, y: 418, width: 364, height: 34)
+            } else {
+              Text("${effortName}", x: 640, y: 399, width: 200, size: 13, weight: bold, color: #ffffff, align: right)
+              Slider(value: effortIdx, min: 0, max: effortMax, material: "liquid-glass", x: 432, y: 418, width: 408, height: 34)
+            }
           } else {
-            Text("${effortNote}", x: 432, y: 427, width: 408, size: 12, color: #ffffff80)
+            Text("${effortNote}", x: 432, y: 427, width: 364, size: 12, color: #ffffff80)
+          }
+          if fastAvailable == 1 {
+            if fastMode == 1 {
+              Button("⚡", material: "liquid-glass", tint: #f59e0b, tintOpacity: 0.85, size: 15, x: 804, y: 418, width: 36, height: 34, radius: 17,
+                     onClick: { fastToggle = 1 })
+            } else {
+              Button("⚡", material: "liquid-glass", tint: #ffffff, tintOpacity: 0.08, size: 15, x: 804, y: 418, width: 36, height: 34, radius: 17,
+                     onClick: { fastToggle = 1 })
+            }
           }
           if comboOpen == 1 {
             // Menu da caixa, como no iOS: desenhado por último para ficar por cima do texto e receber o ponteiro.

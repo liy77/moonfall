@@ -1,0 +1,76 @@
+// Verified contracts and named/property tests for MoonFall's pill layout,
+// Luna gaze frame mapping, and scroll fast-path steps.
+
+func int scroll_step(level: int)
+    requires { level >= 0 && level < 3 }
+{
+    steps = [300, 700, 1500]
+    return steps[level as usize]
+}
+
+func int gaze_idle_frame(gx: int, gy: int)
+    requires { gx >= -2 && gx <= 2 && gy >= -2 && gy <= 2 }
+    ghost { offset = (gy + 2) * 5 + (gx + 2) }
+    ensures { result >= 192 && result <= 216 && result == 192 + offset }
+{
+    return 192 + (gy + 2) * 5 + (gx + 2)
+}
+
+func int gaze_mood_frame(mood: int, gx: int, gy: int)
+    requires { mood >= 1 && mood <= 5 && gx >= -2 && gx <= 2 && gy >= -2 && gy <= 2 }
+    ghost { base = 256 + (mood - 1) * 25 }
+    ensures { result >= 256 && result <= 380 && result >= base && result < base + 25 }
+{
+    return 256 + (mood - 1) * 25 + (gy + 2) * 5 + (gx + 2)
+}
+
+func int pill_extra_height(opt_count: int)
+    requires { opt_count >= 0 && opt_count <= 5 }
+    ensures { result >= 0 && result <= 260 }
+{
+    if opt_count <= 0 {
+        return 0
+    }
+    if opt_count <= 2 {
+        return 44
+    }
+    return (opt_count + 1) * 36 + 10
+}
+
+test "scroll step table" {
+    assert scroll_step(0) == 300, "small scroll should be 300"
+    assert scroll_step(1) == 700, "medium scroll should be 700"
+    assert scroll_step(2) == 1500, "large scroll should be 1500"
+}
+
+test "idle gaze frames stay in 192..=216" {
+    assert gaze_idle_frame(-2, -2) == 192
+    assert gaze_idle_frame(0, 0) == 204
+    assert gaze_idle_frame(2, 2) == 216
+}
+
+test "mood gaze frames stay in 256..=380" {
+    assert gaze_mood_frame(1, -2, -2) == 256
+    assert gaze_mood_frame(3, 0, 0) == 318
+    assert gaze_mood_frame(5, 2, 2) == 380
+}
+
+test "pill extra height matches layout" {
+    assert pill_extra_height(0) == 0
+    assert pill_extra_height(2) == 44
+    assert pill_extra_height(3) == 154
+    assert pill_extra_height(5) == 226
+}
+
+test "property: gaze frames never overlap idle and mood ranges" (seed: int) {
+    gx = (seed % 5) - 2
+    gy = ((seed / 5) % 5) - 2
+    mood = (seed % 5) + 1
+    if gx >= -2 && gx <= 2 && gy >= -2 && gy <= 2 && mood >= 1 && mood <= 5 {
+        idle = gaze_idle_frame(gx, gy)
+        active = gaze_mood_frame(mood, gx, gy)
+        assert idle >= 192 && idle <= 216
+        assert active >= 256 && active <= 380
+        assert active > idle
+    }
+}

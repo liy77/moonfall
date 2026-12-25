@@ -43,8 +43,10 @@ pub func void heard_during_turn(spoken: crate::wake::called::Spoken) {
 
 enum Outcome {
     Done,
+    Finished(String),
     Answer(String),
     Ask(String),
+    Choose(String, Vec<String>),
     Message(String),
     Cancelled,
 }
@@ -117,12 +119,38 @@ impl AgentHost {
             }
             self.shown = None
             self.react(b, 0)
+            b.set_i32("pillOptCount", 0)
+            b.set_i32("pillExtraH", 0)
             b.set_i32("pillAgent", 0)
             b.set("pillTitle", i18n::tr(if self.asked.is_some() { "Sua resposta" } else { "Digite seu pedido" }));
         }
+        let pick = b.get_i32("pillOptPick")
+        if pick >= 1 && pick <= 5 {
+            b.set_i32("pillOptPick", 0)
+            let key = match pick {
+                1 => "pillOpt1",
+                2 => "pillOpt2",
+                3 => "pillOpt3",
+                4 => "pillOpt4",
+                _ => "pillOpt5",
+            }
+            let chosen = b.get(key).unwrap_or_default().trim().to_owned()
+            b.set_i32("pillOptCount", 0)
+            b.set_i32("pillExtraH", 0)
+            if !chosen.is_empty() && self.worker.is_none() {
+                b.set("pillText", chosen.as_str())
+                self.start(b, chosen.clone(), &chosen);
+            }
+        }
         let Some(worker) = &self.worker else {
-            if let Ok(mut slot) = HEARD.lock() {
-                *slot = None
+            // Heard while a reply is still being spoken: a stop silences it, a correction asks again.
+            let heard = HEARD.lock().ok().and_then(|mut s| s.take());
+            if let Some(spoken) = heard {
+                speech::stop();
+                if let crate::wake::called::Spoken::Correct(text) = spoken {
+                    b.set("pillText", text.as_str());
+                    self.start(b, text.clone(), &text);
+                }
             }
             return
         }
@@ -135,6 +163,7 @@ impl AgentHost {
         }
         if let Some(spoken) = HEARD.lock().ok().and_then(|mut s| s.take()) {
             worker.cancel.store(true, Ordering::SeqCst)
+            speech::stop()
             if let crate::wake::called::Spoken::Correct(text) = spoken {
                 b.set("pillText", text.as_str())
                 self.correction = Some(text)
@@ -189,18 +218,25 @@ impl AgentHost {
         // sheepish face; answers and questions keep the bar plain.
         if reaction == 0 && prefs::reactions() {
             match outcome {
-                Outcome::Done => self.react(b, 8),
+                Outcome::Done | Outcome::Finished(_) => self.react(b, 8),
                 Outcome::Message(_) => self.react(b, 11),
                 _ => {}
             }
         }
         let request = self.current.clone()
+        b.set_i32("pillOptCount", 0)
+        b.set_i32("pillExtraH", 0)
         match outcome {
             Outcome::Done => {
                 journal::record(&request, Kind::Done, "")
                 done = i18n::tr("Pronto.")
                 self.show(b, &done, &done, 3)
                 speech::speak(&done);
+            }
+            Outcome::Finished(text) => {
+                journal::record(&request, Kind::Done, &text)
+                self.show(b, &i18n::tr("Pronto."), &short(&text, 220), 3)
+                speech::speak(&text);
             }
             Outcome::Answer(text) => {
                 journal::record(&request, Kind::Answer, &text)
@@ -209,6 +245,20 @@ impl AgentHost {
             }
             Outcome::Ask(question) => {
                 journal::record(&request, Kind::Asked, &question)
+                self.show(b, "Preciso saber", &short(&question, 220), 4)
+                speech::speak(&question)
+                self.asked = Some((self.current.clone(), question))
+            }
+            Outcome::Choose(question, options) => {
+                journal::record(&request, Kind::Asked, &question)
+                let count = options.len().min(5)
+                let keys = ["pillOpt1", "pillOpt2", "pillOpt3", "pillOpt4", "pillOpt5"]
+                for i in 0..5 {
+                    b.set(keys[i], options.get(i).map(|s| s.as_str()).unwrap_or(""));
+                }
+                b.set_i32("pillOptCount", count as i32)
+                let extra = if count <= 2 { 44 } else { (count as i32 + 1) * 36 + 10 }
+                b.set_i32("pillExtraH", extra)
                 self.show(b, "Preciso saber", &short(&question, 220), 4)
                 speech::speak(&question)
                 self.asked = Some((self.current.clone(), question))
@@ -563,10 +613,13 @@ impl Turn<'_> {
                 }
             }
             Line::Scroll { dx, dy, .. } => {
-                let spot = spots.0.ok_or("sem alvo")?
-                match (element_target(spot), live) {
-                    (Some(target), Some(live)) => live.scroll(&target, *dx, *dy, pill),
-                    _ => uia::scroll_at(self.screen_point(spot), *dx, *dy, pill),
+                // Without a place to scroll, the page of the window in use is scrolled.
+                match spots.0 {
+                    Some(spot) => match (element_target(spot), live) {
+                        (Some(target), Some(live)) => live.scroll(&target, *dx, *dy, pill),
+                        _ => uia::scroll_at(self.screen_point(spot), *dx, *dy, pill),
+                    },
+                    None => uia::scroll_at(uia::window_center(hwnd), *dx, *dy, pill),
                 }
             }
             Line::Move { .. } => {
@@ -800,6 +853,18 @@ impl Turn<'_> {
         match line {
             Line::Done => {
                 self.outcome = Some(Outcome::Done)
+                return false
+            }
+            Line::Finish(text) => {
+                self.outcome = Some(if safety::has_card_or_id(&text) || safety::has_secret(&text) {
+                    Outcome::Done
+                } else {
+                    Outcome::Finished(text)
+                })
+                return false
+            }
+            Line::Choose { question, options } => {
+                self.outcome = Some(Outcome::Choose(question, options))
                 return false
             }
             Line::Answer(text) => {

@@ -759,6 +759,10 @@ impl Layer {
                     fill = if r < radius * s { 0.14 * opacity } else { 0. }
                     over(&mut out, [0.40, 0.95, 1.0], ring.max(fill));
                 }
+                // A soft cyan glow around the arrow, so the agent's pointer reads clearly on any background.
+                halo_r = (fx * fx + fy * fy).sqrt() / s
+                halo = (1. - (halo_r - 6.) / 12.).clamp(0., 1.)
+                over(&mut out, [0.40, 0.95, 1.0], halo * halo * 0.42 * press)
                 shadow = signed_distance(fx - 0.9 * s, fy - 1.7 * s, unit)
                 over(&mut out, [0., 0., 0.], 0.32 * (1. - (shadow / (3.2 * s)).clamp(0., 1.)))
                 d = signed_distance(fx, fy, unit)
@@ -821,7 +825,7 @@ impl Layer {
         if distance >= 1. {
             bend = (distance * 0.12).min(70.)
             control = ((from.0 + to.0) / 2. - dy / distance * bend, (from.1 + to.1) / 2. + dx / distance * bend)
-            ms = (180. + distance * 0.32).clamp(220., 650.)
+            ms = (200. + distance * 0.36).clamp(260., 760.)
             started = Instant::now()
             loop {
                 t = (started.elapsed().as_secs_f32() * 1000. / ms).min(1.)
