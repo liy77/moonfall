@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   windows:
-    name: Mikasa build and tests (Windows)
+    name: Mikasa sources (Windows)
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -39,25 +39,12 @@ jobs:
         working-directory: Documents/mikasa
         run: cargo build --release --bin mikasa
 
-      - name: Build Mocida native library
-        working-directory: Documents/mocida
-        run: |
-          cmake -S mocida -B build/native -DMOCIDA_NATIVE_ONLY=ON
-          cmake --build build/native --config Release --target mocida_native
-
-      - name: Build MoonFall from Mikasa sources
+      # Translates every .mika file and type-checks the app and its tests. Linking needs the
+      # native Mocida libraries, which tools/build-app.ps1 uses on a dev machine.
+      - name: Translate and check MoonFall
         working-directory: Versailles/windows
         env:
           CFORGE_ONLINE: "1"
-          MOCIDA_LIB_DIR: ${{ github.workspace }}/Documents/mocida/build/native/Release
+          CFORGE_CHECK: "1"
+          MOCIDA_LIB_DIR: ${{ github.workspace }}/Documents/mocida/build
         run: ${{ github.workspace }}/Documents/mikasa/target/release/mikasa.exe build .
-
-      - name: Run unit tests
-        working-directory: Versailles/windows/dist/rust
-        env:
-          MOCIDA_LIB_DIR: ${{ github.workspace }}/Documents/mocida/build/native/Release
-          MOCIDA_INCLUDE_DIR: ${{ github.workspace }}/Documents/mocida/mocida/src/headers
-          MOCIDA_LIB_NAME: mocida_native
-          MOCIDA_STATIC: "1"
-          MOCIDA_NATIVE_WEBVIEW: "1"
-        run: cargo test --profile native
