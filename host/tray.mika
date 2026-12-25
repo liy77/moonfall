@@ -202,6 +202,11 @@ struct GuiThreadInfo {
     caret_rect: Rect,
 }
 
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmSetWindowAttribute(hwnd: Hwnd, attr: u32, val: *const u32, size: u32) -> i32;
+}
+
 #[link(name = "user32")]
 extern "system" {
     fn RegisterClassExW(class: *const WndClassExW) -> u16;
@@ -1367,6 +1372,8 @@ func void open_pill() {
             let ex_style = GetWindowLongPtrW(main, GWL_EXSTYLE)
             SetWindowLongPtrW(main, GWL_STYLE, WS_POPUP | WS_CLIPCHILDREN)
             SetWindowLongPtrW(main, GWL_EXSTYLE, ex_style | WS_EX_TOOLWINDOW | WS_EX_LAYERED)
+            let no_border: u32 = 0xFFFFFFFE
+            DwmSetWindowAttribute(main, 34, &no_border, 4)
             SHAPED.store(true, Ordering::SeqCst)
             flags |= SWP_FRAMECHANGED
         }
