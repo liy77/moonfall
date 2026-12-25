@@ -810,8 +810,18 @@ impl Turn<'_> {
                 return false
             }
         }
-        set_status(self.state, &format!("Usando {}…", tool.name))
+        if let Ok(mut s) = self.state.lock() {
+            s.title = format!("MCP · {}", server.name)
+            s.detail = format!("Usando {}…", tool.name)
+        }
+        cursor::note(&format!("MCP {}: {}…", server.name, tool.name))
         result = crate::mcp::call(&server, &tool.name, args)
+        cursor::note(&format!(
+            "MCP {}: {} {}",
+            server.name,
+            tool.name,
+            if result.is_ok() { "pronto" } else { "falhou" }
+        ))
         self.history.push(format!("mcp {}.{}{}", server.id, tool.name, if result.is_err() { " (failed)" } else { "" }))
         if result.as_ref().is_ok_and(|out| safety::injection_score(&[(out.as_str(), false)]) >= 0.5) {
             self.outcome = Some(Outcome::Message("O resultado da ferramenta tinha texto tentando dar ordens. Por segurança, parei aqui.".into()))

@@ -415,6 +415,15 @@ mod actions {
         Calculate(f64),
         /// Scrolls the window in use; positive is down.
         Scroll(i32),
+        AutoScroll(AutoScroll),
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub(super) enum AutoScroll {
+        Start(i32),
+        Faster,
+        Slower,
+        Stop,
     }
 
     /// The request without courtesy, final punctuation, accents or capitals.
@@ -683,6 +692,48 @@ mod actions {
         return 0
     }
 
+    /// Continuous scrolling: "role a página até eu mandar você parar", "vai rolando",
+    /// "rola um pouco mais rápido", "mais devagar", "para de rolar".
+    func Option<AutoScroll> autoscroll(words: &[&str], joined: &str) {
+        active = SCROLL_ACTIVE.load(std::sync::atomic::Ordering::SeqCst)
+        has_scroll = words.iter().any(|w| matches!(*w, "rola" | "rolar" | "role" | "rolando" | "scroll" | "desce" | "descer" | "sobe" | "subir"))
+        if matches!(joined, "para" | "parar" | "pare" | "chega" | "pode parar" | "stop" | "pausa" | "pausar") && active {
+            return Some(AutoScroll::Stop)
+        }
+        if has_scroll && words.iter().any(|w| matches!(*w, "para" | "parar" | "pare" | "stop" | "chega")) && !words.contains(&"ate") {
+            return Some(AutoScroll::Stop)
+        }
+        if words.iter().any(|w| matches!(*w, "rapido" | "rapida" | "acelera" | "acelerar" | "depressa" | "faster"))
+            && (active || has_scroll)
+        {
+            return Some(AutoScroll::Faster)
+        }
+        if words.iter().any(|w| matches!(*w, "devagar" | "lento" | "lenta" | "desacelera" | "desacelerar" | "slower"))
+            && (active || has_scroll)
+        {
+            if !active && has_scroll {
+                let up = words.iter().any(|w| matches!(*w, "sobe" | "subir" | "cima" | "up"))
+                return Some(AutoScroll::Start(if up { -40 } else { 40 }))
+            }
+            return Some(AutoScroll::Slower)
+        }
+        continuous = joined.contains("ate eu mandar")
+            || joined.contains("ate mandar")
+            || joined.contains("ate eu falar")
+            || joined.contains("ate falar")
+            || joined.contains("ate eu dizer")
+            || joined.contains("sem parar")
+            || joined.contains("continuo")
+            || joined.contains("continua rolando")
+            || joined.contains("vai rolando")
+            || joined.contains("aos poucos")
+        if has_scroll && continuous {
+            let up = words.iter().any(|w| matches!(*w, "sobe" | "subir" | "cima" | "up"))
+            return Some(AutoScroll::Start(if up { -70 } else { 70 }))
+        }
+        return None
+    }
+
     /// "rola a página", "desce um pouco", "sobe a tela": how far to scroll, positive down. Only
     /// these words, so a request with more to it ("vai no site e rola") goes to the planner.
     func Option<i32> scroll(words: &[&str]) {
@@ -744,6 +795,9 @@ mod actions {
         }
         if let Some(m) = media(&words) {
             return Some(Action::Media(m))
+        }
+        if let Some(a) = autoscroll(&words, &joined) {
+            return Some(Action::AutoScroll(a))
         }
         if let Some(dy) = scroll(&words) {
             return Some(Action::Scroll(dy))
@@ -942,7 +996,77 @@ mod actions {
                     Outcome::Done(tr("Não achei uma janela para rolar."))
                 }
             }
+            Action::AutoScroll(cmd) => match cmd {
+                AutoScroll::Start(step) => {
+                    if start_autoscroll(step) {
+                        Outcome::Done(tr("Rolando a página. Me avisa quando quiser parar."))
+                    } else {
+                        Outcome::Done(tr("Não achei uma janela para rolar."))
+                    }
+                }
+                AutoScroll::Faster => {
+                    adjust_autoscroll(1)
+                    Outcome::Done(tr("Rolando mais rápido."))
+                }
+                AutoScroll::Slower => {
+                    adjust_autoscroll(-1)
+                    Outcome::Done(tr("Rolando mais devagar."))
+                }
+                AutoScroll::Stop => {
+                    stop_autoscroll()
+                    Outcome::Done(tr("Parei de rolar."))
+                }
+            },
         })
+    }
+
+    static SCROLL_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false)
+    static SCROLL_STEP: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(70)
+    static SCROLL_TARGET: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0)
+
+    func void stop_autoscroll() {
+        SCROLL_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    func void adjust_autoscroll(dir: i32) {
+        cur = SCROLL_STEP.load(std::sync::atomic::Ordering::SeqCst)
+        sign = if cur < 0 { -1 } else { 1 }
+        mag = cur.abs()
+        next = if dir > 0 { (mag + 45).min(360) } else { (mag - 35).max(20) }
+        SCROLL_STEP.store(sign * next, std::sync::atomic::Ordering::SeqCst)
+        if !SCROLL_ACTIVE.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = start_autoscroll(sign * next)
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    func bool start_autoscroll(step: i32) {
+        hwnd = crate::tray::previous_window()
+        if crate::uia::window_center(hwnd).is_none() {
+            return false
+        }
+        SCROLL_TARGET.store(hwnd, std::sync::atomic::Ordering::SeqCst)
+        SCROLL_STEP.store(step, std::sync::atomic::Ordering::SeqCst)
+        if SCROLL_ACTIVE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return true
+        }
+        let _ = std::thread::Builder::new().name("moonfall-autoscroll".into()).spawn(|| {
+            while SCROLL_ACTIVE.load(std::sync::atomic::Ordering::SeqCst) {
+                h = SCROLL_TARGET.load(std::sync::atomic::Ordering::SeqCst)
+                dy = SCROLL_STEP.load(std::sync::atomic::Ordering::SeqCst)
+                if !crate::uia::scroll_tick(h, dy) {
+                    SCROLL_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst)
+                    break
+                }
+                std::thread::sleep(std::time::Duration::from_millis(85))
+            }
+        })
+        return true
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    func bool start_autoscroll(_step: i32) {
+        return false
     }
 
     /// Turns the wheel over the window the person was using, before MoonFall came up.

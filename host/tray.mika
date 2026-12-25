@@ -1469,6 +1469,12 @@ pub func isize pill_window() {
 }
 
 pub func isize previous_window() {
+    front = unsafe { GetForegroundWindow() }
+    main = MAIN.load(Ordering::SeqCst)
+    if front != 0 && front != main {
+        PREVIOUS.store(front, Ordering::SeqCst);
+        return front
+    }
     return PREVIOUS.load(Ordering::SeqCst)
 }
 

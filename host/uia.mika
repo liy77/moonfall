@@ -599,6 +599,28 @@ pub func Result<(), String> scroll_at(point: Option<(i32, i32)>, dx: i32, dy: i3
     if send(&inputs) { Ok(()) } else { Err("o Windows bloqueou a rolagem".into()) }
 }
 
+/// One smooth wheel step over `hwnd` for continuous auto-scroll (no cursor snap-back).
+pub func bool scroll_tick(hwnd: isize, dy: i32) {
+    let hwnd = root(hwnd)
+    if hwnd == 0 || !is_window(hwnd) {
+        return false
+    }
+    mut rect = Rect::default()
+    if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+        return false
+    }
+    let (cx, cy) = ((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2)
+    let (px, py) = crate::cursor::pointer()
+    if px < rect.left || px > rect.right || py < rect.top || py > rect.bottom {
+        unsafe { SetCursorPos(cx, cy) };
+    }
+    notches = (dy as f32 / 100. * 120.).round() as i32
+    if notches == 0 {
+        return true
+    }
+    return send(&[mouse(MOUSEEVENTF_WHEEL, -notches)])
+}
+
 /// Leaves the pointer over a screen point (hover menus, tooltips); it stays there.
 pub func Result<(), String> move_to(x: i32, y: i32, pill: isize) {
     crate::cursor::glide(x, y)
@@ -855,14 +877,14 @@ mod tests {
 #[cfg(target_os = "windows")]
 pub use win::{
     activate, click_at, desktop, drag, escape_pressed, foreground, init_thread, is_window,
-    move_to, own_process, press, process_name, root, scroll_at, type_text, window_center, window_process,
+    move_to, own_process, press, process_name, root, scroll_at, scroll_tick, type_text, window_center, window_process,
     window_title, Live, Observer, UnderPoint,
 }
 
 #[cfg(not(target_os = "windows"))]
 pub use non_win::{
     activate, click_at, desktop, drag, escape_pressed, foreground, init_thread, is_window,
-    move_to, own_process, press, process_name, root, scroll_at, type_text, window_center, window_process,
+    move_to, own_process, press, process_name, root, scroll_at, scroll_tick, type_text, window_center, window_process,
     window_title, Live, Observer, UnderPoint,
 }
 
@@ -920,6 +942,7 @@ mod non_win {
     pub func bool activate(_hwnd: isize) { return false }
     pub func Result<(), String> click_at(_x: i32, _y: i32, _button: &str, _count: u32, _pill: isize) { return Err("Not yet wired on this OS".into()) }
     pub func Result<(), String> scroll_at(_point: Option<(i32, i32)>, _dx: i32, _dy: i32, _pill: isize) { return Err("Not yet wired on this OS".into()) }
+    pub func bool scroll_tick(_hwnd: isize, _dy: i32) { return false }
     pub func Option<(i32, i32)> window_center(_hwnd: isize) { return None }
     pub func Result<(), String> move_to(_x: i32, _y: i32, _pill: isize) { return Err("Not yet wired on this OS".into()) }
     pub func Result<(), String> drag(_from: (i32, i32), _to: (i32, i32), _pill: isize) { return Err("Not yet wired on this OS".into()) }
