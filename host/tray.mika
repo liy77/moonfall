@@ -2000,6 +2000,13 @@ impl TrayHost {
         if main != 0 && !PILL.load(Ordering::SeqCst) {
             hook_drag_strip(main);
         }
+        pill_request = data_dir().join("pill-request")
+        if pill_request.is_file() {
+            let _ = std::fs::remove_file(&pill_request)
+            if !PILL.load(Ordering::SeqCst) {
+                open_pill();
+            }
+        }
         match REQUEST.swap(0, Ordering::SeqCst) {
             request @ (1 | 4) => {
                 if IDLE.swap(false, Ordering::SeqCst) {
@@ -2674,7 +2681,13 @@ mod imp {
         }
 
         pub func bool pressed() {
-            return PRESSED.swap(false, Ordering::SeqCst)
+            if PRESSED.swap(false, Ordering::SeqCst) {
+                return true
+            }
+            extern "C" {
+                fn UINative_HotkeyPressed() -> i32;
+            }
+            return unsafe { UINative_HotkeyPressed() != 0 }
         }
 
         func void listen() {
@@ -2890,6 +2903,11 @@ mod imp {
             if show_request.is_file() {
                 let _ = std::fs::remove_file(&show_request)
                 let _ = REQUEST.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+            }
+            pill_request = data_dir().join("pill-request")
+            if pill_request.is_file() {
+                let _ = std::fs::remove_file(&pill_request)
+                open_pill();
             }
             if hotkey::pressed() {
                 if PILL.load(Ordering::SeqCst) { close_pill() } else { open_pill() }

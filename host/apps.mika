@@ -363,8 +363,17 @@ pub func bool close(display: &str, target: &str) {
                 program = args.first().cloned()
             }
         }
-        for name in &names {
-            if ok("wmctrl", &["-c", name]) {
+        extern "C" {
+            fn UINative_ForeignClose(id: isize) -> i32;
+        }
+        for window in crate::context::windows() {
+            let caption = window.title.to_lowercase()
+            let program_name = window.program.to_lowercase()
+            let matched = names.iter().any(|name| {
+                let want = name.to_lowercase()
+                !want.is_empty() && (caption.contains(&want) || program_name.contains(&want))
+            })
+            if matched && unsafe { UINative_ForeignClose(window.id) } != 0 {
                 return true
             }
         }
