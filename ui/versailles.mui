@@ -394,6 +394,7 @@ view MoonFallApp() {
   mut guardKind6 = signal(0)
   mut pillTheme = signal(0)
   mut uiTheme = signal(0)
+  mut winMaximized = signal(0)
   mut logDeleted = signal(0)
   mut autoUpdate = signal(1)
   mut updateNote = signal("")
@@ -561,10 +562,17 @@ view MoonFallApp() {
         Rectangle(x: Window.width - 520, y: -260, width: 720, height: 520, radius: 260, gradientFrom: #f2c48d0e, gradientTo: #00000000, gradientDir: vertical)
       }
       Rectangle(x: 0, y: 0, width: Window.width, height: 1, background: #ffffff24)
-      // Barra de título personalizada (arrastável pelo topo; botões à direita).
-      Button("—", material: "liquid-glass", size: 12, x: Window.width - 114, y: 10, width: 30, height: 26, radius: 8, onClick: { Window.minimize() })
-      Button("□", material: "liquid-glass", size: 12, x: Window.width - 78, y: 10, width: 30, height: 26, radius: 8, onClick: { Window.toggleMaximize() })
-      Button("×", material: "liquid-glass", size: 14, x: Window.width - 42, y: 10, width: 30, height: 26, radius: 8, onClick: { Window.close() })
+      // Barra de título personalizada (arrastável pelo topo; botões redondos com ícones estilo Windows).
+      Button("", material: "liquid-glass", size: 12, x: Window.width - 112, y: 10, width: 28, height: 28, radius: 14, onClick: { Window.minimize() })
+      Image("assets/ui/win_min.png", x: Window.width - 106, y: 16, width: 16, height: 16, fillMode: fit)
+      Button("", material: "liquid-glass", size: 12, x: Window.width - 76, y: 10, width: 28, height: 28, radius: 14, onClick: { Window.toggleMaximize() })
+      if winMaximized == 1 {
+        Image("assets/ui/win_restore.png", x: Window.width - 70, y: 16, width: 16, height: 16, fillMode: fit)
+      } else {
+        Image("assets/ui/win_max.png", x: Window.width - 70, y: 16, width: 16, height: 16, fillMode: fit)
+      }
+      Button("", material: "liquid-glass", size: 14, x: Window.width - 40, y: 10, width: 28, height: 28, radius: 14, onClick: { Window.close() })
+      Image("assets/ui/win_close.png", x: Window.width - 34, y: 16, width: 16, height: 16, fillMode: fit)
     }
 
     // =====================================================================================
