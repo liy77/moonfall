@@ -1199,6 +1199,9 @@ impl Default for VoiceHost {
     }
 }
 
+/// Set by the wake listener when the person talks over a spoken reply.
+pub static BARGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false)
+
 impl VoiceHost {
     func void end_conversation(&mut self, b: &mut SignalBridge<'_>) {
         self.converse = false
@@ -1224,6 +1227,15 @@ impl VoiceHost {
         if b.get_i32("pillEnd") == 1 {
             b.set_i32("pillEnd", 0)
             self.end_conversation(b);
+        }
+        if BARGE.swap(false, Ordering::SeqCst) && on_pill && pill_mic == 0 && self.dictation.is_none() && self.transcribing.is_none() {
+            // The person talked over the reply: drop what was going on and listen.
+            if crate::agent::BUSY.load(Ordering::SeqCst) {
+                b.set_i32("pillStop", 1)
+            }
+            b.set_i32("pillAgentReset", 1)
+            b.set("pillText", "")
+            b.set_i32("pillMic", 1)
         }
         if self.converse && !on_pill {
             self.end_conversation(b);

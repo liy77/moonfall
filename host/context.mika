@@ -343,15 +343,62 @@ pub func Option<Window> find(app: &'static App) {
     return None
 }
 
-/// What the window shows now, to tell whether an action really changed it.
-pub func Option<String> look(hwnd: isize) {
-    return crate::capture::window(hwnd, &[]).map(|p| p.base64)
+/// How a window looks before an action, to check afterwards that it did something.
+pub struct View {
+    pixels: Option<(Vec<u32>, usize, usize)>,
+    picture: Option<String>,
 }
 
-/// True only when the window was seen both times and shows exactly the same.
-pub func bool unchanged(hwnd: isize, before: &Option<String>) {
-    std::thread::sleep(Duration::from_millis(250))
-    return before.is_some() && look(hwnd) == *before
+pub func View look(hwnd: isize) {
+    pixels = crate::capture::raw(hwnd)
+    picture = if pixels.is_some() { None } else { crate::capture::window(hwnd, &[]).map(|p| p.base64) }
+    return View { pixels, picture }
+}
+
+/// True only when the window was seen both times and did not scroll. With raw pixels a playing
+/// video or an animation doesn't count: some column has to have moved up or down.
+pub func bool unchanged(hwnd: isize, before: &View) {
+    std::thread::sleep(Duration::from_millis(450))
+    after = look(hwnd)
+    return match (&before.pixels, &after.pixels) {
+        (Some((a, w, h)), Some((b, bw, bh))) => (w, h) == (bw, bh) && !scrolled(a, b, *w, *h),
+        _ => before.picture.is_some() && before.picture == after.picture,
+    }
+}
+
+func bool scrolled(before: &[u32], after: &[u32], w: usize, h: usize) {
+    if w < 32 || h < 64 || before.len() < w * h || after.len() < w * h {
+        return false
+    }
+    return (1..24).any(|c| {
+        x = w * c / 24
+        a: Vec<u32> = (0..h).map(|y| before[y * w + x]).collect()
+        b: Vec<u32> = (0..h).map(|y| after[y * w + x]).collect()
+        // Only rows with detail tell a movement apart from a flat background.
+        rows: Vec<usize> = (1..h).filter(|&y| b[y] != b[y - 1] && b[y] != a[y]).collect()
+        rows.len() >= 12 && (8..h * 2 / 3).any(|s| {
+            fits = |from: fn(usize, usize) -> Option<usize>| {
+                rows.iter().filter(|&&y| from(y, s).and_then(|i| a.get(i)) == Some(&b[y])).count() * 10 >= rows.len() * 6
+            }
+            fits(|y, s| Some(y + s)) || fits(|y, s| y.checked_sub(s))
+        })
+    })
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    #[test]
+    fn a_shifted_page_counts_and_a_video_does_not() {
+        let (w, h) = (96, 300);
+        let page = |shift: usize| -> Vec<u32> { (0..w * h).map(|i| (((i / w + shift) * 2654435761) >> 7) as u32).collect() };
+        assert!(super::scrolled(&page(0), &page(100), w, h));
+        assert!(super::scrolled(&page(100), &page(0), w, h));
+        let mut video = page(0);
+        for (i, p) in video.iter_mut().enumerate().skip(w * 50).take(w * 100) {
+            *p = (i * 40503) as u32;
+        }
+        assert!(!super::scrolled(&page(0), &video, w, h));
+    }
 }
 
 /// The front-most browser window.

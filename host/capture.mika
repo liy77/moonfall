@@ -298,6 +298,15 @@ pub static LAST_SOURCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU
 
 /// Takes the picture of a window as it is on screen. `masks` are screen rectangles (physical
 /// pixels) painted black before encoding: the password fields.
+/// The window's pixels as they are on screen (one word per pixel), width and height.
+pub func Option<(Vec<u32>, usize, usize)> raw(hwnd: isize) {
+    r = bounds(hwnd)?
+    _hidden = HideOwn::start()
+    frame = wgc::grab((r.left, r.top, r.right, r.bottom))?
+    pixels = frame.pixels.chunks_exact(4).map(|p| u32::from_le_bytes([p[0], p[1], p[2], p[3]])).collect()
+    return Some((pixels, frame.width as usize, frame.height as usize))
+}
+
 pub func Option<Picture> window(hwnd: isize, masks: &[(i32, i32, i32, i32)]) {
     r = bounds(hwnd)?
     _hidden = HideOwn::start()
@@ -607,7 +616,7 @@ mod tests {
 }
 
 #[cfg(target_os = "windows")]
-pub import {base64, window, Picture, LAST_SOURCE} from win
+pub import {base64, raw, window, Picture, LAST_SOURCE} from win
 
 #[cfg(not(target_os = "windows"))]
 #[derive(Clone, Debug)]
@@ -675,6 +684,11 @@ func Option<(u32, u32)> jpeg_size(bytes: &[u8]) {
 
 /// Takes the picture of a window as it is on screen (the whole primary screen for
 /// `uia::desktop()`), with the masks painted black where the pixels pass through MoonFall.
+#[cfg(not(target_os = "windows"))]
+pub func Option<(Vec<u32>, usize, usize)> raw(_hwnd: isize) {
+    return None
+}
+
 #[cfg(not(target_os = "windows"))]
 pub func Option<Picture> window(hwnd: isize, masks: &[(i32, i32, i32, i32)]) {
     let (l, t, r, b) = crate::uia::bounds(hwnd)?

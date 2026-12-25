@@ -997,6 +997,8 @@ func void listen(running: &AtomicBool, settings: &Mutex<Settings>) {
                 *b = Some(Instant::now())
             }
             crate::speech::stop()
+            // An open pill goes straight back to listening, waves and all.
+            crate::voice::BARGE.store(true, Ordering::SeqCst)
         }
         let Some(utterance) = ready else { continue }
         let Ok(heard) = crate::voice::transcribe_now(&utterance) else { continue }
