@@ -306,7 +306,7 @@ impl Session {
         let params = json!({
             "protocolVersion": PROTOCOL,
             "capabilities": {},
-            "clientInfo": { "name": "Versailles", "version": env!("CARGO_PKG_VERSION") },
+            "clientInfo": { "name": "MoonFall", "version": env!("CARGO_PKG_VERSION") },
         });
         self.request("initialize", params, 30)?;
         self.notify("notifications/initialized");
@@ -629,7 +629,7 @@ impl McpHost {
         }
         b.set_i32("mcpCount", servers.len().min(SLOTS) as i32);
         let total: usize = servers.iter().filter(|s| s.on).map(|s| s.tools.len()).sum();
-        b.set("mcpSummary", if servers.is_empty() { String::new() } else { format!("{total} ferramentas disponíveis para o Versailles.") });
+        b.set("mcpSummary", if servers.is_empty() { String::new() } else { format!("{total} ferramentas disponíveis para o MoonFall.") });
     }
 
     fn open(&mut self, b: &mut SignalBridge<'_>, server: Option<&Server>) {

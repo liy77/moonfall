@@ -212,7 +212,7 @@ impl Session {
         let (tx, rx) = channel();
         let mut start = Point::default();
         unsafe { GetCursorPos(&mut start) };
-        let thread = std::thread::Builder::new().name("versailles-cursor".into()).spawn(move || run(rx, start)).ok();
+        let thread = std::thread::Builder::new().name("moonfall-cursor".into()).spawn(move || run(rx, start)).ok();
         if thread.is_some() {
             if let Ok(mut slot) = CHANNEL.lock() {
                 *slot = Some(tx);
@@ -268,7 +268,7 @@ pub fn note(text: &str) {
         return;
     }
     // Standalone Liquid Glass balloon with arrow when no cursor session is active.
-    let _ = std::thread::Builder::new().name("versailles-balloon".into()).spawn(move || {
+    let _ = std::thread::Builder::new().name("moonfall-balloon".into()).spawn(move || {
         unsafe { SetThreadDpiAwarenessContext(PER_MONITOR_AWARE_V2) };
         let mut pt = Point { x: 0, y: 0 };
         unsafe { GetCursorPos(&mut pt) };
@@ -360,7 +360,7 @@ fn place(balloons: &mut Vec<Balloon>, layer: &Layer, text: &str) {
 }
 
 fn create_layer_window() -> Hwnd {
-    let class: Vec<u16> = "VersaillesAgentCursor".encode_utf16().chain(Some(0)).collect();
+    let class: Vec<u16> = "MoonFallAgentCursor".encode_utf16().chain(Some(0)).collect();
     let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
     let wc = WndClass {
         size: std::mem::size_of::<WndClass>() as u32,

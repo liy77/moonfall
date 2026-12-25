@@ -66,7 +66,7 @@ impl Answer {
         let result = Arc::new(Mutex::new(None));
         let (r, out) = (running.clone(), result.clone());
         let thread = std::thread::Builder::new()
-            .name("versailles-answer".into())
+            .name("moonfall-answer".into())
             .spawn(move || {
                 let answer = hear(&r);
                 *out.lock().unwrap_or_else(|e| e.into_inner()) = answer;

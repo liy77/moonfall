@@ -28,7 +28,7 @@ pub fn redact_line(line: &str) -> String {
 /// Builds a compact, redacted failure report containing only OS, version, and redacted error lines.
 pub fn build_report(error_lines: &[&str]) -> String {
     let mut out = String::new();
-    out.push_str(&format!("Versailles {}\n", crate::updates::CURRENT_VERSION));
+    out.push_str(&format!("MoonFall {}\n", crate::updates::CURRENT_VERSION));
     out.push_str(&format!("OS: {} ({})\n", std::env::consts::OS, std::env::consts::ARCH));
     out.push_str("Notes:\n");
     for line in error_lines.iter().take(20) {
@@ -48,7 +48,7 @@ mod tests {
 
     #[test]
     fn redacts_paths_and_secrets() {
-        let line = r"failed at C:\Users\alice\AppData\Local\Versailles with key sk-1234567890abcdef123456";
+        let line = r"failed at C:\Users\alice\AppData\Local\MoonFall with key sk-1234567890abcdef123456";
         let clean = redact_line(line);
         assert!(!clean.contains("alice"));
         assert!(!clean.contains("sk-1234567890abcdef123456"));
@@ -58,7 +58,7 @@ mod tests {
     #[test]
     fn builds_compact_report() {
         let rep = build_report(&["composition failed on /Users/bob/app"]);
-        assert!(rep.contains("Versailles "));
+        assert!(rep.contains("MoonFall "));
         assert!(rep.contains("/Users/<user>/app"));
         assert!(!rep.contains("bob"));
     }

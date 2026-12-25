@@ -250,7 +250,7 @@ fn message(from: &str, to: &str, subject: &str, text: &str) -> String {
     let subject: String = subject.chars().filter(|c| !c.is_control()).take(SUBJECT_MAX).collect();
     let text: String = text.chars().take(MESSAGE_MAX * 4).collect::<String>().replace("\r\n", "\n").replace('\n', "\r\n");
     format!(
-        "From: <{from}>\r\nTo: <{to}>\r\nSubject: =?UTF-8?B?{}?=\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\nX-Mailer: Versailles\r\n\r\n{}\r\n",
+        "From: <{from}>\r\nTo: <{to}>\r\nSubject: =?UTF-8?B?{}?=\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\nX-Mailer: MoonFall\r\n\r\n{}\r\n",
         crate::capture::base64(subject.as_bytes()),
         base64_lines(text.as_bytes()),
     )
@@ -269,7 +269,7 @@ pub fn send_email(to: &str, subject: &str, text: &str) -> Result<(), String> {
     // curl reads its config, with the login, from stdin, so the message goes in a file of its own
     // that is removed right after.
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let path = std::env::temp_dir().join(format!("versailles-mail-{}-{nanos}.eml", std::process::id()));
+    let path = std::env::temp_dir().join(format!("moonfall-mail-{}-{nanos}.eml", std::process::id()));
     std::fs::write(&path, message(&mail.from, &to, subject, text)).map_err(|_| "Não consegui preparar o e-mail.".to_owned())?;
     let config = format!(
         "url = {}\nmail-from = {}\nmail-rcpt = {}\nuser = {}\nupload-file = {}\nssl-reqd\n",
@@ -490,7 +490,7 @@ impl ConnectionsHost {
                             b.set(&note_signal, "Cole o webhook e clique em Conectar primeiro.");
                         } else {
                             b.set(&note_signal, "Enviando teste…");
-                            let message = crate::i18n::tr("Versailles conectado. Este é um teste.");
+                            let message = crate::i18n::tr("MoonFall conectado. Este é um teste.");
                             self.tests[i] = Some(spawn(move || post(service, &message)));
                         }
                     }
@@ -554,8 +554,8 @@ impl ConnectionsHost {
                         b.set("emailNote", "Preencha os campos e clique em Conectar primeiro.");
                     } else {
                         b.set("emailNote", "Enviando teste…");
-                        let subject = crate::i18n::tr("Versailles conectado");
-                        let text = crate::i18n::tr("Versailles conectado. Este é um teste.");
+                        let subject = crate::i18n::tr("MoonFall conectado");
+                        let text = crate::i18n::tr("MoonFall conectado. Este é um teste.");
                         self.email_test = Some(spawn(move || send_email("me", &subject, &text)));
                     }
                 }

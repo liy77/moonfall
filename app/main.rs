@@ -1,4 +1,4 @@
-//! Versailles.exe: the Windows app itself. The interface (versailles.mui and its images) is
+//! MoonFall.exe: the Windows app itself. The interface (versailles.mui and its images) is
 //! embedded in the executable; MocidaUI renders it natively and the host modules give it
 //! the microphone, Parakeet, credentials, the final test and the notification-area icon.
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
@@ -85,17 +85,17 @@ const SOURCE: &str = include_str!("../ui/versailles.mui");
 
 fn main() {
     if let Err(message) = run() {
-        tray::fatal(&format!("{}\n\n{message}", i18n::tr("O Versailles não conseguiu abrir.")));
+        tray::fatal(&format!("{}\n\n{message}", i18n::tr("O MoonFall não conseguiu abrir.")));
     }
 }
 
 /// Images are read from disk by the renderer, so the embedded copies are kept in sync under
-/// %LOCALAPPDATA%\Versailles\app (rewritten only when their bytes change).
+/// %LOCALAPPDATA%\MoonFall\app (rewritten only when their bytes change).
 fn unpack() -> Result<PathBuf, String> {
     let dir = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("Versailles")
+        .join("MoonFall")
         .join("app");
     for (name, bytes) in embedded::FILES {
         let path = dir.join(name);
@@ -115,10 +115,11 @@ fn run() -> Result<(), String> {
     let Some(_instance) = tray::SingleInstance::acquire() else {
         return Ok(());
     };
+    tray::migrate_from_versailles();
     let dir = unpack()?;
     let onboarded = tray::onboarded();
     let background = onboarded && std::env::args().any(|a| a == "--background");
-    // Once set up, Versailles opens on Ajustes, like the macOS app. Started hidden, it holds an
+    // Once set up, MoonFall opens on Ajustes, like the macOS app. Started hidden, it holds an
     // empty screen until the window is shown, so the pill opens without tearing Ajustes down.
     let source = if background {
         tray::start_idle();

@@ -59,7 +59,7 @@ pub fn check_latest() -> Result<Option<Release>, String> {
         "-H",
         "Accept: application/vnd.github+json",
         "-H",
-        "User-Agent: Versailles",
+        "User-Agent: MoonFall",
         LATEST_RELEASE_URL,
     ]);
     #[cfg(target_os = "windows")]

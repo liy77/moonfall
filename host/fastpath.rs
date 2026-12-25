@@ -177,28 +177,39 @@ fn shortcuts(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Best Start menu match: same name, then a name that starts with it, then one containing it.
+/// Best Start menu match: same name, then a name that starts with it, then one with it as whole
+/// words ("code" finds "Visual Studio Code", "dia" never finds "Windows Media Player").
 fn find_installed(name: &str) -> Option<(String, PathBuf)> {
     let mut all = Vec::new();
     for dir in start_menu_dirs() {
         shortcuts(&dir, 3, &mut all);
     }
     let stem = |p: &PathBuf| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let skip = |s: &str| {
-        let s = s.to_lowercase();
-        s.contains("uninstall") || s.contains("desinstalar")
+    // Shortcuts nobody means by a short name: these open only when asked for by their own words.
+    const ONLY_BY_NAME: [&str; 9] =
+        ["media player", "command prompt for vs", "native tools", "cross tools", "readme", "documentation", "website", "manual", "release notes"];
+    let skip = |lower: &str| {
+        lower.contains("uninstall")
+            || lower.contains("desinstalar")
+            || ONLY_BY_NAME.iter().any(|w| lower.contains(w) && !name.contains(w))
     };
+    let words = |s: &str| s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    let wanted = words(name);
+    if wanted.chars().count() < 2 {
+        return None;
+    }
     for rank in 0..3 {
         for p in &all {
             let display = stem(p);
-            if skip(&display) {
+            let lower = display.to_lowercase();
+            if skip(&lower) {
                 continue;
             }
-            let lower = display.to_lowercase();
+            let spoken = words(&lower);
             let hit = match rank {
-                0 => lower == name,
-                1 => lower.starts_with(name),
-                _ => name.len() >= 3 && lower.contains(name),
+                0 => lower == name || spoken == wanted,
+                1 => wanted.chars().count() >= 3 && (spoken.starts_with(&format!("{wanted} ")) || spoken == wanted),
+                _ => wanted.chars().count() >= 4 && format!(" {spoken} ").contains(&format!(" {wanted} ")),
             };
             if hit {
                 return Some((display, p.clone()));
@@ -592,10 +603,10 @@ mod actions {
     /// Greetings and thanks: answered here, without a round trip to a model.
     fn small_talk(joined: &str) -> Option<&'static str> {
         const HELLO: &[&str] =
-            &["oi", "ola", "oie", "oi versailles", "ola versailles", "e ai", "bom dia", "boa tarde", "boa noite", "hello", "hi", "hey", "hi there", "good morning"];
+            &["oi", "ola", "oie", "oi versailles", "ola versailles", "oi moonfall", "ola moonfall", "e ai", "bom dia", "boa tarde", "boa noite", "hello", "hi", "hey", "hi there", "good morning"];
         const THANKS: &[&str] = &[
             "obrigado", "obrigada", "muito obrigado", "muito obrigada", "brigado", "brigada", "valeu", "obrigado versailles", "obrigada versailles",
-            "thanks", "thank you", "thanks a lot", "thank you so much",
+            "obrigado moonfall", "obrigada moonfall", "valeu moonfall", "thanks", "thank you", "thanks a lot", "thank you so much",
         ];
         if HELLO.contains(&joined) {
             Some("Oi! Em que posso ajudar?")
@@ -937,7 +948,7 @@ mod action_tests {
     #[test]
     fn quick_answers() {
         assert_eq!(parse("Oi!"), Some(Action::Reply("Oi! Em que posso ajudar?")));
-        assert_eq!(parse("Obrigado, Versailles."), Some(Action::Reply("De nada!")));
+        assert_eq!(parse("Obrigado, MoonFall."), Some(Action::Reply("De nada!")));
         assert_eq!(parse("oi, abre o spotify"), None);
         assert_eq!(parse("bloqueia o computador"), Some(Action::Lock));
         assert_eq!(parse("trava a tela"), Some(Action::Lock));
@@ -980,6 +991,13 @@ mod tests {
         for spoken in ["meu navegador", "o navegador aí", "minha internet", "browser tá"] {
             let (name, target) = resolve_spoken(spoken).unwrap_or_else(|| panic!("{spoken}"));
             assert!(!name.to_lowercase().contains("media player") && !target.to_lowercase().contains("wmplayer"), "{spoken}: {name} {target}");
+        }
+        // Pieces of other words never pick Media Player or a developer prompt.
+        for spoken in ["dia", "windows", "player", "ows", "x", "x no", "media"] {
+            if let Some((name, _)) = resolve_spoken(spoken) {
+                let name = name.to_lowercase();
+                assert!(!name.contains("media player") && !name.contains("command prompt"), "{spoken}: {name}");
+            }
         }
     }
 

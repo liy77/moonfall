@@ -40,7 +40,7 @@ foreach ($c in $Clicks.Split(";")) {
     [ClickWin]::mouse_event(2, 0, 0, 0, 0); Start-Sleep -Milliseconds 70; [ClickWin]::mouse_event(4, 0, 0, 0, 0)
     Start-Sleep -Milliseconds 1200
     if ($p.HasExited) { "exited after click $step at $c (code $($p.ExitCode))"; break }
-    & "$PSScriptRoot\capture-window.ps1" -Title Versailles -Out (Join-Path $OutDir "step-$step.png") | Out-Null
+    & "$PSScriptRoot\capture-window.ps1" -Title MoonFall -Out (Join-Path $OutDir "step-$step.png") | Out-Null
     "step $step ok ($c)"
 }
 Get-Content $err

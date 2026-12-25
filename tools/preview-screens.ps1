@@ -15,7 +15,7 @@ foreach ($s in $shots) {
     [IO.File]::WriteAllText($file, $variant, (New-Object Text.UTF8Encoding $false))
     $p = Start-Process -FilePath $exe -ArgumentList "_preview.mui" -WorkingDirectory $ui -PassThru
     Start-Sleep -Milliseconds 2500
-    & (Join-Path $PSScriptRoot "capture-window.ps1") -Title "Versailles" -Out (Join-Path $OutDir "$($s.name).png")
+    & (Join-Path $PSScriptRoot "capture-window.ps1") -Title "MoonFall" -Out (Join-Path $OutDir "$($s.name).png")
     Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 300
 }

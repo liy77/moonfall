@@ -1,4 +1,4 @@
-//! Resident-app shell for Versailles: one instance, system tray / menu bar integration,
+//! Resident-app shell for MoonFall: one instance, system tray / menu bar integration,
 //! close-to-tray, global shortcut and launch-at-login.
 #[cfg(target_os = "windows")]
 mod imp {
@@ -92,7 +92,7 @@ const CMD_OPEN: usize = 1;
 const CMD_SETTINGS: usize = 2;
 const CMD_QUIT: usize = 3;
 const HOTKEY_ID: i32 = 1;
-const TRAY_CLASS: &str = "VersaillesTray";
+const TRAY_CLASS: &str = "MoonFallTray";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
 #[repr(C)]
@@ -320,7 +320,7 @@ fn wide(s: &str) -> Vec<u16> {
 static TRAY: AtomicIsize = AtomicIsize::new(0);
 static MAIN: AtomicIsize = AtomicIsize::new(0);
 
-/// The Versailles window (its pill lives on the same one): the monitor it is on is the one in use.
+/// The MoonFall window (its pill lives on the same one): the monitor it is on is the one in use.
 pub fn main_window() -> isize {
     MAIN.load(Ordering::SeqCst)
 }
@@ -353,8 +353,11 @@ pub fn notice(b: &mut SignalBridge<'_>, text: &str) {
     b.set_i32("pillAgent", 3);
 }
 
-/// The icon of the app currently being opened (32x32 premultiplied BGRA) and when it was set.
+/// The icon of the app currently being opened (premultiplied BGRA, `APP_ICON_SIZE` square) and
+/// when it was set.
 static APP_ICON: std::sync::Mutex<Option<(Vec<u32>, std::time::Instant)>> = std::sync::Mutex::new(None);
+const APP_ICON_SIZE: i32 = 64;
+const APP_ICON_SECONDS: u64 = 30;
 
 #[repr(C)]
 struct ShFileInfoW {
@@ -373,6 +376,27 @@ extern "system" {
 extern "system" {
     fn DrawIconEx(dc: isize, x: i32, y: i32, icon: isize, cx: i32, cy: i32, step: u32, brush: isize, flags: u32) -> i32;
     fn DestroyIcon(icon: isize) -> i32;
+    fn PrivateExtractIconsW(file: *const u16, index: i32, cx: i32, cy: i32, icons: *mut isize, ids: *mut u32, n: u32, flags: u32) -> u32;
+}
+
+/// The icon a shortcut or program shows, at `size` and without the shortcut arrow: from the
+/// file its icon lives in, or the shell's own (32 px) when it has none.
+fn app_hicon(path: &[u16], size: i32) -> Option<(isize, i32)> {
+    const SHGFI_ICON: u32 = 0x100;
+    const SHGFI_ICONLOCATION: u32 = 0x1000;
+    let mut info = ShFileInfoW { icon: 0, i_icon: 0, attributes: 0, display_name: [0; 260], type_name: [0; 80] };
+    let size_of = std::mem::size_of::<ShFileInfoW>() as u32;
+    if unsafe { SHGetFileInfoW(path.as_ptr(), 0, &mut info, size_of, SHGFI_ICONLOCATION) } != 0 && info.display_name[0] != 0 {
+        let mut icon = 0isize;
+        let mut id = 0u32;
+        let got = unsafe { PrivateExtractIconsW(info.display_name.as_ptr(), info.i_icon, size, size, &mut icon, &mut id, 1, 0) };
+        if got == 1 && icon != 0 {
+            return Some((icon, size));
+        }
+    }
+    let mut info = ShFileInfoW { icon: 0, i_icon: 0, attributes: 0, display_name: [0; 260], type_name: [0; 80] };
+    let ok = unsafe { SHGetFileInfoW(path.as_ptr(), 0, &mut info, size_of, SHGFI_ICON) };
+    (ok != 0 && info.icon != 0).then_some((info.icon, 32))
 }
 
 /// Extracts the shell icon for `target` (an .exe or .lnk path) and shows it in the left slot
@@ -397,15 +421,8 @@ pub fn set_app_icon(target: &str) {
         }
     };
     let wide: Vec<u16> = resolved.encode_utf16().chain(Some(0)).collect();
-    let mut info = ShFileInfoW { icon: 0, i_icon: 0, attributes: 0, display_name: [0; 260], type_name: [0; 80] };
-    // SHGFI_ICON (0x100) | SHGFI_LARGEICON (0x0)
-    let ok = unsafe {
-        SHGetFileInfoW(wide.as_ptr(), 0, &mut info, std::mem::size_of::<ShFileInfoW>() as u32, 0x0100)
-    };
-    if ok == 0 || info.icon == 0 {
-        return;
-    }
-    const N: i32 = 32;
+    let Some((hicon, drawn)) = app_hicon(&wide, APP_ICON_SIZE) else { return };
+    const N: i32 = APP_ICON_SIZE;
     let dc = unsafe { CreateCompatibleDC(0) };
     let mut bits: *mut u8 = std::ptr::null_mut();
     let bmi = PillBitmapInfo {
@@ -427,8 +444,9 @@ pub fn set_app_icon(target: &str) {
         let old = unsafe { SelectObject(dc, bmp) };
         let slice = unsafe { std::slice::from_raw_parts_mut(bits as *mut u32, (N * N) as usize) };
         slice.fill(0);
-        // DI_NORMAL = 3
-        unsafe { DrawIconEx(dc, 0, 0, info.icon, N, N, 0, 0, 3) };
+        // DI_NORMAL = 3. A 32 px shell icon is drawn at its own size, centred, not stretched.
+        let at = (N - drawn) / 2;
+        unsafe { DrawIconEx(dc, at, at, hicon, drawn, drawn, 0, 0, 3) };
         // Ensure premultiplied BGRA (some legacy icons leave alpha 0 on opaque pixels).
         let any_alpha = slice.iter().any(|p| (*p >> 24) != 0);
         pixels = slice
@@ -447,7 +465,7 @@ pub fn set_app_icon(target: &str) {
     }
     unsafe {
         DeleteDC(dc);
-        DestroyIcon(info.icon);
+        DestroyIcon(hicon);
     }
     if !pixels.is_empty() {
         if let Ok(mut slot) = APP_ICON.lock() {
@@ -458,7 +476,7 @@ pub fn set_app_icon(target: &str) {
     }
 }
 
-/// Clears the temporary app icon so the Versailles logo returns.
+/// Clears the temporary app icon so the MoonFall logo returns.
 pub fn clear_app_icon() {
     if let Ok(mut slot) = APP_ICON.lock() {
         if slot.take().is_some() {
@@ -467,42 +485,59 @@ pub fn clear_app_icon() {
     }
 }
 
-fn draw_app_icon(pixels: &mut [u32], w: i32, h: i32, scale: f32) {
-    let icon = {
-        let Ok(mut slot) = APP_ICON.lock() else { return };
-        if slot.as_ref().is_some_and(|(_, at)| at.elapsed() > std::time::Duration::from_secs(30)) {
-            *slot = None;
-            return;
-        }
-        slot.as_ref().map(|(p, _)| p.clone())
-    };
-    let Some(icon) = icon else { return };
-    // Clear the left Versailles logo slot before drawing the app's icon.
-    let (cx0, cy0) = ((14. * scale).floor() as i32, (12. * scale).floor() as i32);
-    let (cx1, cy1) = ((50. * scale).ceil() as i32, (48. * scale).ceil() as i32);
-    for py in cy0.max(0)..cy1.min(h) {
-        for px in cx0.max(0)..cx1.min(w) {
-            pixels[(py * w + px) as usize] = 0;
-        }
+/// Whether an app's icon replaces the logo now (the .mui hides the logo meanwhile).
+fn app_icon_shown() -> bool {
+    let Ok(mut slot) = APP_ICON.lock() else { return false };
+    if slot.as_ref().is_some_and(|(_, at)| at.elapsed() > std::time::Duration::from_secs(APP_ICON_SECONDS)) {
+        *slot = None;
+        LAYER_DIRTY.store(true, Ordering::SeqCst);
     }
+    slot.is_some()
+}
+
+/// Paints the app's icon over the glass in the logo's place, filtered down to the pill's scale.
+fn draw_app_icon(pixels: &mut [u32], w: i32, h: i32, scale: f32) {
+    if !app_icon_shown() {
+        return;
+    }
+    let Some(icon) = APP_ICON.lock().ok().and_then(|s| s.as_ref().map(|(p, _)| p.clone())) else { return };
+    let n = APP_ICON_SIZE as usize;
     let (x0, y0) = ((16. * scale).round() as i32, (14. * scale).round() as i32);
     let sz = (32. * scale).round().max(1.) as i32;
+    let ratio = n as f32 / sz as f32;
+    let channel = |p: u32, shift: u32| ((p >> shift) & 0xff) as f32;
     for dy in 0..sz {
         let py = y0 + dy;
         if py < 0 || py >= h {
             continue;
         }
-        let sy = ((dy as f32 + 0.5) * 32. / sz as f32).floor().clamp(0., 31.) as usize;
         for dx in 0..sz {
             let px = x0 + dx;
             if px < 0 || px >= w {
                 continue;
             }
-            let sx = ((dx as f32 + 0.5) * 32. / sz as f32).floor().clamp(0., 31.) as usize;
-            let src = icon[sy * 32 + sx];
-            if (src >> 24) > 0 {
-                pixels[(py * w + px) as usize] = src;
+            // Box filter over the source pixels this output pixel covers (premultiplied).
+            let (sx0, sy0) = ((dx as f32 * ratio) as usize, (dy as f32 * ratio) as usize);
+            let (sx1, sy1) = ((((dx + 1) as f32 * ratio).ceil() as usize).clamp(sx0 + 1, n), (((dy + 1) as f32 * ratio).ceil() as usize).clamp(sy0 + 1, n));
+            let mut sum = [0f32; 4];
+            for sy in sy0..sy1 {
+                for sx in sx0..sx1 {
+                    let p = icon[sy * n + sx];
+                    for (k, shift) in [24, 16, 8, 0].into_iter().enumerate() {
+                        sum[k] += channel(p, shift);
+                    }
+                }
             }
+            let count = ((sx1 - sx0) * (sy1 - sy0)) as f32;
+            let [a, r, g, b] = sum.map(|v| v / count);
+            if a < 0.5 {
+                continue;
+            }
+            let i = (py * w + px) as usize;
+            let dst = pixels[i];
+            let keep = 1. - a / 255.;
+            let over = |src: f32, shift: u32| ((src + channel(dst, shift) * keep).round().min(255.) as u32) << shift;
+            pixels[i] = over(a, 24) | over(r, 16) | over(g, 8) | over(b, 0);
         }
     }
 }
@@ -636,7 +671,7 @@ fn pill_frame_ms() -> u32 {
 
 pub fn fatal(message: &str) {
     let text = wide(message);
-    let caption = wide("Versailles");
+    let caption = wide("MoonFall");
     unsafe { MessageBoxW(0, text.as_ptr(), caption.as_ptr(), 0x10) };
 }
 
@@ -646,7 +681,7 @@ pub struct SingleInstance(#[allow(dead_code)] isize);
 
 impl SingleInstance {
     pub fn acquire() -> Option<Self> {
-        let name = wide("Local\\Versailles.App");
+        let name = wide("Local\\MoonFall.App");
         let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
         if handle != 0 && unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
             return Some(Self(handle));
@@ -666,11 +701,36 @@ pub fn data_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("Versailles")
+        .join("MoonFall")
 }
 
 pub fn onboarded() -> bool {
     data_dir().join("onboarded").is_file()
+}
+
+/// The app was called Versailles: its settings, models and autostart entry move over once.
+pub fn migrate_from_versailles() {
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let (old, new) = (base.join("Versailles"), data_dir());
+    if old.is_dir() && !new.exists() {
+        let _ = std::fs::rename(&old, &new);
+    }
+    let (sub, name) = (wide(RUN_KEY), wide("Versailles"));
+    let mut key = 0isize;
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &mut key) } != 0 {
+        return;
+    }
+    let mut len = 0u32;
+    let found = unsafe {
+        RegQueryValueExW(key, name.as_ptr(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut len)
+    } == 0;
+    if found {
+        unsafe { RegDeleteValueW(key, name.as_ptr()) };
+    }
+    unsafe { RegCloseKey(key) };
+    if found {
+        set_launch_at_login(true);
+    }
 }
 
 fn mark_onboarded() {
@@ -687,7 +747,7 @@ fn launch_command() -> Option<String> {
 }
 
 fn launch_at_login() -> bool {
-    let (sub, name) = (wide(RUN_KEY), wide("Versailles"));
+    let (sub, name) = (wide(RUN_KEY), wide("MoonFall"));
     let mut key = 0isize;
     if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_QUERY_VALUE, &mut key) } != 0 {
         return false;
@@ -701,7 +761,7 @@ fn launch_at_login() -> bool {
 }
 
 fn set_launch_at_login(on: bool) {
-    let (sub, name) = (wide(RUN_KEY), wide("Versailles"));
+    let (sub, name) = (wide(RUN_KEY), wide("MoonFall"));
     let mut key = 0isize;
     if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_SET_VALUE, &mut key) } != 0 {
         return;
@@ -943,7 +1003,7 @@ const CANVAS_SUBCLASS_ID: usize = 0x7e12;
 fn present_message() -> u32 {
     let mut id = PRESENT_MSG.load(Ordering::Relaxed);
     if id == 0 {
-        let name = wide("VersaillesPillPresent");
+        let name = wide("MoonFallPillPresent");
         id = unsafe { RegisterWindowMessageW(name.as_ptr()) };
         PRESENT_MSG.store(id, Ordering::Relaxed);
     }
@@ -1409,7 +1469,7 @@ fn add_icon() {
     data.flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     data.callback_message = WM_TRAY;
     data.icon = app_icon(SM_CXSMICON);
-    for (slot, c) in data.tip.iter_mut().zip("Versailles".encode_utf16()) {
+    for (slot, c) in data.tip.iter_mut().zip("MoonFall".encode_utf16()) {
         *slot = c;
     }
     unsafe { Shell_NotifyIconW(NIM_ADD, &mut data) };
@@ -1425,7 +1485,7 @@ fn show_menu(hwnd: Hwnd) {
     if menu == 0 {
         return;
     }
-    let items: [(usize, &str); 3] = [(CMD_OPEN, "Abrir o Versailles"), (CMD_SETTINGS, "Ajustes…"), (CMD_QUIT, "Sair do Versailles")];
+    let items: [(usize, &str); 3] = [(CMD_OPEN, "Abrir o MoonFall"), (CMD_SETTINGS, "Ajustes…"), (CMD_QUIT, "Sair do MoonFall")];
     for (id, label) in items {
         if id == CMD_QUIT {
             unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null()) };
@@ -1488,7 +1548,7 @@ unsafe extern "system" fn tray_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam:
     0
 }
 
-/// Closing the window keeps Versailles running in the notification area, as on macOS.
+/// Closing the window keeps MoonFall running in the notification area, as on macOS.
 unsafe extern "system" fn main_subclass(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize, _: usize, _: usize) -> isize {
     if msg == WM_CLOSE && !QUITTING.load(Ordering::SeqCst) {
         if PILL.load(Ordering::SeqCst) {
@@ -1576,7 +1636,7 @@ unsafe extern "system" fn find_main(hwnd: Hwnd, _: isize) -> i32 {
     }
     let mut buf = [0u16; 64];
     let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), 64) };
-    if String::from_utf16_lossy(&buf[..n.max(0) as usize]) == "Versailles" {
+    if String::from_utf16_lossy(&buf[..n.max(0) as usize]) == "MoonFall" {
         MAIN.store(hwnd, Ordering::SeqCst);
         return 0;
     }
@@ -1605,7 +1665,7 @@ pub fn install() {
         icon_small: 0,
     };
     unsafe { RegisterClassExW(&wc) };
-    let title = wide("Versailles Tray");
+    let title = wide("MoonFall Tray");
     // A hidden top-level window (not message-only) also receives TaskbarCreated after Explorer restarts.
     let tray = unsafe {
         CreateWindowExW(0, class.as_ptr(), title.as_ptr(), 0, 0, 0, 0, 0, 0, 0, instance, std::ptr::null_mut())
@@ -1645,6 +1705,10 @@ impl TrayHost {
             self.initialized = true;
             self.launch = i32::from(launch_at_login());
             b.set_i32("launchAtLogin", self.launch);
+        }
+        let icon = i32::from(app_icon_shown());
+        if b.get_i32("pillAppIcon") != icon {
+            b.set_i32("pillAppIcon", icon);
         }
         match REQUEST.swap(0, Ordering::SeqCst) {
             request @ (1 | 4) => {
@@ -1778,7 +1842,7 @@ impl TrayHost {
                     // PowerToys Run takes Alt + Espaço by default.
                     shortcut = ("Ctrl Alt".into(), "Espaço".into());
                     b.set("shortcutA", "Ctrl Alt");
-                    "Alt + Espaço já é usado por outro app neste PC (por exemplo, o PowerToys Run). O Versailles ficou com Ctrl + Alt + Espaço."
+                    "Alt + Espaço já é usado por outro app neste PC (por exemplo, o PowerToys Run). O MoonFall ficou com Ctrl + Alt + Espaço."
                 } else {
                     "O Windows reserva essa combinação ou outro app já usa. Escolha outra."
                 };
@@ -1832,7 +1896,7 @@ mod imp {
     pub fn set_listening(_level: Option<i32>) {}
 
     pub fn fatal(message: &str) {
-        eprintln!("Versailles fatal: {message}");
+        eprintln!("MoonFall fatal: {message}");
     }
 
     pub fn open_pill_with(_text: String) {
@@ -1870,6 +1934,7 @@ mod imp {
     pub fn relaunch() {}
     pub fn wait_for_previous() {}
     pub fn install() {}
+    pub fn migrate_from_versailles() {}
 
     #[derive(Default)]
     pub struct TrayHost {

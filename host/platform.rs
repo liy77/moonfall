@@ -14,8 +14,8 @@ pub fn no_window(cmd: &mut Command) -> &mut Command {
 }
 
 /// Persistent app data directory:
-/// - Windows: `%LOCALAPPDATA%\Versailles`
-/// - macOS:   `~/Library/Application Support/Versailles`
+/// - Windows: `%LOCALAPPDATA%\MoonFall`
+/// - macOS:   `~/Library/Application Support/MoonFall`
 /// - Linux:   `$XDG_DATA_HOME/versailles` or `~/.local/share/versailles`
 pub fn data_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
@@ -23,7 +23,7 @@ pub fn data_dir() -> PathBuf {
         std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."))
-            .join("Versailles")
+            .join("MoonFall")
     }
     #[cfg(target_os = "macos")]
     {
@@ -32,7 +32,7 @@ pub fn data_dir() -> PathBuf {
             .unwrap_or_else(|| PathBuf::from("."))
             .join("Library")
             .join("Application Support")
-            .join("Versailles")
+            .join("MoonFall")
     }
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {

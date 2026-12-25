@@ -1,4 +1,4 @@
-# Builds app/versailles.ico (PNG-compressed entries) from the official app icon.
+# Builds app/moonfall.ico (PNG-compressed entries) from the official app icon.
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Drawing
 $root = Split-Path $PSScriptRoot -Parent
@@ -30,6 +30,6 @@ for ($i = 0; $i -lt $sizes.Count; $i++) {
 }
 foreach ($img in $images) { $w.Write($img) }
 $w.Flush()
-$dest = Join-Path $root "app\versailles.ico"
+$dest = Join-Path $root "app\moonfall.ico"
 [IO.File]::WriteAllBytes($dest, $out.ToArray())
 "$dest $($out.Length) bytes"

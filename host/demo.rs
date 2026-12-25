@@ -80,7 +80,7 @@ enum DemoResult {
 impl DemoResult {
     fn message(&self) -> &'static str {
         match self {
-            Self::Succeeded => "A Calculadora foi aberta pelo Versailles.",
+            Self::Succeeded => "A Calculadora foi aberta pelo MoonFall.",
             Self::ActionDidNotRun => {
                 "A ação não rodou. Tente de novo ou use Pular teste para continuar e refazer depois nos Ajustes."
             }

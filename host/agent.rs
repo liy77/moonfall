@@ -32,6 +32,15 @@ pub fn submit(text: String) {
     }
 }
 
+static HEARD: Mutex<Option<crate::wake::called::Spoken>> = Mutex::new(None);
+
+/// What the person said while a turn runs (from the listener's thread).
+pub fn heard_during_turn(spoken: crate::wake::called::Spoken) {
+    if let Ok(mut slot) = HEARD.lock() {
+        *slot = Some(spoken);
+    }
+}
+
 enum Outcome {
     Done,
     Answer(String),
@@ -66,6 +75,8 @@ pub struct AgentHost {
     current: String,
     /// The request and the question the agent asked about it, waiting for the person's reply.
     asked: Option<(String, String)>,
+    /// Said aloud while the turn ran: the turn stops and the request runs again with it.
+    correction: Option<String>,
 }
 
 fn short(text: &str, max: usize) -> String {
@@ -96,7 +107,7 @@ impl AgentHost {
 
     pub fn tick(&mut self, b: &mut SignalBridge<'_>) {
         if let Some(text) = REQUEST.lock().ok().and_then(|mut s| s.take()) {
-            self.start(b, text);
+            self.start(b, text.clone(), &text);
         }
         if b.get_i32("pillAgentReset") == 1 {
             crate::tray::clear_app_icon();
@@ -109,7 +120,12 @@ impl AgentHost {
             b.set_i32("pillAgent", 0);
             b.set("pillTitle", i18n::tr(if self.asked.is_some() { "Sua resposta" } else { "Digite seu pedido" }));
         }
-        let Some(worker) = &self.worker else { return };
+        let Some(worker) = &self.worker else {
+            if let Ok(mut slot) = HEARD.lock() {
+                *slot = None;
+            }
+            return;
+        };
         if b.get_i32("pillStop") == 1 {
             b.set_i32("pillStop", 0);
             worker.cancel.store(true, Ordering::SeqCst);
@@ -117,6 +133,14 @@ impl AgentHost {
         if !tray::pill_open() {
             worker.cancel.store(true, Ordering::SeqCst);
         }
+        if let Some(spoken) = HEARD.lock().ok().and_then(|mut s| s.take()) {
+            worker.cancel.store(true, Ordering::SeqCst);
+            if let crate::wake::called::Spoken::Correct(text) = spoken {
+                b.set("pillText", text.as_str());
+                self.correction = Some(text);
+            }
+        }
+        let Some(worker) = &self.worker else { return };
         let decision = b.get_i32("pillDecision");
         if decision != 0 {
             b.set_i32("pillDecision", 0);
@@ -136,7 +160,10 @@ impl AgentHost {
             if phase == 2 && self.shown.as_ref().is_none_or(|s| s.2 != 2) {
                 speech::speak(&format!("{} {}", i18n::tr(&title), i18n::tr(&detail)));
             }
-            self.show(b, &title, &detail, phase);
+            match self.correction.clone() {
+                Some(text) => self.show(b, "Corrigindo…", &short(&text, 80), 1),
+                None => self.show(b, &title, &detail, phase),
+            }
             b.keep_animating();
             return;
         };
@@ -144,6 +171,16 @@ impl AgentHost {
             if let Some(h) = w.handle.take() {
                 let _ = h.join();
             }
+        }
+        if let Some(text) = self.correction.take() {
+            journal::record(&self.current, Kind::Cancelled, "");
+            BUSY.store(false, Ordering::SeqCst);
+            tray::agent_finished();
+            self.shown = None;
+            self.asked = None;
+            let request = format!("{}\n(Correção dita enquanto você agia: {text})", self.current);
+            self.start(b, request, &text);
+            return;
         }
         BUSY.store(false, Ordering::SeqCst);
         tray::agent_finished();
@@ -196,7 +233,8 @@ impl AgentHost {
         }
     }
 
-    fn start(&mut self, b: &mut SignalBridge<'_>, text: String) {
+    /// `shown` is what the pill shows of the request (the correction alone when one restarts it).
+    fn start(&mut self, b: &mut SignalBridge<'_>, text: String, shown: &str) {
         if self.worker.is_some() {
             return;
         }
@@ -218,7 +256,7 @@ impl AgentHost {
             None => text.clone(),
         };
         self.current = request.clone();
-        let state = Arc::new(Mutex::new(State { title: "Pensando…".into(), detail: short(&text, 80), phase: 1, ..Default::default() }));
+        let state = Arc::new(Mutex::new(State { title: "Pensando…".into(), detail: short(shown, 80), phase: 1, ..Default::default() }));
         let cancel = Arc::new(AtomicBool::new(false));
         BUSY.store(true, Ordering::SeqCst);
         tray::agent_started();
@@ -227,7 +265,7 @@ impl AgentHost {
         let handle = {
             let (state, cancel) = (state.clone(), cancel.clone());
             std::thread::Builder::new()
-                .name("versailles-agent".into())
+                .name("moonfall-agent".into())
                 .spawn(move || {
                     let outcome = run(request, target, &state, &cancel, chain, pill);
                     if let Ok(mut s) = state.lock() {
@@ -246,7 +284,7 @@ impl AgentHost {
         b.set("pillText", "");
         self.shown = None;
         self.react(b, 0);
-        self.show(b, "Pensando…", &short(&text, 80), 1);
+        self.show(b, "Pensando…", &short(shown, 80), 1);
         self.worker = Some(Worker { state, cancel, handle });
         b.keep_animating();
     }

@@ -601,7 +601,7 @@ fn claude_command(program: &ClaudeProgram) -> Command {
             command.env(name, value);
         }
     }
-    let dir = std::env::temp_dir().join("versailles-claude-code");
+    let dir = std::env::temp_dir().join("moonfall-claude-code");
     let _ = std::fs::create_dir_all(&dir);
     command.current_dir(dir);
     command

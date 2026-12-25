@@ -31,7 +31,7 @@ fn err(e: impl std::fmt::Display) -> String {
 /// ONNX Runtime allows one environment per process; it lives as long as the app.
 fn environment() -> Result<&'static Environment, String> {
     static ENV: OnceLock<Result<Environment, String>> = OnceLock::new();
-    ENV.get_or_init(|| ort::environment::init().with_name("versailles").build().map_err(err))
+    ENV.get_or_init(|| ort::environment::init().with_name("moonfall").build().map_err(err))
         .as_ref()
         .map_err(Clone::clone)
 }
@@ -109,7 +109,7 @@ fn cache() -> &'static Cache {
     static CACHE: OnceLock<Cache> = OnceLock::new();
     CACHE.get_or_init(|| {
         std::thread::Builder::new()
-            .name("versailles-asr-release".into())
+            .name("moonfall-asr-release".into())
             .spawn(release_when_unused)
             .ok();
         Cache { models: Mutex::new((None, Instant::now())), used: Condvar::new() }
@@ -180,7 +180,7 @@ fn with_models<T>(dir: &Path, f: impl FnOnce(&mut Models) -> Result<T, String>) 
 /// Loads the models in the background (dictation started); a no-op when already loaded.
 pub fn warm(dir: &Path) {
     let dir = dir.to_owned();
-    let _ = std::thread::Builder::new().name("versailles-asr-warm".into()).spawn(move || {
+    let _ = std::thread::Builder::new().name("moonfall-asr-warm".into()).spawn(move || {
         let _ = with_models(&dir, |_| Ok(()));
     });
 }

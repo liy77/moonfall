@@ -163,6 +163,20 @@ pub(crate) fn hold_parakeet(on: bool) {
     let _ = on;
 }
 
+/// Whether a live transcript stops where a sentence cannot end ("abre o X no", "manda pra").
+pub(crate) fn sounds_unfinished(text: &str) -> bool {
+    const OPEN_ENDINGS: &[&str] = &[
+        "no", "na", "nos", "nas", "o", "a", "os", "as", "de", "do", "da", "dos", "das", "em", "e", "pra", "pro", "para", "com", "um", "uma",
+        "que", "ou", "pelo", "pela", "por", "meu", "minha", "seu", "sua", "mas", "se", "the", "to", "in", "on", "of", "and", "my", "with", "for", "at",
+    ];
+    let text = text.trim();
+    if text.ends_with(',') {
+        return true;
+    }
+    let last = text.trim_end_matches(|c: char| !c.is_alphanumeric()).rsplit(|c: char| !c.is_alphanumeric()).next().unwrap_or("");
+    OPEN_ENDINGS.contains(&crate::safety::fold(last).as_str())
+}
+
 /// Cuts what a microphone records into utterances by its level: one starts when the voice rises
 /// and ends after a pause. Shared by the name listener and the spoken answer.
 pub(crate) struct Utterances {
@@ -178,11 +192,24 @@ impl Utterances {
     /// Feeds the meter level and how many samples `buffer` holds; returns a finished utterance.
     /// Keeps the buffer short while nobody speaks.
     pub(crate) fn feed(&mut self, level: i32, buffer: &Mutex<Vec<i16>>, pause: Duration, longest: Duration) -> Option<Vec<i16>> {
+        self.feed_at(level, buffer, pause, longest, SPEECH_LEVEL, QUIET_LEVEL)
+    }
+
+    /// `feed` with the levels that count as talking and as quiet chosen by the caller.
+    pub(crate) fn feed_at(
+        &mut self,
+        level: i32,
+        buffer: &Mutex<Vec<i16>>,
+        pause: Duration,
+        longest: Duration,
+        speech: i32,
+        quiet: i32,
+    ) -> Option<Vec<i16>> {
         let mut samples = buffer.lock().ok()?;
         let now = Instant::now();
         const LEAD: usize = 16_000 * 3 / 10;
         match self.started {
-            None if level >= SPEECH_LEVEL => {
+            None if level >= speech => {
                 self.started = Some(samples.len().saturating_sub(LEAD));
                 self.quiet_since = None;
             }
@@ -193,9 +220,9 @@ impl Utterances {
                 }
             }
             Some(start) => {
-                if level >= SPEECH_LEVEL {
+                if level >= speech {
                     self.quiet_since = None;
-                } else if level <= QUIET_LEVEL && self.quiet_since.is_none() {
+                } else if level <= quiet && self.quiet_since.is_none() {
                     self.quiet_since = Some(now);
                 }
                 let paused = self.quiet_since.is_some_and(|q| now - q >= pause);
@@ -431,7 +458,7 @@ fn app_data_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("Versailles")
+        .join("MoonFall")
 }
 
 fn parakeet_dir() -> PathBuf {
@@ -644,7 +671,7 @@ fn set_status(slot: &Mutex<String>, msg: &str) {
     }
 }
 
-// --- Settings persistence (%LOCALAPPDATA%\Versailles\settings.json) ---
+// --- Settings persistence (%LOCALAPPDATA%\MoonFall\settings.json) ---
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct VoiceSettings {
@@ -758,9 +785,12 @@ struct Dictation {
 }
 
 /// Speech level (0..100) that counts as talking, and the pause that ends the request.
-const SPEECH_LEVEL: i32 = 38;
-const QUIET_LEVEL: i32 = 22;
-const END_PAUSE: Duration = Duration::from_millis(600);
+/// Through the voice DSP a quiet microphone speaks at 30–42, so talking starts at 32.
+const SPEECH_LEVEL: i32 = 32;
+const QUIET_LEVEL: i32 = 18;
+const END_PAUSE: Duration = Duration::from_millis(1000);
+/// A sentence that stops on "no", "o", "de", "pra"… is still going: the pause may be longer.
+const UNFINISHED_PAUSE: Duration = Duration::from_millis(2200);
 /// While the person speaks, the recording is transcribed again this often, so the text shows
 /// up live and is already done when the pause ends.
 const LIVE_EVERY: Duration = Duration::from_millis(350);
@@ -927,7 +957,8 @@ impl VoiceHost {
                     d.last_pass = now;
                 }
 
-                let paused = d.quiet_since.is_some_and(|q| now - q >= END_PAUSE);
+                let pause = if d.done.as_ref().is_some_and(|(_, text)| sounds_unfinished(text)) { UNFINISHED_PAUSE } else { END_PAUSE };
+                let paused = d.quiet_since.is_some_and(|q| now - q >= pause);
                 let too_long = now - d.started >= MAX_DICTATION;
                 if !d.heard_speech && now - d.started >= NO_SPEECH_TIMEOUT {
                     // Nobody spoke yet: keep listening without holding on to the silence.
@@ -1187,5 +1218,17 @@ impl VoiceHost {
     fn keep_parakeet(&self, on: bool) {
         let dir = parakeet_dir();
         crate::asr::keep_loaded(on && is_parakeet_ready(&dir), &dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unfinished_sentences_wait_longer() {
+        assert!(super::sounds_unfinished("Abra o X no"));
+        assert!(super::sounds_unfinished("manda pra"));
+        assert!(super::sounds_unfinished("abre o Chrome e,"));
+        assert!(!super::sounds_unfinished("Abra o X no navegador."));
+        assert!(!super::sounds_unfinished("abre o bloco de notas"));
     }
 }

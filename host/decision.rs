@@ -48,7 +48,7 @@ fn session_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ID.get_or_init(|| {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        format!("versailles-{:x}-{:x}", nanos, std::process::id())
+        format!("moonfall-{:x}-{:x}", nanos, std::process::id())
     })
 }
 

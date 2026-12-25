@@ -1,6 +1,6 @@
 //! Ajustes › Ações › "Borda na tela enquanto age" (off by default): a glowing frame around the
-//! monitor Versailles is using while an agent turn runs, so the person sees at a glance that
-//! Versailles is acting on the computer. One click-through layered window covers that monitor
+//! monitor MoonFall is using while an agent turn runs, so the person sees at a glance that
+//! MoonFall is acting on the computer. One click-through layered window covers that monitor
 //! and its bitmap is drawn once as a single continuous ring (corners included); only its
 //! opacity breathes. It exists only during a turn and stays out of screenshots and recordings.
 
@@ -172,7 +172,7 @@ impl Session {
     pub fn start() -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
-        let thread = std::thread::Builder::new().name("versailles-border".into()).spawn(move || run(&flag)).ok();
+        let thread = std::thread::Builder::new().name("moonfall-border".into()).spawn(move || run(&flag)).ok();
         Self { stop, thread }
     }
 }
@@ -190,7 +190,7 @@ unsafe extern "system" fn frame_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-/// The monitor Versailles is on: the one of its window, else the one of the window in front.
+/// The monitor MoonFall is on: the one of its window, else the one of the window in front.
 fn in_use_monitor() -> Option<(Rect, f32)> {
     let main = crate::tray::main_window();
     let hwnd = if main != 0 { main } else { unsafe { GetForegroundWindow() } };
@@ -206,7 +206,7 @@ fn in_use_monitor() -> Option<(Rect, f32)> {
     Some((info.monitor, dx.max(96) as f32 / 96.))
 }
 
-/// The glow's colour at `t` (0..1 around the screen): Versailles cyan into a soft violet and back.
+/// The glow's colour at `t` (0..1 around the screen): MoonFall cyan into a soft violet and back.
 fn colour(t: f32) -> [f32; 3] {
     let k = 0.5 - 0.5 * (t * std::f32::consts::TAU).cos();
     let cyan = [0.40, 0.95, 1.0];
@@ -238,7 +238,7 @@ impl Frame {
         if sw <= 0 || sh <= 0 {
             return None;
         }
-        let class: Vec<u16> = "VersaillesScreenBorder".encode_utf16().chain(Some(0)).collect();
+        let class: Vec<u16> = "MoonFallScreenBorder".encode_utf16().chain(Some(0)).collect();
         let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
         let wc = WndClass {
             size: std::mem::size_of::<WndClass>() as u32,

@@ -1,4 +1,4 @@
-# Builds dist\Versailles.exe: icon + version resource, embedded UI, MocidaUI native runtime.
+# Builds dist\MoonFall.exe: icon + version resource, embedded UI, MocidaUI native runtime.
 param([switch]$SkipIcon)
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
@@ -20,13 +20,13 @@ $rc = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filte
     Where-Object FullName -like "*\x64\*" | Sort-Object FullName | Select-Object -Last 1
 if (-not $rc) { throw "rc.exe (Windows SDK) not found" }
 $sdkInclude = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Include" -Directory | Sort-Object Name | Select-Object -Last 1
-$res = Join-Path $app "versailles.res"
+$res = Join-Path $app "moonfall.res"
 Push-Location $app
-& $rc.FullName /nologo /I "$($sdkInclude.FullName)\um" /I "$($sdkInclude.FullName)\shared" /fo $res versailles.rc
+& $rc.FullName /nologo /I "$($sdkInclude.FullName)\um" /I "$($sdkInclude.FullName)\shared" /fo $res moonfall.rc
 Pop-Location
 if ($LASTEXITCODE -ne 0) { throw "rc.exe failed" }
 
-Get-Process Versailles -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process Versailles, MoonFall -ErrorAction SilentlyContinue | Stop-Process -Force
 Push-Location "$mocida\mocida-rs"
 Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
 $env:MOCIDA_LIB_DIR = "$mocida\build\native-webview\Release"
@@ -43,5 +43,5 @@ if ($code -ne 0) { throw "cargo build failed" }
 
 $dist = Join-Path $root "dist"
 New-Item -ItemType Directory -Force $dist | Out-Null
-Copy-Item "$mocida\mocida-rs\target\native\versailles.exe" (Join-Path $dist "Versailles.exe") -Force
-Get-Item (Join-Path $dist "Versailles.exe") | Select-Object FullName, Length
+Copy-Item "$mocida\mocida-rs\target\native\versailles.exe" (Join-Path $dist "MoonFall.exe") -Force
+Get-Item (Join-Path $dist "MoonFall.exe") | Select-Object FullName, Length

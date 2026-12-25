@@ -1,6 +1,6 @@
 //! Local AI model downloads (Kokoro TTS, ShowUI 2B screen vision, Qwen3 4B reasoning).
 //! Mirrors the Parakeet downloader in voice.rs: curl.exe with progress, cancel, and remove,
-//! stored under %LOCALAPPDATA%\Versailles\models\.
+//! stored under %LOCALAPPDATA%\MoonFall\models\.
 
 use mui_runtime::native::SignalBridge;
 use std::fs;

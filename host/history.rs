@@ -1,6 +1,6 @@
 //! The sites this PC's browsers already know, from their own history, so a short name that is
 //! no installed app ("abre o X") opens the site the person visits. Port of
-//! Sources/VersaillesMac/System/BrowserHistorySites.swift.
+//! Sources/MoonFallMac/System/BrowserHistorySites.swift.
 //!
 //! - Read only, local only: each history database is opened read-only and immutable (nothing is
 //!   ever written to it), and only the address and the visit count are read. Nothing leaves the
@@ -155,7 +155,7 @@ fn locate() -> Vec<PathBuf> {
     for root in ["LOCALAPPDATA", "APPDATA"].iter().filter_map(std::env::var_os).map(PathBuf::from) {
         for vendor in dirs(&root) {
             let name = vendor.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-            if matches!(name.as_str(), "packages" | "temp" | "versailles" | "crashdumps") {
+            if matches!(name.as_str(), "packages" | "temp" | "versailles" | "moonfall" | "crashdumps") {
                 continue;
             }
             let places = |dir: &Path, found: &mut Vec<PathBuf>| {
@@ -233,7 +233,7 @@ fn visits(file: &Path) -> Vec<(String, i64)> {
             return rows;
         }
     }
-    let copy = std::env::temp_dir().join(format!("versailles-h-{}.db", std::process::id()));
+    let copy = std::env::temp_dir().join(format!("moonfall-h-{}.db", std::process::id()));
     let rows = std::fs::copy(file, &copy).ok().and_then(|_| read_db(&copy)).unwrap_or_default();
     let _ = std::fs::remove_file(&copy);
     rows
@@ -270,7 +270,7 @@ pub fn refresh_if_stale() {
         true
     });
     if start {
-        let _ = std::thread::Builder::new().name("versailles-history".into()).spawn(rebuild);
+        let _ = std::thread::Builder::new().name("moonfall-history".into()).spawn(rebuild);
     }
 }
 

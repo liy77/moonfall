@@ -1,4 +1,4 @@
-//! Ajustes › Histórico: the requests made to Versailles and how each ended, kept only in this
+//! Ajustes › Histórico: the requests made to MoonFall and how each ended, kept only in this
 //! PC (`requests.json`, the last 200). Requests are stored with passwords, cards and ID numbers
 //! covered, never what was on screen. Turning the switch off deletes the list.
 

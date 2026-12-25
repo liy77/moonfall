@@ -3,17 +3,17 @@
 // FailureReportingViews) e dos textos de VersaillesRuntime/Onboarding/OnboardingStrings.swift.
 // Cores Dobra (modo escuro): véu #111c22, destaque #a8edff, reflexo #65f3ff, grafite #142449, fundo #060b1c.
 App() {
-  title: "Versailles"
+  title: "MoonFall"
   width: 1064
   height: 600
   minWidth: 1064
   minHeight: 600
   maxZoom: 1.6
   background: #121c21
-  entry: VersaillesApp
+  entry: MoonFallApp
 }
 
-view VersaillesApp() {
+view MoonFallApp() {
   // 0 = configuração inicial, 1 = Ajustes, 2 = cápsula de pedido no topo da tela,
   // 3 = janela escondida (nada montado, para a cápsula abrir na hora)
   mut screen = signal(0)
@@ -412,6 +412,7 @@ view VersaillesApp() {
   mut pillAgentReset = signal(0)
   // Emoji da reação do agente na pílula (1..13, ordem de planner::REACTIONS); 0 mostra a fita.
   mut pillReact = signal(0)
+  mut pillAppIcon = signal(0)
   // Aparência e Ações: reagir com emoji (padrão ligado) e borda na tela enquanto age (padrão desligado).
   mut reactions = signal(1)
   mut screenBorder = signal(0)
@@ -552,11 +553,11 @@ view VersaillesApp() {
     // =====================================================================================
     if screen == 0 {
       Stack(freeLayout: true, x: Window.width / 2 - 432, y: Window.height / 2 - 277, width: 864, height: 554) {
-      // Cabeçalho: fechar, fita Dobra + "Versailles", 7 indicadores de etapa.
+      // Cabeçalho: fechar, fita Dobra + "MoonFall", 7 indicadores de etapa.
       Button("×", material: "liquid-glass", size: 14, x: 34, y: 23, width: 28, height: 28, radius: 14,
              onClick: { screen = 1 })
       Image("assets/ribbon.png", x: 74, y: 21, width: 32, height: 32, fillMode: fit)
-      Text("Versailles", x: 113, y: 26, size: 17, weight: bold, color: #ffffff)
+      Text("MoonFall", x: 113, y: 26, size: 17, weight: bold, color: #ffffff)
 
       if page == 0 {
         Rectangle(x: 736, y: 34, width: 29, height: 7, radius: 4, background: #a8edff)
@@ -610,8 +611,8 @@ view VersaillesApp() {
       // ---------------------------------------------------------------- 1. Boas-vindas
       if page == 0 {
         Text("Bem-vindo ao", x: 48, y: 100, size: 50, weight: bold, color: #ffffff)
-        Text("Versailles.", x: 48, y: 160, size: 50, weight: bold, color: #ffffff)
-        Text("Fale ou digite um pedido. O Versailles vê sua tela e age por você.", x: 48, y: 240, width: 316,
+        Text("MoonFall.", x: 48, y: 160, size: 50, weight: bold, color: #ffffff)
+        Text("Fale ou digite um pedido. O MoonFall vê sua tela e age por você.", x: 48, y: 240, width: 316,
              size: 17, color: #ffffffcc, wrap: word)
         Text("O que você pede com clareza, ele faz. Antes de apagar algo para sempre, ele pergunta. Senha, cartão e CPF ele nunca preenche.",
              x: 48, y: 312, width: 316, size: 13, color: #ffffffcc, wrap: word)
@@ -721,7 +722,7 @@ view VersaillesApp() {
       // ---------------------------------------------------------------- 4. Provedores e chaves
       if page == 3 {
         Text("Provedores e chaves", x: 48, y: 92, width: 254, size: 37, weight: bold, color: #ffffff, wrap: word)
-        Text("Para entender pedidos, o Versailles precisa de um provedor de decisão: Grok Build, Jev, Gemini, OpenCode ou QuebraGalho. Sem ela, só comandos simples funcionam. Texto e voz são opcionais.",
+        Text("Para entender pedidos, o MoonFall precisa de um provedor de decisão: Grok Build, Jev, Gemini, OpenCode ou QuebraGalho. Sem ela, só comandos simples funcionam. Texto e voz são opcionais.",
              x: 48, y: 196, width: 254, size: 16, color: #ffffffcc, wrap: word)
         Text("Provedores de decisão e geração podem receber seu comando, textos e imagens da tela.",
              x: 48, y: 384, width: 254, size: 13, color: #ffffffcc, wrap: word)
@@ -737,7 +738,7 @@ view VersaillesApp() {
       // ---------------------------------------------------------------- 6. Teste final
       if page == 5 {
         Text("Teste final", x: 48, y: 104, width: 316, size: 44, weight: bold, color: #ffffff)
-        Text("Abra a Calculadora pelo Versailles. O teste é local e dispensa microfone e rede.",
+        Text("Abra a Calculadora pelo MoonFall. O teste é local e dispensa microfone e rede.",
              x: 48, y: 174, width: 316, size: 16, color: #ffffffcc, wrap: word)
         if demoRunning == 1 {
           Button("Abrindo a Calculadora…", material: "liquid-glass", size: 13, x: 48, y: 244, width: 220, height: 32,
@@ -1612,7 +1613,7 @@ view VersaillesApp() {
               Image("assets/providers/grok.png", x: 348, y: 246, width: 24, height: 24, fillMode: fit)
               Rectangle(x: 366, y: 264, width: 12, height: 12, radius: 6, background: #30d158, borderColor: #121c21, borderWidth: 2)
               Text("Conta conectada", x: 390, y: 240, size: 15, weight: bold, color: #ffffff)
-              Text("O Versailles usa sua conta do Grok Build para decidir, escrever e falar. O acesso fica no Gerenciador de Credenciais do Windows.",
+              Text("O MoonFall usa sua conta do Grok Build para decidir, escrever e falar. O acesso fica no Gerenciador de Credenciais do Windows.",
                    x: 390, y: 264, width: 408, size: 12, color: #ffffffcc, wrap: word)
               Button("Testar conexão", material: "liquid-glass", size: 13, x: 330, y: 336, width: 132, height: 32,
                      onClick: { providerAction = 2 })
@@ -1671,7 +1672,7 @@ view VersaillesApp() {
             } else {
               if editClaude == 1 {
                 Text("${claudeState}", x: 330, y: 224, width: 486, size: 13, weight: bold, color: #a8edff)
-                Text("Usar a assinatura do Claude dentro de outros apps vai contra os termos atuais da Anthropic. A sua conta do Claude pode ser limitada ou suspensa. O Versailles não guarda nem vê o seu login: ele usa o Claude Code que você já tem instalado. Se preferir sem risco, use uma chave de API.",
+                Text("Usar a assinatura do Claude dentro de outros apps vai contra os termos atuais da Anthropic. A sua conta do Claude pode ser limitada ou suspensa. O MoonFall não guarda nem vê o seu login: ele usa o Claude Code que você já tem instalado. Se preferir sem risco, use uma chave de API.",
                      x: 330, y: 248, width: 486, size: 12, color: #ffbd7a, wrap: word)
                 Switch(value: claudeConsent, material: "liquid-glass", x: 330, y: 334, width: 38, height: 23)
                 Text("Entendo o risco e quero usar", x: 378, y: 336, size: 13, color: #ffffff)
@@ -2711,7 +2712,7 @@ view VersaillesApp() {
               Image("assets/providers/grok.png", x: 42, y: 232, width: 24, height: 24, fillMode: fit)
               Rectangle(x: 60, y: 250, width: 12, height: 12, radius: 6, background: #30d158, borderColor: #121c21, borderWidth: 2)
               Text("Conta conectada", x: 84, y: 226, size: 15, weight: bold, color: #ffffff)
-              Text("O Versailles usa sua conta do Grok Build para decidir, escrever e falar. O acesso fica no Gerenciador de Credenciais do Windows.",
+              Text("O MoonFall usa sua conta do Grok Build para decidir, escrever e falar. O acesso fica no Gerenciador de Credenciais do Windows.",
                    x: 84, y: 250, width: 738, size: 12, color: #ffffffcc, wrap: word)
               Button("Testar conexão", material: "liquid-glass", size: 13, x: 24, y: 322, width: 132, height: 32,
                      onClick: { providerAction = 2 })
@@ -2769,7 +2770,7 @@ view VersaillesApp() {
             } else {
               if editClaude == 1 {
                 Text("${claudeState}", x: 24, y: 210, width: Window.width - 248, size: 13, weight: bold, color: #a8edff)
-                Text("Usar a assinatura do Claude dentro de outros apps vai contra os termos atuais da Anthropic. A sua conta do Claude pode ser limitada ou suspensa. O Versailles não guarda nem vê o seu login: ele usa o Claude Code que você já tem instalado. Se preferir sem risco, use uma chave de API.",
+                Text("Usar a assinatura do Claude dentro de outros apps vai contra os termos atuais da Anthropic. A sua conta do Claude pode ser limitada ou suspensa. O MoonFall não guarda nem vê o seu login: ele usa o Claude Code que você já tem instalado. Se preferir sem risco, use uma chave de API.",
                      x: 24, y: 236, width: Window.width - 248, size: 12, color: #ffbd7a, wrap: word)
                 Switch(value: claudeConsent, material: "liquid-glass", x: 24, y: 292, width: 38, height: 23)
                 Text("Entendo o risco e quero usar", x: 72, y: 294, size: 13, color: #ffffff)
@@ -3122,7 +3123,7 @@ view VersaillesApp() {
             Rectangle(x: 24, y: 520, width: Window.width - 248, height: 62, radius: 12, background: #ffffff0a)
             Switch(value: lowerSound, material: "liquid-glass", x: 36, y: 530, width: 38, height: 23)
             Text("Abaixar o som enquanto você fala", x: 83, y: 531, size: 13, weight: bold, color: #ffffff)
-            Text("Ajuda o Versailles a ouvir você com música ou barulho tocando no PC.", x: 83, y: 551, width: 741, size: 11, color: #ffffffa6, wrap: word)
+            Text("Ajuda o MoonFall a ouvir você com música ou barulho tocando no PC.", x: 83, y: 551, width: 741, size: 11, color: #ffffffa6, wrap: word)
             Rectangle(x: 24, y: 592, width: Window.width - 248, height: 62, radius: 12, background: #ffffff0a)
             Switch(value: reduceNoise, material: "liquid-glass", x: 36, y: 602, width: 38, height: 23)
             Text("Reduzir ruído", x: 83, y: 603, size: 13, weight: bold, color: #ffffff)
@@ -3136,7 +3137,7 @@ view VersaillesApp() {
             Rectangle(x: 24, y: 744, width: Window.width - 248, height: 62, radius: 12, background: #ffffff0a)
             Switch(value: echoCancel, material: "liquid-glass", x: 36, y: 754, width: 38, height: 23)
             Text("Cancelamento de eco", x: 83, y: 755, size: 13, weight: bold, color: #ffffff)
-            Text("Tira do microfone o que o PC está tocando, como a voz do Versailles e vídeos, com o processador de voz do Windows.", x: 83, y: 775, width: 741, size: 11, color: #ffffffa6, wrap: word)
+            Text("Tira do microfone o que o PC está tocando, como a voz do MoonFall e vídeos, com o processador de voz do Windows.", x: 83, y: 775, width: 741, size: 11, color: #ffffffa6, wrap: word)
             Rectangle(x: 24, y: 816, width: Window.width - 248, height: 62, radius: 12, background: #ffffff0a)
             Switch(value: musicFilter, material: "liquid-glass", x: 36, y: 826, width: 38, height: 23)
             Text("Filtro de música", x: 83, y: 827, size: 13, weight: bold, color: #ffffff)
@@ -3221,7 +3222,7 @@ view VersaillesApp() {
               Rectangle(x: 24, y: 0, width: Window.width - 248, height: 62, radius: 12, background: #ffffff0a)
               Switch(value: wakeOn, material: "liquid-glass", x: 36, y: 10, width: 38, height: 23)
               Text("Acionar pela voz", x: 83, y: 11, size: 13, weight: bold, color: #ffffff)
-              Text("Diga o nome para abrir o Versailles já com o pedido: “Versailles, abre o YouTube”. O microfone fica ligado e tudo é transcrito neste PC.", x: 83, y: 31, width: 741, size: 11, color: #ffffffa6, wrap: word)
+              Text("Diga o nome para abrir o MoonFall já com o pedido: “MoonFall, abre o YouTube”. O microfone fica ligado e tudo é transcrito neste PC.", x: 83, y: 31, width: 741, size: 11, color: #ffffffa6, wrap: word)
               if wakeOn == 1 {
                 Text("${wakeState}", x: 24, y: 72, width: Window.width - 248, size: 11, color: #a8edff)
                 Text("Frases que chamam", x: 24, y: 96, size: 13, weight: bold, color: #ffffff)
@@ -3265,7 +3266,7 @@ view VersaillesApp() {
                   Text("${wakeP7}", x: 656, y: 168, width: 146, size: 13, color: #ffffff)
                   Button("×", material: "liquid-glass", size: 14, x: 810, y: 163, width: 26, height: 26, radius: 13, onClick: { wakeDel = 8 })
                 }
-                TextField(value: wakeNew, onChange: { |v| wakeNew = v }, placeholder: "Nova frase (ex.: Ei Versailles)", material: "liquid-glass",
+                TextField(value: wakeNew, onChange: { |v| wakeNew = v }, placeholder: "Nova frase (ex.: Ei MoonFall)", material: "liquid-glass",
                           x: 24, y: 204, width: 600, height: 36, radius: 12, onSubmit: { wakeAdd = 1 })
                 Button("Adicionar frase", material: "liquid-glass", tint: #142449, tintOpacity: 0.95, size: 13, x: 634, y: 206, width: 206, height: 32, onClick: { wakeAdd = 1 })
                 Text("${wakeNote}", x: 24, y: 246, width: Window.width - 248, size: 11, color: #ffbd7a)
@@ -3360,11 +3361,11 @@ view VersaillesApp() {
         Radio("", selected: acting == 1, group: "acting", material: "liquid-glass", onClick: { acting = 1 }, x: 452, y: 318, width: 24, height: 24)
         Text("Preferir segundo plano", x: 484, y: 319, size: 14, weight: bold, color: #ffffff)
         Text("Age sem tirar o foco da sua janela nem mostrar o cursor sempre que possível.", x: 484, y: 342, width: 340, size: 12, color: #ffffffcc, wrap: word)
-        Text("Se a ação precisar de teclado ou mouse, o app vem para a frente. Mexer no mouse ou teclado pausa o Versailles.", x: 24, y: 408, width: Window.width - 248, size: 11, color: #ffffffa6, wrap: word)
+        Text("Se a ação precisar de teclado ou mouse, o app vem para a frente. Mexer no mouse ou teclado pausa o MoonFall.", x: 24, y: 408, width: Window.width - 248, size: 11, color: #ffffffa6, wrap: word)
         Rectangle(x: 24, y: 434, width: Window.width - 248, height: 62, radius: 12, background: #ffffff0a)
         Switch(value: screenBorder, material: "liquid-glass", x: 36, y: 444, width: 38, height: 23)
         Text("Borda na tela enquanto age", x: 83, y: 445, size: 13, weight: bold, color: #ffffff)
-        Text("Uma borda luminosa contorna a tela enquanto o Versailles usa o computador, para você saber na hora quando é ele agindo. Ela não aparece em capturas de tela.",
+        Text("Uma borda luminosa contorna a tela enquanto o MoonFall usa o computador, para você saber na hora quando é ele agindo. Ela não aparece em capturas de tela.",
              x: 83, y: 465, width: 741, size: 11, color: #ffffffa6, wrap: word)
       }
       if tab == 4 {
@@ -3476,7 +3477,7 @@ view VersaillesApp() {
       }
       if tab == 5 {
         Text("Tema da barra", x: 24, y: 80, size: 15, weight: bold, color: #ffffff)
-        Text("Escolha a aparência da pílula Dobra enquanto o Versailles está ativo. A mudança é imediata.", x: 24, y: 104, width: Window.width - 248, size: 13, color: #ffffffcc, wrap: word)
+        Text("Escolha a aparência da pílula Dobra enquanto o MoonFall está ativo. A mudança é imediata.", x: 24, y: 104, width: Window.width - 248, size: 13, color: #ffffffcc, wrap: word)
         if pillTheme == 0 {
           Rectangle(x: 24, y: 140, width: 264, height: 214, radius: 18, background: #ffffff12, borderColor: #a8edff, borderWidth: 2)
         } else {
@@ -3534,14 +3535,14 @@ view VersaillesApp() {
         Rectangle(x: 24, y: 214, width: Window.width - 248, height: 50, radius: 12, background: #ffffff0a)
         Switch(value: browserHistory, material: "liquid-glass", x: 36, y: 227, width: 38, height: 23)
         Text("Usar o histórico do navegador", x: 83, y: 229, size: 13, weight: bold, color: #ffffff)
-        Text("Para abrir sites pelo nome (como “abre o X”), o Versailles lê no seu PC os endereços que você mais visita. Nada sai do seu computador.", x: 24, y: 272, width: Window.width - 248, size: 11, color: #ffffffa6, wrap: word)
-        Text("Como o Versailles vê a tela", x: 24, y: 316, size: 15, weight: bold, color: #ffffff)
-        Text("Usa a gravação de tela do Windows (Windows.Graphics.Capture), a mesma das ferramentas de captura, só quando um pedido precisa da tela. A imagem não leva o cursor nem as janelas do Versailles, e fica na memória.", x: 24, y: 340, width: Window.width - 248, size: 11, color: #ffffffcc, wrap: word)
+        Text("Para abrir sites pelo nome (como “abre o X”), o MoonFall lê no seu PC os endereços que você mais visita. Nada sai do seu computador.", x: 24, y: 272, width: Window.width - 248, size: 11, color: #ffffffa6, wrap: word)
+        Text("Como o MoonFall vê a tela", x: 24, y: 316, size: 15, weight: bold, color: #ffffff)
+        Text("Usa a gravação de tela do Windows (Windows.Graphics.Capture), a mesma das ferramentas de captura, só quando um pedido precisa da tela. A imagem não leva o cursor nem as janelas do MoonFall, e fica na memória.", x: 24, y: 340, width: Window.width - 248, size: 11, color: #ffffffcc, wrap: word)
         Text("${captureSource}", x: 24, y: 380, width: Window.width - 248, size: 11, color: #a8edff)
       }
       if tab == 7 {
         Rectangle(x: 24, y: 80, width: Window.width - 248, height: 74, radius: 14, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
-        Text("Versailles 0.1.0", x: 36, y: 94, size: 15, weight: bold, color: #ffffff)
+        Text("MoonFall 0.1.0", x: 36, y: 94, size: 15, weight: bold, color: #ffffff)
         if updateNote == "" {
           Text("Ainda não procurou.", x: 36, y: 118, size: 13, color: #ffffffa6)
         } else {
@@ -3551,11 +3552,11 @@ view VersaillesApp() {
         Rectangle(x: 24, y: 166, width: Window.width - 248, height: 62, radius: 12, background: #ffffff0a)
         Switch(value: autoUpdate, material: "liquid-glass", x: 36, y: 176, width: 38, height: 23)
         Text("Atualizar sozinho", x: 83, y: 177, size: 13, weight: bold, color: #ffffff)
-        Text("Uma vez por dia, pergunta ao GitHub se há versão nova, sem enviar nada sobre você, e a baixa. Ela entra quando você sai do Versailles ou clica em reiniciar. Desligado, só procura quando você pede.", x: 83, y: 197, width: 741, size: 11, color: #ffffffa6, wrap: word)
+        Text("Uma vez por dia, pergunta ao GitHub se há versão nova, sem enviar nada sobre você, e a baixa. Ela entra quando você sai do MoonFall ou clica em reiniciar. Desligado, só procura quando você pede.", x: 83, y: 197, width: 741, size: 11, color: #ffffffa6, wrap: word)
         Rectangle(x: 24, y: 240, width: Window.width - 248, height: 62, radius: 12, background: #ffffff0a)
         Switch(value: launchAtLogin, material: "liquid-glass", x: 36, y: 250, width: 38, height: 23)
         Text("Abrir ao iniciar o Windows", x: 83, y: 251, size: 13, weight: bold, color: #ffffff)
-        Text("O Versailles começa na área de notificação, perto do relógio, pronto para o atalho. Fechar a janela não encerra o app; para sair, use o menu do ícone.", x: 83, y: 271, width: 741, size: 11, color: #ffffffa6, wrap: word)
+        Text("O MoonFall começa na área de notificação, perto do relógio, pronto para o atalho. Fechar a janela não encerra o app; para sair, use o menu do ícone.", x: 83, y: 271, width: 741, size: 11, color: #ffffffa6, wrap: word)
         Text("Idioma", x: 24, y: 318, size: 15, weight: bold, color: #ffffff)
         Button("Português (Brasil)", material: "liquid-glass", size: 13, x: 24, y: 344, width: 264, height: 40, onClick: { langPick = 1 })
         Image("assets/flags/br.png", x: 38, y: 353, width: 33, height: 22, fillMode: fit)
@@ -3597,13 +3598,13 @@ view VersaillesApp() {
         if langIndex == 7 {
           Rectangle(x: 300, y: 440, width: 264, height: 40, radius: 12, background: #a8edff1c, borderColor: #a8edff, borderWidth: 2)
         }
-        Text("O Versailles reinicia sozinho para trocar o idioma.", x: 24, y: 490, size: 11, color: #ffffffa6)
+        Text("O MoonFall reinicia sozinho para trocar o idioma.", x: 24, y: 490, size: 11, color: #ffffffa6)
       }
 
       // ---------------------------------------------------------------- Skills
       if tab == 8 {
         Text("Skills", x: 24, y: 76, size: 15, weight: bold, color: #ffffff)
-        Text("Ensine tarefas do seu jeito. As skills ligadas vão junto com cada pedido, e o Versailles segue a que combinar com o que você pedir, sempre com as salvaguardas.",
+        Text("Ensine tarefas do seu jeito. As skills ligadas vão junto com cada pedido, e o MoonFall segue a que combinar com o que você pedir, sempre com as salvaguardas.",
              x: 24, y: 98, width: Window.width - 248, size: 12, color: #ffffffcc, wrap: word)
         TextField(value: skillName, onChange: { |v| skillName = v }, placeholder: "Nome (ex.: Resumo do dia)", material: "liquid-glass",
                   x: 24, y: 138, width: 220, height: 36, radius: 12)
@@ -3662,11 +3663,11 @@ view VersaillesApp() {
       // ---------------------------------------------------------------- Memória
       if tab == 9 {
         Text("Memória", x: 24, y: 76, size: 15, weight: bold, color: #ffffff)
-        Text("O que o Versailles sabe sobre você para entender melhor seus pedidos. Fica só neste PC e vai junto com cada pedido ao provedor. Senhas, cartões e documentos nunca são guardados.",
+        Text("O que o MoonFall sabe sobre você para entender melhor seus pedidos. Fica só neste PC e vai junto com cada pedido ao provedor. Senhas, cartões e documentos nunca são guardados.",
              x: 24, y: 98, width: Window.width - 248, size: 12, color: #ffffffcc, wrap: word)
         Rectangle(x: 24, y: 136, width: Window.width - 248, height: 56, radius: 12, background: #ffffff0a)
         Switch(value: memAuto, material: "liquid-glass", x: 36, y: 152, width: 38, height: 23)
-        Text("Deixar o Versailles anotar sozinho", x: 83, y: 145, size: 13, weight: bold, color: #ffffff)
+        Text("Deixar o MoonFall anotar sozinho", x: 83, y: 145, size: 13, weight: bold, color: #ffffff)
         Text("Quando você contar algo sobre você num pedido (ex.: “meu navegador é o Firefox”), ele guarda aqui. Nada da tela entra.",
              x: 83, y: 165, width: 741, size: 11, color: #ffffffa6, wrap: word)
         TextField(value: memInput, onChange: { |v| memInput = v }, placeholder: "Ex.: Meu navegador favorito é o Firefox", material: "liquid-glass",
@@ -3676,7 +3677,7 @@ view VersaillesApp() {
         Text("${memNote}", x: 24, y: 246, width: Window.width - 248, size: 11, color: #ffbd7a)
         if memTotal == 0 {
           Rectangle(x: 24, y: 268, width: Window.width - 248, height: 64, radius: 14, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
-          Text("A memória está vazia. Escreva acima algo que o Versailles deve saber, como seu nome, sua cidade ou seus apps preferidos.",
+          Text("A memória está vazia. Escreva acima algo que o MoonFall deve saber, como seu nome, sua cidade ou seus apps preferidos.",
                x: 40, y: 280, width: 784, size: 12, color: #ffffffcc, wrap: word)
         }
         if memRows >= 1 {
@@ -3806,7 +3807,7 @@ view VersaillesApp() {
       if tab == 11 {
         if connOpen == 0 {
           Text("Conexões", x: 24, y: 76, size: 15, weight: bold, color: #ffffff)
-          Text("Conecte seus apps para pedir coisas como “manda no Teams que a reunião mudou para as 15h” ou “manda um WhatsApp pra Ana que estou chegando”. O Versailles sempre mostra a mensagem e pede sua confirmação antes de enviar.",
+          Text("Conecte seus apps para pedir coisas como “manda no Teams que a reunião mudou para as 15h” ou “manda um WhatsApp pra Ana que estou chegando”. O MoonFall sempre mostra a mensagem e pede sua confirmação antes de enviar.",
                x: 24, y: 98, width: Window.width - 248, size: 12, color: #ffffffcc, wrap: word)
           Rectangle(x: 24, y: 150, width: Window.width - 248, height: 44, radius: 12, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
           Button("", variant: "row", x: 24, y: 150, width: Window.width - 248, height: 44, radius: 12, onClick: { connOpen = 1 })
@@ -3966,7 +3967,7 @@ view VersaillesApp() {
             Button("Adicionar", material: "liquid-glass", tint: #142449, tintOpacity: 0.95, size: 13, x: 580, y: 204, width: 112, height: 32, onClick: { waAction = 1 })
             Text("${waNote}", x: 24, y: 246, width: Window.width - 248, size: 12, color: #ffbd7a)
             if waCount == 0 {
-              Text("Nenhum contato salvo ainda. O Versailles só escreve para quem estiver aqui.", x: 24, y: 278, width: Window.width - 248, size: 12, color: #ffffff80)
+              Text("Nenhum contato salvo ainda. O MoonFall só escreve para quem estiver aqui.", x: 24, y: 278, width: Window.width - 248, size: 12, color: #ffffff80)
             }
             if waCount >= 1 {
               Rectangle(x: 24, y: 272, width: Window.width - 248, height: 36, radius: 10, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
@@ -4012,7 +4013,7 @@ view VersaillesApp() {
           Text("Servidores MCP", x: 24, y: 76, size: 15, weight: bold, color: #ffffff)
           Button("Importar do Claude e do Cursor", material: "liquid-glass", size: 12, x: 560, y: 70, width: 228, height: 32, radius: 16, onClick: { mcpImport = 1 })
           Button("+", material: "liquid-glass", tint: #060b1c, tintOpacity: 0.9, size: 17, x: Window.width - 266, y: 68, width: 36, height: 36, radius: 18, onClick: { mcpOpen = 9 })
-          Text("Servidores MCP dão ferramentas novas ao Versailles: arquivos, GitHub, agenda, bancos de dados e o que mais você conectar. Ele pede sua confirmação antes de qualquer ferramenta que possa mudar algo.",
+          Text("Servidores MCP dão ferramentas novas ao MoonFall: arquivos, GitHub, agenda, bancos de dados e o que mais você conectar. Ele pede sua confirmação antes de qualquer ferramenta que possa mudar algo.",
                x: 24, y: 106, width: Window.width - 248, size: 12, color: #ffffffcc, wrap: word)
           if mcpCount == 0 {
             Rectangle(x: 24, y: 150, width: Window.width - 248, height: 96, radius: 14, background: #ffffff08, borderColor: #ffffff1f, borderWidth: 1)
@@ -4306,9 +4307,12 @@ view VersaillesApp() {
     if screen == 2 {
       Rectangle(x: 0, y: 0, width: 460, height: 60, background: #000000)
       Glass(x: 4, y: 4, width: 452, height: 52, radius: 26, effect: "liquid-glass") {}
-      // A logo fica sempre à esquerda; uma reação troca por um emoji com transição.
+      // A logo fica sempre à esquerda; uma reação troca por um emoji com transição, e o app
+      // que está abrindo põe o próprio ícone no lugar (desenhado pelo host sobre o vidro).
       if pillReact == 0 {
-        Image("assets/ribbon.png", x: 16, y: 14, width: 32, height: 32, fillMode: fit, animateIn: "fade", transition: 220)
+        if pillAppIcon == 0 {
+          Image("assets/ribbon.png", x: 16, y: 14, width: 32, height: 32, fillMode: fit, animateIn: "fade", transition: 220)
+        }
       }
       if pillReact == 1 {
         Image("assets/emoji/thumbs-up.png", x: 14, y: 12, width: 36, height: 36, fillMode: fit, animateIn: "pop", transition: 280)

@@ -105,7 +105,7 @@ fn save_facts(list: &[String]) {
 /// Why a fact cannot be kept, or None when it can.
 fn refuse_fact(fact: &str, list: &[String]) -> Option<&'static str> {
     if fact.chars().count() < 3 {
-        Some("Escreva algo para o Versailles lembrar.")
+        Some("Escreva algo para o MoonFall lembrar.")
     } else if sensitive(fact) {
         Some(SENSITIVE)
     } else if list.iter().any(|f| safety::fold(f) == safety::fold(fact)) {

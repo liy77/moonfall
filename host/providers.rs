@@ -361,7 +361,7 @@ fn respond_http(stream: &mut TcpStream, status: u16, text: &str) {
         _ => "Not Found",
     };
     let page = format!(
-        "<!doctype html><html lang=\"pt-BR\"><meta charset=\"utf-8\"><title>Versailles</title>\
+        "<!doctype html><html lang=\"pt-BR\"><meta charset=\"utf-8\"><title>MoonFall</title>\
          <body style=\"font:17px -apple-system,Segoe UI,sans-serif;margin:20vh auto;max-width:28em;text-align:center\">\
          <p>{text}</p></body></html>"
     );
@@ -448,7 +448,7 @@ impl ChatGPTLogin {
             ("code_challenge", &challenge),
         ];
         if saved_client_id.is_none() {
-            fields.push(("agent_name_hint", "Versailles"));
+            fields.push(("agent_name_hint", "MoonFall"));
         }
         let url = format!("{CHATGPT_AUTH_URL}?{}", form_encode(&fields));
         open_browser(&url);
@@ -524,7 +524,7 @@ fn run_chatgpt_callback(
                 respond_http(
                     &mut stream,
                     200,
-                    "Tudo certo. Pode fechar esta página e voltar ao Versailles.",
+                    "Tudo certo. Pode fechar esta página e voltar ao MoonFall.",
                 );
                 break q;
             }
@@ -1114,7 +1114,7 @@ impl ProviderHost {
                 Ok(login) => {
                     self.login = Some(login);
                     b.set_i32("grokLogin", 1);
-                    b.set("providerNote", "Conclua o login no navegador. O Versailles conecta sozinho quando você terminar.");
+                    b.set("providerNote", "Conclua o login no navegador. O MoonFall conecta sozinho quando você terminar.");
                     b.keep_animating();
                 }
                 Err(message) => b.set("providerNote", message),
@@ -1142,7 +1142,7 @@ impl ProviderHost {
                 Ok(login) => {
                     self.chatgpt_login = Some(login);
                     b.set_i32("chatgptLogin", 1);
-                    b.set("providerNote", "Continue no navegador. O Versailles conecta sozinho quando você terminar.");
+                    b.set("providerNote", "Continue no navegador. O MoonFall conecta sozinho quando você terminar.");
                     b.keep_animating();
                 }
                 Err(message) => b.set("providerNote", message),

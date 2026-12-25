@@ -1,5 +1,5 @@
 //! "Acionar pela voz": while idle, the app listens for its name and opens the pill when called,
-//! with the rest of the sentence as the request ("Versailles, abre o YouTube").
+//! with the rest of the sentence as the request ("MoonFall, abre o YouTube").
 //!
 //! Off by default: listening keeps the microphone on, so the person turns it on knowingly. The
 //! microphone goes through Windows' voice DSP with the music filter, so what the PC plays does
@@ -20,8 +20,12 @@ const FOLLOW_UP_RANGE: (i32, i32) = (10, 300);
 /// How many filler words may come before the phrase.
 const MAXIMUM_LEAD_INS: usize = 2;
 /// The pause that ends what was said, and the longest stretch heard at once.
-const END_PAUSE: Duration = Duration::from_millis(700);
+const END_PAUSE: Duration = Duration::from_millis(1000);
 const LONGEST: Duration = Duration::from_secs(10);
+/// Through the voice DSP a quiet microphone speaks at 30–37 on the meter, under the request
+/// threshold, so the name listener counts speech from just above the room's own noise.
+const SPEECH_ABOVE_FLOOR: i32 = 14;
+const SPEECH_RANGE: (i32, i32) = (22, 38);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Sensitivity {
@@ -73,7 +77,7 @@ pub struct Settings {
 /// The phrases the list starts with, by the app's language.
 fn suggested_phrases() -> Vec<String> {
     let portuguese = crate::i18n::current() <= 1;
-    let list: [&str; 2] = if portuguese { ["Versailles", "Oi Versailles"] } else { ["Versailles", "Hey Versailles"] };
+    let list: [&str; 2] = if portuguese { ["MoonFall", "Oi MoonFall"] } else { ["MoonFall", "Hey MoonFall"] };
     list.iter().map(|s| (*s).to_owned()).collect()
 }
 
@@ -149,14 +153,14 @@ fn cleaned(phrase: &str) -> String {
 pub fn problem(phrase: &str, existing: &[String]) -> Option<&'static str> {
     let cleaned = cleaned(phrase);
     if cleaned.is_empty() {
-        return Some("Escreva a frase que vai chamar o Versailles.");
+        return Some("Escreva a frase que vai chamar o MoonFall.");
     }
     if cleaned.chars().count() > MAXIMUM_PHRASE_LENGTH {
         return Some("Frase longa demais (até 40 letras).");
     }
     let words: Vec<String> = text::tokens(&cleaned).into_iter().map(|t| t.norm).collect();
     if words.is_empty() {
-        return Some("Escreva a frase que vai chamar o Versailles.");
+        return Some("Escreva a frase que vai chamar o MoonFall.");
     }
     if words.len() > MAXIMUM_PHRASE_WORDS {
         return Some("Use no máximo 4 palavras.");
@@ -316,7 +320,7 @@ pub mod text {
 
 /// Whether a sentence that starts with the assistant's name talks to it or about it.
 ///
-/// "Versailles, abre as Notas" is a request; "Versailles recebeu dez milhões de visitantes" is
+/// "MoonFall, abre as Notas" is a request; "MoonFall recebeu dez milhões de visitantes" is
 /// talk about the palace. The words after the name decide, by grammar: a request opens with an
 /// imperative, a question, or the person's own wish; a statement goes on with a verb that has
 /// the name for its subject. In doubt it is no request: saying it again costs less than obeying
@@ -574,7 +578,7 @@ pub mod called {
         }
     }
 
-    /// With a pause after the name, a verb nobody listed: "Versailles, desfragmenta o disco".
+    /// With a pause after the name, a verb nobody listed: "MoonFall, desfragmenta o disco".
     fn is_unknown_imperative(word: &str, next: &str) -> bool {
         if word.chars().count() <= 3 || FUNCTION_WORDS.contains(&word) || is_past(word) {
             return false;
@@ -643,6 +647,45 @@ pub mod called {
         }
         reading(text, false) == Reading::Request
     }
+
+    /// What was said while a request runs: stop it, or redo it with this correction.
+    #[derive(Clone, PartialEq, Eq, Debug)]
+    pub enum Spoken {
+        Stop,
+        Correct(String),
+    }
+
+    const STOP_WORDS: &[&str] =
+        &["para", "pare", "parar", "paralisa", "cancela", "cancele", "cancelar", "stop", "espera", "espere", "chega", "aborta", "cancel", "wait"];
+    /// Words that may go with a stop word without making it a correction ("não, para agora").
+    const STOP_COMPANY: &[&str] = &["agora", "ai", "isso", "tudo", "por", "favor", "pode", "ja", "nao", "no", "please", "now", "it", "that", "ei", "oi", "hey"];
+    const FILLERS: &[&str] = &[
+        "mm", "mmm", "hmm", "hm", "mhm", "mm-hmm", "uh", "um", "ah", "oh", "eh", "ahn", "hum", "yeah", "yes", "yep", "well", "okay", "ok", "so", "ta", "uhum",
+    ];
+    /// What the recognizer writes for a cough, a click or a noise in a quiet room.
+    const NOISE: &[&str] = &["i don't know", "thank you", "thanks for watching", "you", "bye", "the end", "obrigado por assistir"];
+
+    /// None for fillers and noise, so a cough does not stop the agent.
+    pub fn during_turn(text: &str) -> Option<Spoken> {
+        let words = words(text);
+        if words.is_empty() || NOISE.contains(&words.join(" ").as_str()) {
+            return None;
+        }
+        let content: Vec<&str> = words.iter().map(String::as_str).filter(|w| !FILLERS.contains(w)).collect();
+        if content.is_empty() {
+            return None;
+        }
+        if content.len() <= 4
+            && content.iter().any(|w| STOP_WORDS.contains(w))
+            && content.iter().all(|w| STOP_WORDS.contains(w) || STOP_COMPANY.contains(w))
+        {
+            return Some(Spoken::Stop);
+        }
+        if content.len() < 2 || !content.iter().any(|w| w.chars().count() >= 3) {
+            return None;
+        }
+        Some(Spoken::Correct(text.trim().to_owned()))
+    }
 }
 
 /// Fillers that may come before the name without making it a mention ("ok", "um", "então"),
@@ -652,6 +695,8 @@ const LEAD_INS: &[&str] = &[
     "well", "oh", "yo", "alright", "and", "please",
 ];
 const GREETINGS: &[&str] = &["oi", "ola", "ei", "alo", "ok", "okay", "hey", "hi", "hello"];
+/// How the recognizer writes a short greeting before the name ("Ei" often comes out as "Ai").
+const GREETING_SOUNDS: &[&str] = &["oi", "ola", "ei", "alo", "ok", "okay", "hey", "hi", "hello", "ai", "ae", "eh", "hei", "hay", "ey"];
 
 /// Finds a wake phrase at the start of what was heard.
 ///
@@ -673,7 +718,7 @@ impl Detector {
             .filter(|w| !w.is_empty())
             .enumerate()
             .collect();
-        // Longest first, so "Oi Versailles" wins over "Versailles" on "Oi Versailles, …".
+        // Longest first, so "Oi MoonFall" wins over "MoonFall" on "Oi MoonFall, …".
         compiled.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(&b.0)));
         Self { sensitivity, phrases: compiled.into_iter().map(|(_, w)| w).collect() }
     }
@@ -709,7 +754,7 @@ impl Detector {
         }
     }
 
-    /// Whether `heard` opens with the name only to talk about it ("Versailles é lindo").
+    /// Whether `heard` opens with the name only to talk about it ("MoonFall é lindo").
     pub fn only_mentions(&self, heard: &str) -> bool {
         let tokens = text::tokens(heard);
         self.evaluate(heard).is_none() && self.phrases.iter().any(|p| self.match_phrase(p, &tokens, 0).is_some())
@@ -725,10 +770,30 @@ impl Detector {
     }
 
     fn match_phrase(&self, phrase: &[String], tokens: &[text::Token], start: usize) -> Option<usize> {
+        if let Some(end) = self.match_words(phrase, tokens, start) {
+            return Some(end);
+        }
+        // The recognizer wrote the whole phrase as one word ("Ei MoonFall" heard as "Aimonfall").
+        if phrase.len() > 1 {
+            let joined = phrase.concat();
+            let first = &tokens.get(start)?.norm;
+            if self.word_matches(first, &joined) {
+                return Some(start + 1);
+            }
+            if let Some(next) = tokens.get(start + 1) {
+                if self.word_matches(&format!("{first}{}", next.norm), &joined) {
+                    return Some(start + 2);
+                }
+            }
+        }
+        None
+    }
+
+    fn match_words(&self, phrase: &[String], tokens: &[text::Token], start: usize) -> Option<usize> {
         let mut position = start;
         for word in phrase {
             let candidate = &tokens.get(position)?.norm;
-            if self.word_matches(candidate, word) {
+            if self.word_matches(candidate, word) || (GREETINGS.contains(&word.as_str()) && GREETING_SOUNDS.contains(&candidate.as_str())) {
                 position += 1;
                 continue;
             }
@@ -745,8 +810,8 @@ impl Detector {
         Some(position)
     }
 
-    /// Somebody who got no answer calls again: "Versailles, Versailles", "Versailles… oi
-    /// Versailles". Returns where the last of the names said in a row ends.
+    /// Somebody who got no answer calls again: "MoonFall, MoonFall", "MoonFall… oi
+    /// MoonFall". Returns where the last of the names said in a row ends.
     fn end_of_repeated_name(&self, first: usize, tokens: &[text::Token]) -> usize {
         let mut end = first;
         while end < tokens.len() {
@@ -769,7 +834,7 @@ impl Detector {
         if candidate == word {
             return true;
         }
-        // A possessive ("Versailles's") is a mention, never a call.
+        // A possessive ("MoonFall's") is a mention, never a call.
         if candidate.contains('\'') && !word.contains('\'') {
             return false;
         }
@@ -802,44 +867,77 @@ impl Detector {
     }
 }
 
-/// The thread that listens for the name, while the setting is on and nothing else uses the
-/// microphone (the pill, the agent, a reply being spoken).
+/// The thread that listens for the name while the setting is on, and for corrections while a
+/// request runs, whenever nothing else uses the microphone (the pill's own dictation, a spoken
+/// approval, a reply being spoken).
 struct Listener {
     running: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Listener {
     fn start(settings: Arc<Mutex<Settings>>) -> Self {
         let running = Arc::new(AtomicBool::new(true));
         let r = running.clone();
-        let thread = std::thread::Builder::new().name("versailles-wake".into()).spawn(move || listen(&r, &settings)).ok();
-        Self { running, thread }
+        let _ = std::thread::Builder::new().name("moonfall-wake".into()).spawn(move || listen(&r, &settings));
+        Self { running }
     }
 }
 
 impl Drop for Listener {
+    /// Not joined: a transcription in flight would hold the UI thread when a request ends.
     fn drop(&mut self) {
         self.running.store(false, Ordering::SeqCst);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
     }
 }
 
-/// Whether something else has the microphone or the speakers now.
-fn microphone_taken() -> bool {
-    crate::tray::pill_open() || crate::agent::BUSY.load(Ordering::SeqCst) || crate::speech::speaking() || crate::approval::listening()
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    Off,
+    /// Idle: waiting for the name.
+    Name,
+    /// A request is running: what is said corrects or stops it.
+    Turn,
+}
+
+fn mode(settings: &Mutex<Settings>) -> Mode {
+    if crate::speech::speaking() || crate::approval::listening() {
+        return Mode::Off;
+    }
+    if crate::agent::BUSY.load(Ordering::SeqCst) {
+        return Mode::Turn;
+    }
+    let active = settings.lock().map(|s| s.active()).unwrap_or(false);
+    if crate::tray::pill_open() || !active { Mode::Off } else { Mode::Name }
+}
+
+/// `MOONFALL_WAKE_TRACE=1` writes what the listener heard to %TEMP%\moonfall-wake.log.
+fn trace(message: &str) {
+    if std::env::var_os("MOONFALL_WAKE_TRACE").is_none() {
+        return;
+    }
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("moonfall-wake.log")) {
+        let _ = writeln!(f, "{message}");
+    }
 }
 
 fn listen(running: &AtomicBool, settings: &Mutex<Settings>) {
     let buffer = Arc::new(Mutex::new(Vec::<i16>::with_capacity(16_000 * 4)));
     let mut mic: Option<crate::voice::MicMonitor> = None;
     let mut utterances = crate::voice::Utterances::new();
+    let mut floor = 15f32;
+    let mut was = Mode::Off;
     while running.load(Ordering::SeqCst) {
-        if microphone_taken() {
-            mic = None;
+        let now = mode(settings);
+        if now != was {
             utterances.reset();
+            if let Ok(mut b) = buffer.lock() {
+                b.clear();
+            }
+            was = now;
+        }
+        if now == Mode::Off {
+            mic = None;
             std::thread::sleep(Duration::from_millis(250));
             continue;
         }
@@ -850,22 +948,37 @@ fn listen(running: &AtomicBool, settings: &Mutex<Settings>) {
             mic = Some(crate::voice::open_mic(crate::voice::mic_options(true), buffer.clone()));
             continue;
         };
-        if m.error.lock().ok().and_then(|mut e| e.take()).is_some() {
+        if let Some(error) = m.error.lock().ok().and_then(|mut e| e.take()) {
+            trace(&format!("mic error: {error}"));
             mic = None;
             std::thread::sleep(Duration::from_secs(3));
             continue;
         }
         std::thread::sleep(Duration::from_millis(40));
         let level = m.level.load(Ordering::Relaxed);
-        let Some(utterance) = utterances.feed(level, &buffer, END_PAUSE, LONGEST) else { continue };
+        floor = if (level as f32) < floor { floor * 0.8 + level as f32 * 0.2 } else { floor + (level as f32 - floor) * 0.004 };
+        let speech = (floor.round() as i32 + SPEECH_ABOVE_FLOOR).clamp(SPEECH_RANGE.0, SPEECH_RANGE.1);
+        let Some(utterance) = utterances.feed_at(level, &buffer, END_PAUSE, LONGEST, speech, (speech - 10).max(6)) else { continue };
         let Ok(heard) = crate::voice::transcribe_now(&utterance) else { continue };
         drop(utterance);
-        if heard.trim().is_empty() || microphone_taken() {
+        trace(&format!("{now:?} heard: {heard:?}"));
+        if heard.trim().is_empty() || mode(settings) != now {
             continue;
         }
         let current = settings.lock().map(|s| s.clone()).unwrap_or_default();
         let detector = Detector::new(&current.phrases, current.sensitivity);
-        if let Some(request) = detector.evaluate(&heard) {
+        if now == Mode::Turn {
+            // The name is optional mid-request: "MoonFall, não, o outro" counts as "não, o outro".
+            let said = match detector.evaluate(&heard) {
+                Some(Some(rest)) => rest,
+                Some(None) => continue,
+                None => heard,
+            };
+            if let Some(spoken) = called::during_turn(&said) {
+                trace(&format!("turn: {spoken:?}"));
+                crate::agent::heard_during_turn(spoken);
+            }
+        } else if let Some(request) = detector.evaluate(&heard) {
             crate::tray::wake_with(request);
         } else if current.follow_up
             && crate::tray::last_request().is_some_and(|t| t.elapsed() < Duration::from_secs(current.follow_up_seconds as u64))
@@ -954,7 +1067,8 @@ impl WakeHost {
             self.checked = Some(Instant::now());
             self.parakeet = crate::voice::parakeet_ready();
         }
-        let should = s.active() && self.parakeet;
+        // Also on while a request runs, wake or not, so the person can correct or stop it aloud.
+        let should = (s.active() || crate::agent::BUSY.load(Ordering::SeqCst)) && self.parakeet;
         if should != self.listener.is_some() {
             crate::voice::hold_parakeet(should);
             self.listener = should.then(|| Listener::start(self.settings.clone()));
@@ -1022,6 +1136,29 @@ mod tests {
         assert_eq!(d.evaluate("o time do Versailles ganhou"), None);
         assert_eq!(d.evaluate("Versailles abre às nove"), None);
         assert!(d.only_mentions("Versailles é lindo"));
+    }
+
+    #[test]
+    fn phrase_heard_as_one_word_or_other_greeting() {
+        let d = Detector::new(&["Ei MoonFall".into()], Sensitivity::Balanced);
+        assert_eq!(d.evaluate("Aimonfall."), Some(None));
+        assert_eq!(d.evaluate("Ai MoonFall, abre o YouTube"), Some(Some("abre o YouTube".into())));
+        assert_eq!(d.evaluate("Hey Moon Fall"), Some(None));
+        assert_eq!(d.evaluate("Moonlight"), None);
+    }
+
+    #[test]
+    fn spoken_while_a_request_runs() {
+        use called::{during_turn, Spoken};
+        assert_eq!(during_turn("Para!"), Some(Spoken::Stop));
+        assert_eq!(during_turn("Não, para agora."), Some(Spoken::Stop));
+        assert_eq!(during_turn("cancela"), Some(Spoken::Stop));
+        assert_eq!(during_turn("Não, é o outro arquivo."), Some(Spoken::Correct("Não, é o outro arquivo.".into())));
+        assert_eq!(during_turn("abre no Chrome, não no Edge"), Some(Spoken::Correct("abre no Chrome, não no Edge".into())));
+        assert_eq!(during_turn("Mm-hmm."), None);
+        assert_eq!(during_turn("I don't know."), None);
+        assert_eq!(during_turn("Yeah."), None);
+        assert_eq!(during_turn("ok"), None);
     }
 
     #[test]

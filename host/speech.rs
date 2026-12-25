@@ -36,7 +36,7 @@ fn play_wav(audio: &[u8]) {
     }
     #[cfg(target_os = "macos")]
     {
-        let tmp = std::env::temp_dir().join(format!("versailles-tts-{}.wav", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("moonfall-tts-{}.wav", std::process::id()));
         if std::fs::write(&tmp, audio).is_ok() {
             let _ = Command::new("afplay").arg(&tmp).status();
             let _ = std::fs::remove_file(&tmp);
@@ -195,7 +195,7 @@ fn say(text: &str, voice: String, on_error: Option<Arc<Mutex<Option<String>>>>) 
     stop();
     let generation = GENERATION.load(Ordering::SeqCst);
     SPEAKING.fetch_add(1, Ordering::SeqCst);
-    let spawned = std::thread::Builder::new().name("versailles-speech".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("moonfall-speech".into()).spawn(move || {
         struct Done;
         impl Drop for Done {
             fn drop(&mut self) {
@@ -243,7 +243,7 @@ fn say_local(text: &str, on_error: Option<Arc<Mutex<Option<String>>>>) {
     stop();
     let generation = GENERATION.load(Ordering::SeqCst);
     SPEAKING.fetch_add(1, Ordering::SeqCst);
-    let spawned = std::thread::Builder::new().name("versailles-kokoro".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("moonfall-kokoro".into()).spawn(move || {
         struct Done;
         impl Drop for Done {
             fn drop(&mut self) {
@@ -252,7 +252,7 @@ fn say_local(text: &str, on_error: Option<Arc<Mutex<Option<String>>>>) {
         }
         let done = Done;
         let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
-        let player = std::thread::Builder::new().name("versailles-kokoro-play".into()).spawn(move || {
+        let player = std::thread::Builder::new().name("moonfall-kokoro-play".into()).spawn(move || {
             let _done = done;
             for audio in rx {
                 if GENERATION.load(Ordering::SeqCst) != generation {
@@ -300,7 +300,7 @@ fn say_local(text: &str, on_error: Option<Arc<Mutex<Option<String>>>>) {
 fn warm_local() {
     static WARMED: AtomicBool = AtomicBool::new(false);
     if crate::local_ai::is_kokoro_ready() && !WARMED.swap(true, Ordering::SeqCst) {
-        let _ = std::thread::Builder::new().name("versailles-kokoro-load".into()).spawn(crate::kokoro::warm);
+        let _ = std::thread::Builder::new().name("moonfall-kokoro-load".into()).spawn(crate::kokoro::warm);
     }
 }
 
@@ -331,7 +331,7 @@ pub fn acknowledge(text: &str) {
     let cached = CACHE.lock().ok().and_then(|c| c.as_ref().filter(|(k, _)| *k == key).map(|(_, a)| a.clone()));
     let text = text.to_owned();
     SPEAKING.fetch_add(1, Ordering::SeqCst);
-    let spawned = std::thread::Builder::new().name("versailles-ack".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("moonfall-ack".into()).spawn(move || {
         struct Done;
         impl Drop for Done {
             fn drop(&mut self) {
@@ -447,7 +447,7 @@ impl SpeechHost {
             self.fetched = true;
             let slot = Arc::new(Mutex::new(None));
             let out = slot.clone();
-            let _ = std::thread::Builder::new().name("versailles-voices".into()).spawn(move || {
+            let _ = std::thread::Builder::new().name("moonfall-voices".into()).spawn(move || {
                 let Some(key) = crate::providers::xai_key() else { return };
                 let config = format!("url = {}\nheader = {}\n", config_string(VOICES_URL), config_string(&format!("Authorization: Bearer {key}")));
                 let voices = curl(&config, 12).ok().filter(|(_, s)| *s == 200).and_then(|(body, _)| {
@@ -521,11 +521,11 @@ impl SpeechHost {
                     b.set("ttsNote", "O Kokoro fala português. Neste idioma, as respostas usam a voz da xAI.");
                 } else {
                     b.set("ttsNote", "Kokoro falando neste PC, sem internet.");
-                    say_local("Oi! Eu sou a voz local do Versailles. É assim que vou te responder, direto deste computador.", Some(slot));
+                    say_local("Oi! Eu sou a voz local do MoonFall. É assim que vou te responder, direto deste computador.", Some(slot));
                 }
                 return;
             }
-            let sample = crate::i18n::tr(format!("Oi! Eu sou a voz {} do Versailles. É assim que vou te responder.", label(&self.voice)));
+            let sample = crate::i18n::tr(format!("Oi! Eu sou a voz {} do MoonFall. É assim que vou te responder.", label(&self.voice)));
             say(&sample, self.voice.clone(), Some(slot));
         }
         if let Some(slot) = &self.error {
