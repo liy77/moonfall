@@ -228,6 +228,7 @@ extern "system" {
     fn GetDlgItem(hwnd: Hwnd, id: i32) -> Hwnd;
     fn IsWindowVisible(hwnd: Hwnd) -> i32;
     fn IsIconic(hwnd: Hwnd) -> i32;
+    fn IsZoomed(hwnd: Hwnd) -> i32;
     fn SetForegroundWindow(hwnd: Hwnd) -> i32;
     fn GetForegroundWindow() -> Hwnd;
     fn EnumThreadWindows(thread: u32, f: unsafe extern "system" fn(Hwnd, isize) -> i32, p: isize) -> i32;
@@ -1711,6 +1712,25 @@ impl TrayHost {
         let icon = i32::from(app_icon_shown());
         if b.get_i32("pillAppIcon") != icon {
             b.set_i32("pillAppIcon", icon);
+        }
+        let main = MAIN.load(Ordering::SeqCst);
+        let zoomed = i32::from(main != 0 && unsafe { IsZoomed(main) } != 0);
+        if b.get_i32("winMaximized") != zoomed {
+            b.set_i32("winMaximized", zoomed);
+        }
+        extern "C" {
+            fn UIApp_SetDragRegion(x: f32, y: f32, w: f32, h: f32);
+        }
+        if main != 0 && b.get_i32("screen") == 1 {
+            let mut rc = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+            unsafe {
+                GetClientRect(main, &mut rc);
+                let scale = GetDpiForWindow(main).max(96) as f32 / 96.0;
+                let logical_w = (rc.right - rc.left) as f32 / scale;
+                UIApp_SetDragRegion(0.0, 0.0, (logical_w - 116.0).max(0.0), 48.0);
+            }
+        } else {
+            unsafe { UIApp_SetDragRegion(0.0, 0.0, 0.0, 0.0) };
         }
         match REQUEST.swap(0, Ordering::SeqCst) {
             request @ (1 | 4) => {
