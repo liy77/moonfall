@@ -660,7 +660,7 @@ static KEEP: AtomicBool = AtomicBool::new(false);
 const PILL_BEHIND_MS: u32 = 120;
 
 fn pill_frame_ms() -> u32 {
-    if LISTEN_LEVEL.load(Ordering::Relaxed) >= 0 || crate::agent::BUSY.load(Ordering::SeqCst) {
+    if MASCOT.load(Ordering::Relaxed) || LISTEN_LEVEL.load(Ordering::Relaxed) >= 0 || crate::agent::BUSY.load(Ordering::SeqCst) {
         PILL_WAVE_MS
     } else {
         match unsafe { GetCaretBlinkTime() } {
@@ -1573,7 +1573,7 @@ unsafe extern "system" fn main_subclass(hwnd: Hwnd, msg: u32, wparam: usize, lpa
                 KEEP.store(true, Ordering::SeqCst);
                 unsafe {
                     UnregisterHotKey(tray, ESCAPE_ID);
-                    if busy || LISTEN_LEVEL.load(Ordering::SeqCst) >= 0 {
+                    if busy || MASCOT.load(Ordering::Relaxed) || LISTEN_LEVEL.load(Ordering::SeqCst) >= 0 {
                         frame_timer(hwnd, Some(PILL_BEHIND_MS));
                     } else {
                         // Idle behind other windows: one still frame, no timer.
@@ -1619,7 +1619,7 @@ unsafe extern "system" fn main_subclass(hwnd: Hwnd, msg: u32, wparam: usize, lpa
         if msg == WM_TIMER && wparam == PILL_FRAME_TIMER {
             present_pill(hwnd);
             let idle = !crate::agent::BUSY.load(Ordering::SeqCst) && LISTEN_LEVEL.load(Ordering::SeqCst) < 0;
-            if idle && unsafe { GetForegroundWindow() } != hwnd && !caret_in(hwnd) {
+            if idle && !MASCOT.load(Ordering::Relaxed) && unsafe { GetForegroundWindow() } != hwnd && !caret_in(hwnd) {
                 unsafe { frame_timer(hwnd, None) };
             }
             return 0;
