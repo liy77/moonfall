@@ -348,6 +348,38 @@ func bool on_drag_strip(lparam: isize) {
 pub func isize main_window() {
     return MAIN.load(Ordering::SeqCst)
 }
+
+/// Quantized 5x5 gaze direction (-2..=2, -2..=2) from Luna's center toward the mouse pointer.
+pub func Option<(i32, i32)> luna_gaze(pill: bool) {
+    #[cfg(windows)]
+    {
+        main = MAIN.load(Ordering::SeqCst)
+        if main == 0 { return None }
+        mut rect = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+        mut cursor = Point { x: 0, y: 0 }
+        if unsafe { GetWindowRect(main, &mut rect) == 0 || GetCursorPos(&mut cursor) == 0 } {
+            return None
+        }
+        dpi = unsafe { GetDpiForWindow(main) }
+        scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 }
+        let (cx, cy) = if pill {
+            (rect.left as f32 + 32.0 * scale, rect.top as f32 + 30.0 * scale)
+        } else {
+            (rect.right as f32 - 410.0 * scale, rect.top as f32 + 270.0 * scale)
+        }
+        dx = cursor.x as f32 - cx
+        dy = cursor.y as f32 - cy
+        radius = if pill { 180.0 * scale } else { 240.0 * scale }
+        gx = ((dx / radius).clamp(-1.0, 1.0) * 2.0).round() as i32
+        gy = ((dy / radius).clamp(-1.0, 1.0) * 2.0).round() as i32
+        return Some((gx.clamp(-2, 2), gy.clamp(-2, 2)))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pill
+        return None
+    }
+}
 static QUITTING: AtomicBool = AtomicBool::new(false)
 static TASKBAR_CREATED: AtomicIsize = AtomicIsize::new(0)
 /// Next UI tick: 1 = open Ajustes, 2 = the pill just opened, 3 = the pill just closed.

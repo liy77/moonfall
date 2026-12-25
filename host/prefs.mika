@@ -124,7 +124,14 @@ impl PrefsHost {
                     1 if b.get("pillTitle") == Some(crate::i18n::tr("Pensando…").as_str()) => 2,
                     1 => 3, 2 | 4 => 5, 3 if b.get_i32("pillReact") == 11 => 5, 3 => 4, _ => 0,
                 }}
-            frame = mood.clamp(0, 5) * 32 + (tick % 32) as i32
+            frame = if mood == 0 {
+                match crate::tray::luna_gaze(pill) {
+                    Some((gx, gy)) => 192 + (gy + 2) * 5 + (gx + 2),
+                    None => (tick % 32) as i32,
+                }
+            } else {
+                mood.clamp(0, 5) * 32 + (tick % 32) as i32
+            }
             if b.get_i32("lunaFrame") != frame { b.set_i32("lunaFrame", frame); }
             b.keep_animating();
         }
