@@ -222,7 +222,8 @@ impl PrefsHost {
                 pill, speaking, mood as i64, (tick % 32) as i64,
                 gaze.is_some(), gx as i64, gy as i64,
             ) as i32
-            image = luna_image(frame)
+            // Absolute: a picture named by a signal is read from disk as is, not from the UI folder.
+            image = crate::platform::data_dir().join("app").join(luna_image(frame)).to_string_lossy().replace('\\', "/")
             if b.get("lunaImage").as_deref() != Some(image.as_str()) { b.set("lunaImage", image); }
             b.keep_animating();
         }
