@@ -1275,7 +1275,7 @@ unsafe func void draw_layer(hwnd: Hwnd, mem: isize, pixels: &mut [u32], w: i32, 
 }
 
 /// Light inks on the light theme, and on Liquid Glass over a light desktop.
-func void choose_ink(b: &Bridge) {
+func void choose_ink(b: &mut SignalBridge<'_>) {
     theme = b.get_i32("pillTheme")
     light = theme == 2 || (theme == 0 && BEHIND_LIGHT.load(Ordering::Relaxed))
     if PILL_LIGHT.swap(light, Ordering::Relaxed) != light {
