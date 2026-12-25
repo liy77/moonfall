@@ -599,3 +599,20 @@ func bool select_tab(w: &Window, app: &'static App) {
     out = std::process::Command::new("osascript").args(["-e", &script]).output()
     return out.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "ok")
 }
+
+#[cfg(test)]
+mod tests {
+    import {*} from super
+
+    #[test]
+    func void old_exchanges_compact_into_the_summary() {
+        mut s = State { exchanges: Vec::new(), summary: String::new(), loaded: true, subject: None, apps: Vec::new(), acted: 0 }
+        for i in 0..40 {
+            s.exchanges.push((format!("pedido {i}"), "feito".into(), 0))
+            compact(&mut s)
+        }
+        assert!(s.exchanges.len() <= MAX_EXCHANGES)
+        assert_eq!(s.exchanges.last().unwrap().0, "pedido 39")
+        assert!(s.summary.contains("pedido 0 => feito") && s.summary.len() <= SUMMARY_MAX)
+    }
+}

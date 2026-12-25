@@ -718,7 +718,10 @@ mod actions {
         if matches!(joined, "para" | "parar" | "pare" | "chega" | "pode parar" | "stop" | "pausa" | "pausar") && active {
             return Some(AutoScroll::Stop)
         }
-        if has_scroll && words.iter().any(|w| matches!(*w, "para" | "parar" | "pare" | "stop" | "chega")) && !words.contains(&"ate") {
+        // "para" before a direction is the preposition ("rolar para baixo"), not "stop".
+        halts = words.iter().enumerate().any(|(i, w)| matches!(*w, "parar" | "pare" | "stop" | "chega")
+            || (*w == "para" && !matches!(words.get(i + 1).copied(), Some("baixo" | "cima" | "frente" | "tras" | "o"))))
+        if has_scroll && halts && !words.contains(&"ate") {
             return Some(AutoScroll::Stop)
         }
         if words.iter().any(|w| matches!(*w, "rapido" | "rapida" | "acelera" | "acelerar" | "depressa" | "faster"))
