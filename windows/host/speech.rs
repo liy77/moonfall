@@ -136,10 +136,11 @@ fn curl(config: &str, max_time: u32) -> Result<(Vec<u8>, u16), String> {
 }
 
 fn synthesize(key: &str, voice: &str, text: &str) -> Result<Vec<u8>, String> {
+    let language = crate::i18n::LANGS.get(crate::i18n::current()).map(|l| l.3).unwrap_or("pt-BR");
     let body = serde_json::json!({
         "text": text,
         "voice_id": voice,
-        "language": "auto",
+        "language": language,
         "output_format": { "codec": "wav", "sample_rate": 24000 },
     });
     let config = format!(
