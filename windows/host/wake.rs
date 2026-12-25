@@ -969,7 +969,17 @@ impl WakeHost {
             "Ouvindo o nome. O microfone fica ligado neste PC; nada sai dele."
         };
         b.set("wakeState", crate::i18n::tr(state));
-        b.set_i32("voiceStackH", if s.enabled { 1780 } else { 1390 });
+        let words = b.get_i32("wordsCount").max(0);
+        let wake_y = match words {
+            0 => 1110,
+            1..=3 => 1150,
+            4..=6 => 1190,
+            7..=9 => 1230,
+            10..=12 => 1270,
+            _ => 1310,
+        };
+        b.set_i32("wakeY", wake_y);
+        b.set_i32("voiceStackH", wake_y + if s.enabled { 470 } else { 80 });
 
         if b.get_i32("screen") == 1 && b.get_i32("tab") == 6 {
             let source = match crate::capture::LAST_SOURCE.load(Ordering::Relaxed) {

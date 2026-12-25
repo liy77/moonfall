@@ -42,7 +42,8 @@ view VersaillesApp() {
   mut echoCancel = signal(1)
   mut musicFilter = signal(1)
   mut spokenApproval = signal(0)
-  mut voiceStackH = signal(1390)
+  mut voiceStackH = signal(1190)
+  mut wakeY = signal(1110)
   mut wordNew = signal("")
   mut wordAdd = signal(0)
   mut wordDel = signal(0)
@@ -3215,69 +3216,71 @@ view VersaillesApp() {
               Text("Página ${wordsPageShown} de ${wordsPages}", x: 60, y: 1273, size: 12, color: #ffffffcc)
               Button("›", material: "liquid-glass", size: 16, x: 190, y: 1268, width: 26, height: 26, radius: 13, onClick: { wordsStep = 1 })
             }
-            Rectangle(x: 24, y: 1310, width: 816, height: 62, radius: 12, background: #ffffff0a)
-            Switch(value: wakeOn, material: "liquid-glass", x: 36, y: 1320, width: 38, height: 23)
-            Text("Acionar pela voz", x: 83, y: 1321, size: 13, weight: bold, color: #ffffff)
-            Text("Diga o nome para abrir o Versailles já com o pedido: “Versailles, abre o YouTube”. O microfone fica ligado e tudo é transcrito neste PC.", x: 83, y: 1341, width: 741, size: 11, color: #ffffffa6, wrap: word)
-            if wakeOn == 1 {
-              Text("${wakeState}", x: 24, y: 1382, width: 816, size: 11, color: #a8edff)
-              Text("Frases que chamam", x: 24, y: 1406, size: 13, weight: bold, color: #ffffff)
-              if wakeP0 != "" {
-                Rectangle(x: 24, y: 1430, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
-                Text("${wakeP0}", x: 38, y: 1438, width: 146, size: 13, color: #ffffff)
-                Button("×", material: "liquid-glass", size: 14, x: 192, y: 1433, width: 26, height: 26, radius: 13, onClick: { wakeDel = 1 })
-              }
-              if wakeP1 != "" {
-                Rectangle(x: 230, y: 1430, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
-                Text("${wakeP1}", x: 244, y: 1438, width: 146, size: 13, color: #ffffff)
-                Button("×", material: "liquid-glass", size: 14, x: 398, y: 1433, width: 26, height: 26, radius: 13, onClick: { wakeDel = 2 })
-              }
-              if wakeP2 != "" {
-                Rectangle(x: 436, y: 1430, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
-                Text("${wakeP2}", x: 450, y: 1438, width: 146, size: 13, color: #ffffff)
-                Button("×", material: "liquid-glass", size: 14, x: 604, y: 1433, width: 26, height: 26, radius: 13, onClick: { wakeDel = 3 })
-              }
-              if wakeP3 != "" {
-                Rectangle(x: 642, y: 1430, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
-                Text("${wakeP3}", x: 656, y: 1438, width: 146, size: 13, color: #ffffff)
-                Button("×", material: "liquid-glass", size: 14, x: 810, y: 1433, width: 26, height: 26, radius: 13, onClick: { wakeDel = 4 })
-              }
-              if wakeP4 != "" {
-                Rectangle(x: 24, y: 1470, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
-                Text("${wakeP4}", x: 38, y: 1478, width: 146, size: 13, color: #ffffff)
-                Button("×", material: "liquid-glass", size: 14, x: 192, y: 1473, width: 26, height: 26, radius: 13, onClick: { wakeDel = 5 })
-              }
-              if wakeP5 != "" {
-                Rectangle(x: 230, y: 1470, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
-                Text("${wakeP5}", x: 244, y: 1478, width: 146, size: 13, color: #ffffff)
-                Button("×", material: "liquid-glass", size: 14, x: 398, y: 1473, width: 26, height: 26, radius: 13, onClick: { wakeDel = 6 })
-              }
-              if wakeP6 != "" {
-                Rectangle(x: 436, y: 1470, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
-                Text("${wakeP6}", x: 450, y: 1478, width: 146, size: 13, color: #ffffff)
-                Button("×", material: "liquid-glass", size: 14, x: 604, y: 1473, width: 26, height: 26, radius: 13, onClick: { wakeDel = 7 })
-              }
-              if wakeP7 != "" {
-                Rectangle(x: 642, y: 1470, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
-                Text("${wakeP7}", x: 656, y: 1478, width: 146, size: 13, color: #ffffff)
-                Button("×", material: "liquid-glass", size: 14, x: 810, y: 1473, width: 26, height: 26, radius: 13, onClick: { wakeDel = 8 })
-              }
-              TextField(value: wakeNew, onChange: { |v| wakeNew = v }, placeholder: "Nova frase (ex.: Ei Versailles)", material: "liquid-glass",
-                        x: 24, y: 1514, width: 600, height: 36, radius: 12, onSubmit: { wakeAdd = 1 })
-              Button("Adicionar frase", material: "liquid-glass", tint: #142449, tintOpacity: 0.95, size: 13, x: 634, y: 1516, width: 206, height: 32, onClick: { wakeAdd = 1 })
-              Text("${wakeNote}", x: 24, y: 1556, width: 816, size: 11, color: #ffbd7a)
-              Text("Sensibilidade", x: 24, y: 1580, size: 13, weight: bold, color: #ffffff)
-              Radio("Exata", selected: wakeSens == 0, group: "wakeSens", material: "liquid-glass", onClick: { wakeSens = 0 }, x: 24, y: 1604, width: 120, height: 26)
-              Radio("Equilibrada", selected: wakeSens == 1, group: "wakeSens", material: "liquid-glass", onClick: { wakeSens = 1 }, x: 156, y: 1604, width: 150, height: 26)
-              Radio("Tolerante", selected: wakeSens == 2, group: "wakeSens", material: "liquid-glass", onClick: { wakeSens = 2 }, x: 318, y: 1604, width: 140, height: 26)
-              Text("Exata aceita só a frase como está escrita. Tolerante aceita mais erros da transcrição, mas pode acordar sem querer num lugar barulhento.", x: 24, y: 1638, width: 816, size: 11, color: #ffffffa6, wrap: word)
-              Rectangle(x: 24, y: 1672, width: 816, height: 94, radius: 12, background: #ffffff0a)
-              Switch(value: wakeFollow, material: "liquid-glass", x: 36, y: 1682, width: 38, height: 23)
-              Text("Continuar ouvindo depois de um pedido", x: 83, y: 1683, size: 13, weight: bold, color: #ffffff)
-              Text("Por um tempo, dá para pedir de novo sem dizer o nome.", x: 83, y: 1703, width: 741, size: 11, color: #ffffffa6, wrap: word)
-              if wakeFollow == 1 {
-                Slider(value: wakeSecs, min: 10, max: 300, variant: "capsule", material: "liquid-glass", x: 83, y: 1728, width: 420, height: 28)
-                Text("${wakeSecs} segundos", x: 520, y: 1733, size: 12, color: #ffffffcc)
+            Stack(freeLayout: true, x: 0, y: wakeY, width: 864, height: 470) {
+              Rectangle(x: 24, y: 0, width: 816, height: 62, radius: 12, background: #ffffff0a)
+              Switch(value: wakeOn, material: "liquid-glass", x: 36, y: 10, width: 38, height: 23)
+              Text("Acionar pela voz", x: 83, y: 11, size: 13, weight: bold, color: #ffffff)
+              Text("Diga o nome para abrir o Versailles já com o pedido: “Versailles, abre o YouTube”. O microfone fica ligado e tudo é transcrito neste PC.", x: 83, y: 31, width: 741, size: 11, color: #ffffffa6, wrap: word)
+              if wakeOn == 1 {
+                Text("${wakeState}", x: 24, y: 72, width: 816, size: 11, color: #a8edff)
+                Text("Frases que chamam", x: 24, y: 96, size: 13, weight: bold, color: #ffffff)
+                if wakeP0 != "" {
+                  Rectangle(x: 24, y: 120, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
+                  Text("${wakeP0}", x: 38, y: 128, width: 146, size: 13, color: #ffffff)
+                  Button("×", material: "liquid-glass", size: 14, x: 192, y: 123, width: 26, height: 26, radius: 13, onClick: { wakeDel = 1 })
+                }
+                if wakeP1 != "" {
+                  Rectangle(x: 230, y: 120, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
+                  Text("${wakeP1}", x: 244, y: 128, width: 146, size: 13, color: #ffffff)
+                  Button("×", material: "liquid-glass", size: 14, x: 398, y: 123, width: 26, height: 26, radius: 13, onClick: { wakeDel = 2 })
+                }
+                if wakeP2 != "" {
+                  Rectangle(x: 436, y: 120, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
+                  Text("${wakeP2}", x: 450, y: 128, width: 146, size: 13, color: #ffffff)
+                  Button("×", material: "liquid-glass", size: 14, x: 604, y: 123, width: 26, height: 26, radius: 13, onClick: { wakeDel = 3 })
+                }
+                if wakeP3 != "" {
+                  Rectangle(x: 642, y: 120, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
+                  Text("${wakeP3}", x: 656, y: 128, width: 146, size: 13, color: #ffffff)
+                  Button("×", material: "liquid-glass", size: 14, x: 810, y: 123, width: 26, height: 26, radius: 13, onClick: { wakeDel = 4 })
+                }
+                if wakeP4 != "" {
+                  Rectangle(x: 24, y: 160, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
+                  Text("${wakeP4}", x: 38, y: 168, width: 146, size: 13, color: #ffffff)
+                  Button("×", material: "liquid-glass", size: 14, x: 192, y: 163, width: 26, height: 26, radius: 13, onClick: { wakeDel = 5 })
+                }
+                if wakeP5 != "" {
+                  Rectangle(x: 230, y: 160, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
+                  Text("${wakeP5}", x: 244, y: 168, width: 146, size: 13, color: #ffffff)
+                  Button("×", material: "liquid-glass", size: 14, x: 398, y: 163, width: 26, height: 26, radius: 13, onClick: { wakeDel = 6 })
+                }
+                if wakeP6 != "" {
+                  Rectangle(x: 436, y: 160, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
+                  Text("${wakeP6}", x: 450, y: 168, width: 146, size: 13, color: #ffffff)
+                  Button("×", material: "liquid-glass", size: 14, x: 604, y: 163, width: 26, height: 26, radius: 13, onClick: { wakeDel = 7 })
+                }
+                if wakeP7 != "" {
+                  Rectangle(x: 642, y: 160, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
+                  Text("${wakeP7}", x: 656, y: 168, width: 146, size: 13, color: #ffffff)
+                  Button("×", material: "liquid-glass", size: 14, x: 810, y: 163, width: 26, height: 26, radius: 13, onClick: { wakeDel = 8 })
+                }
+                TextField(value: wakeNew, onChange: { |v| wakeNew = v }, placeholder: "Nova frase (ex.: Ei Versailles)", material: "liquid-glass",
+                          x: 24, y: 204, width: 600, height: 36, radius: 12, onSubmit: { wakeAdd = 1 })
+                Button("Adicionar frase", material: "liquid-glass", tint: #142449, tintOpacity: 0.95, size: 13, x: 634, y: 206, width: 206, height: 32, onClick: { wakeAdd = 1 })
+                Text("${wakeNote}", x: 24, y: 246, width: 816, size: 11, color: #ffbd7a)
+                Text("Sensibilidade", x: 24, y: 270, size: 13, weight: bold, color: #ffffff)
+                Radio("Exata", selected: wakeSens == 0, group: "wakeSens", material: "liquid-glass", onClick: { wakeSens = 0 }, x: 24, y: 294, width: 120, height: 26)
+                Radio("Equilibrada", selected: wakeSens == 1, group: "wakeSens", material: "liquid-glass", onClick: { wakeSens = 1 }, x: 156, y: 294, width: 150, height: 26)
+                Radio("Tolerante", selected: wakeSens == 2, group: "wakeSens", material: "liquid-glass", onClick: { wakeSens = 2 }, x: 318, y: 294, width: 140, height: 26)
+                Text("Exata aceita só a frase como está escrita. Tolerante aceita mais erros da transcrição, mas pode acordar sem querer num lugar barulhento.", x: 24, y: 328, width: 816, size: 11, color: #ffffffa6, wrap: word)
+                Rectangle(x: 24, y: 362, width: 816, height: 94, radius: 12, background: #ffffff0a)
+                Switch(value: wakeFollow, material: "liquid-glass", x: 36, y: 372, width: 38, height: 23)
+                Text("Continuar ouvindo depois de um pedido", x: 83, y: 373, size: 13, weight: bold, color: #ffffff)
+                Text("Por um tempo, dá para pedir de novo sem dizer o nome.", x: 83, y: 393, width: 741, size: 11, color: #ffffffa6, wrap: word)
+                if wakeFollow == 1 {
+                  Slider(value: wakeSecs, min: 10, max: 300, variant: "capsule", material: "liquid-glass", x: 83, y: 418, width: 420, height: 28)
+                  Text("${wakeSecs} segundos", x: 520, y: 423, size: 12, color: #ffffffcc)
+                }
               }
             }
           }
