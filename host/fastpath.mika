@@ -735,14 +735,14 @@ mod actions {
     /// "rola um pouco mais rápido", "mais devagar", "para de rolar".
     func Option<AutoScroll> autoscroll(words: &[&str], joined: &str) {
         active = SCROLL_ACTIVE.load(std::sync::atomic::Ordering::SeqCst)
-        has_scroll = words.iter().any(|w| matches!(*w, "rola" | "rolar" | "role" | "role-se" | "rolando" | "scroll" | "scrolle" | "scrolla" | "scrollar" | "scrolar" | "scrola" | "scrole" | "desce" | "descer" | "sobe" | "subir"))
+        has_scroll = words.iter().any(|w| matches!(*w, "rola" | "rolar" | "role" | "role-se" | "rolando" | "scroll" | "scrolling" | "scrolle" | "scrolla" | "scrollar" | "scrolar" | "scrola" | "scrole" | "desce" | "descer" | "sobe" | "subir"))
         if matches!(joined, "para" | "parar" | "pare" | "chega" | "pode parar" | "stop" | "pausa" | "pausar") && active {
             return Some(AutoScroll::Stop)
         }
         // "para" before a direction is the preposition ("rolar para baixo"), not "stop".
         halts = words.iter().enumerate().any(|(i, w)| matches!(*w, "parar" | "pare" | "stop" | "chega")
             || (*w == "para" && !matches!(words.get(i + 1).copied(), Some("baixo" | "cima" | "frente" | "tras" | "o"))))
-        if has_scroll && halts && !words.contains(&"ate") {
+        if has_scroll && halts && !words.iter().any(|w| matches!(*w, "ate" | "until" | "till")) {
             return Some(AutoScroll::Stop)
         }
         if words.iter().any(|w| matches!(*w, "rapido" | "rapida" | "acelera" | "acelerar" | "depressa" | "faster"))
@@ -769,6 +769,9 @@ mod actions {
             || joined.contains("continua rolando")
             || joined.contains("vai rolando")
             || joined.contains("aos poucos")
+            || joined.contains("until i ")
+            || joined.contains("keep scrolling")
+            || joined.contains("nonstop")
         if has_scroll && continuous {
             let up = words.iter().any(|w| matches!(*w, "sobe" | "subir" | "cima" | "up"))
             return Some(AutoScroll::Start(if up { -70 } else { 70 }))
@@ -1099,7 +1102,7 @@ mod actions {
             }
             Action::Scroll(dy) => {
                 if scroll_page(dy, text) {
-                    Outcome::Done(tr(if dy < 0 { "Rolei a página para cima." } else { "Rolei a página para baixo." }))
+                    Outcome::Done(if dy < 0 { marked("↑", "Rolei a página para cima.") } else { marked("↓", "Rolei a página para baixo.") })
                 } else {
                     Outcome::Done(tr("Tentei rolar, mas a página não se mexeu."))
                 }
@@ -1109,25 +1112,29 @@ mod actions {
             Action::AutoScroll(cmd) => match cmd {
                 AutoScroll::Start(step) => {
                     if start_autoscroll(step, text) {
-                        Outcome::Done(tr("Rolando a página. Me avisa quando quiser parar."))
+                        Outcome::Done(marked("↓", "Rolando a página. Me avisa quando quiser parar."))
                     } else {
                         Outcome::Done(tr("Não achei uma janela para rolar."))
                     }
                 }
                 AutoScroll::Faster => {
                     adjust_autoscroll(1)
-                    Outcome::Done(tr("Rolando mais rápido."))
+                    Outcome::Done(marked("↓", "Rolando mais rápido."))
                 }
                 AutoScroll::Slower => {
                     adjust_autoscroll(-1)
-                    Outcome::Done(tr("Rolando mais devagar."))
+                    Outcome::Done(marked("↓", "Rolando mais devagar."))
                 }
                 AutoScroll::Stop => {
                     stop_autoscroll()
-                    Outcome::Done(tr("Parei de rolar."))
+                    Outcome::Done(marked("■", "Parei de rolar."))
                 }
             },
         })
+    }
+
+    func String marked(mark: &str, text: &str) {
+        return format!("{mark} {}", tr(text))
     }
 
     static SCROLL_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false)
@@ -1318,6 +1325,8 @@ mod action_tests {
         assert_eq!(parse("Rola a página no navegador"), Some(Action::Scroll(700)))
         assert!(matches!(parse("abra o X no meu navegador, scrolle o feed ate eu mandar parar"), Some(Action::AutoScroll(_))))
         assert_eq!(parse("Olha a página do meu navegador."), Some(Action::Scroll(700)))
+        assert!(matches!(parse("scroll down until I tell you to stop"), Some(Action::AutoScroll(super::actions::AutoScroll::Start(70)))))
+        assert!(matches!(parse("keep scrolling up"), Some(Action::AutoScroll(super::actions::AutoScroll::Start(-70)))))
         assert_eq!(parse("Abra o último site sobre foguetes que abri"), Some(Action::LastSite("foguetes".into())))
         assert_eq!(parse("Tá, é pra você rolar a página pra mim."), Some(Action::Scroll(700)))
         assert_eq!(parse("vai no FariU e rola a página"), None)

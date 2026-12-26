@@ -227,9 +227,33 @@ impl PrefsHost {
             if b.get("lunaImage").as_deref() != Some(image.as_str()) { b.set("lunaImage", image); }
             b.keep_animating();
         }
+        if pill {
+            animate_note(b)
+        }
         if changed {
             save();
         }
+    }
+}
+
+/// How long the pencil keeps writing after a new note appears in the bar.
+const NOTE_MS: u128 = 4000
+
+/// Runs the writing pencil while the bar shows a note ("✎ …").
+func void animate_note(b: &mut SignalBridge<'_>) {
+    static SINCE: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None)
+    note = ["pillTitle", "pillDetail", "pillLog"].iter().filter_map(|k| b.get(k)).find(|t| t.contains('✎')).map(str::to_owned)
+    mut since = SINCE.lock().unwrap_or_else(|e| e.into_inner())
+    if note.as_ref() != since.as_ref().map(|s| &s.0) {
+        *since = note.map(|n| (n, std::time::Instant::now()))
+    }
+    elapsed = since.as_ref().map(|s| s.1.elapsed().as_millis()).filter(|ms| *ms < NOTE_MS)
+    b.set_i32("pillNoting", i32::from(elapsed.is_some()))
+    if let Some(ms) = elapsed {
+        name = format!("assets/pencil/{}.png", ms / 70 % 12)
+        image = crate::platform::data_dir().join("app").join(name).to_string_lossy().replace('\\', "/")
+        b.set("pencilImage", image)
+        b.keep_animating();
     }
 }
 

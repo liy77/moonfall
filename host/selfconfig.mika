@@ -248,13 +248,15 @@ func Option<String> switch_target(text: &str, words: &[String]) {
 }
 
 func Option<String> remember(text: &str) {
-    const LEADS: [&str; 12] = [
-        "lembra que ", "lembre que ", "lembre-se que ", "lembre-se de que ", "lembra de que ", "guarda que ", "guarde que ",
+    const LEADS: [&str; 14] = [
+        "note that ", "take a note that ", "lembra que ", "lembre que ", "lembre-se que ", "lembre-se de que ", "lembra de que ", "guarda que ", "guarde que ",
         "anota que ", "anote que ", "salva que ", "memoriza que ", "remember that ",
     ]
     t = text.trim()
     folded = crate::safety::fold(t)
-    lead = LEADS.iter().find(|l| folded.starts_with(*l))?
+    // "remember I like…" keeps the "I": it is part of the fact.
+    own = folded.starts_with("remember i ") || folded.starts_with("remember my ")
+    lead = LEADS.iter().copied().find(|l| folded.starts_with(*l)).or_else(|| own.then_some("remember "))?
     rest = t.chars().skip(lead.chars().count()).collect::<String>()
     return (rest.trim().chars().count() >= 3).then(|| rest.trim().to_owned())
 }
@@ -288,7 +290,7 @@ pub func Option<Outcome> run(text: &str) {
     }
     if let Some(fact) = remember(&text) {
         return Some(match notes::add_fact(&fact) {
-            Ok(()) => done("Anotado, vou lembrar disso."),
+            Ok(()) => Outcome::Done(format!("✎ {} {}", crate::i18n::tr("Anotado na memória:"), fact.trim_end_matches(['.', '!']))),
             Err(why) => done(why),
         })
     }

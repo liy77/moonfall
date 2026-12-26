@@ -349,13 +349,14 @@ func void warm_local() {
 
 /// Reads a reply aloud when the person turned spoken replies on.
 pub func void speak(text: &str) {
+    let said = text.trim_start_matches(['✎', '↗', '↓', '↑', '■', ' '])
     if ENABLED.load(Ordering::SeqCst) {
         if local_ready() {
-            say_local(text, None)
+            say_local(said, None)
             return
         }
         voice = VOICE.lock().map(|v| v.clone()).unwrap_or_default()
-        say(text, voice, None);
+        say(said, voice, None);
     }
 }
 

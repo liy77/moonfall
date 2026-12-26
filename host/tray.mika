@@ -3133,7 +3133,7 @@ func void route_request(b: &mut mui_runtime::native::SignalBridge<'_>, text: &st
     match outcome {
         fastpath::Outcome::Opened(app) => {
             crate::journal::record(text, crate::journal::Kind::Done, &format!("Abriu {app}"))
-            said = format!("{} {app}…", crate::i18n::tr("Abrindo"))
+            said = format!("↗ {} {app}…", crate::i18n::tr("Abrindo"))
             crate::context::note_app(&app)
             crate::context::record(text, &said)
             crate::speech::speak(&said)

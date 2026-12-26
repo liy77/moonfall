@@ -1345,6 +1345,16 @@ func bool feed(turn: &mut Turn<'_>, buffer: &mut String, piece: &str) {
     return true
 }
 
+/// The fallback model that last answered, so the next request does not wait on a failing one.
+static LAST_GOOD: Mutex<Option<(llm::Kind, Instant)>> = Mutex::new(None)
+
+func usize first_provider(chain: &[(llm::Kind, &'static str)], last: Option<(llm::Kind, Instant)>) {
+    return last
+        .filter(|(_, at)| at.elapsed() < Duration::from_secs(600))
+        .and_then(|(kind, _)| chain.iter().position(|c| c.0 == kind))
+        .unwrap_or(0)
+}
+
 func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, cancel: &Arc<AtomicBool>, chain: Vec<(llm::Kind, &'static str)>, pill: isize) {
     uia::init_thread()
     observer = match uia::Observer::new() {
@@ -1404,7 +1414,7 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
     }
     system = planner::system_prompt(&extras)
     // The provider that answered last keeps the turn; a failure before any line moves on.
-    mut current = 0usize
+    mut current = first_provider(&chain, *LAST_GOOD.lock().unwrap_or_else(|e| e.into_inner()))
     for round in 0..MAX_ROUNDS {
         if turn.cancelled() {
             return Outcome::Cancelled
@@ -1424,6 +1434,7 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
         stay_home = turn.blind || planner::picture_can_stay_home(&turn.request, &snapshot)
         window = if turn.hwnd != 0 { uia::window_title(turn.hwnd) } else { "desktop".to_owned() }
         mut first_failure: Option<String> = None
+        mut tried = 0
         result = loop {
             let (kind, name) = chain[current]
             let (model, mut effort) = crate::models::choice(name)
@@ -1461,8 +1472,10 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
                         continue
                     }
                     first_failure.get_or_insert_with(|| f.message.clone())
-                    if current + 1 < chain.len() {
-                        current += 1
+                    tried += 1
+                    if tried < chain.len() {
+                        // Round the chain: the ones before a remembered fallback get their turn too.
+                        current = (current + 1) % chain.len()
                         set_status(state, &format!("{} falhou; usando {}…", kind.label(), chain[current].0.label()))
                         continue
                     }
@@ -1471,6 +1484,14 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
                 }
                 Err(f) => break Err(f.message),
                 Ok(()) => break Ok(()),
+            }
+        }
+        if result.is_ok() {
+            mut last = LAST_GOOD.lock().unwrap_or_else(|e| e.into_inner())
+            if current == 0 {
+                *last = None
+            } else if first_provider(&chain, *last) != current {
+                *last = Some((chain[current].0, Instant::now()))
             }
         }
         if let Some(outcome) = turn.outcome.take() {
