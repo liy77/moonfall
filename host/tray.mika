@@ -2284,8 +2284,46 @@ mod imp {
 
     /// Same listening level the Windows pill paints as waves inside the glass.
     pub func void set_listening(level: Option<i32>) {
-        LISTEN_LEVEL.store(level.map_or(-1, |l| l.clamp(0, 100)), Ordering::Relaxed)
-        unsafe { UINative_RequestPoll() };
+        was = LISTEN_LEVEL.swap(level.map_or(-1, |l| l.clamp(0, 100)), Ordering::Relaxed)
+        if was < 0 && level.is_some() {
+            keep_pace();
+        }
+    }
+
+    /// Set while the thread that sets the pace runs.
+    static PACED: AtomicBool = AtomicBool::new(false)
+    /// Esc went down since the last look.
+    static ESCAPED: AtomicBool = AtomicBool::new(false)
+
+    /// The window looks for news five times a second. With the pill open that is too slow: until
+    /// it closes, a thread asks for a look every frame while Luna listens or works, else every other.
+    func void keep_pace() {
+        if PACED.swap(true, Ordering::SeqCst) {
+            return
+        }
+        started = std::thread::Builder::new().name("moonfall-pace".into()).spawn(|| {
+            loop {
+                busy = LISTEN_LEVEL.load(Ordering::Relaxed) >= 0 || crate::agent::BUSY.load(Ordering::SeqCst)
+                if !busy && !PILL.load(Ordering::SeqCst) {
+                    PACED.store(false, Ordering::SeqCst)
+                    // Opened again just before the line above.
+                    if !PILL.load(Ordering::SeqCst) || PACED.swap(true, Ordering::SeqCst) {
+                        return
+                    }
+                }
+                unsafe { UINative_RequestPoll() }
+                // A tap on Esc can be shorter than the time between two looks.
+                for _ in 0..(if busy { 2 } else { 4 }) {
+                    if crate::uia::escape_pressed() {
+                        ESCAPED.store(true, Ordering::SeqCst);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(8));
+                }
+            }
+        })
+        if started.is_err() {
+            PACED.store(false, Ordering::SeqCst);
+        }
     }
 
     /// Listening waves, painted before the pill is keyed, matching the Windows layer.
@@ -2387,6 +2425,8 @@ mod imp {
         if PILL.swap(true, Ordering::SeqCst) {
             return
         }
+        keep_pace()
+        ESCAPED.store(false, Ordering::SeqCst)
         crate::agent::get_ready()
         front = crate::uia::foreground()
         if front != 0 && crate::uia::window_process(front) != std::process::id() {
@@ -2777,7 +2817,8 @@ mod imp {
                         XNextEvent(display, event.as_mut_ptr().cast())
                         // KeyPress
                         if (event[0] as u32 as i32) == 2 {
-                            PRESSED.store(true, Ordering::SeqCst);
+                            PRESSED.store(true, Ordering::SeqCst)
+                            unsafe { super::UINative_RequestPoll() };
                         }
                     }
                     std::thread::sleep(std::time::Duration::from_millis(30));
@@ -2960,7 +3001,8 @@ mod imp {
             }
             // Esc closes the open pill, as the global Esc does on Windows; the agent watches
             // for it by itself while it works.
-            escape = PILL.load(Ordering::SeqCst) && crate::uia::escape_pressed()
+            tapped = ESCAPED.swap(false, Ordering::SeqCst)
+            escape = PILL.load(Ordering::SeqCst) && (tapped || crate::uia::escape_pressed())
             if escape && !self.escape_down && !crate::agent::BUSY.load(Ordering::SeqCst) {
                 close_pill();
             }
