@@ -90,6 +90,7 @@ const REG_SZ: u32 = 1
 const CMD_OPEN: usize = 1
 const CMD_SETTINGS: usize = 2
 const CMD_QUIT: usize = 3
+const EM_GETSEL: u32 = 0x00B0
 const HOTKEY_ID: i32 = 1
 const TRAY_CLASS: &str = "MoonFallTray"
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
@@ -234,6 +235,7 @@ extern "system" {
     fn FindWindowW(class: *const u16, title: *const u16) -> Hwnd;
     fn PostMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> i32;
     fn SendMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize;
+    fn GetWindowTextLengthW(hwnd: Hwnd) -> i32;
     fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
     fn GetDlgItem(hwnd: Hwnd, id: i32) -> Hwnd;
     fn IsWindowVisible(hwnd: Hwnd) -> i32;
@@ -431,8 +433,6 @@ pub func void start_idle() {
 }
 /// The light pill theme ("Claro") needs a dark caret.
 static PILL_LIGHT: AtomicBool = AtomicBool::new(false)
-/// The desktop behind a glass pill is light, so it needs the light inks.
-static BEHIND_LIGHT: AtomicBool = AtomicBool::new(false)
 /// Microphone level (0..100) while the pill listens, -1 otherwise.
 static LISTEN_LEVEL: AtomicI32 = AtomicI32::new(-1)
 /// The level the waves show, eased toward LISTEN_LEVEL frame by frame (f32 bits).
@@ -995,7 +995,22 @@ unsafe func void print_editors(main: Hwnd, editors: &[Hwnd], dc: isize, pixels: 
         }
         // Sample the native Edit's solid background at its top-left corner and keep only text/caret.
         bg = pixels[(y0 * bw + x0) as usize]
+        // The field's letters and hint take the pill's ink; a selection keeps the system colours.
+        let (mut from, mut to) = (0u32, 0u32)
+        unsafe { SendMessageW(editor, EM_GETSEL, &mut from as *mut u32 as usize, &mut to as *mut u32 as isize) };
+        recolour = from == to
+        ink = if PILL_LIGHT.load(Ordering::Relaxed) { [11u32, 19, 38] } else { [255u32, 255, 255] }
+        strength = if unsafe { GetWindowTextLengthW(editor) } == 0 { 185 } else { 255 }
         let (bg_b, bg_g, bg_r) = ((bg & 0xff) as i32, ((bg >> 8) & 0xff) as i32, ((bg >> 16) & 0xff) as i32)
+        // How far the strongest letter pixel is from the field: full coverage.
+        mut most = 0i32
+        for row in 0..eh {
+            dst = ((y0 + row as i32) * bw + x0) as usize
+            for &p in &pixels[dst..dst + ew] {
+                let (b, g, r) = ((p & 0xff) as i32, ((p >> 8) & 0xff) as i32, ((p >> 16) & 0xff) as i32)
+                most = most.max((r - bg_r).abs().max((g - bg_g).abs()).max((b - bg_b).abs()));
+            }
+        }
         for row in 0..eh {
             dst = ((y0 + row as i32) * bw + x0) as usize
             for col in 0..ew {
@@ -1006,12 +1021,19 @@ unsafe func void print_editors(main: Hwnd, editors: &[Hwnd], dc: isize, pixels: 
                 if diff <= 6 {
                     pixels[dst + col] = base
                 } else {
-                    t = ((diff - 6) * 255 / 120).min(255) as u32
+                    mut t = ((diff - 6) * 255 / 120).min(255) as u32
+                    let (mut r, mut g, mut b) = (r as u32, g as u32, b as u32)
+                    if recolour && most > 12 {
+                        t = ((diff - 6) * 255 / (most - 6)).min(255) as u32 * strength / 255
+                        r = ink[0]
+                        g = ink[1]
+                        b = ink[2]
+                    }
                     inv = 255 - t
                     let (sb, sg, sr) = (base & 0xff, (base >> 8) & 0xff, (base >> 16) & 0xff)
-                    nr = (r as u32 * t + sr * inv + 127) / 255
-                    ng = (g as u32 * t + sg * inv + 127) / 255
-                    nb = (b as u32 * t + sb * inv + 127) / 255
+                    nr = (r * t + sr * inv + 127) / 255
+                    ng = (g * t + sg * inv + 127) / 255
+                    nb = (b * t + sb * inv + 127) / 255
                     pixels[dst + col] = (nr << 16) | (ng << 8) | nb
                 }
             }
@@ -1247,8 +1269,8 @@ unsafe func void draw_layer(hwnd: Hwnd, mem: isize, pixels: &mut [u32], w: i32, 
         }
         let mask = (0.5 - dist).clamp(0., 1.)
         let (b, g, r) = (*pixel & 0xff, (*pixel >> 8) & 0xff, (*pixel >> 16) & 0xff)
-        peak = r.max(g).max(b)
         if !light {
+            peak = r.max(g).max(b)
             // The layer is drawn over black, so each pixel already is its colour
             // premultiplied by a coverage of its brightest channel: dark glass bodies
             // become nearly clear over the live glass, rims and text stay solid.
@@ -1256,17 +1278,8 @@ unsafe func void draw_layer(hwnd: Hwnd, mem: isize, pixels: &mut [u32], w: i32, 
             *pixel = (m(peak) << 24) | (m(r) << 16) | (m(g) << 8) | m(b)
             continue
         }
-        // Pure black (#000000) is transparent. Dark text of the light theme stays visible.
-        alpha = if peak <= 2 {
-            0
-        } else if peak < 40 {
-            (peak - 2) * 70 / 38
-        } else if peak < 110 {
-            70 + (peak - 40) * 90 / 70
-        } else {
-            160 + (peak - 110) * 95 / 145
-        }
-        let alpha = ((alpha as f32 * mask).round() as u32).min(255)
+        // A frosted body: keying by brightness would erase the dark ink.
+        let alpha = ((236. * mask).round() as u32).min(255)
         // Premultiplied BGRA, as UpdateLayeredWindow expects.
         scaled = |c: u32| (c * alpha + 127) / 255
         *pixel = (alpha << 24) | (scaled(r) << 16) | (scaled(g) << 8) | scaled(b)
@@ -1277,30 +1290,14 @@ unsafe func void draw_layer(hwnd: Hwnd, mem: isize, pixels: &mut [u32], w: i32, 
 /// Light inks on the light theme, and on Liquid Glass over a light desktop.
 func void choose_ink(b: &mut SignalBridge<'_>) {
     theme = b.get_i32("pillTheme")
-    light = theme == 2 || (theme == 0 && BEHIND_LIGHT.load(Ordering::Relaxed))
+    light = theme == 2 || (theme == 0 && desktop_glass::behind_is_light() == Some(true))
+    // `color: auto` must resolve to the same ink the layer is keyed for.
+    mui_runtime::native::set_auto_ink((b.get_i32("screen") == 2).then_some(light))
     if PILL_LIGHT.swap(light, Ordering::Relaxed) != light {
         LAYER_DIRTY.store(true, Ordering::SeqCst)
     }
     if b.get_i32("pillInk") != i32::from(light) {
         b.set_i32("pillInk", i32::from(light))
-    }
-}
-
-/// Remembers whether the desktop behind the pill is light; the margin avoids flicker.
-func void sense_backdrop(pixels: &[u32]) {
-    let (mut sum, mut n) = (0u64, 0u64)
-    for p in pixels.iter().step_by(61) {
-        let [_, r, g, b] = p.to_be_bytes().map(|v| v as u64)
-        sum += (299 * r + 587 * g + 114 * b) / 1000
-        n += 1
-    }
-    if n > 0 {
-        mean = sum / n
-        if mean > 165 {
-            BEHIND_LIGHT.store(true, Ordering::Relaxed)
-        } else if mean < 135 {
-            BEHIND_LIGHT.store(false, Ordering::Relaxed)
-        }
     }
 }
 
@@ -1325,9 +1322,6 @@ func void present_pill_frame(hwnd: Hwnd) {
     desktop_glass::follow(hwnd, request_present)
     backdrop = desktop_glass::backdrop()
     plog("pill-backdrop", t0)
-    if let Some(back) = backdrop.as_ref() {
-        sense_backdrop(&back.pixels)
-    }
 
     unsafe {
         screen = GetDC(0)
@@ -2269,6 +2263,20 @@ mod imp {
     static WAVE_LEVEL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0)
     static PILL_LIGHT: AtomicBool = AtomicBool::new(false)
 
+    func void choose_ink(b: &mut SignalBridge<'_>) {
+        theme = b.get_i32("pillTheme")
+        #[cfg(target_os = "linux")]
+        let behind = desktop_glass::behind_is_light() == Some(true)
+        #[cfg(not(target_os = "linux"))]
+        let behind = false
+        light = theme == 2 || (theme == 0 && behind)
+        PILL_LIGHT.store(light, Ordering::Relaxed)
+        mui_runtime::native::set_auto_ink(Some(light))
+        if b.get_i32("pillInk") != i32::from(light) {
+            b.set_i32("pillInk", i32::from(light))
+        }
+    }
+
     extern "C" {
         fn UINative_RequestPoll();
     }
@@ -2911,6 +2919,7 @@ mod imp {
             {
                 desktop_glass::set_pill_overlay(None)
                 desktop_glass::set_see_through(false, false)
+                mui_runtime::native::set_auto_ink(None)
                 desktop_glass::stop()
             }
             visible = saved.is_some_and(|s| s.1)
@@ -2991,8 +3000,7 @@ mod imp {
                     desktop::set_window_style(desktop::TOPMOST | desktop::UNDECORATED | desktop::NO_TASKBAR)
                     #[cfg(target_os = "linux")]
                     {
-                        PILL_LIGHT.store(b.get_i32("pillTheme") == 2, Ordering::Relaxed)
-                    b.set_i32("pillInk", i32::from(b.get_i32("pillTheme") == 2));
+                        choose_ink(b)
                         desktop_glass::set_pill_overlay(Some(paint_waves))
                         desktop_glass::set_see_through(true, PILL_LIGHT.load(Ordering::Relaxed))
                     }
@@ -3019,8 +3027,7 @@ mod imp {
                 }
                 #[cfg(target_os = "linux")]
                 {
-                    PILL_LIGHT.store(b.get_i32("pillTheme") == 2, Ordering::Relaxed)
-                    b.set_i32("pillInk", i32::from(b.get_i32("pillTheme") == 2));
+                    choose_ink(b)
                     desktop_glass::set_see_through(true, PILL_LIGHT.load(Ordering::Relaxed))
                 }
                 if b.get_i32("pillMic") != 1 && !b.get("pillHint").unwrap_or_default().is_empty() {
