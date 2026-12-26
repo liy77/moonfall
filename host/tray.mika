@@ -999,7 +999,7 @@ unsafe func void print_editors(main: Hwnd, editors: &[Hwnd], dc: isize, pixels: 
         let (mut from, mut to) = (0u32, 0u32)
         unsafe { SendMessageW(editor, EM_GETSEL, &mut from as *mut u32 as usize, &mut to as *mut u32 as isize) };
         recolour = from == to
-        ink = if PILL_LIGHT.load(Ordering::Relaxed) { [11u32, 19, 38] } else { [255u32, 255, 255] }
+        let text_ink = if PILL_LIGHT.load(Ordering::Relaxed) { [11u32, 19, 38] } else { [255u32, 255, 255] }
         strength = if unsafe { GetWindowTextLengthW(editor) } == 0 { 185 } else { 255 }
         let (bg_b, bg_g, bg_r) = ((bg & 0xff) as i32, ((bg >> 8) & 0xff) as i32, ((bg >> 16) & 0xff) as i32)
         // How far the strongest letter pixel is from the field: full coverage.
@@ -1012,9 +1012,9 @@ unsafe func void print_editors(main: Hwnd, editors: &[Hwnd], dc: isize, pixels: 
             }
         }
         for row in 0..eh {
-            dst = ((y0 + row as i32) * bw + x0) as usize
+            let dst = ((y0 + row as i32) * bw + x0) as usize
             for col in 0..ew {
-                p = pixels[dst + col]
+                let p = pixels[dst + col]
                 let (b, g, r) = ((p & 0xff) as i32, ((p >> 8) & 0xff) as i32, ((p >> 16) & 0xff) as i32)
                 diff = (r - bg_r).abs().max((g - bg_g).abs()).max((b - bg_b).abs())
                 base = saved[row * ew + col]
@@ -1025,9 +1025,9 @@ unsafe func void print_editors(main: Hwnd, editors: &[Hwnd], dc: isize, pixels: 
                     let (mut r, mut g, mut b) = (r as u32, g as u32, b as u32)
                     if recolour && most > 12 {
                         t = ((diff - 6) * 255 / (most - 6)).min(255) as u32 * strength / 255
-                        r = ink[0]
-                        g = ink[1]
-                        b = ink[2]
+                        r = text_ink[0]
+                        g = text_ink[1]
+                        b = text_ink[2]
                     }
                     inv = 255 - t
                     let (sb, sg, sr) = (base & 0xff, (base >> 8) & 0xff, (base >> 16) & 0xff)
