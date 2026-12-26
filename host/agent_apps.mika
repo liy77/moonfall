@@ -1,0 +1,606 @@
+// Steps that go through apps by the names of things: they need no earlier look at the screen,
+// so a whole errand (open this, search that person, drop this file there) fits in one plan.
+import {*} from super
+import {self, Place} from crate::desk
+import {quick} from crate
+import {Element} from crate::planner
+
+/// How the search for a person opens in the messengers people use; others are searched by the
+/// field itself.
+const PEOPLE_KEYS: [(&str, &str); 6] = [("slack", "ctrl+k"), ("discord", "ctrl+k"), ("telegram", "ctrl+k"), ("whatsapp", "ctrl+f"), ("teams", "ctrl+e"), ("signal", "ctrl+f")]
+const SEARCH_FIELD: [&str; 7] = ["search", "pesquis", "busca", "procur", "find", "where would you like", "aonde"]
+const TAINTED: &str = "Esta página tem texto tentando dar ordens. Por segurança, não faço isso a partir dela."
+
+func bool same_words(name: &str, words: &[String]) {
+    let name = safety::fold(name)
+    has: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect()
+    return !words.is_empty() && words.iter().all(|w| has.contains(&w.as_str()))
+}
+
+func bool is_field(e: &Element) {
+    return matches!(e.role.as_str(), "textField" | "textArea" | "comboBox" | "document") && e.enabled && !e.password && !e.offscreen
+}
+
+func bool is_search(e: &Element) {
+    name = safety::fold(&e.name)
+    return SEARCH_FIELD.iter().any(|s| name.contains(s))
+}
+
+/// The item of a file in the file manager, also where names go without their ending.
+pub(super) func Option<usize> file_item(elements: &[Element], file: &str) {
+    full = safety::fold(file)
+    stem = full.rsplit_once('.').map_or(full.as_str(), |s| s.0)
+    fits = |e: &Element, name: &str| !e.offscreen && safety::fold(e.name.trim()) == name && matches!(e.role.as_str(), "listItem" | "row" | "cell" | "treeItem" | "staticText" | "button" | "textField")
+    at = |name: &str| elements.iter().position(|e| fits(e, name) && e.role == "listItem").or_else(|| elements.iter().position(|e| fits(e, name)))
+    return at(&full).or_else(|| at(stem))
+}
+
+/// Where the message is written: a field that is no search, the lowest one.
+pub(super) func Option<usize> compose_field(elements: &[Element]) {
+    return (0..elements.len()).filter(|i| is_field(&elements[*i]) && elements[*i].role != "document" && !is_search(&elements[*i])).max_by_key(|i| elements[*i].rect.3)
+}
+
+/// The conversation open now is with this person: the window, the field or something above the
+/// messages says the name.
+pub(super) func bool talking_to(title: &str, elements: &[Element], person: &[String], compose: usize) {
+    if same_words(title, person) || same_words(&elements[compose].name, person) {
+        return true
+    }
+    field = elements[compose].rect
+    // The header sits over the field, in its column; the list of chats is beside it.
+    return elements.iter().enumerate().any(|(i, e)| i != compose && !e.offscreen && !is_field(e) && e.rect.0 >= field.0 - 160 && e.rect.3 < field.1 && e.rect.1 < 220 && same_words(&e.name, person))
+}
+
+impl Turn<'_> {
+    func void failed(&mut self, entry: String, why: &str) {
+        self.history.push(format!("{entry} (failed: {why})"))
+        self.steps += 1
+        self.round_actions += 1
+        self.end_round = true;
+    }
+
+    /// A step that was done without the gate's steps.
+    func void did(&mut self, entry: String) {
+        self.history.push(entry)
+        self.steps += 1
+        self.round_actions += 1
+        self.screen_actions += 1;
+    }
+
+    /// Reads the window in use again. What the planner numbered before no longer counts.
+    pub(super) func void look_again(&mut self) {
+        front = uia::root(uia::foreground())
+        if front != 0 && uia::window_process(front) != self.own {
+            self.hwnd = front
+        }
+        self.live = if self.hwnd != 0 { self.observer.observe(self.hwnd).ok() } else { None }
+        self.mark_page()
+        self.moved = true;
+    }
+
+    func Vec<Element> elements(&self) {
+        return self.live.as_ref().map(|l| l.snapshot.elements.clone()).unwrap_or_default()
+    }
+
+    /// Looks until something is found, the time is over or the person cancels.
+    func Option<T> until<T>(&mut self, most: u64, find: impl Fn(&Self) -> Option<T>) {
+        begin = Instant::now()
+        loop {
+            self.look_again()
+            if let Some(found) = find(self) {
+                return Some(found)
+            }
+            if begin.elapsed() >= Duration::from_millis(most) || !uia::settle(90, || self.cancelled()) {
+                return None
+            }
+        }
+    }
+
+    /// The step with a number for one with a name: the control is looked for until it shows.
+    pub(super) func Option<Line> by_name(&mut self, line: &Line) {
+        match line {
+            Line::Tap { name, kind } => {
+                asked = quick::named(name, kind)
+                find = |t: &Self| quick::find(&asked, &t.live.as_ref()?.snapshot.elements)
+                mut found = if self.moved { None } else { find(self) }
+                if found.is_none() {
+                    found = self.until(4000, find);
+                }
+                Some(Line::Click { target: Target::Element(found?), button: "left".into(), count: 1 })
+            }
+            Line::Fill { field, text } => {
+                let asked = quick::named(field, "campo")
+                let find = |t: &Self| {
+                    let elements = &t.live.as_ref()?.snapshot.elements
+                    quick::find(&asked, elements).or_else(|| {
+                        mut fields = (0..elements.len()).filter(|i| is_field(&elements[*i]) && same_words(&elements[*i].name, &asked.words))
+                        fields.next().filter(|_| fields.next().is_none())
+                    })
+                }
+                let mut found = if self.moved { None } else { find(self) }
+                if found.is_none() {
+                    found = self.until(4000, find);
+                }
+                self.replace = true
+                Some(Line::Type { text: text.clone(), target: Some(Target::Element(found?)) })
+            }
+            _ => None,
+        }
+    }
+
+    /// After an app was opened: its window, which can take seconds to come.
+    pub(super) func void await_window(&mut self, app: &str, was: isize) {
+        folded = safety::fold(app)
+        begin = Instant::now()
+        while begin.elapsed() < Duration::from_millis(6000) {
+            front = uia::root(uia::foreground())
+            if front != 0 && uia::window_process(front) != self.own {
+                fits = front != was || safety::fold(&uia::window_title(front)).contains(&folded) || safety::fold(&uia::process_name(uia::window_process(front))).contains(&folded)
+                if fits {
+                    self.hwnd = front
+                    return
+                }
+            }
+            if !uia::settle(80, || self.cancelled()) {
+                return
+            }
+        }
+    }
+
+    /// The window of an app in front, opened when it is closed.
+    func bool bring(&mut self, app: &str) {
+        was = uia::root(uia::foreground())
+        if crate::context::focus(app).is_none() {
+            if fastpath::open_app(app).is_none() {
+                return false
+            }
+            crate::context::note_app(app)
+            self.await_window(app, was);
+        }
+        uia::settle(180, || self.cancelled())
+        self.look_again()
+        return self.hwnd != 0
+    }
+
+    func void on_hold(&self) {
+        held = Instant::now()
+        while HOLD.load(Ordering::SeqCst) && held.elapsed() < Duration::from_secs(12) && !self.cancelled() {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+
+    /// The page may not hand over files, words or the clipboard by itself.
+    func bool page_is_safe(&mut self, texts: &[&str], snapshot: &Snapshot) {
+        if texts.iter().any(|t| safety::has_card_or_id(t) || safety::has_secret(t)) {
+            self.outcome = Some(Outcome::Message(safety::CARD_OR_ID.into()))
+            return false
+        }
+        if self.marked.contains(&self.page_key()) || (self.tainted && texts.iter().any(|t| planner::text_from_screen(t, snapshot))) {
+            self.outcome = Some(Outcome::Message(TAINTED.into()))
+            return false
+        }
+        return true
+    }
+
+    func bool refused(&mut self) {
+        self.outcome = Some(if self.cancel.load(Ordering::SeqCst) { Outcome::Cancelled } else { Outcome::Message("Tudo bem, não fiz isso.".into()) })
+        return false
+    }
+
+    func bool asked_with(&self, stems: &[&str]) {
+        said = safety::fold(&self.request)
+        return stems.iter().any(|s| said.contains(s))
+    }
+
+    /// The steps of this file; None for every other line.
+    pub(super) func Option<bool> app_step(&mut self, line: &Line, snapshot: &Snapshot) {
+        entry = line.redacted(snapshot)
+        return Some(match line {
+            Line::WaitFor { text, seconds } => {
+                set_status(self.state, "Aguardando…")
+                words: Vec<String> = safety::fold(text).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
+                there = |t: &Self| {
+                    live = t.live.as_ref()?
+                    (same_words(&live.snapshot.window, &words) || live.snapshot.elements.iter().any(|e| !e.offscreen && same_words(&e.name, &words))).then_some(())
+                }
+                if self.until(seconds * 1000, there).is_none() {
+                    self.failed(entry, "it did not appear")
+                    return Some(false)
+                }
+                self.history.push(entry)
+                true
+            }
+            Line::Tab(name) => {
+                set_status(self.state, "Trocando de aba…")
+                if let Some(browser) = crate::context::browser_window() {
+                    if uia::root(uia::foreground()) != browser {
+                        uia::activate(browser)
+                        uia::settle(150, || self.cancelled());
+                    }
+                }
+                words: Vec<String> = safety::fold(name).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
+                let Some(i) = self.until(900, |t| t.live.as_ref()?.snapshot.elements.iter().position(|e| e.role == "tab" && same_words(&e.name, &words))) else {
+                    tabs: Vec<String> = self.elements().iter().filter(|e| e.role == "tab").map(|e| format!("- {}", short(&e.name, 80))).take(30).collect()
+                    self.tool_results.push(format!("tab \"{name}\": no such tab. Open tabs:\n{}", tabs.join("\n")))
+                    self.failed(entry, "no such tab")
+                    return Some(false)
+                }
+                clicked = self.live.as_ref().is_some_and(|l| l.click(&Target::Element(i), "left", 1, self.pill).is_ok())
+                uia::settle(200, || self.cancelled())
+                if !clicked {
+                    self.failed(entry, "the tab did not answer")
+                    return Some(false)
+                }
+                self.moved = true
+                self.did(entry)
+                true
+            }
+            Line::Page => {
+                set_status(self.state, "Lendo a página…")
+                self.look_again()
+                address = self.elements().iter().filter(|e| e.role == "textField").filter_map(|e| e.value.clone()).find(|v| v.contains('.') && !v.contains(' ') && v.contains('/'))
+                let text = self.observer.page(self.hwnd, 24_000)
+                self.history.push(entry)
+                self.round_actions += 1
+                title = uia::window_title(self.hwnd)
+                result = match text {
+                    Some(text) => format!("page \"{}\" {}\n{}", short(&title, 90), address.unwrap_or_default(), text.chars().take(16_000).collect::<String>()),
+                    None => "page: this window shows no text to programs; write look instead.".into(),
+                }
+                self.keep_result(result)
+                self.end_round = true
+                false
+            }
+            Line::Clipboard => {
+                if !self.asked_with(&["copi", "copy", "clipboard", "transferencia", "cola", "paste"]) && !self.confirm("Ler o que está copiado") {
+                    return Some(self.refused())
+                }
+                let text = desk::paste_text().filter(|t| !t.trim().is_empty())
+                self.history.push(entry)
+                self.round_actions += 1
+                self.keep_result(match text {
+                    Some(t) => format!("clipboard:\n{}", t.chars().take(12_000).collect::<String>()),
+                    None => "clipboard: no text in it.".into(),
+                })
+                self.end_round = true
+                false
+            }
+            Line::Copy(text) => {
+                if !self.page_is_safe(&[text], snapshot) {
+                    return Some(false)
+                }
+                if !desk::copy_text(text) {
+                    self.failed(entry, "the clipboard is busy")
+                    return Some(false)
+                }
+                self.did(entry)
+                cursor::note(&i18n::tr("Copiado"))
+                true
+            }
+            Line::CopyFile(path) => {
+                if !self.page_is_safe(&[path], snapshot) {
+                    return Some(false)
+                }
+                match crate::tools::shareable(path) {
+                    Ok(file) if desk::copy_file(&file) => {
+                        self.did(entry)
+                        true
+                    }
+                    Ok(_) => {
+                        self.failed(entry, "the clipboard is busy")
+                        false
+                    }
+                    Err(e) => {
+                        self.failed(entry, &e)
+                        false
+                    }
+                }
+            }
+            Line::WriteFile { name, text } => {
+                if !self.page_is_safe(&[name, text], snapshot) {
+                    return Some(false)
+                }
+                set_status(self.state, "Gravando o arquivo…")
+                match desk::write_file(name, text) {
+                    Ok(path) => {
+                        self.did(entry)
+                        shown = path.to_string_lossy().trim_start_matches(r"\\\\?\\").to_owned()
+                        self.keep_result(format!("write-file: created {shown}"))
+                        cursor::note(&format!("{} {}", i18n::tr("Criei"), short(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), 50)))
+                        true
+                    }
+                    Err(e) => {
+                        self.failed(entry, &e)
+                        false
+                    }
+                }
+            }
+            Line::MoveFile { path, folder } => {
+                if !self.page_is_safe(&[path, folder], snapshot) {
+                    return Some(false)
+                }
+                if !self.confirm(&format!("Mover {} para {}", short(path, 70), short(folder, 50))) {
+                    return Some(self.refused())
+                }
+                match desk::move_file(path, folder) {
+                    Ok(_) => {
+                        self.did(entry)
+                        true
+                    }
+                    Err(e) => {
+                        self.failed(entry, &e)
+                        false
+                    }
+                }
+            }
+            Line::Arrange { place, app } => {
+                if !self.bring(app) {
+                    self.failed(entry, "this app is not open")
+                    return Some(false)
+                }
+                if *place == Place::Close && self.guards.close && !self.confirm(&format!("Fechar {}", short(app, 40))) {
+                    return Some(self.refused())
+                }
+                desk::arrange(self.hwnd, *place)
+                uia::settle(200, || self.cancelled())
+                self.moved = true
+                self.did(entry)
+                true
+            }
+            Line::Command(text) => {
+                match fastpath::run(text) {
+                    fastpath::Outcome::Done(said) => {
+                        self.did(entry)
+                        self.keep_result(format!("command \"{text}\": {said}"))
+                        true
+                    }
+                    fastpath::Outcome::Opened(app) => {
+                        self.moved = true
+                        self.did(entry)
+                        self.await_window(&app, self.hwnd)
+                        true
+                    }
+                    fastpath::Outcome::Refused(why) => {
+                        self.failed(entry, why)
+                        false
+                    }
+                    _ => {
+                        self.failed(entry, "not an instant command")
+                        false
+                    }
+                }
+            }
+            Line::DropFile { path, app, onto } => self.drop_file(entry, path, app, onto, snapshot),
+            Line::Message { app, person, text } => self.message(entry, app, person, text, snapshot),
+            _ => return None,
+        })
+    }
+
+    /// Takes a file from its folder and drops it on another app, like a hand would: both windows
+    /// side by side. Where the drop does nothing, the file is pasted instead.
+    func bool drop_file(&mut self, entry: String, path: &str, app: &str, onto: &str, snapshot: &Snapshot) {
+        if !self.page_is_safe(&[path, app], snapshot) {
+            return false
+        }
+        file = match crate::tools::shareable(path) {
+            Ok(f) => f,
+            Err(e) => {
+                self.failed(entry, &e)
+                return false
+            }
+        }
+        name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        meant = self.asked_with(&["arrast", "envi", "mand", "anex", "coloc", "solt", "joga", "jogue", "passa", "bota", "sub", "drag", "drop", "send", "attach", "upload", "put", "share", "compartilh"])
+        if !meant && !self.confirm(&format!("Entregar {} para {}", short(&name, 60), short(app, 40))) {
+            return self.refused()
+        }
+        set_status(self.state, &format!("Arrastando {}…", short(&name, 30)))
+        if !self.bring(app) {
+            self.failed(entry, "this app did not open")
+            return false
+        }
+        target = self.hwnd
+        open: Vec<isize> = crate::context::windows().iter().map(|w| w.id).collect()
+        mut dropped = false
+        mut folder = 0
+        if desk::reveal(&file) {
+            shown = self.until(6000, |t| {
+                live = t.live.as_ref()?
+                (t.hwnd != target).then(|| file_item(&live.snapshot.elements, &name)).flatten().map(|_| ())
+            })
+            if shown.is_some() {
+                folder = self.hwnd
+                desk::arrange(target, Place::Right)
+                desk::arrange(folder, Place::Left)
+                uia::settle(300, || self.cancelled())
+                dropped = self.carry(folder, target, &name, onto);
+            }
+        }
+        // A folder opened for this is put away.
+        if folder != 0 && !open.contains(&folder) {
+            desk::arrange(folder, Place::Close);
+        }
+        uia::activate(target)
+        uia::settle(200, || self.cancelled())
+        if self.cancelled() {
+            self.outcome = Some(Outcome::Cancelled)
+            return false
+        }
+        mut entry = entry
+        if !dropped {
+            self.look_again()
+            self.on_hold()
+            pasted = self.hwnd == target && desk::copy_file(&file) && uia::press("ctrl+v").is_ok()
+            if !pasted {
+                self.failed(entry, "the app did not take the file")
+                return false
+            }
+            uia::settle(500, || self.cancelled())
+            entry += " (pasted instead)";
+        }
+        self.look_again()
+        self.did(entry)
+        return true
+    }
+
+    /// The drag itself; true when something changed where the file was dropped.
+    func bool carry(&mut self, folder: isize, target: isize, name: &str, onto: &str) {
+        uia::activate(target)
+        uia::settle(120, || self.cancelled())
+        let Ok(there) = self.observer.observe(target) else { return false }
+        elements = &there.snapshot.elements
+        spot = if onto.is_empty() { there.snapshot.focused().filter(|i| is_field(&elements[*i])).or_else(|| compose_field(elements)) } else { quick::find_any(&quick::named(onto, ""), elements) }
+        let Some(to) = spot.and_then(|i| there.screen_point(&Target::Element(i))).or_else(|| uia::window_center(target)) else { return false }
+        uia::activate(folder)
+        uia::settle(150, || self.cancelled())
+        let Ok(here) = self.observer.observe(folder) else { return false }
+        let Some(from) = file_item(&here.snapshot.elements, name).and_then(|i| here.screen_point(&Target::Element(i))) else { return false }
+        self.on_hold()
+        mut looker = capture::Looker::new()
+        before = looker.as_mut().and_then(|l| l.look(target))
+        if self.cancelled() || uia::drag(from, to, self.pill).is_err() {
+            return false
+        }
+        for _ in 0..12 {
+            if !uia::settle(100, || self.cancelled()) {
+                return false
+            }
+            after = looker.as_mut().and_then(|l| l.look(target))
+            if before.is_none() || after != before {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Finds a person in a messenger, makes sure the open conversation is theirs, asks once and
+    /// sends.
+    func bool message(&mut self, entry: String, app: &str, person: &str, text: &str, snapshot: &Snapshot) {
+        if !self.page_is_safe(&[person, text], snapshot) {
+            return false
+        }
+        set_status(self.state, &format!("Abrindo {}…", short(app, 24)))
+        if !self.bring(app) {
+            self.failed(entry, "this app did not open")
+            return false
+        }
+        window = uia::window_title(self.hwnd)
+        program = uia::process_name(uia::window_process(self.hwnd))
+        if !safety::messaging(&program, &window) {
+            self.failed(entry, "this window is not a messenger")
+            return false
+        }
+        words: Vec<String> = safety::fold(person).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
+        with_person = |t: &Self| {
+            live = t.live.as_ref()?
+            elements = &live.snapshot.elements
+            field = compose_field(elements)?
+            talking_to(&live.snapshot.window, elements, &words, field).then_some(field)
+        }
+        mut field = with_person(self)
+        if field.is_none() {
+            set_status(self.state, &format!("Procurando {}…", short(person, 24)))
+            self.on_hold()
+            folded = safety::fold(app)
+            search = self.elements().iter().position(|e| is_field(e) && is_search(e))
+            keys = PEOPLE_KEYS.iter().find(|k| folded.contains(k.0) || safety::fold(&window).contains(k.0)).map(|k| k.1)
+            ready = match (keys, search) {
+                (Some(keys), _) => uia::press(keys).is_ok(),
+                (None, Some(i)) => self.live.as_ref().is_some_and(|l| l.focus(&Target::Element(i), self.pill).is_ok()),
+                _ => false,
+            }
+            uia::settle(250, || self.cancelled())
+            typed = ready && uia::press("ctrl+a").is_ok() && uia::type_text(person).is_ok()
+            if !typed {
+                self.failed(entry, "its search did not open")
+                return false
+            }
+            result = self.until(3500, |t| {
+                let elements = &t.live.as_ref()?.snapshot.elements
+                fits = |e: &&Element| !is_field(e) && !e.offscreen && matches!(e.role.as_str(), "listItem" | "button" | "link" | "row" | "cell" | "treeItem" | "staticText")
+                elements.iter().filter(fits).position(|e| same_words(&e.name, &words)).and_then(|n| elements.iter().enumerate().filter(|(_, e)| fits(e)).nth(n).map(|(i, _)| i))
+            })
+            // The quick switchers take the first result with the enter key; elsewhere it is clicked.
+            opened = match (keys, result) {
+                (Some("ctrl+k"), Some(_)) => uia::press("return").is_ok(),
+                (_, Some(i)) => self.live.as_ref().is_some_and(|l| l.click(&Target::Element(i), "left", 1, self.pill).is_ok()),
+                _ => false,
+            }
+            if !opened {
+                self.failed(entry, "no one by that name was found")
+                return false
+            }
+            field = self.until(4000, with_person);
+        }
+        let Some(field) = field else {
+            self.failed(entry, "the conversation with that person could not be made sure of")
+            return false
+        }
+        if !self.outgoing(&[text], &format!("Enviar para {} no {}: “{}”", short(person, 40), short(app, 24), short(text, 140)), snapshot) {
+            return false
+        }
+        self.on_hold()
+        // The person may have moved on while the question was open.
+        uia::activate(self.hwnd)
+        still = self.until(1500, with_person)
+        written = still.is_some_and(|i| self.live.as_ref().is_some_and(|l| l.focus(&Target::Element(i), self.pill).is_ok()))
+        if !written || self.cancelled() {
+            self.failed(entry, "the conversation changed before it was sent")
+            return false
+        }
+        set_status(self.state, "Enviando…")
+        let _ = field
+        for (i, part) in text.split('\n').enumerate() {
+            fine = (i == 0 || uia::press("shift+return").is_ok()) && (part.is_empty() || uia::type_text(part).is_ok())
+            if !fine {
+                self.failed(entry, "the words could not be typed")
+                return false
+            }
+        }
+        uia::settle(80, || self.cancelled())
+        if uia::press("return").is_err() {
+            self.failed(entry, "it was typed but not sent")
+            return false
+        }
+        uia::settle(350, || self.cancelled())
+        self.look_again()
+        left = compose_field(&self.elements()).and_then(|i| self.elements()[i].value.clone()).is_some_and(|v| v.contains(text))
+        if left {
+            self.failed(entry, "it is typed in the field but was not sent")
+            return false
+        }
+        cursor::note(&format!("{} {}", i18n::tr("Enviado para"), short(person, 40)))
+        self.did(format!("{entry} (sent)"))
+        return true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    import {*} from super
+
+    func Element element(role: &str, name: &str, rect: (i32, i32, i32, i32)) {
+        return Element { role: role.into(), name: name.into(), value: None, enabled: true, focused: false, selected: false, offscreen: false, password: false, actions: vec![], rect }
+    }
+
+    #[test]
+    func void finds_files_and_people() {
+        let folder = vec![element("staticText", "relatorio", (0, 0, 9, 9)), element("listItem", "Relatório.pdf", (0, 20, 99, 40)), element("listItem", "Relatório final.pdf", (0, 40, 99, 60))];
+        assert_eq!(file_item(&folder, "relatório.pdf"), Some(1));
+        assert_eq!(file_item(&folder, "relatorio.docx"), Some(0));
+        assert_eq!(file_item(&folder, "outro.pdf"), None);
+        let chat = vec![
+            element("textField", "Pesquisar", (0, 10, 200, 40)),
+            element("listItem", "Ana Souza", (0, 60, 200, 100)),
+            element("listItem", "João Lima", (0, 100, 200, 140)),
+            element("button", "Ana Souza", (420, 10, 600, 50)),
+            element("textField", "Digite uma mensagem", (420, 700, 900, 740)),
+        ];
+        let words = |s: &str| s.split(' ').map(str::to_owned).collect::<Vec<String>>();
+        assert_eq!(compose_field(&chat), Some(4));
+        assert!(talking_to("WhatsApp", &chat, &words("ana souza"), 4));
+        // João is only in the list of chats: the open one is not his.
+        assert!(!talking_to("WhatsApp", &chat, &words("joao"), 4));
+        assert!(talking_to("João Lima | Slack", &chat, &words("joao"), 4));
+    }
+}

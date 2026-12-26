@@ -39,6 +39,12 @@ const KINDS: [(&[&str], &[&str]); 7] = [
     (&["campo", "field"], &["textField", "textArea", "comboBox"]),
 ]
 
+/// The control of this name, for a planner that wrote it without having seen the screen.
+pub func Quick named(name: &str, kind: &str) {
+    roles = KINDS.iter().find(|k| k.0.contains(&kind)).map_or(&[] as &[&str], |k| k.1)
+    return Quick { words: words(name), roles, button: "left", count: 1 }
+}
+
 func Vec<String> words(text: &str) {
     return fold(text).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
 }
@@ -97,6 +103,14 @@ pub func Option<Quick> parse(request: &str) {
 }
 
 const USABLE: [&str; 13] = ["button", "link", "textField", "textArea", "checkbox", "radio", "menuItem", "tab", "comboBox", "popUpButton", "listItem", "treeItem", "row"]
+
+/// Like `find`, but for a place to drop something on: any kind of thing counts.
+pub func Option<usize> find_any(quick: &Quick, elements: &[Element]) {
+    return find(quick, elements).or_else(|| elements.iter().position(|e| {
+        name = words(&e.name)
+        !e.offscreen && !e.password && !name.is_empty() && quick.words.iter().all(|w| name.contains(w))
+    }))
+}
 
 /// The one control on the screen that fits. A name said in full wins over one said in part; two
 /// that fit equally well are for the planner, and so is a password field.

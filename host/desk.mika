@@ -1,0 +1,444 @@
+// The desk around the apps: the clipboard with text and files, where windows sit, a file shown
+// in the file manager, and new or moved files in the person's folders.
+import { Path, PathBuf } from @path
+
+/// Where `arrange` puts a window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place {
+    Left,
+    Right,
+    Full,
+    Down,
+    Close,
+}
+
+impl Place {
+    pub func Option<Self> from_word(word: &str) {
+        return Some(match word {
+            "left" => Place::Left,
+            "right" => Place::Right,
+            "max" | "maximize" | "full" => Place::Full,
+            "min" | "minimize" => Place::Down,
+            "close" => Place::Close,
+            _ => return None,
+        })
+    }
+}
+
+func Option<PathBuf> home() {
+    return std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).and_then(|h| std::fs::canonicalize(h).ok())
+}
+
+/// A folder of the person's: a full path inside their home, or one of the usual names.
+pub func Result<PathBuf, String> folder(name: &str) {
+    let home = home().ok_or("sem pasta pessoal")?
+    folded = crate::safety::fold(name.trim())
+    usual: &[&str] = match folded.as_str() {
+        "" | "documents" | "documentos" => &["Documents", "Documentos"],
+        "desktop" | "area de trabalho" => &["Desktop", "Área de Trabalho", "Área de trabalho"],
+        "downloads" => &["Downloads"],
+        "pictures" | "imagens" | "fotos" => &["Pictures", "Imagens"],
+        "music" | "musicas" | "musica" => &["Music", "Músicas"],
+        "videos" => &["Videos", "Vídeos"],
+        _ => &[],
+    }
+    if !usual.is_empty() {
+        for base in [home.join("OneDrive"), home.clone()] {
+            if let Some(found) = usual.iter().map(|u| base.join(u)).find(|p| p.is_dir()) {
+                return Ok(found)
+            }
+        }
+        return Ok(home)
+    }
+    let p = std::fs::canonicalize(name.trim()).map_err(|_| "essa pasta não existe".to_owned())?
+    return if p.is_dir() { crate::tools::inside_home(&p).map(|()| p) } else { Err("isso não é uma pasta".into()) }
+}
+
+/// Writes a new file; one that exists is never replaced.
+pub func Result<PathBuf, String> write_file(name: &str, text: &str) {
+    given = Path::new(name.trim())
+    file = given.file_name().ok_or("falta o nome do arquivo")?.to_string_lossy().into_owned()
+    parent = given.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+    if file.starts_with('.') || file.contains(['<', '>', ':', '"', '|', '?', '*']) {
+        return Err("esse nome de arquivo não serve".into())
+    }
+    mut path = folder(&parent)?.join(&file)
+    if path.extension().is_none() {
+        path.set_extension("txt");
+    }
+    ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
+    if !matches!(ext.as_str(), "txt" | "md" | "csv" | "json" | "html" | "xml" | "log" | "srt" | "tex" | "yaml" | "yml" | "rtf") {
+        return Err("só crio arquivos de texto".into())
+    }
+    import {Write} from std::io
+    mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { "já existe um arquivo com esse nome".to_owned() } else { "não consegui criar o arquivo".to_owned() })?
+    out.write_all(text.as_bytes()).map_err(|_| "não consegui gravar o arquivo".to_owned())?
+    return Ok(path)
+}
+
+/// Moves a file to a folder, never over another one.
+pub func Result<PathBuf, String> move_file(path: &str, to: &str) {
+    from = crate::tools::shareable(path)?
+    into = folder(to)?.join(from.file_name().ok_or("sem nome")?)
+    if into.exists() {
+        return Err("já existe um arquivo com esse nome lá".into())
+    }
+    std::fs::rename(&from, &into).map_err(|_| "não consegui mover o arquivo".to_owned())?
+    return Ok(into)
+}
+
+pub import {arrange, copy_file, copy_text, paste_text, reveal} from sys
+
+#[cfg(not(target_os = "windows"))]
+func String file_url(path: &Path) {
+    mut out = String::from("file://")
+    for b in path.to_string_lossy().bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'-' | b'_' | b'~') { out.push(b as char) } else { out += &format!("%{b:02X}") }
+    }
+    return out
+}
+
+#[cfg(target_os = "windows")]
+mod sys {
+    import {Place} from super
+    import {Path} from std::path
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn OpenClipboard(owner: isize) -> i32;
+        fn CloseClipboard() -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(format: u32, data: isize) -> isize;
+        fn GetClipboardData(format: u32) -> isize;
+        fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
+        fn ShowWindow(hwnd: isize, how: i32) -> i32;
+        fn PostMessageW(hwnd: isize, message: u32, w: usize, l: isize) -> i32;
+        fn MonitorFromWindow(hwnd: isize, flags: u32) -> isize;
+        fn GetMonitorInfoW(monitor: isize, info: *mut Monitor) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalAlloc(flags: u32, size: usize) -> isize;
+        fn GlobalLock(memory: isize) -> *mut u8;
+        fn GlobalUnlock(memory: isize) -> i32;
+        fn GlobalSize(memory: isize) -> usize;
+        fn GlobalFree(memory: isize) -> isize;
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Monitor {
+        size: u32,
+        whole: Rect,
+        work: Rect,
+        flags: u32,
+    }
+
+    const TEXT: u32 = 13
+    const FILES: u32 = 15
+
+    func bool with_clipboard(f: impl FnOnce() -> bool) {
+        for _ in 0..10 {
+            if unsafe { OpenClipboard(0) } != 0 {
+                done = f()
+                unsafe { CloseClipboard() };
+                return done
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        return false
+    }
+
+    func bool put(format: u32, bytes: &[u8]) {
+        return with_clipboard(|| unsafe {
+            memory = GlobalAlloc(0x2, bytes.len())
+            at = GlobalLock(memory)
+            if at.is_null() {
+                return false
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len())
+            GlobalUnlock(memory)
+            EmptyClipboard()
+            done = SetClipboardData(format, memory) != 0
+            if !done {
+                GlobalFree(memory);
+            }
+            done
+        })
+    }
+
+    func Vec<u8> wide(text: &str) {
+        return text.encode_utf16().chain([0]).flat_map(|u| u.to_le_bytes()).collect()
+    }
+
+    pub func bool copy_text(text: &str) {
+        return put(TEXT, &wide(text))
+    }
+
+    pub func bool copy_file(path: &Path) {
+        // DROPFILES: where the names start, no point, wide characters; names end with a nul each
+        // and one more.
+        mut data: Vec<u8> = [20u32, 0, 0, 0, 1].iter().flat_map(|n| n.to_le_bytes()).collect()
+        data.extend(wide(path.to_string_lossy().trim_start_matches(r"\\?\")))
+        data.extend([0, 0])
+        return put(FILES, &data)
+    }
+
+    pub func Option<String> paste_text() {
+        mut out = None
+        with_clipboard(|| unsafe {
+            memory = GetClipboardData(TEXT)
+            at = if memory != 0 { GlobalLock(memory) } else { std::ptr::null_mut() }
+            if at.is_null() {
+                return false
+            }
+            units = std::slice::from_raw_parts(at.cast::<u16>(), GlobalSize(memory) / 2)
+            end = units.iter().position(|u| *u == 0).unwrap_or(units.len())
+            out = Some(String::from_utf16_lossy(&units[..end]))
+            GlobalUnlock(memory)
+            true
+        });
+        return out
+    }
+
+    pub func bool arrange(hwnd: isize, place: Place) {
+        const RESTORE: i32 = 9
+        unsafe {
+            match place {
+                Place::Full => return ShowWindow(hwnd, 3) != 0 || true,
+                Place::Down => return ShowWindow(hwnd, 6) != 0 || true,
+                Place::Close => return PostMessageW(hwnd, 0x10, 0, 0) != 0,
+                _ => {}
+            }
+            mut info = Monitor { size: std::mem::size_of::<Monitor>() as u32, ..Default::default() }
+            if GetMonitorInfoW(MonitorFromWindow(hwnd, 2), &mut info) == 0 {
+                return false
+            }
+            ShowWindow(hwnd, RESTORE)
+            let (r, half) = (info.work, 7)
+            middle = (r.left + r.right) / 2
+            // The invisible border of a window is 7 pixels on its sides and bottom.
+            let (l, right) = if place == Place::Left { (r.left, middle) } else { (middle, r.right) }
+            return SetWindowPos(hwnd, 0, l - half, r.top, right - l + 2 * half, r.bottom - r.top + half, 0x14) != 0
+        }
+    }
+
+    pub func bool reveal(path: &Path) {
+        import {CommandExt} from std::os::windows::process
+        plain = path.to_string_lossy().trim_start_matches(r"\\?\").to_owned()
+        return std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{plain}\"")).spawn().is_ok()
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod sys {
+    import {Place} from super
+    import { c_char, c_int, c_long, c_uint, c_ulong, c_void } from std::ffi
+    import {CStr, CString} from std::ffi
+    import {Path} from std::path
+    import {Mutex, mpsc} from std::sync
+    import {Duration} from std::time
+
+    #[repr(C)]
+    struct Target {
+        name: *const c_char,
+        flags: c_uint,
+        info: c_uint,
+    }
+
+    type Provide = unsafe extern "C" fn(*mut c_void, *mut c_void, c_uint, *mut c_void)
+
+    extern "C" {
+        fn g_idle_add(f: unsafe extern "C" fn(*mut c_void) -> c_int, data: *mut c_void) -> c_uint;
+        fn gdk_atom_intern(name: *const c_char, only: c_int) -> *mut c_void;
+        fn gtk_clipboard_get(selection: *mut c_void) -> *mut c_void;
+        fn gtk_clipboard_set_with_data(clipboard: *mut c_void, targets: *const Target, count: c_uint, get: Provide, clear: *const c_void, data: *mut c_void) -> c_int;
+        fn gtk_clipboard_wait_for_text(clipboard: *mut c_void) -> *mut c_char;
+        fn gtk_selection_data_set(selection: *mut c_void, kind: *mut c_void, format: c_int, data: *const u8, length: c_int);
+        fn gtk_selection_data_get_target(selection: *mut c_void) -> *mut c_void;
+        fn g_free(at: *mut c_void);
+    }
+
+    /// What the clipboard gives: text, or a file by its address.
+    static HELD: Mutex<(String, bool)> = Mutex::new((String::new(), false))
+    static ANSWER: Mutex<Option<mpsc::Sender<Option<String>>>> = Mutex::new(None)
+
+    unsafe extern "C" func void provide(_clipboard: *mut c_void, selection: *mut c_void, info: c_uint, _data: *mut c_void) {
+        let Ok(held) = HELD.lock() else { return }
+        text = match info {
+            1 => format!("copy\n{}", held.0),
+            2 => format!("{}\r\n", held.0),
+            _ => held.0.clone(),
+        }
+        gtk_selection_data_set(selection, gtk_selection_data_get_target(selection), 8, text.as_ptr(), text.len() as c_int);
+    }
+
+    unsafe func *mut c_void clipboard() {
+        return gtk_clipboard_get(gdk_atom_intern(c"CLIPBOARD".as_ptr(), 0))
+    }
+
+    unsafe extern "C" func c_int own(_data: *mut c_void) {
+        file = HELD.lock().map(|h| h.1).unwrap_or(false)
+        text = [(c"UTF8_STRING", 0), (c"text/plain;charset=utf-8", 0), (c"text/plain", 0)]
+        files = [(c"x-special/gnome-copied-files", 1), (c"text/uri-list", 2)]
+        targets: Vec<Target> = if file { files.iter() } else { text.iter() }.map(|t| Target { name: t.0.as_ptr(), flags: 0, info: t.1 }).collect()
+        done = gtk_clipboard_set_with_data(clipboard(), targets.as_ptr(), targets.len() as c_uint, provide, std::ptr::null(), std::ptr::null_mut()) != 0
+        answer(done.then(String::new))
+        return 0
+    }
+
+    unsafe extern "C" func c_int fetch(_data: *mut c_void) {
+        at = gtk_clipboard_wait_for_text(clipboard())
+        answer((!at.is_null()).then(|| CStr::from_ptr(at).to_string_lossy().into_owned()))
+        g_free(at.cast())
+        return 0
+    }
+
+    func void answer(text: Option<String>) {
+        if let Some(to) = ANSWER.lock().ok().and_then(|mut a| a.take()) {
+            let _ = to.send(text);
+        }
+    }
+
+    /// The clipboard belongs to the thread that draws: the work is done there.
+    func Option<String> on_screen_thread(f: unsafe extern "C" fn(*mut c_void) -> c_int) {
+        let (to, from) = mpsc::channel()
+        *ANSWER.lock().ok()? = Some(to)
+        unsafe { g_idle_add(f, std::ptr::null_mut()) };
+        return from.recv_timeout(Duration::from_millis(1500)).ok().flatten()
+    }
+
+    func bool hold(text: String, file: bool) {
+        if let Ok(mut held) = HELD.lock() {
+            *held = (text, file);
+        }
+        return on_screen_thread(own).is_some()
+    }
+
+    pub func bool copy_text(text: &str) {
+        return hold(text.to_owned(), false)
+    }
+
+    pub func bool copy_file(path: &Path) {
+        return hold(super::file_url(path), true)
+    }
+
+    pub func Option<String> paste_text() {
+        return on_screen_thread(fetch)
+    }
+
+    #[repr(C)]
+    struct Message {
+        kind: c_int,
+        serial: c_ulong,
+        sent: c_int,
+        display: *mut c_void,
+        window: c_ulong,
+        name: c_ulong,
+        format: c_int,
+        data: [c_long; 5],
+        rest: [c_long; 12],
+    }
+
+    #[link(name = "X11")]
+    extern "C" {
+        fn XOpenDisplay(name: *const c_char) -> *mut c_void;
+        fn XCloseDisplay(display: *mut c_void) -> c_int;
+        fn XDefaultRootWindow(display: *mut c_void) -> c_ulong;
+        fn XInternAtom(display: *mut c_void, name: *const c_char, only: c_int) -> c_ulong;
+        fn XSendEvent(display: *mut c_void, window: c_ulong, up: c_int, mask: c_long, event: *mut Message) -> c_int;
+        fn XIconifyWindow(display: *mut c_void, window: c_ulong, screen: c_int) -> c_int;
+        fn XDefaultScreen(display: *mut c_void) -> c_int;
+        fn XSync(display: *mut c_void, discard: c_int) -> c_int;
+    }
+
+    /// Asks the window manager; under Wayland only programs that run through X listen.
+    pub func bool arrange(hwnd: isize, place: Place) {
+        let Some((l, t, r, b)) = crate::tray::primary_bounds() else { return false }
+        unsafe {
+            display = XOpenDisplay(std::ptr::null())
+            if display.is_null() {
+                return false
+            }
+            atom = |name: &str| unsafe { XInternAtom(display, CString::new(name).unwrap_or_default().as_ptr(), 0) }
+            tell = |name: &str, data: [c_long; 5]| unsafe {
+                mut event = Message { kind: 33, serial: 0, sent: 1, display, window: hwnd as c_ulong, name: atom(name), format: 32, data, rest: [0; 12] }
+                XSendEvent(display, XDefaultRootWindow(display), 0, 0x180000, &mut event) != 0
+            }
+            full = |on: c_long| tell("_NET_WM_STATE", [on, atom("_NET_WM_STATE_MAXIMIZED_VERT") as c_long, atom("_NET_WM_STATE_MAXIMIZED_HORZ") as c_long, 2, 0])
+            done = match place {
+                Place::Full => full(1),
+                Place::Down => XIconifyWindow(display, hwnd as c_ulong, XDefaultScreen(display)) != 0,
+                Place::Close => tell("_NET_CLOSE_WINDOW", [0, 2, 0, 0, 0]),
+                Place::Left | Place::Right => {
+                    full(0)
+                    half = (r - l) / 2
+                    x = if place == Place::Left { l } else { l + half }
+                    // North-west gravity, all four numbers, from a tool.
+                    tell("_NET_MOVERESIZE_WINDOW", [(1 | 0xf << 8 | 2 << 12) as c_long, x as c_long, t as c_long, half as c_long, (b - t - 28) as c_long])
+                }
+            }
+            XSync(display, 0)
+            XCloseDisplay(display)
+            return done
+        }
+    }
+
+    pub func bool reveal(path: &Path) {
+        return crate::atspi::show_in_files(&super::file_url(path)) || path.parent().is_some_and(|p| crate::fastpath::launch(&p.to_string_lossy()))
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod sys {
+    import {Place} from super
+    import {Write} from std::io
+    import {Path} from std::path
+    import {Command, Stdio} from std::process
+
+    func bool script(text: &str) {
+        return Command::new("osascript").args(["-e", text]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    }
+
+    pub func bool copy_text(text: &str) {
+        let Ok(mut child) = Command::new("pbcopy").stdin(Stdio::piped()).spawn() else { return false }
+        wrote = child.stdin.take().is_some_and(|mut i| i.write_all(text.as_bytes()).is_ok())
+        return child.wait().is_ok_and(|s| s.success()) && wrote
+    }
+
+    pub func bool copy_file(path: &Path) {
+        return script(&format!("set the clipboard to (POSIX file \"{}\")", path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"")))
+    }
+
+    pub func Option<String> paste_text() {
+        return Command::new("pbpaste").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    }
+
+    /// A window is known by the process id of its app.
+    pub func bool arrange(pid: isize, place: Place) {
+        let Some((l, t, r, b)) = crate::tray::primary_bounds() else { return false }
+        window = format!("front window of (first process whose unix id is {pid})")
+        half = (r - l) / 2
+        steps = match place {
+            Place::Full => format!("set position of {window} to {{{l}, {t}}}\nset size of {window} to {{{}, {}}}", r - l, b - t),
+            Place::Down => format!("set value of attribute \"AXMinimized\" of {window} to true"),
+            Place::Close => format!("click (first button of {window} whose subrole is \"AXCloseButton\")"),
+            _ => format!("set position of {window} to {{{}, {t}}}\nset size of {window} to {{{half}, {}}}", if place == Place::Left { l } else { l + half }, b - t),
+        }
+        return script(&format!("tell application \"System Events\"\n{steps}\nend tell"))
+    }
+
+    pub func bool reveal(path: &Path) {
+        return Command::new("open").arg("-R").arg(path).status().is_ok_and(|s| s.success())
+    }
+}

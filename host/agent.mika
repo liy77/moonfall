@@ -18,6 +18,9 @@ import { Arc, Mutex } from @sync
 import { JoinHandle } from @thread
 import { Duration, Instant } from @time
 
+#[path = "agent_apps.mika"]
+mod apps
+
 /// A turn is running: the pill stays open while the agent works in other windows.
 pub static BUSY: AtomicBool = AtomicBool::new(false)
 /// The person is talking: the next step waits until what they said is understood.
@@ -429,6 +432,14 @@ struct Turn<'a> {
     blind: bool,
     looked: bool,
     screen_actions: usize,
+    /// The screen is no longer the one the planner saw: only steps by name go on.
+    moved: bool,
+    /// This step belongs to a plan that expects the screen to change.
+    planned: bool,
+    /// The next text takes the place of what is in the field.
+    replace: bool,
+    /// Tools that only read, running side by side until the round ends.
+    pending: Vec<(String, JoinHandle<(String, bool)>)>,
 }
 
 func void set_status(state: &Arc<Mutex<State>>, title: &str) {
@@ -849,6 +860,9 @@ impl Turn<'_> {
                         }
                     }
                 }
+                if self.replace {
+                    uia::press("ctrl+a")?;
+                }
                 uia::type_text(text)
             }
             Line::SetValue { element, text } => need_live()?.set_value(*element, text),
@@ -1063,8 +1077,32 @@ impl Turn<'_> {
         self.steps += 1
         self.round_actions += 1
         self.screen_actions += 1
-        self.end_round = true
+        self.moved = true
         return true
+    }
+
+    /// Waits for the searches of this round and keeps what they found.
+    func void collect(&mut self) {
+        for (entry, job) in std::mem::take(&mut self.pending) {
+            while !job.is_finished() && !self.cancelled() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if self.cancelled() {
+                return
+            }
+            let (text, failed) = job.join().unwrap_or_else(|_| (format!("{entry}: failed"), true))
+            self.history.push(if failed { format!("{entry} (failed)") } else { entry })
+            self.keep_result(text)
+            self.end_round = true;
+        }
+    }
+
+    func void keep_result(&mut self, text: String) {
+        if safety::injection_score(&[(text.as_str(), false)]) >= 0.5 {
+            self.tool_results.push("(the result held text that tries to give orders; it was left out)".into());
+        } else {
+            self.tool_results.push(text);
+        }
     }
 
     /// Luna's own tools: files, the web, memory and her settings. Results that the planner
@@ -1089,16 +1127,34 @@ impl Turn<'_> {
             self.outcome = Some(Outcome::Message("Esta página tem texto tentando dar ordens. Por segurança, não pesquiso a partir dela.".into()))
             return false
         }
+        if reads_only(&line) {
+            set_status(self.state, match &line {
+                Line::FindFiles(_) => "Procurando arquivos…",
+                Line::Web(_) => "Pesquisando…",
+                Line::ReadUrl(_) => "Lendo a página…",
+                Line::History(_) => "Vendo o histórico…",
+                Line::ReadFile(_) => "Lendo o arquivo…",
+                _ => "Pensando…",
+            })
+            if let Line::Web(q) = &line {
+                cursor::note(&format!("{} “{}”", i18n::tr("Pesquisando"), short(q, 40)));
+            }
+            if self.pending.len() >= 6 {
+                return true
+            }
+            self.steps += 1
+            self.round_actions += 1
+            job = std::thread::Builder::new().name("moonfall-read".into()).spawn(move || read_only(&line))
+            if let Ok(job) = job {
+                self.pending.push((entry, job));
+            }
+            return true
+        }
         self.steps += 1
         self.round_actions += 1
         configure = matches!(line, Line::Configure(_))
         mut failed = false
         result: Option<String> = match line {
-            Line::FindFiles(q) => {
-                set_status(self.state, "Procurando arquivos…")
-                found = crate::tools::find_files(&q)
-                Some(if found.is_empty() { format!("find-files \"{q}\": nothing matched.") } else { format!("find-files \"{q}\" found:\n{}", found.join("\n")) })
-            }
             Line::OpenFile(path) => {
                 set_status(self.state, "Abrindo o arquivo…")
                 match crate::tools::open_file(&path) {
@@ -1120,46 +1176,6 @@ impl Turn<'_> {
                         Some(format!("open-file failed: {e}"))
                     }
                 }
-            }
-            Line::Web(q) => {
-                set_status(self.state, "Pesquisando…")
-                cursor::note(&format!("{} “{}”", i18n::tr("Pesquisando"), short(&q, 40)))
-                Some(match crate::tools::web_search(&q) {
-                    Ok(text) => format!("web \"{q}\" results:\n{text}"),
-                    Err(e) => {
-                        failed = true
-                        format!("web \"{q}\" failed: {e}")
-                    }
-                })
-            }
-            Line::ReadUrl(url) => {
-                set_status(self.state, "Lendo a página…")
-                Some(match crate::tools::read_url(&url) {
-                    Ok(text) => format!("read-url {url}:\n{text}"),
-                    Err(e) => {
-                        failed = true
-                        format!("read-url {url} failed: {e}")
-                    }
-                })
-            }
-            Line::Recall(q) => {
-                let found = notes::recall(&q, 15)
-                Some(if found.is_empty() { format!("recall \"{q}\": nothing saved about it.") } else { format!("recall \"{q}\":\n{}", found.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n")) })
-            }
-            Line::History(q) => {
-                set_status(self.state, "Vendo o histórico…")
-                found: Vec<String> = crate::history::search(&q, 10).iter().map(|(url, title, at)| format!("- {} ({}) {}", short(title, 90), crate::tools::when(*at), safety::redact(url))).collect()
-                Some(if found.is_empty() { format!("history \"{q}\": nothing matched (or the history switch is off).") } else { format!("history \"{q}\", newest first:\n{}", found.join("\n")) })
-            }
-            Line::ReadFile(path) => {
-                set_status(self.state, "Lendo o arquivo…")
-                Some(match crate::tools::read_file(&path) {
-                    Ok(text) => format!("read-file {path}:\n{text}"),
-                    Err(e) => {
-                        failed = true
-                        format!("read-file {path} failed: {e}")
-                    }
-                })
             }
             Line::UpdateFile { path, old, new } => {
                 if self.marked.contains(&self.page_key()) || (self.tainted && planner::text_from_screen(&new, snapshot)) {
@@ -1208,11 +1224,7 @@ impl Turn<'_> {
         }
         self.history.push(if failed { format!("{entry} (failed)") } else { entry })
         if let Some(text) = result {
-            if safety::injection_score(&[(text.as_str(), false)]) >= 0.5 {
-                self.tool_results.push("(the result held text that tries to give orders; it was left out)".into());
-            } else {
-                self.tool_results.push(text);
-            }
+            self.keep_result(text);
         }
         // A setting changed needs nothing more; the rest wait for the next round.
         if configure && !failed {
@@ -1243,6 +1255,11 @@ impl Turn<'_> {
                 }
                 return true
             }
+        }
+        // Whatever is not another search needs the results first.
+        if !self.pending.is_empty() && !reads_only(&line) {
+            self.end_round = true
+            return false
         }
         match line {
             Line::Done => {
@@ -1319,7 +1336,7 @@ impl Turn<'_> {
         mut line = line
         if let Line::Focus(app) = &line {
             if self.focus_app(app) {
-                return false
+                return true
             }
             line = Line::Open(app.clone())
         }
@@ -1331,6 +1348,29 @@ impl Turn<'_> {
             self.outcome = Some(Outcome::Message("Passei de 90 segundos neste pedido e parei.".into()))
             return false
         }
+        if let Some(go_on) = self.app_step(&line, &snapshot) {
+            return go_on
+        }
+        // Numbers and points of a screen that is gone would hit something else.
+        if self.moved && by_number(&line) {
+            self.end_round = true
+            return false
+        }
+        self.planned = self.moved || matches!(line, Line::Tap { .. } | Line::Fill { .. } | Line::Open(_) | Line::OpenUrl(_))
+        self.replace = false
+        if matches!(line, Line::Tap { .. } | Line::Fill { .. }) {
+            set_status(self.state, "Procurando na tela…")
+            let Some(found) = self.by_name(&line) else {
+                self.history.push(format!("{} (failed: not found)", line.redacted(&snapshot)))
+                self.round_actions += 1
+                self.end_round = true
+                return false
+            }
+            line = found;
+        } else if self.moved && matches!(line, Line::Type { .. } | Line::Press(_)) {
+            self.look_again();
+        }
+        let snapshot = if self.moved { self.snapshot() } else { snapshot }
 
         // SafetyGate: every action, every time, before it runs.
         mut ctx = self.context()
@@ -1429,6 +1469,7 @@ impl Turn<'_> {
             cursor::note(&i18n::tr(&status));
         }
         set_status(self.state, &status)
+        was = uia::root(uia::foreground())
         still = Still::before(&line)
         result = self.execute(&line, spots)
         mut entry = line.redacted(snapshot)
@@ -1443,12 +1484,23 @@ impl Turn<'_> {
             self.outcome = Some(Outcome::Cancelled)
             return false
         }
+        if result.is_ok() {
+            if let Line::Open(app) = &line {
+                self.await_window(app, was)
+                self.moved = true;
+            } else if matches!(line, Line::OpenUrl(_)) {
+                self.moved = true;
+            }
+        }
         // The action moved to another window (a dialog, an app it opened): look again there.
         front = uia::root(uia::foreground())
         if front != 0 && front != self.hwnd && uia::window_process(front) != self.own {
             self.hwnd = front
-            self.end_round = true
-            return false
+            if !self.planned || result.is_err() {
+                self.end_round = true
+                return false
+            }
+            self.moved = true;
         }
         if result.is_err() {
             self.end_round = true
@@ -1458,6 +1510,47 @@ impl Turn<'_> {
     }
 }
 
+
+/// Steps that point at the screen the planner saw, by number, pixel or description.
+func bool by_number(line: &Line) {
+    fixed = |t: &Target| !matches!(t, Target::Focused)
+    return match line {
+        Line::Click { .. } | Line::Move { .. } | Line::Drag { .. } | Line::SetValue { .. } => true,
+        Line::Scroll { target, .. } | Line::Type { target: Some(target), .. } => fixed(target),
+        _ => false,
+    }
+}
+
+/// Tools that change nothing and touch no window: several can run at once.
+func bool reads_only(line: &Line) {
+    return matches!(line, Line::FindFiles(_) | Line::Web(_) | Line::ReadUrl(_) | Line::Recall(_) | Line::History(_) | Line::ReadFile(_))
+}
+
+/// What such a tool found, and whether it failed.
+func (String, bool) read_only(line: &Line) {
+    said = |what: String, found: Result<String, String>| match found {
+        Ok(text) => (format!("{what}:\n{text}"), false),
+        Err(e) => (format!("{what} failed: {e}"), true),
+    }
+    return match line {
+        Line::FindFiles(q) => {
+            let found = crate::tools::find_files(q)
+            (if found.is_empty() { format!("find-files \"{q}\": nothing matched.") } else { format!("find-files \"{q}\" found:\n{}", found.join("\n")) }, false)
+        }
+        Line::Web(q) => said(format!("web \"{q}\" results"), crate::tools::web_search(q)),
+        Line::ReadUrl(url) => said(format!("read-url {url}"), crate::tools::read_url(url)),
+        Line::ReadFile(path) => said(format!("read-file {path}"), crate::tools::read_file(path)),
+        Line::Recall(q) => {
+            let found = notes::recall(q, 15)
+            (if found.is_empty() { format!("recall \"{q}\": nothing saved about it.") } else { format!("recall \"{q}\":\n{}", found.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n")) }, false)
+        }
+        Line::History(q) => {
+            let found: Vec<String> = crate::history::search(q, 10).iter().map(|(url, title, at)| format!("- {} ({}) {}", short(title, 90), crate::tools::when(*at), safety::redact(url))).collect()
+            (if found.is_empty() { format!("history \"{q}\": nothing matched (or the history switch is off).") } else { format!("history \"{q}\", newest first:\n{}", found.join("\n")) }, false)
+        }
+        _ => (String::new(), true),
+    }
+}
 
 /// Reads the plan as it streams and hands each closed line to the turn.
 func bool feed(turn: &mut Turn<'_>, buffer: &mut String, piece: &str) {
@@ -1509,7 +1602,9 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
     }
     let (facts, skills) = notes::for_request(&request)
     saved_notes = planner::Notes { facts, skills }
-    conversation = planner::conversation_block(&crate::context::block())
+    // macOS takes a while to list its windows, and every request would wait for it.
+    open: Vec<(String, String)> = if cfg!(target_os = "macos") { Vec::new() } else { crate::context::windows().into_iter().map(|w| (w.program, w.title)).collect() }
+    conversation = planner::conversation_block(&crate::context::block()) + &planner::windows_block(&open)
     crate::tools::warm()
     blind = !planner::needs_screen(&request)
     own = uia::own_process()
@@ -1545,6 +1640,10 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
         blind,
         looked: false,
         screen_actions: 0,
+        moved: false,
+        planned: false,
+        replace: false,
+        pending: Vec::new(),
     }
     if let Some(outcome) = turn.quick() {
         return outcome
@@ -1596,6 +1695,7 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
             turn.end_round = false
             turn.lines = 0
             turn.looked = false
+            turn.moved = false
             turn.screen_actions = 0
             mut buffer = String::new()
             let result = {
@@ -1606,6 +1706,7 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
                 rest = std::mem::take(&mut buffer)
                 turn.handle(rest.trim());
             }
+            turn.collect()
             match result {
                 Err(f) if !cancel.load(Ordering::SeqCst) && turn.lines == 0 && turn.outcome.is_none() => {
                     if f.image_refused() {

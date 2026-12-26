@@ -159,22 +159,33 @@ pub func Vec<String> find_files(query: &str) {
         .collect()
 }
 
-/// A file the planner may read or change: inside the person's folders, never a hidden or
-/// credential file.
-func Result<PathBuf, String> own_file(path: &str) {
-    p = PathBuf::from(path.trim().trim_matches('"'))
-    canonical = std::fs::canonicalize(&p).map_err(|_| "esse arquivo não existe".to_owned())?
+/// Whether a place is inside the person's folders and is not a hidden one.
+pub func Result<(), String> inside_home(canonical: &Path) {
     home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).and_then(|h| std::fs::canonicalize(h).ok()).ok_or("sem pasta pessoal")?
     let Ok(inside) = canonical.strip_prefix(&home) else { return Err("só mexo em arquivos das suas pastas".into()) }
     private = inside.components().any(|c| {
         name = c.as_os_str().to_string_lossy().to_lowercase()
         name.starts_with('.') || name == "appdata" || name == "library"
     })
+    return if private { Err("por segurança, não mexo em arquivos ocultos ou de senhas".into()) } else { Ok(()) }
+}
+
+/// A file that may be read, moved or handed to an app: inside the person's folders, never a
+/// hidden or credential file.
+pub func Result<PathBuf, String> shareable(path: &str) {
+    p = PathBuf::from(path.trim().trim_matches('"'))
+    canonical = std::fs::canonicalize(&p).map_err(|_| "esse arquivo não existe".to_owned())?
+    inside_home(&canonical)?
     let name = canonical.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default()
     secret = [".pem", ".key", ".pfx", ".p12", ".kdbx", ".keys"].iter().any(|e| name.ends_with(e)) || name.starts_with("id_rsa")
-    if private || secret {
+    if secret {
         return Err("por segurança, não mexo em arquivos ocultos ou de senhas".into())
     }
+    return Ok(canonical)
+}
+
+func Result<PathBuf, String> own_file(path: &str) {
+    canonical = shareable(path)?
     if std::fs::metadata(&canonical).map(|m| !m.is_file() || m.len() > 1_000_000).unwrap_or(true) {
         return Err("só leio arquivos de texto de até 1 MB".into())
     }

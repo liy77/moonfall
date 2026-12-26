@@ -314,6 +314,17 @@ impl Observer {
         }
     }
 
+    /// The text of the page or document in a window, also what is further down.
+    pub func Option<String> page(&self, hwnd: isize, most: usize) {
+        unsafe {
+            window = self.automation.ElementFromHandle(HWND(root(hwnd) as *mut _)).ok()?
+            document = self.automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_DocumentControlTypeId.0)).ok()?
+            found = window.FindFirst(TreeScope_Descendants, &document).ok()?
+            text: IUIAutomationTextPattern = found.GetCurrentPatternAs(UIA_TextPatternId).ok()?
+            return text.DocumentRange().ok()?.GetText(most as i32).ok().map(|t| t.to_string()).filter(|t| !t.trim().is_empty())
+        }
+    }
+
     pub func Result<Live, String> observe(&self, hwnd: isize) {
         let hwnd = root(hwnd)
         pid = window_process(hwnd)
@@ -699,6 +710,11 @@ pub func Result<(), String> drag(from: (i32, i32), to: (i32, i32), pill: isize) 
         send(&[mouse_at(0, x, y)])
         crate::cursor::glide(x, y)
         std::thread::sleep(Duration::from_millis(16));
+    }
+    // Another app needs a moment over it to agree to take what is dropped.
+    for step in [1, 0] {
+        std::thread::sleep(Duration::from_millis(90))
+        send(&[mouse_at(0, to.0 - step, to.1)]);
     }
     std::thread::sleep(Duration::from_millis(60))
     if !send(&[mouse_at(MOUSEEVENTF_LEFTUP, to.0, to.1)]) {
@@ -1103,6 +1119,7 @@ mod non_win {
             pub func Option<Self> new() { return None }
             pub func bool alive(&self) { return false }
             pub func Option<Read> read(&self, _pid: u32, _title: &str, _bounds: (i32, i32, i32, i32)) { return None }
+            pub func Option<String> page(&self, _pid: u32, _title: &str, _most: usize) { return None }
         }
     }
 
@@ -1167,6 +1184,15 @@ mod non_win {
             }
             *self.last.borrow_mut() = (hwnd, snapshot.elements.clone())
             return Ok(Live { snapshot, hwnd, nodes, texts })
+        }
+
+        /// The text of the page or document in a window.
+        pub func Option<String> page(&self, hwnd: isize, most: usize) {
+            mut reader = self.reader.borrow_mut()
+            if !reader.as_ref().is_some_and(|r| r.alive()) {
+                *reader = tree::Reader::new();
+            }
+            return reader.as_ref()?.page(window_process(hwnd), &window_title(hwnd), most)
         }
 
         /// What is under a point: the smallest control read there, else the window by its app.
@@ -1410,6 +1436,12 @@ mod non_win {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(16));
             }
+            // Another app needs a moment over it to agree to take what is dropped.
+            for step in [1, 0] {
+                std::thread::sleep(std::time::Duration::from_millis(90))
+                let _ = move_to(to.0 - step, to.1);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(60))
             return if unsafe { UINative_PointerButton(1, 0) } != 0 { Ok(()) } else { refused() }
         }
 

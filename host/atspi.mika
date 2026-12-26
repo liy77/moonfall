@@ -89,8 +89,9 @@ enum Arg {
     Signed(i32),
     Truth(bool),
     Boxed(bool),
-    /// Everything that shows and has one of these roles.
-    Showing(Vec<u32>),
+    Texts(Vec<String>),
+    /// A search: everything with one of these roles, and all of these states.
+    Having { roles: Vec<u32>, states: &'static [u32] },
 }
 
 struct Ask<'a> {
@@ -141,7 +142,12 @@ unsafe func void append(iter: *mut Iter, arg: &Arg) {
         Arg::Signed(n) => put_whole(iter, b'i', *n as u32),
         Arg::Truth(b) => put_whole(iter, b'b', *b as u32),
         Arg::Boxed(b) => inside(iter, b'v', Some(c"b"), |i| unsafe { put_whole(i, b'b', *b as u32) }),
-        Arg::Showing(roles) => {
+        Arg::Texts(all) => inside(iter, b'a', Some(c"s"), |i| unsafe {
+            for s in all {
+                put_text(i, s);
+            }
+        }),
+        Arg::Having { roles, states } => {
             let bits = |set: &[u32], words: usize| {
                 let mut out = vec![0u32; words];
                 for n in set {
@@ -149,7 +155,7 @@ unsafe func void append(iter: *mut Iter, arg: &Arg) {
                 }
                 out
             };
-            let (states, roles) = (bits(&[SHOWING], 2), bits(roles, 5));
+            let (states, roles) = (bits(states, 2), bits(roles, 5));
             let numbers = |i: *mut Iter, all: &[u32]| unsafe {
                 inside(i, b'a', Some(c"i"), |sub| unsafe {
                     for n in all {
@@ -242,6 +248,10 @@ impl Bus {
 
     /// Sends all the questions, then collects the answers: one wait instead of one for each.
     func Vec<Option<Vec<Value>>> all(&self, asks: Vec<Ask<'_>>) {
+        return self.all_within(asks, PATIENCE)
+    }
+
+    func Vec<Option<Vec<Value>>> all_within(&self, asks: Vec<Ask<'_>>, patience: c_int) {
         unsafe {
             let sent: Vec<*mut c_void> = asks
                 .into_iter()
@@ -258,7 +268,7 @@ impl Bus {
                     for arg in &a.args {
                         append(&mut iter, arg);
                     }
-                    dbus_connection_send_with_reply(self.0, message, &mut pending, PATIENCE);
+                    dbus_connection_send_with_reply(self.0, message, &mut pending, patience);
                     dbus_message_unref(message);
                     pending
                 })
@@ -459,11 +469,32 @@ impl Reader {
         return out
     }
 
+    /// The words of the window from top to bottom, also those further down the page.
+    pub func Option<String> page(&self, pid: u32, title: &str, most: usize) {
+        window = self.window(pid, title)?
+        search = window.ask("org.a11y.atspi.Collection", "GetMatches", vec![Arg::Having { roles: vec![29, 61, 116], states: &[] }, Arg::Unsigned(1), Arg::Signed(3000), Arg::Truth(true)])
+        found = places(self.bus.one(search).as_ref())
+        mut out = String::new()
+        for some in found.chunks(400) {
+            for name in self.bus.all(some.iter().map(|p| p.title()).collect()) {
+                text = name.and_then(|v| v.into_iter().next()).map(|v| v.text().trim().to_owned()).unwrap_or_default()
+                if !text.is_empty() {
+                    out += &text
+                    out.push('\n');
+                }
+            }
+            if out.len() >= most {
+                break
+            }
+        }
+        return (!out.is_empty()).then_some(out)
+    }
+
     pub func Option<Read> read(&self, pid: u32, title: &str, bounds: (i32, i32, i32, i32)) {
         let end = Instant::now() + Duration::from_millis(900);
         let window = self.window(pid, title)?;
         let roles: Vec<u32> = ROLES.iter().chain(&LATER_ROLES).copied().collect();
-        let search = window.ask("org.a11y.atspi.Collection", "GetMatches", vec![Arg::Showing(roles), Arg::Unsigned(1), Arg::Signed(0), Arg::Truth(true)]);
+        let search = window.ask("org.a11y.atspi.Collection", "GetMatches", vec![Arg::Having { roles, states: &[SHOWING] }, Arg::Unsigned(1), Arg::Signed(0), Arg::Truth(true)]);
         let mut found = match self.bus.one(search) {
             Some(v) => places(Some(&v)),
             None => self.walk(&window, end),
@@ -535,6 +566,22 @@ func u64 states(answer: Option<&Vec<Value>>) {
 
 func bool has(states: u64, which: u32) {
     return states >> which & 1 == 1
+}
+
+/// Asks the file manager to show a file, chosen, in its folder.
+pub func bool show_in_files(url: &str) {
+    unsafe {
+        dbus_threads_init_default();
+        let Some(session) = Bus::own(dbus_bus_get_private(SESSION, std::ptr::null_mut())) else { return false }
+        ask = Ask {
+            name: "org.freedesktop.FileManager1",
+            path: "/org/freedesktop/FileManager1",
+            interface: "org.freedesktop.FileManager1",
+            method: "ShowItems",
+            args: vec![Arg::Texts(vec![url.to_owned()]), Arg::Text("")],
+        }
+        return session.all_within(vec![ask], 8000).pop().flatten().is_some()
+    }
 }
 
 /// Turns the accessibility bus on, so that browsers started later show their controls.
