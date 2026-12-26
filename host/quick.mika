@@ -1,0 +1,194 @@
+// "Clica em Salvar": a plain request about one control is answered from what was read of the
+// window, without asking a model. Anything with more to it, or with no single match, is left
+// to the planner.
+import {fold} from crate::safety
+import {Element} from crate::planner
+
+#[derive(Debug, PartialEq, Clone)]
+pub struct Quick {
+    /// The words of the control's name, folded.
+    pub words: Vec<String>,
+    /// The roles meant ("a aba Preços"); empty for any.
+    pub roles: &'static [&'static str],
+    pub button: &'static str,
+    pub count: u32,
+}
+
+const OPENING: [&str; 13] = ["luna", "por", "favor", "pode", "agora", "please", "can", "you", "could", "vai", "ai", "entao", "ok"]
+const CLOSING: [&str; 10] = ["por", "favor", "please", "ai", "agora", "aqui", "now", "luna", "la", "ok"]
+const VERBS: [&str; 24] = [
+    "clica", "clique", "clicar", "clicando", "aperta", "aperte", "apertar", "toca", "toque", "pressiona", "pressione", "seleciona", "selecione",
+    "selecionar", "marca", "marque", "marcar", "desmarca", "desmarque", "click", "press", "tap", "select", "check",
+]
+const JOINING: [&str; 19] = ["em", "no", "na", "nos", "nas", "o", "a", "os", "as", "on", "the", "in", "de", "do", "da", "com", "nome", "chamado", "chamada"]
+/// These ask for a second step, or for eyes: which one, what colour, where.
+const MORE: [&str; 49] = [
+    "e", "and", "depois", "then", "se", "if", "ate", "until", "quando", "when", "vezes", "times", "primeiro", "primeira", "segundo", "segunda",
+    "terceiro", "terceira", "ultimo", "ultima", "first", "second", "third", "last", "proximo", "proxima", "next", "direita", "esquerda", "cima", "baixo",
+    "right", "left", "above", "below", "isso", "isto", "esse", "essa", "this", "that", "nele", "nela", "nisso", "nesse", "nessa", "aqui", "here", "it",
+]
+const KEYS: [&str; 14] = ["enter", "esc", "escape", "tab", "espaco", "space", "tecla", "teclas", "key", "ctrl", "alt", "shift", "delete", "backspace"]
+
+const KINDS: [(&[&str], &[&str]); 7] = [
+    (&["botao", "button"], &["button", "link", "popUpButton"]),
+    (&["link"], &["link", "button"]),
+    (&["aba", "guia", "tab"], &["tab"]),
+    (&["menu"], &["menuItem", "button", "popUpButton", "comboBox"]),
+    (&["opcao", "option", "item"], &["menuItem", "listItem", "radio", "checkbox", "treeItem", "tab", "button", "link"]),
+    (&["caixa", "checkbox"], &["checkbox", "radio"]),
+    (&["campo", "field"], &["textField", "textArea", "comboBox"]),
+]
+
+func Vec<String> words(text: &str) {
+    return fold(text).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
+}
+
+/// The control a request names, when that is all it asks.
+pub func Option<Quick> parse(request: &str) {
+    all = words(request)
+    mut left: &[String] = &all
+    while left.first().is_some_and(|w| OPENING.contains(&w.as_str())) {
+        left = &left[1..];
+    }
+    if !VERBS.contains(&left.first()?.as_str()) {
+        return None
+    }
+    keyboard = matches!(left[0].as_str(), "aperta" | "aperte" | "apertar" | "press" | "pressiona" | "pressione" | "toca" | "toque" | "tap")
+    left = &left[1..]
+    let (mut button, mut count) = ("left", 1)
+    starts = |left: &[String], what: &[&str]| left.len() >= what.len() && left.iter().zip(what).all(|(a, b)| a == b)
+    for (said, b, n) in [
+        (&["duas", "vezes"][..], "left", 2), (&["2", "vezes"], "left", 2), (&["twice"], "left", 2),
+        (&["com", "o", "botao", "direito"], "right", 1), (&["com", "botao", "direito"], "right", 1),
+    ] {
+        if starts(left, said) {
+            left = &left[said.len()..]
+            button = b
+            count = n;
+        }
+    }
+    while left.last().is_some_and(|w| CLOSING.contains(&w.as_str())) {
+        left = &left[..left.len() - 1];
+    }
+    mut roles: &'static [&'static str] = &[]
+    loop {
+        let Some(first) = left.first() else { return None }
+        if left.len() > 1 && JOINING.contains(&first.as_str()) {
+            left = &left[1..]
+            continue
+        }
+        kind = KINDS.iter().find(|k| k.0.contains(&first.as_str()))
+        match kind {
+            Some(k) if roles.is_empty() && left.len() > 1 => {
+                roles = k.1
+                left = &left[1..];
+            }
+            _ => break,
+        }
+    }
+    if left.len() > 7 || left.iter().any(|w| MORE.contains(&w.as_str())) {
+        return None
+    }
+    // "Aperta enter" is the keyboard; "o botão Enter" is a control.
+    if keyboard && roles.is_empty() && left.iter().any(|w| KEYS.contains(&w.as_str()) || w.chars().count() == 1) {
+        return None
+    }
+    return Some(Quick { words: left.to_vec(), roles, button, count })
+}
+
+const USABLE: [&str; 13] = ["button", "link", "textField", "textArea", "checkbox", "radio", "menuItem", "tab", "comboBox", "popUpButton", "listItem", "treeItem", "row"]
+
+/// The one control on the screen that fits. A name said in full wins over one said in part; two
+/// that fit equally well are for the planner, and so is a password field.
+pub func Option<usize> find(quick: &Quick, elements: &[Element]) {
+    mut best: Option<(u32, usize)> = None
+    mut twice = false
+    for (i, e) in elements.iter().enumerate() {
+        if e.offscreen || !e.enabled || e.password || !USABLE.contains(&e.role.as_str()) || (!quick.roles.is_empty() && !quick.roles.contains(&e.role.as_str())) {
+            continue
+        }
+        // "Tela cheia (f)": what is in parentheses names the key.
+        plain = match (e.name.trim_end().ends_with(')'), e.name.rfind('(')) {
+            (true, Some(at)) if at > 0 => &e.name[..at],
+            _ => e.name.as_str(),
+        }
+        name = words(plain)
+        if name.is_empty() {
+            continue
+        }
+        fit = if name == quick.words {
+            3
+        } else if name.starts_with(&quick.words) && quick.words.iter().map(|w| w.chars().count()).sum::<usize>() >= 4 && name.len() <= quick.words.len() + 4 {
+            2
+        } else if quick.words.len() >= 2 && quick.words.iter().all(|w| name.contains(w)) && name.len() <= quick.words.len() + 4 {
+            1
+        } else {
+            continue
+        }
+        match best {
+            Some((had, _)) if had > fit => {}
+            Some((had, at)) if had == fit => {
+                // A link and the button in it are one control.
+                let (a, b) = (elements[at].rect, e.rect)
+                within = |x: (i32, i32, i32, i32), y: (i32, i32, i32, i32)| x.0 >= y.0 && x.1 >= y.1 && x.2 <= y.2 && x.3 <= y.3
+                if !within(a, b) && !within(b, a) {
+                    twice = true;
+                }
+            }
+            _ => {
+                best = Some((fit, i))
+                twice = false;
+            }
+        }
+    }
+    return best.filter(|_| !twice).map(|b| b.1)
+}
+
+#[cfg(test)]
+mod tests {
+    import {*} from super
+
+    func Element element(role: &str, name: &str, rect: (i32, i32, i32, i32)) {
+        return Element { role: role.into(), name: name.into(), value: None, enabled: true, focused: false, selected: false, offscreen: false, password: false, actions: vec![], rect }
+    }
+
+    #[test]
+    func void plain_requests_only() {
+        let said = |t: &str| parse(t).map(|q| (q.words.join(" "), q.button, q.count));
+        assert_eq!(said("Clica em Salvar"), Some(("salvar".into(), "left", 1)));
+        assert_eq!(said("Luna, por favor clica no botão Enviar mensagem aí"), Some(("enviar mensagem".into(), "left", 1)));
+        assert_eq!(said("clica duas vezes na Lixeira"), Some(("lixeira".into(), "left", 2)));
+        assert_eq!(said("clique com o botão direito em Documentos"), Some(("documentos".into(), "right", 1)));
+        assert_eq!(said("click the Save button"), Some(("save button".into(), "left", 1)));
+        assert_eq!(said("aperta o botão Enter"), Some(("enter".into(), "left", 1)));
+        // "Isso" is no name: only a control called that would fit.
+        for other in ["aperta enter", "clica em salvar e fecha a janela", "clica no primeiro vídeo", "clica nisso", "clica", "abre o Spotify", "clica no botão da direita", "aperta ctrl s", "toca uma música e aumenta o volume"] {
+            assert!(parse(other).is_none(), "{other}");
+        }
+    }
+
+    #[test]
+    func void one_match_or_none() {
+        let page = vec![
+            element("staticText", "Salvar", (0, 0, 50, 10)),
+            element("button", "Salvar", (0, 20, 50, 40)),
+            element("button", "Salvar como…", (60, 20, 120, 40)),
+            element("tab", "Preços", (0, 50, 50, 70)),
+            element("link", "Preços", (0, 90, 50, 110)),
+            element("button", "Apagar", (0, 120, 50, 140)),
+            element("button", "Apagar", (60, 120, 90, 140)),
+            element("button", "Tela cheia (f)", (0, 150, 50, 170)),
+            element("link", "Ajuda", (0, 200, 90, 220)),
+            element("button", "Ajuda", (10, 202, 80, 218)),
+        ];
+        let at = |t: &str| find(&parse(t).unwrap(), &page);
+        assert_eq!(at("clica em salvar"), Some(1));
+        assert_eq!(at("clica em salvar como"), Some(2));
+        assert_eq!(at("clica na aba preços"), Some(3));
+        assert_eq!(at("clica em preços"), None);
+        assert_eq!(at("clica em apagar"), None);
+        assert_eq!(at("clica em tela cheia"), Some(7));
+        assert_eq!(at("clica em ajuda"), Some(8));
+        assert_eq!(at("clica em enviar"), None);
+    }
+}

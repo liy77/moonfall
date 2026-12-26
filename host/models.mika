@@ -16,6 +16,8 @@ const OPENAI: &[(&str, &str)] =
     &[("", "Padrão do modelo"), ("none", "Nenhum"), ("minimal", "Mínimo"), ("low", "Baixo"), ("medium", "Médio"), ("high", "Alto")]
 const GEMINI: &[(&str, &str)] = &[("", "Padrão do modelo"), ("minimal", "Mínimo"), ("low", "Baixo"), ("medium", "Médio"), ("high", "Alto")]
 const ANTHROPIC: &[(&str, &str)] = &[("", "Padrão do modelo"), ("low", "Baixo"), ("medium", "Médio"), ("high", "Alto")]
+/// "" turns the reasoning off here, which is the quickest.
+const OPTIONAL: &[(&str, &str)] = &[("", "Desligado"), ("low", "Baixo"), ("medium", "Médio"), ("high", "Alto")]
 const NO_EFFORT: &[(&str, &str)] = &[("", "Padrão do modelo")]
 
 struct Provider {
@@ -39,8 +41,20 @@ const PROVIDERS: &[Provider] = &[
     Provider { name: "Google Gemini", host: "generativelanguage.googleapis.com", model: "gemini-3.5-flash-lite", effort: "", efforts: GEMINI },
     Provider { name: "Anthropic", host: "api.anthropic.com", model: "claude-haiku-5-5", effort: "", efforts: ANTHROPIC },
     Provider { name: "OpenAI Compatible", host: "api.openai.com", model: "gpt-6-luna", effort: "none", efforts: OPENAI },
+    Provider { name: "OpenRouter", host: "openrouter.ai", model: "deepseek/deepseek-v4.1-flash-1214", effort: "", efforts: OPTIONAL },
+    Provider { name: "DeepSeek", host: "api.deepseek.com", model: "deepseek-flash", effort: "", efforts: NO_EFFORT },
+    Provider { name: "Groq", host: "api.groq.com", model: "", effort: "", efforts: NO_EFFORT },
+    Provider { name: "Moonshot Kimi", host: "api.moonshot.ai", model: "kimi-k3.2-flash", effort: "low", efforts: ANTHROPIC },
+    Provider { name: "Fireworks", host: "api.fireworks.ai", model: "", effort: "", efforts: NO_EFFORT },
+    Provider { name: "Ollama", host: "local.ollama", model: "", effort: "", efforts: NO_EFFORT },
+    Provider { name: "LM Studio", host: "local.lmstudio", model: "", effort: "", efforts: NO_EFFORT },
+    Provider { name: "Outro endereço", host: "custom.endpoint", model: "", effort: "", efforts: NO_EFFORT },
     Provider { name: "OpenAI Speech", host: "api.openai.com", model: "whisper-1", effort: "", efforts: NO_EFFORT },
 ]
+
+pub func String icon_path(name: &str) {
+    return format!("assets/providers/{name}.png")
+}
 
 func Option<&'static Provider> provider(name: &str) {
     return PROVIDERS.iter().find(|p| p.name == name)
@@ -106,7 +120,7 @@ func Check check(name: &str) {
         "OpenAI Compatible" => Check::Ask(Kind::OpenAI),
         "Anthropic" => Check::Ask(Kind::Anthropic),
         "Google Gemini" => Check::GeminiPage,
-        "ChatGPT (seu plano)" => Check::Trust,
+        "ChatGPT (seu plano)" | "OpenRouter" | "Moonshot Kimi" => Check::Trust,
         _ => Check::None,
     }
 }
@@ -285,7 +299,7 @@ impl ModelHost {
             "Este modelo não tem nível de esforço."
         }
         b.set("modelName", if model.is_empty() { "Escolher modelo".to_owned() } else { model.clone() })
-        b.set_i32("modelIcon", Self::icon_for(&self.name, &model))
+        b.set("modelIcon", icon_path(Self::icon_for(&self.name, &model)))
         b.set("effortName", label)
         b.set("effortNote", note)
         b.set_i32("effortMax", max)
@@ -326,26 +340,28 @@ impl ModelHost {
         return None
     }
 
-    /// Picks the provider/model logo id (1..=9) matching `assets/providers/*.png`.
-/// 9 is the official Grok model mark (distinct from the Grok Build cube).
-func i32 icon_for(provider: &str, model: &str) {
+    /// The logo of a model, or of its provider, by its name in `assets/providers`.
+func &'static str icon_for(provider: &str, model: &str) {
     m = model.to_ascii_lowercase()
-    if m.contains("grok") { return 9 }
-    if m.contains("gemini") { return 3 }
-    if m.contains("claude") { return 7 }
+    if m.contains("grok") { return "grok_model" }
+    if m.contains("gemini") { return "gemini" }
+    if m.contains("claude") { return "claude" }
     if m.contains("gpt") || m.contains("chatgpt") || m.contains("codex")
-        || m.starts_with("o1") || m.starts_with("o3") || m.starts_with("o4") { return 6 }
-    if m.contains("anthropic") { return 8 }
+        || m.starts_with("o1") || m.starts_with("o3") || m.starts_with("o4") { return "openai" }
+    if m.contains("deepseek") { return "deepseek" }
+    if m.contains("kimi") || m.contains("moonshot") { return "moonshot" }
+    if m.contains("anthropic") { return "anthropic" }
+    if let Some(s) = crate::services::SERVICES.iter().find(|s| s.name == provider) { return s.icon }
     p = provider.to_ascii_lowercase()
-    if p.contains("grok") { 9 }
-    else if p.contains("jev") { 2 }
-    else if p.contains("gemini") { 3 }
-    else if p.contains("opencode") { 4 }
-    else if p.contains("quebra") { 5 }
-    else if p.contains("chatgpt") || p.contains("openai") { 6 }
-    else if p.contains("claude") { 7 }
-    else if p.contains("anthropic") { 8 }
-    else { 9 }
+    if p.contains("grok") { "grok_model" }
+    else if p.contains("jev") { "jev" }
+    else if p.contains("gemini") { "gemini" }
+    else if p.contains("opencode") { "opencode" }
+    else if p.contains("quebra") { "quebragalho" }
+    else if p.contains("chatgpt") || p.contains("openai") { "openai" }
+    else if p.contains("claude") { "claude" }
+    else if p.contains("anthropic") { "anthropic" }
+    else { "grok_model" }
 }
 
 /// Starts finding out the current model's efforts when nobody has yet.
@@ -383,9 +399,9 @@ func i32 icon_for(provider: &str, model: &str) {
         start = self.page * SLOTS
         for slot in 0..SLOTS {
             text = options.get(start + slot).cloned().unwrap_or_default()
-            ic = if self.open == 1 && !text.is_empty() { Self::icon_for(&self.name, &text) } else { 0 }
+            ic = if self.open == 1 && !text.is_empty() { icon_path(Self::icon_for(&self.name, &text)) } else { String::new() }
             b.set(&format!("opt{}", slot + 1), text)
-            b.set_i32(&format!("optIcon{}", slot + 1), ic);
+            b.set(&format!("optIcon{}", slot + 1), ic);
         }
         b.set_i32("optCount", options.len().saturating_sub(start).min(SLOTS) as i32)
         b.set_i32("optSel", selected.filter(|i| i / SLOTS == self.page).map_or(0, |i| (i % SLOTS + 1) as i32))

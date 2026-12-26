@@ -2,7 +2,7 @@ import { SignalBridge } from @uikit
 import { c_void } from @c
 import {fs} from std
 import { Path, PathBuf } from @path
-import { Child, Command, Stdio } from @process
+import { Command, Stdio } from @process
 import { AtomicBool, AtomicI32, Ordering } from @atomic
 import { Arc, Mutex } from @sync
 import { self, JoinHandle } from @thread
@@ -859,7 +859,6 @@ struct DownloadState {
     failed: AtomicBool,
     cancelled: AtomicBool,
     status: Mutex<String>,
-    child: Mutex<Option<Child>>,
 }
 
 struct ParakeetDownloader {
@@ -875,7 +874,6 @@ impl ParakeetDownloader {
             failed: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
             status: Mutex::new("Conectando…".into()),
-            child: Mutex::new(None),
         })
         st = state.clone()
         thread = thread::spawn(move || download_parakeet(dir, st))
@@ -887,11 +885,6 @@ impl ParakeetDownloader {
 
     func void cancel(&mut self) {
         self.state.cancelled.store(true, Ordering::SeqCst)
-        if let Ok(mut guard) = self.state.child.lock() {
-            if let Some(child) = guard.as_mut() {
-                let _ = child.kill()
-            }
-        }
         if let Some(t) = self.thread.take() {
             let _ = t.join()
         }
@@ -931,86 +924,24 @@ func void download_parakeet(dir: PathBuf, st: Arc<DownloadState>) {
         part = dir.join(format!("{name}.part"))
         let _ = fs::remove_file(&part)
         url = format!("{PARAKEET_BASE_URL}/{name}")
-        child = Command::new(crate::platform::CURL)
-            .args(["-sSL", "--fail", "-o"])
-            .arg(&part)
-            .arg(&url)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        let Ok(child) = child else {
-            set_status(&st.status, "curl não encontrado neste computador.")
-            st.failed.store(true, Ordering::SeqCst)
-            st.done.store(true, Ordering::SeqCst)
-            return
-        }
-        if let Ok(mut guard) = st.child.lock() {
-            *guard = Some(child)
-        }
-
-        loop {
-            if st.cancelled.load(Ordering::SeqCst) {
-                if let Ok(mut guard) = st.child.lock() {
-                    if let Some(c) = guard.as_mut() {
-                        let _ = c.kill()
-                    }
-                    *guard = None
-                }
-                cleanup_parts(&dir)
-                st.done.store(true, Ordering::SeqCst)
-                return
-            }
-            current = fs::metadata(&part).map(|m| m.len()).unwrap_or(0)
+        total_mb = PARAKEET_EST_TOTAL / (1024 * 1024)
+        ok = crate::web::download(&url, &part, &st.cancelled, |current| {
             total = completed_bytes + current
             pct = ((total as f64 / PARAKEET_EST_TOTAL as f64) * 100.0).clamp(0.0, 99.0) as i32
             st.progress.store(pct, Ordering::Relaxed)
-            mb = total / (1024 * 1024)
-            total_mb = PARAKEET_EST_TOTAL / (1024 * 1024)
-            set_status(&st.status, &format!("Baixando… {mb} MB / {total_mb} MB"))
-
-            finished = if let Ok(mut guard) = st.child.lock() {
-                if let Some(c) = guard.as_mut() {
-                    match c.try_wait() {
-                        Ok(Some(status)) => {
-                            *guard = None
-                            Some(status.success())
-                        }
-                        Ok(None) => None,
-                        Err(_) => {
-                            *guard = None
-                            Some(false)
-                        }
-                    }
-                } else {
-                    Some(false)
-                }
-            } else {
-                Some(false)
+            set_status(&st.status, &format!("Baixando… {} MB / {total_mb} MB", total / (1024 * 1024)));
+        })
+        size = fs::metadata(&part).map(|m| m.len()).unwrap_or(0)
+        if !ok || size == 0 || fs::rename(&part, &dest).is_err() {
+            cleanup_parts(&dir)
+            if !st.cancelled.load(Ordering::SeqCst) {
+                set_status(&st.status, if ok { "Falha ao salvar o arquivo do modelo." } else { "Falha no download. Verifique a conexão e tente de novo." })
+                st.failed.store(true, Ordering::SeqCst);
             }
-
-            match finished {
-                Some(true) => {
-                    size = fs::metadata(&part).map(|m| m.len()).unwrap_or(0)
-                    if size == 0 || fs::rename(&part, &dest).is_err() {
-                        cleanup_parts(&dir)
-                        set_status(&st.status, "Falha ao salvar o arquivo do modelo.")
-                        st.failed.store(true, Ordering::SeqCst)
-                        st.done.store(true, Ordering::SeqCst)
-                        return
-                    }
-                    completed_bytes += size
-                    break
-                }
-                Some(false) => {
-                    cleanup_parts(&dir)
-                    set_status(&st.status, "Falha no download. Verifique a conexão e tente de novo.")
-                    st.failed.store(true, Ordering::SeqCst)
-                    st.done.store(true, Ordering::SeqCst)
-                    return
-                }
-                None => thread::sleep(Duration::from_millis(120)),
-            }
+            st.done.store(true, Ordering::SeqCst)
+            return
         }
+        completed_bytes += size
     }
 
     st.progress.store(100, Ordering::Relaxed)

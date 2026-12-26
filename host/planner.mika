@@ -59,6 +59,8 @@ pub enum Line {
     Scroll { target: Target, dx: i32, dy: i32 },
     /// Keeps scrolling until the person says stop (true: upwards).
     Keep(bool),
+    /// Plays a rhythm game by itself until the song is over.
+    Play(crate::play::Game),
     /// Puts the pointer over a place (a menu that opens on hover, a tooltip).
     Move { target: Target },
     Drag { from: Target, to: Target },
@@ -152,6 +154,7 @@ impl Line {
             }
             Line::Wait(ms) => format!("wait {ms}"),
             Line::Keep(up) => format!("autoscroll {}", if *up { "up" } else { "down" }),
+            Line::Play(game) => format!("play {game}"),
             Line::Note(_) => "note".into(),
             Line::React(_) => "react".into(),
             Line::Remember(_) => "remember".into(),
@@ -297,6 +300,8 @@ CANONICAL ACTION GRAMMAR:
 click TARGET [left|right|middle] [x2] (x2 = double click, opens a file or folder)
 scroll TARGET DX,DY (positive DY scrolls down)
 autoscroll down|up (keeps scrolling the window until the user says stop; use it for \"until I say stop\", never repeat scroll for that; then finish)
+play rings [KEY ...] (plays a rhythm game such as osu! by itself: this computer watches the rings close, aims, presses, follows sliders and spins, far quicker than you could; KEYS are the game's, z x when unsure; without keys it clicks. Write it right after the click that starts the song, or alone when the song is up; then finish)
+play lanes KEY KEY ... (the same for notes that fall in columns, like osu!mania: the key of every column from left to right, such as d f j k)
 move TARGET (pointer over it only: hover menus, tooltips)
 drag TARGET TARGET (press on the first, release on the second)
 type "TEXT" [TARGET]
@@ -947,6 +952,7 @@ pub func Result<Option<Line>, String> parse_line(raw: &str, snapshot: &Snapshot,
             }
             Line::OpenUrl(url.to_owned())
         }
+        "play" => Line::Play(crate::play::Game::parse(rest).ok_or("play needs rings, or lanes and the key of every column")?),
         "autoscroll" => Line::Keep(rest.trim().eq_ignore_ascii_case("up")),
         "wait" => Line::Wait(rest.trim().parse::<u64>().map_err(|_| "invalid wait")?.min(5_000)),
         "look" if rest.trim().is_empty() => Line::Look,

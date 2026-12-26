@@ -10,7 +10,7 @@ import {self, Decider, Found} from crate::decision
 import {self, Kind} from crate::journal
 import {self, Line, Sight, Snapshot, Target} from crate::planner
 import {self, Verdict} from crate::safety
-import {border, connections, cursor, fastpath, i18n, llm, notes, prefs, roster, speech, tray, uia} from crate
+import {border, connections, cursor, fastpath, i18n, llm, notes, prefs, quick, roster, speech, tray, uia} from crate
 import { SignalBridge } from @uikit
 import { HashSet } from @collections
 import { AtomicBool, Ordering } from @atomic
@@ -129,6 +129,11 @@ impl AgentHost {
     pub func void tick(&mut self, b: &mut SignalBridge<'_>) {
         if let Some(text) = REQUEST.lock().ok().and_then(|mut s| s.take()) {
             self.start(b, text.clone(), &text);
+        }
+        if self.worker.is_none() {
+            if let Some((title, detail)) = crate::play::take_report() {
+                self.show(b, title, &i18n::tr(&detail), 3);
+            }
         }
         if b.get_i32("pillAgentReset") == 1 {
             crate::tray::clear_app_icon()
@@ -329,12 +334,13 @@ impl AgentHost {
         }
         speech::stop()
         chain = roster::text_chain()
-        if chain.is_empty() {
+        // A request for one control needs no provider.
+        if chain.is_empty() && quick::parse(&text).is_none() {
             self.shown = None
             self.show(
                 b,
                 "Nenhum provedor pronto",
-                &i18n::tr("Para eu agir na tela, ative um provedor em Ajustes › Provedores › Texto: Grok com a chave da xAI, ChatGPT, Claude, Gemini, Anthropic ou OpenAI."),
+                &i18n::tr(NO_PROVIDER),
                 3,
             )
             return
@@ -432,6 +438,76 @@ func void set_status(state: &Arc<Mutex<State>>, title: &str) {
     if let Ok(mut s) = state.lock() {
         s.title = title.to_owned()
     }
+}
+
+/// Waits after a step for as long as the screen needs, not for a fixed time: once something
+/// changed and then stood still, the next step can go.
+struct Still {
+    looker: Option<capture::Looker>,
+    front: isize,
+    last: Option<Vec<u32>>,
+}
+
+impl Still {
+    func Self before(line: &Line) {
+        waits = !matches!(line, Line::Wait(_) | Line::Keep(_) | Line::Play(_))
+        front = uia::root(uia::foreground())
+        mut looker = if waits { capture::Looker::new() } else { None }
+        last = looker.as_mut().and_then(|l| l.look(front))
+        return Still { looker, front, last }
+    }
+
+    /// False when the person cancelled.
+    func bool wait(mut self, line: &Line, cancelled: impl Fn() -> bool) {
+        // A program that opens shows a window; until then other changes mean nothing.
+        let (most, calm, opens) = match line {
+            Line::Open(_) | Line::OpenUrl(_) => (1200, 200, true),
+            Line::Wait(_) | Line::Keep(_) | Line::Play(_) => (0, 0, false),
+            _ => (350, 90, false),
+        }
+        if self.last.is_none() {
+            return uia::settle(most, cancelled)
+        }
+        begin = Instant::now()
+        mut since: Option<Instant> = None
+        while begin.elapsed() < Duration::from_millis(most) {
+            if !uia::settle(30, &cancelled) {
+                return false
+            }
+            front = uia::root(uia::foreground())
+            moved = front != self.front
+            now = self.looker.as_mut().and_then(|l| l.look(front))
+            if moved || now != self.last && (!opens || since.is_some()) {
+                since = Some(Instant::now());
+            }
+            self.front = front
+            self.last = now
+            if since.is_some_and(|s| s.elapsed() >= Duration::from_millis(calm)) {
+                break
+            }
+        }
+        return true
+    }
+}
+
+/// Opens the connection to the provider that will be asked, before the request is said. Called
+/// when Luna starts to listen.
+pub func void get_ready() {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None)
+    let Ok(mut last) = LAST.lock() else { return }
+    if last.is_some_and(|t| t.elapsed() < Duration::from_secs(45)) {
+        return
+    }
+    *last = Some(Instant::now())
+    let _ = std::thread::Builder::new().name("moonfall-ready".into()).spawn(|| {
+        chain = roster::text_chain()
+        at = first_provider(&chain, *LAST_GOOD.lock().unwrap_or_else(|e| e.into_inner()))
+        if let Some((kind, _)) = chain.get(at) {
+            if let Some(url) = llm::address(*kind) {
+                crate::web::connect_ahead(&url);
+            }
+        }
+    })
 }
 
 func Snapshot empty_snapshot(app: &str) {
@@ -568,6 +644,59 @@ impl Turn<'_> {
         return answer
     }
 
+    /// A request that only names one control is done at once, through the same gate as every
+    /// step. None leaves it to the planner: no such control, or a click that changed nothing.
+    func Option<Outcome> quick(&mut self) {
+        asked = quick::parse(&self.request)?
+        if self.hwnd == 0 || !uia::is_window(self.hwnd) {
+            return None
+        }
+        self.live = self.observer.observe(self.hwnd).ok()
+        self.mark_page();
+        before = self.live.as_ref()?.snapshot.elements.clone()
+        found = quick::find(&asked, &before)?
+        click = match (asked.button, asked.count) {
+            (button, count) => format!("click @e{} {button} x{count}", found + 1),
+        }
+        window = (self.hwnd, uia::window_title(self.hwnd))
+        self.handle(&click);
+        self.blind = false
+        if let Some(outcome) = self.outcome.take() {
+            return Some(outcome)
+        }
+        if self.round_actions == 0 || self.history.last().is_none_or(|h| h.ends_with("(failed)")) {
+            return None
+        }
+        if (self.hwnd, uia::window_title(self.hwnd)) != window {
+            return Some(Outcome::Done)
+        }
+        // Done means that something came of it: a slow page gets a second look.
+        for pause in [0, 400] {
+            if !uia::settle(pause, || self.cancelled()) {
+                return Some(Outcome::Cancelled)
+            }
+            after = self.observer.observe(self.hwnd).ok()?.snapshot.elements
+            same = after.len() == before.len()
+                && after.iter().zip(&before).all(|(a, b)| a.name == b.name && a.rect == b.rect && a.selected == b.selected && a.focused == b.focused && a.enabled == b.enabled && a.value == b.value)
+            if !same {
+                return Some(Outcome::Done)
+            }
+        }
+        if let Some(last) = self.history.last_mut() {
+            last.push_str(" (nothing changed on the screen)");
+        }
+        return None
+    }
+
+    /// A page with text that gives orders to assistants is not acted on.
+    func void mark_page(&mut self) {
+        let Some(live) = &self.live else { return }
+        texts: Vec<(&str, bool)> = live.texts.iter().map(|(t, h)| (t.as_str(), *h)).collect()
+        if safety::injection_score(&texts) >= 0.5 {
+            self.marked.insert(self.page_key());
+        }
+    }
+
     func void observe(&mut self) {
         set_status(self.state, "Lendo a tela…")
         self.picture = None
@@ -577,16 +706,18 @@ impl Turn<'_> {
             self.picture = capture::window(uia::desktop(), &[])
             return
         }
+        // The picture is taken while the controls are read.
+        hwnd = self.hwnd
+        picture = std::thread::spawn(move || {
+            uia::init_thread()
+            capture::window(hwnd, &[])
+        })
         self.live = self.observer.observe(self.hwnd).ok()
-        mut masks = Vec::new()
-        if let Some(live) = &self.live {
-            texts: Vec<(&str, bool)> = live.texts.iter().map(|(t, h)| (t.as_str(), *h)).collect()
-            if safety::injection_score(&texts) >= 0.5 {
-                self.marked.insert(self.page_key());
-            }
-            masks = live.snapshot.elements.iter().filter(|e| e.password).map(|e| e.rect).collect()
-        }
-        self.picture = capture::window(self.hwnd, &masks)
+        self.mark_page();
+        masks: Vec<(i32, i32, i32, i32)> = self.live.iter().flat_map(|l| &l.snapshot.elements).filter(|e| e.password).map(|e| e.rect).collect()
+        early = picture.join().ok().flatten()
+        // A password field is painted over before the picture is used for anything.
+        self.picture = if masks.is_empty() { early } else { capture::window(self.hwnd, &masks) }
     }
 
     func String describe(&self, line: &Line) {
@@ -612,6 +743,7 @@ impl Turn<'_> {
             Line::OpenUrl(_) => "Abrindo o site…".into(),
             Line::Wait(_) => "Aguardando…".into(),
             Line::Keep(_) => "Rolando…".into(),
+            Line::Play(_) => "Jogando…".into(),
             _ => "Pensando…".into(),
         }
     }
@@ -739,6 +871,10 @@ impl Turn<'_> {
             Line::Keep(up) => {
                 in_front(hwnd)
                 if crate::fastpath::keep_scrolling(hwnd, *up) { Ok(()) } else { Err("não há janela para rolar".into()) }
+            }
+            Line::Play(game) => {
+                in_front(hwnd)
+                crate::play::start(hwnd, game.clone()).map_err(str::to_owned)
             }
             Line::Wait(ms) => {
                 uia::settle(*ms, || self.cancelled())
@@ -1293,6 +1429,7 @@ impl Turn<'_> {
             cursor::note(&i18n::tr(&status));
         }
         set_status(self.state, &status)
+        still = Still::before(&line)
         result = self.execute(&line, spots)
         mut entry = line.redacted(snapshot)
         if result.is_err() {
@@ -1302,12 +1439,7 @@ impl Turn<'_> {
         self.steps += 1
         self.round_actions += 1
         self.screen_actions += 1
-        settle = match line {
-            Line::Open(_) | Line::OpenUrl(_) => 1200,
-            Line::Wait(_) | Line::Keep(_) => 0,
-            _ => 350,
-        }
-        if !uia::settle(settle, || self.cancelled()) {
+        if !still.wait(&line, || self.cancelled()) {
             self.outcome = Some(Outcome::Cancelled)
             return false
         }
@@ -1344,6 +1476,8 @@ func bool feed(turn: &mut Turn<'_>, buffer: &mut String, piece: &str) {
     }
     return true
 }
+
+const NO_PROVIDER: &str = "Para eu agir na tela, ative um provedor em Ajustes › Provedores › Texto: Grok com a chave da xAI, ChatGPT, Claude, Gemini, Anthropic ou OpenAI."
 
 /// The fallback model that last answered, so the next request does not wait on a failing one.
 static LAST_GOOD: Mutex<Option<(llm::Kind, Instant)>> = Mutex::new(None)
@@ -1411,6 +1545,12 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
         blind,
         looked: false,
         screen_actions: 0,
+    }
+    if let Some(outcome) = turn.quick() {
+        return outcome
+    }
+    if chain.is_empty() {
+        return Outcome::Message(NO_PROVIDER.into())
     }
     system = planner::system_prompt(&extras)
     // The provider that answered last keeps the turn; a failure before any line moves on.

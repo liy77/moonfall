@@ -1,0 +1,1025 @@
+// Plays rhythm games (osu!, osu!mania and the like) from what is on the screen: a thread of its
+// own takes every frame, `rhythm` works out when each note is due, and the mouse and the keys go
+// to the game at that moment. No model is asked while a song runs.
+// Notices: THIRD_PARTY_LICENSES.txt.
+
+import {Grey, Lanes, Rings} from crate::rhythm
+import {uia} from crate
+import { HashMap } from @collections
+import { AtomicBool, Ordering } from @atomic
+import { Mutex, OnceLock } from @sync
+import { Duration, Instant } from @time
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Game {
+    /// Rings that close in on circles; no keys means the mouse button.
+    Rings(Vec<String>),
+    /// Notes that fall in columns: the key of each, from left to right.
+    Lanes(Vec<String>),
+}
+
+impl std::fmt::Display for Game {
+    func std::fmt::Result fmt(&self, f: &mut std::fmt::Formatter<'_>) {
+        let (kind, keys) = match self {
+            Game::Rings(keys) => ("rings", keys),
+            Game::Lanes(keys) => ("lanes", keys),
+        }
+        return write!(f, "{}", format!("{kind} {}", keys.join(" ")).trim_end())
+    }
+}
+
+/// Keys a song may use: nothing that opens, closes or deletes.
+func bool playable(key: &str) {
+    return key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric()
+        || matches!(key, "space" | "left" | "right" | "up" | "down" | "comma" | "period" | "semicolon" | "slash")
+}
+
+impl Game {
+    /// "rings z x", "lanes d f j k".
+    pub func Option<Self> parse(text: &str) {
+        folded = text.to_ascii_lowercase()
+        mut words = folded.split_whitespace()
+        kind = words.next()?
+        keys: Vec<String> = words.map(str::to_owned).collect()
+        if keys.len() > 10 || !keys.iter().all(|k| playable(k)) {
+            return None
+        }
+        return match kind {
+            "rings" => Some(Game::Rings(keys)),
+            "lanes" if keys.len() >= 2 => Some(Game::Lanes(keys)),
+            _ => None,
+        }
+    }
+}
+
+/// "joga osu", "joga essa no osu com z e x", "play osu mania with d f j k", without accents and
+/// capitals. None when the request asks for more than playing.
+pub func Option<Game> asked(words: &[&str]) {
+    const KNOWN: &[&str] = &[
+        "joga", "jogar", "jogue", "jogando", "play", "osu", "mania", "standard", "o", "a", "e", "no", "na", "do", "da", "de", "essa", "esse", "isso", "this", "the",
+        "musica", "song", "mapa", "map", "beatmap", "fase", "jogo", "game", "pra", "para", "mim", "for", "me", "ai", "agora", "now", "com", "with", "usando",
+        "as", "teclas", "keys", "and", "mouse", "clique", "clicando", "voce", "pode", "luna", "in", "on",
+    ]
+    plays = words.iter().any(|w| matches!(*w, "joga" | "jogar" | "jogue" | "play"))
+    if !plays || !words.iter().any(|w| w.trim_end_matches('!') == "osu") {
+        return None
+    }
+    // Keys come after "com"; the "e" between the last two is a word there, not a key.
+    at = words.iter().position(|w| matches!(*w, "com" | "with" | "usando")).unwrap_or(words.len())
+    keys: Vec<String> = words[at..].iter().filter(|w| w.len() == 1 && !matches!(**w, "e" | "a" | "o")).map(|w| w.to_string()).collect()
+    if words.iter().enumerate().any(|(i, w)| !KNOWN.contains(&w.trim_end_matches('!')) && !(i > at && w.len() == 1)) {
+        return None
+    }
+    if words.contains(&"mania") {
+        return Some(Game::Lanes(if keys.len() >= 2 { keys } else { ["d", "f", "j", "k"].map(str::to_owned).to_vec() }))
+    }
+    if keys.is_empty() && !words.iter().any(|w| matches!(*w, "mouse" | "clique" | "clicando")) {
+        return Some(Game::Rings(vec!["z".into(), "x".into()]))
+    }
+    return Some(Game::Rings(keys))
+}
+
+static ACTIVE: AtomicBool = AtomicBool::new(false)
+static STOP: AtomicBool = AtomicBool::new(false)
+static REPORT: Mutex<Option<(&'static str, String)>> = Mutex::new(None)
+
+pub func bool active() {
+    return ACTIVE.load(Ordering::SeqCst)
+}
+
+pub func void stop() {
+    STOP.store(true, Ordering::SeqCst);
+}
+
+/// How the last game went, once.
+pub func Option<(&'static str, String)> take_report() {
+    return REPORT.lock().ok().and_then(|mut r| r.take())
+}
+
+/// Plays in the window `hwnd` until the song is over, the person stops it, or the window is no
+/// longer in front.
+pub func Result<(), &'static str> start(hwnd: isize, game: Game) {
+    let hwnd = uia::root(hwnd)
+    if cfg!(target_os = "macos") {
+        return Err("Jogar sozinha ainda não funciona no macOS.")
+    }
+    if hwnd == 0 || !uia::is_window(hwnd) {
+        return Err("Não achei a janela do jogo.")
+    }
+    if ACTIVE.swap(true, Ordering::SeqCst) {
+        return Err("Já estou jogando.")
+    }
+    STOP.store(false, Ordering::SeqCst)
+    started = std::thread::Builder::new().name("moonfall-play".into()).spawn(move || {
+        // Left free again even if the game loop breaks.
+        struct Free;
+        impl Drop for Free {
+            func void drop(&mut self) {
+                ACTIVE.store(false, Ordering::SeqCst);
+            }
+        }
+        _free = Free
+        let (notes, ended) = play(hwnd, &game)
+        if let Ok(mut r) = REPORT.lock() {
+            *r = Some(ended.report(notes));
+        }
+    })
+    if started.is_err() {
+        ACTIVE.store(false, Ordering::SeqCst)
+        return Err("Não consegui começar a jogar.")
+    }
+    return Ok(())
+}
+
+/// Presses this much before the note is due: the way of a press into the game.
+const EARLY: f64 = 0.006
+/// A song may have a long beginning, and the person may still be choosing it.
+const INTRO: f64 = 60.0
+/// Quiet for so long after the last note: the song is over. Breaks are shorter.
+const BREAK: f64 = 16.0
+const LONGEST: f64 = 15.0 * 60.0
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Ended {
+    Stopped,
+    OtherWindow,
+    Over,
+    NothingSeen,
+    Blind,
+}
+
+impl Ended {
+    func (&'static str, String) report(self, notes: usize) {
+        return match self {
+            Ended::Blind => ("Não consigo ver o jogo", "Deixe o jogo em janela ou em tela cheia sem borda.".into()),
+            Ended::NothingSeen => ("Nenhuma nota apareceu", "Comece a música e me peça de novo.".into()),
+            Ended::OtherWindow if notes == 0 => ("Parei de jogar", "Outra janela veio para a frente.".into()),
+            Ended::Over => ("Música terminada", format!("♪ {notes}")),
+            _ => ("Parei de jogar", format!("♪ {notes}")),
+        }
+    }
+}
+
+/// Seconds on a clock that all times here share.
+func f64 clock() {
+    static START: OnceLock<Instant> = OnceLock::new()
+    return START.get_or_init(Instant::now).elapsed().as_secs_f64()
+}
+
+func void nap(seconds: f64) {
+    if seconds > 0.0 {
+        std::thread::sleep(Duration::from_secs_f64(seconds));
+    }
+}
+
+/// Sleeps up to shortly before `until` and spins the rest: a sleep alone wakes up too late.
+func void wait_until(until: f64) {
+    nap(until - clock() - 0.0015)
+    while clock() < until {
+        std::hint::spin_loop();
+    }
+}
+
+/// The mouse and the keys of one game. Everything is let go when it is dropped.
+struct Hands {
+    keys: Vec<fast::Key>,
+    held: Vec<bool>,
+    placed: Option<(i32, i32)>,
+}
+
+impl Hands {
+    func Self new(names: &[String]) {
+        mut keys: Vec<fast::Key> = names.iter().filter_map(|n| fast::key(n)).collect()
+        if keys.is_empty() {
+            keys.push(fast::MOUSE);
+        }
+        return Self { held: vec![false; keys.len()], keys, placed: None }
+    }
+
+    func bool holds(&self) {
+        return self.held.contains(&true)
+    }
+
+    func void set(&mut self, i: usize, down: bool) {
+        if self.held[i] != down {
+            self.held[i] = down
+            fast::press(self.keys[i], down);
+        }
+    }
+
+    func void let_go(&mut self) {
+        for i in 0..self.keys.len() {
+            self.set(i, false);
+        }
+    }
+
+    /// Moves the pointer. When the person has taken the mouse, waits until they leave it alone.
+    func void aim(&mut self, x: i32, y: i32) {
+        if let Some((px, py)) = self.placed {
+            let (mut nx, mut ny) = fast::pointer()
+            // Our own last move may still be on its way.
+            mut looks = 0
+            while (nx - px).abs().max((ny - py).abs()) > 60 && looks < 5 {
+                nap(0.001)
+                let (a, b) = fast::pointer();
+                nx = a
+                ny = b
+                looks += 1
+            }
+            if (nx - px).abs().max((ny - py).abs()) > 60 {
+                self.let_go()
+                mut still = clock()
+                while clock() - still < 0.5 && !STOP.load(Ordering::SeqCst) && !uia::escape_pressed() {
+                    nap(0.02)
+                    now = fast::pointer()
+                    if now != (nx, ny) {
+                        still = clock()
+                        let (a, b) = now;
+                        nx = a
+                        ny = b
+                    }
+                }
+                self.placed = None
+                return
+            }
+        }
+        if self.placed != Some((x, y)) {
+            fast::aim(x, y)
+            self.placed = Some((x, y))
+        }
+    }
+}
+
+impl Drop for Hands {
+    func void drop(&mut self) {
+        self.let_go();
+    }
+}
+
+/// Looks now and then whether to go on.
+struct Watch {
+    hwnd: isize,
+    checked: f64,
+    until: f64,
+}
+
+impl Watch {
+    func Option<Ended> over(&mut self, now: f64) {
+        if STOP.load(Ordering::SeqCst) {
+            return Some(Ended::Stopped)
+        }
+        if now - self.checked < 0.03 {
+            return None
+        }
+        self.checked = now
+        if uia::escape_pressed() || now > self.until {
+            return Some(Ended::Stopped)
+        }
+        return (uia::root(uia::foreground()) != self.hwnd).then_some(Ended::OtherWindow)
+    }
+}
+
+func (usize, Ended) play(hwnd: isize, game: &Game) {
+    _quick = fast::Quick::start()
+    uia::activate(hwnd)
+    // The pill gives the front back.
+    begin = clock()
+    while uia::root(uia::foreground()) != hwnd && clock() - begin < 3.0 {
+        nap(0.03);
+    }
+    let Some(eyes) = fast::Eyes::open(hwnd) else { return (0, Ended::Blind) }
+    watch = Watch { hwnd, checked: 0.0, until: clock() + LONGEST }
+    return match game {
+        Game::Rings(keys) => play_rings(eyes, Hands::new(keys), watch),
+        Game::Lanes(keys) => play_lanes(eyes, Hands::new(keys), watch, keys.len()),
+    }
+}
+
+/// Circle size and ring speed of songs played before, by window title: the next try plays from
+/// the first note.
+func std::path::PathBuf learned_path() {
+    return crate::tray::data_dir().join("rhythm.json")
+}
+
+func HashMap<String, (f32, f64)> learned() {
+    return std::fs::read_to_string(learned_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+func void learn(songs: &mut HashMap<String, (f32, f64)>, title: &str, rings: &Rings) {
+    if !rings.settled() || title.is_empty() {
+        return
+    }
+    songs.insert(title.to_owned(), (rings.radius, rings.speed))
+    if songs.len() > 500 {
+        songs.retain(|t, _| t == title);
+    }
+    if let Ok(text) = serde_json::to_string(songs) {
+        let _ = std::fs::create_dir_all(crate::tray::data_dir())
+        let _ = std::fs::write(learned_path(), text);
+    }
+}
+
+struct RingPlayer {
+    rings: Rings,
+    hands: Hands,
+    left: i32,
+    top: i32,
+    side: f32,
+    notes: usize,
+    key: usize,
+    /// The note the pointer is on its way to.
+    target: u64,
+    moved: f64,
+    angle: f64,
+    turned: f64,
+    ball: (f32, f32),
+}
+
+impl RingPlayer {
+    func void go(&mut self, x: f32, y: f32) {
+        self.hands.aim((x + self.left as f32).round() as i32, (y + self.top as f32).round() as i32);
+    }
+
+    /// Between two frames: aims at the next note, presses it when due, and turns the spinner.
+    func void act(&mut self) {
+        loop {
+            now = clock()
+            next = self.rings.next()
+            wait = next.map_or(9.0, |n| n.due - EARLY - now)
+            if let Some(n) = next {
+                if wait < -0.09 {
+                    trace(|| format!("{now:.3} late {} due {:.3} at {:.0},{:.0}", n.id, n.due, n.x, n.y))
+                    self.rings.skip(n.id)
+                    continue
+                }
+            }
+            // A button must be up for a moment before it can be pressed again.
+            if self.hands.holds() && (wait < 0.03 && self.hands.keys.len() == 1 || now - self.moved > 0.25) {
+                self.hands.let_go();
+            }
+            if let Some(n) = next.filter(|_| wait < if self.hands.holds() { 0.05 } else { 0.35 }) {
+                if self.target != n.id {
+                    self.target = n.id
+                    self.rings.leave_slider();
+                }
+                self.go(n.x, n.y);
+            } else if let Some((x, y, _)) = self.rings.spin.filter(|s| now < s.2 && wait > 0.25) {
+                if !self.hands.holds() {
+                    trace(|| format!("{now:.3} spin at {x:.0},{y:.0}"))
+                    self.hands.set(self.key, true);
+                }
+                self.moved = now
+                self.angle += (now - self.turned).min(0.03) * std::f64::consts::TAU * 7.0
+                self.turned = now
+                r = 0.1 * self.side
+                self.go(x + r * self.angle.cos() as f32, y + r * self.angle.sin() as f32)
+                return
+            }
+            let Some(n) = next.filter(|_| wait <= 0.016) else { return }
+            if wait > 0.0 {
+                wait_until(n.due - EARLY)
+                continue
+            }
+            before = self.key
+            self.key = (self.key + 1) % self.hands.keys.len()
+            self.hands.set(self.key, false)
+            self.hands.set(self.key, true)
+            if before != self.key {
+                self.hands.set(before, false);
+            }
+            trace(|| format!("{now:.3} press {} due {:.3} at {:.0},{:.0}", n.id, n.due, n.x, n.y))
+            self.rings.pressed(n.id, now)
+            self.notes += 1
+            self.moved = now
+            self.ball = (n.x, n.y);
+        }
+    }
+
+    /// Follows the ball of a slider whose button is held.
+    func void follow(&mut self, t: f64, g: &Grey) {
+        if !self.hands.holds() {
+            return
+        }
+        let Some((bx, by)) = self.rings.began() else { return }
+        let Some((x, y)) = self.rings.ball(t, g) else { return }
+        r = self.rings.size()
+        if (x - self.ball.0).abs().max((y - self.ball.1).abs()) > 0.12 * r {
+            self.ball = (x, y)
+            self.moved = t
+        }
+        if (x - bx).abs().max((y - by).abs()) > 0.25 * r {
+            // The frame is a little old already.
+            let (vx, vy) = self.rings.pace()
+            self.go(x + vx * 0.03, y + vy * 0.03);
+        }
+    }
+}
+
+func (usize, Ended) play_rings(mut eyes: fast::Eyes, hands: Hands, mut watch: Watch) {
+    mut songs = learned()
+    mut title = uia::window_title(watch.hwnd)
+    mut p = RingPlayer {
+        rings: Rings::new(songs.get(&title).copied()),
+        hands,
+        left: 0,
+        top: 0,
+        side: 0.0,
+        notes: 0,
+        key: 0,
+        target: 0,
+        moved: 0.0,
+        angle: 0.0,
+        turned: 0.0,
+        ball: (0.0, 0.0),
+    }
+    mut g = Grey::default()
+    mut quiet = clock()
+    mut asked = quiet
+    mut last = quiet
+    begin = quiet
+    mut frames = 0usize
+    loop {
+        p.act()
+        now = clock()
+        ended = match watch.over(now) {
+            Some(why) => Some(why),
+            None if p.notes > 0 && now - quiet > BREAK => Some(Ended::Over),
+            None if now - quiet > INTRO => Some(if frames == 0 { Ended::Blind } else { Ended::NothingSeen }),
+            None => None,
+        }
+        if let Some(why) = ended {
+            learn(&mut songs, &title, &p.rings)
+            trace(|| format!("rings: {} notes, {why:?}, {:.0} frames/s", p.notes, frames as f64 / (now - begin).max(0.001)))
+            return (p.notes, why)
+        }
+        let Some((t, area)) = eyes.next(&mut g) else {
+            nap(0.0008)
+            continue
+        }
+        frames += 1
+        if t - last > 0.045 {
+            trace(|| format!("{t:.3} gap of {:.0} ms", (t - last) * 1000.0))
+        }
+        last = t
+        p.left = area.0
+        p.top = area.1
+        p.side = (area.2 - area.0).min(area.3 - area.1) as f32
+        p.rings.feed(t, &g)
+        p.follow(t, &g)
+        if p.rings.next().is_some() || p.rings.spin.is_some_and(|s| t < s.2) {
+            quiet = t
+        } else if t - asked > 0.5 {
+            // The title names the song once it has loaded; a new song has its own size and speed.
+            asked = t
+            shown = uia::window_title(watch.hwnd)
+            if shown != title {
+                learn(&mut songs, &title, &p.rings)
+                title = shown
+                p.rings = Rings::new(songs.get(&title).copied());
+            }
+        }
+    }
+}
+
+func (usize, Ended) play_lanes(mut eyes: fast::Eyes, mut hands: Hands, mut watch: Watch, count: usize) {
+    mut lanes = Lanes::new(count)
+    mut g = Grey::default()
+    // What each lane holds: the note, and when to let go of a short one.
+    mut until: Vec<Option<(u64, f64)>> = vec![None; count]
+    mut notes = 0usize
+    mut quiet = clock()
+    mut frames = 0usize
+    loop {
+        // What is due between two frames.
+        loop {
+            now = clock()
+            coming = lanes.coming()
+            for lane in 0..count {
+                let Some((id, short)) = until[lane] else { continue }
+                next = coming.iter().find(|n| n.lane == lane).map_or(f64::MAX, |n| n.due - EARLY - 0.03)
+                if now >= lanes.end_of(id).map_or(short, |end| end - EARLY).min(next) {
+                    hands.set(lane, false)
+                    until[lane] = None;
+                }
+            }
+            let Some(n) = coming.first() else { break }
+            wait = n.due - EARLY - now
+            if wait < -0.09 {
+                lanes.pressed(n.id)
+                continue
+            }
+            if wait > 0.012 {
+                break
+            }
+            if wait > 0.0 {
+                wait_until(n.due - EARLY)
+                continue
+            }
+            hands.set(n.lane, false)
+            hands.set(n.lane, true)
+            until[n.lane] = Some((n.id, now + 0.045))
+            lanes.pressed(n.id)
+            notes += 1
+        }
+        let now = clock()
+        if let Some(why) = watch.over(now) {
+            return (notes, why)
+        }
+        if now - quiet > if notes > 0 { BREAK } else { INTRO } {
+            return (notes, if notes > 0 { Ended::Over } else if frames == 0 { Ended::Blind } else { Ended::NothingSeen })
+        }
+        let Some((t, _)) = eyes.next(&mut g) else {
+            nap(0.0008)
+            continue
+        }
+        frames += 1
+        lanes.feed(t, &g)
+        if !lanes.coming().is_empty() {
+            quiet = t;
+        }
+    }
+}
+
+/// `MOONFALL_PLAY_TRACE=1` writes how a game went to moonfall-play.log in the temp folder.
+func void trace(line: impl Fn() -> String) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new()
+    if !*ON.get_or_init(|| std::env::var_os("MOONFALL_PLAY_TRACE").is_some()) {
+        return
+    }
+    import {Write} from @io
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("moonfall-play.log")) {
+        let _ = writeln!(f, "{}", line());
+    }
+}
+
+// Windows: frames from Windows.Graphics.Capture with the time they were shown, input through
+// SendInput with scan codes, as games read them.
+#[cfg(target_os = "windows")]
+mod fast {
+    import {clock} from super
+    import {wgc, HideOwn} from crate::capture
+    import {Grey} from crate::rhythm
+
+    #[derive(Clone, Copy)]
+    pub struct Key(u16)
+    pub const MOUSE: Key = Key(0)
+
+    pub func Option<Key> key(name: &str) {
+        return crate::uia::vk_for(name).map(Key)
+    }
+
+    pub func void press(key: Key, down: bool) {
+        crate::uia::quick_press(key.0, down);
+    }
+
+    pub func void aim(x: i32, y: i32) {
+        crate::uia::quick_aim(x, y);
+    }
+
+    pub func (i32, i32) pointer() {
+        return crate::cursor::pointer()
+    }
+
+    #[link(name = "winmm")]
+    extern "system" {
+        fn timeBeginPeriod(ms: u32) -> u32;
+        fn timeEndPeriod(ms: u32) -> u32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThread() -> isize;
+        fn SetThreadPriority(thread: isize, priority: i32) -> i32;
+    }
+
+    /// Short sleeps, and this thread before others, while it lives.
+    pub struct Quick {
+        _hidden: HideOwn,
+    }
+
+    impl Quick {
+        pub func Self start() {
+            crate::uia::init_thread()
+            unsafe {
+                timeBeginPeriod(1)
+                SetThreadPriority(GetCurrentThread(), 15);
+            }
+            // Luna's own windows would hide notes.
+            return Self { _hidden: HideOwn::start() }
+        }
+    }
+
+    impl Drop for Quick {
+        func void drop(&mut self) {
+            unsafe { timeEndPeriod(1) };
+        }
+    }
+
+    pub struct Eyes {
+        hwnd: isize,
+        area: (i32, i32, i32, i32),
+        checked: f64,
+        stream: wgc::Stream,
+    }
+
+    impl Eyes {
+        pub func Option<Self> open(hwnd: isize) {
+            area = crate::uia::client_area(hwnd)?
+            stream = wgc::Stream::open(((area.0 + area.2) / 2, (area.1 + area.3) / 2))?
+            return Some(Self { hwnd, area, checked: clock(), stream })
+        }
+
+        /// The next frame, when it was shown, and the part of the screen it is. None until
+        /// there is a new one.
+        pub func Option<(f64, (i32, i32, i32, i32))> next(&mut self, out: &mut Grey) {
+            if clock() - self.checked > 0.25 {
+                self.checked = clock()
+                self.area = crate::uia::client_area(self.hwnd).unwrap_or(self.area)
+            }
+            age = self.stream.next(self.area, out)?
+            return Some((clock() - age, self.area))
+        }
+    }
+}
+
+// Linux: the X server's picture through shared memory, input through XTest. Both extensions are
+// looked up while running, so that the app starts without them.
+#[cfg(target_os = "linux")]
+mod fast {
+    import {clock} from super
+    import {Grey} from crate::rhythm
+    import { c_char, c_int, c_uint, c_ulong, c_void } from @c
+
+    #[repr(C)]
+    struct XImage {
+        width: c_int,
+        height: c_int,
+        xoffset: c_int,
+        format: c_int,
+        data: *mut c_char,
+        byte_order: c_int,
+        bitmap_unit: c_int,
+        bitmap_bit_order: c_int,
+        bitmap_pad: c_int,
+        depth: c_int,
+        bytes_per_line: c_int,
+        bits_per_pixel: c_int,
+    }
+
+    #[repr(C)]
+    struct Segment {
+        seg: c_ulong,
+        id: c_int,
+        address: *mut c_char,
+        read_only: c_int,
+    }
+
+    #[link(name = "X11")]
+    extern "C" {
+        fn XOpenDisplay(name: *const c_char) -> *mut c_void;
+        fn XCloseDisplay(display: *mut c_void) -> c_int;
+        fn XDefaultScreen(display: *mut c_void) -> c_int;
+        fn XDefaultVisual(display: *mut c_void, screen: c_int) -> *mut c_void;
+        fn XDefaultDepth(display: *mut c_void, screen: c_int) -> c_int;
+        fn XDefaultRootWindow(display: *mut c_void) -> c_ulong;
+        fn XDisplayWidth(display: *mut c_void, screen: c_int) -> c_int;
+        fn XDisplayHeight(display: *mut c_void, screen: c_int) -> c_int;
+        fn XStringToKeysym(name: *const c_char) -> c_ulong;
+        fn XKeysymToKeycode(display: *mut c_void, keysym: c_ulong) -> u8;
+        fn XQueryPointer(display: *mut c_void, w: c_ulong, root: *mut c_ulong, child: *mut c_ulong, x: *mut c_int, y: *mut c_int, wx: *mut c_int, wy: *mut c_int, mask: *mut c_uint) -> c_int;
+        fn XGetGeometry(display: *mut c_void, w: c_ulong, root: *mut c_ulong, x: *mut c_int, y: *mut c_int, width: *mut c_uint, height: *mut c_uint, border: *mut c_uint, depth: *mut c_uint) -> c_int;
+        fn XTranslateCoordinates(display: *mut c_void, from: c_ulong, to: c_ulong, x: c_int, y: c_int, tx: *mut c_int, ty: *mut c_int, child: *mut c_ulong) -> c_int;
+        fn XFlush(display: *mut c_void) -> c_int;
+        fn XSync(display: *mut c_void, discard: c_int) -> c_int;
+        fn XSetErrorHandler(handler: Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int>) -> Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int>;
+    }
+
+    extern "C" {
+        fn dlopen(name: *const c_char, flags: c_int) -> *mut c_void;
+        fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
+        fn shmget(key: c_int, size: usize, flags: c_int) -> c_int;
+        fn shmat(id: c_int, address: *const c_void, flags: c_int) -> *mut c_void;
+        fn shmdt(address: *const c_void) -> c_int;
+        fn shmctl(id: c_int, command: c_int, data: *mut c_void) -> c_int;
+    }
+
+    type CreateImage = unsafe extern "C" fn(*mut c_void, *mut c_void, c_uint, c_int, *mut c_char, *mut Segment, c_uint, c_uint) -> *mut XImage
+    type Attach = unsafe extern "C" fn(*mut c_void, *mut Segment) -> c_int
+    type GetImage = unsafe extern "C" fn(*mut c_void, c_ulong, *mut XImage, c_int, c_int, c_ulong) -> c_int
+    type FakeKey = unsafe extern "C" fn(*mut c_void, c_uint, c_int, c_ulong) -> c_int
+    type FakeMotion = unsafe extern "C" fn(*mut c_void, c_int, c_int, c_int, c_ulong) -> c_int
+
+    func *mut c_void symbol(library: &std::ffi::CStr, name: &std::ffi::CStr) {
+        unsafe {
+            handle = dlopen(library.as_ptr(), 2)
+            return if handle.is_null() { std::ptr::null_mut() } else { dlsym(handle, name.as_ptr()) }
+        }
+    }
+
+    /// The connection the input goes through.
+    #[derive(Clone, Copy)]
+    struct Input {
+        display: *mut c_void,
+        key: FakeKey,
+        button: FakeKey,
+        motion: FakeMotion,
+    }
+    // Used by the one thread that plays.
+    unsafe impl Send for Input {}
+    unsafe impl Sync for Input {}
+
+    func Option<Input> input() {
+        static INPUT: std::sync::OnceLock<Option<Input>> = std::sync::OnceLock::new()
+        return *INPUT.get_or_init(|| unsafe {
+            let (key, button, motion) = (symbol(c"libXtst.so.6", c"XTestFakeKeyEvent"), symbol(c"libXtst.so.6", c"XTestFakeButtonEvent"), symbol(c"libXtst.so.6", c"XTestFakeMotionEvent"))
+            if key.is_null() || button.is_null() || motion.is_null() {
+                return None
+            }
+            display = XOpenDisplay(std::ptr::null())
+            if display.is_null() {
+                return None
+            }
+            Some(Input {
+                display,
+                key: std::mem::transmute::<*mut c_void, FakeKey>(key),
+                button: std::mem::transmute::<*mut c_void, FakeKey>(button),
+                motion: std::mem::transmute::<*mut c_void, FakeMotion>(motion),
+            })
+        })
+    }
+
+    #[derive(Clone, Copy)]
+    pub struct Key(u8)
+    pub const MOUSE: Key = Key(0)
+
+    pub func Option<Key> key(name: &str) {
+        let name = match name {
+            "left" => "Left",
+            "right" => "Right",
+            "up" => "Up",
+            "down" => "Down",
+            other => other,
+        }
+        x = input()?
+        spelled = std::ffi::CString::new(name).ok()?
+        code = unsafe { XKeysymToKeycode(x.display, XStringToKeysym(spelled.as_ptr())) }
+        return (code != 0).then_some(Key(code))
+    }
+
+    pub func void press(key: Key, down: bool) {
+        let Some(x) = input() else { return }
+        unsafe {
+            if key.0 == 0 {
+                (x.button)(x.display, 1, down as c_int, 0);
+            } else {
+                (x.key)(x.display, key.0 as c_uint, down as c_int, 0);
+            }
+            XFlush(x.display);
+        }
+    }
+
+    pub func void aim(x: i32, y: i32) {
+        let Some(input) = input() else { return }
+        unsafe {
+            (input.motion)(input.display, -1, x, y, 0)
+            XFlush(input.display);
+        }
+    }
+
+    /// Asked on the connection the moves go through, so that it comes after them.
+    pub func (i32, i32) pointer() {
+        let Some(input) = input() else { return crate::cursor::pointer() }
+        let (mut root, mut child, mut x, mut y, mut wx, mut wy, mut mask) = (0, 0, 0, 0, 0, 0, 0);
+        unsafe { XQueryPointer(input.display, XDefaultRootWindow(input.display), &mut root, &mut child, &mut x, &mut y, &mut wx, &mut wy, &mut mask) };
+        return (x, y)
+    }
+
+    pub struct Quick
+    impl Quick {
+        pub func Self start() {
+            return Self
+        }
+    }
+
+    static REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false)
+    unsafe extern "C" func c_int refused(_display: *mut c_void, _event: *mut c_void) {
+        REFUSED.store(true, std::sync::atomic::Ordering::SeqCst)
+        return 0
+    }
+
+    /// A picture of a fixed size that the X server writes straight into our memory.
+    struct Shared {
+        image: *mut XImage,
+        segment: Box<Segment>,
+        w: i32,
+        h: i32,
+    }
+
+    impl Drop for Shared {
+        func void drop(&mut self) {
+            unsafe { shmdt(self.segment.address as *const c_void) };
+        }
+    }
+
+    pub struct Eyes {
+        hwnd: isize,
+        display: *mut c_void,
+        create: CreateImage,
+        attach: Attach,
+        get: GetImage,
+        area: (i32, i32, i32, i32),
+        checked: f64,
+        looked: f64,
+        shared: Option<Shared>,
+        last: Vec<u8>,
+    }
+
+    impl Drop for Eyes {
+        func void drop(&mut self) {
+            self.shared = None
+            unsafe { XCloseDisplay(self.display) };
+        }
+    }
+
+    impl Eyes {
+        pub func Option<Self> open(hwnd: isize) {
+            unsafe {
+                let (create, attach, get) = (symbol(c"libXext.so.6", c"XShmCreateImage"), symbol(c"libXext.so.6", c"XShmAttach"), symbol(c"libXext.so.6", c"XShmGetImage"))
+                if create.is_null() || attach.is_null() || get.is_null() || input().is_none() {
+                    return None
+                }
+                display = XOpenDisplay(std::ptr::null())
+                if display.is_null() {
+                    return None
+                }
+                mut eyes = Self {
+                    hwnd,
+                    display,
+                    create: std::mem::transmute::<*mut c_void, CreateImage>(create),
+                    attach: std::mem::transmute::<*mut c_void, Attach>(attach),
+                    get: std::mem::transmute::<*mut c_void, GetImage>(get),
+                    area: (0, 0, 0, 0),
+                    checked: 0.0,
+                    looked: 0.0,
+                    shared: None,
+                    last: Vec::new(),
+                }
+                eyes.find_area()
+                return eyes.make().then_some(eyes)
+            }
+        }
+
+        /// The inside of the window, cut to the screen: a read beyond it is an error for the X
+        /// server. A spinner is in the middle of the inside, not of the window with its title bar.
+        func void find_area(&mut self) {
+            self.checked = clock()
+            let Some((mut l, mut t, mut r, mut b)) = crate::uia::bounds(self.hwnd) else { return }
+            unsafe {
+                let (mut root, mut child, mut x, mut y, mut w, mut h, mut border, mut depth) = (0, 0, 0, 0, 0, 0, 0, 0);
+                before = XSetErrorHandler(Some(refused))
+                window = self.hwnd as c_ulong
+                if XGetGeometry(self.display, window, &mut root, &mut x, &mut y, &mut w, &mut h, &mut border, &mut depth) != 0
+                    && XTranslateCoordinates(self.display, window, root, 0, 0, &mut x, &mut y, &mut child) != 0
+                {
+                    l = l.max(x)
+                    t = t.max(y)
+                    r = r.min(x + w as i32)
+                    b = b.min(y + h as i32);
+                }
+                XSetErrorHandler(before);
+                screen = XDefaultScreen(self.display)
+                self.area = (l.max(0), t.max(0), r.min(XDisplayWidth(self.display, screen)), b.min(XDisplayHeight(self.display, screen)));
+            }
+        }
+
+        func bool make(&mut self) {
+            let (w, h) = (self.area.2 - self.area.0, self.area.3 - self.area.1);
+            if self.shared.as_ref().is_some_and(|s| s.w == w && s.h == h) {
+                return true
+            }
+            self.shared = None
+            if w < 64 || h < 64 {
+                return false
+            }
+            unsafe {
+                screen = XDefaultScreen(self.display)
+                mut segment = Box::new(Segment { seg: 0, id: 0, address: std::ptr::null_mut(), read_only: 0 })
+                image = (self.create)(self.display, XDefaultVisual(self.display, screen), XDefaultDepth(self.display, screen) as c_uint, 2, std::ptr::null_mut(), &mut *segment, w as c_uint, h as c_uint)
+                if image.is_null() || (*image).bits_per_pixel != 32 {
+                    return false
+                }
+                segment.id = shmget(0, (*image).bytes_per_line as usize * h as usize, 0o1600)
+                if segment.id < 0 {
+                    return false
+                }
+                segment.address = shmat(segment.id, std::ptr::null(), 0) as *mut c_char
+                ok = segment.address as isize != -1
+                if ok {
+                    (*image).data = segment.address
+                    // A server on another machine refuses; that must not end the program.
+                    REFUSED.store(false, std::sync::atomic::Ordering::SeqCst)
+                    before = XSetErrorHandler(Some(refused))
+                    (self.attach)(self.display, &mut *segment)
+                    XSync(self.display, 0)
+                    XSetErrorHandler(before);
+                }
+                // Goes away by itself once both sides have let go.
+                shmctl(segment.id, 0, std::ptr::null_mut())
+                if !ok {
+                    return false
+                }
+                self.shared = Some(Shared { image, segment, w, h })
+                return !REFUSED.load(std::sync::atomic::Ordering::SeqCst)
+            }
+        }
+
+        pub func Option<(f64, (i32, i32, i32, i32))> next(&mut self, out: &mut Grey) {
+            now = clock()
+            if now - self.looked < 0.004 {
+                return None
+            }
+            if now - self.checked > 0.25 {
+                self.find_area()
+                if !self.make() {
+                    return None
+                }
+            }
+            shared = self.shared.as_ref()?
+            before = self.looked
+            self.looked = now
+            unsafe {
+                if (self.get)(self.display, XDefaultRootWindow(self.display), shared.image, self.area.0, self.area.1, !0) == 0 {
+                    return None
+                }
+                stride = (*shared.image).bytes_per_line as usize
+                data = std::slice::from_raw_parts(shared.segment.address as *const u8, stride * shared.h as usize)
+                out.fill(data, stride, shared.w as usize, shared.h as usize);
+            }
+            if out.px == self.last {
+                return None
+            }
+            self.last.clone_from(&out.px)
+            // It came up at some moment since the last look.
+            return Some((now - ((now - before) / 2.0).min(0.004), self.area))
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod fast {
+    import {Grey} from crate::rhythm
+
+    #[derive(Clone, Copy)]
+    pub struct Key(u8)
+    pub const MOUSE: Key = Key(0)
+    pub func Option<Key> key(_name: &str) { return None }
+    pub func void press(_key: Key, _down: bool) {}
+    pub func void aim(_x: i32, _y: i32) {}
+    pub func (i32, i32) pointer() { return (0, 0) }
+    pub struct Quick
+    impl Quick {
+        pub func Self start() { return Self }
+    }
+    pub struct Eyes
+    impl Eyes {
+        pub func Option<Self> open(_hwnd: isize) { return None }
+        pub func Option<(f64, (i32, i32, i32, i32))> next(&mut self, _out: &mut Grey) { return None }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    import {*} from super
+
+    func Option<Game> said(text: &str) {
+        return asked(&text.split_whitespace().collect::<Vec<_>>())
+    }
+
+    func Vec<String> keys(text: &str) {
+        return text.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    func void requests_to_play() {
+        assert_eq!(said("joga osu"), Some(Game::Rings(keys("z x"))))
+        assert_eq!(said("joga essa musica no osu pra mim"), Some(Game::Rings(keys("z x"))))
+        assert_eq!(said("joga osu com a e s"), Some(Game::Rings(keys("s"))))
+        assert_eq!(said("joga osu com q e w"), Some(Game::Rings(keys("q w"))))
+        assert_eq!(said("joga osu com o mouse"), Some(Game::Rings(Vec::new())))
+        assert_eq!(said("joga osu mania"), Some(Game::Lanes(keys("d f j k"))))
+        assert_eq!(said("play osu mania with s d k l"), Some(Game::Lanes(keys("s d k l"))))
+        for other in ["pesquisa osu no google", "joga xadrez", "abre o osu", "joga osu e depois abre o discord"] {
+            assert_eq!(said(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    func void only_harmless_keys() {
+        assert_eq!(Game::parse("lanes D F J K"), Some(Game::Lanes(keys("d f j k"))))
+        assert_eq!(Game::parse("rings"), Some(Game::Rings(Vec::new())))
+        for bad in ["lanes d", "rings delete", "rings win", "rings ctrl+w", "drums a b", ""] {
+            assert_eq!(Game::parse(bad), None, "{bad}");
+        }
+        assert_eq!(Game::Lanes(keys("d f")).to_string(), "lanes d f");
+    }
+}

@@ -1,0 +1,70 @@
+// Every web request of the app, through Mikasa's `@http`: connections stay open between
+// requests, so the second question to a provider no longer pays for DNS, TCP and TLS.
+
+import { HttpRequest, HttpResponse } from @http
+import { Path } from @path
+import { AtomicBool, Ordering } from @atomic
+
+const BROWSER: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36"
+
+/// The certificates and the proxy of the system count too: company networks and antivirus
+/// programs rely on them.
+func HttpRequest prepare(mut request: HttpRequest, headers: &[String], seconds: u64) {
+    request.systemRoots();
+    request.proxy("");
+    request.compressed();
+    request.timeout(seconds as i64 * 1000);
+    for h in headers {
+        if let Some((name, value)) = h.split_once(':') {
+            request.header(name.trim(), value.trim());
+        }
+    }
+    return request
+}
+
+/// `headers` are whole lines, "Name: value".
+pub func HttpRequest get(url: &str, headers: &[String], seconds: u64) {
+    return prepare(HttpRequest::get(url), headers, seconds)
+}
+
+pub func HttpRequest post(url: &str, headers: &[String], kind: &str, body: String, seconds: u64) {
+    mut request = prepare(HttpRequest::post(url), headers, seconds)
+    request.header("Content-Type", kind);
+    request.bodyBytes(body);
+    return request
+}
+
+pub func HttpRequest post_json(url: &str, headers: &[String], body: String, seconds: u64) {
+    return post(url, headers, "application/json", body, seconds)
+}
+
+/// A page as a browser would ask for it. It carries no key, so it may be sent elsewhere.
+pub func HttpResponse page(url: &str, seconds: u64) {
+    mut request = get(url, &[format!("User-Agent: {BROWSER}")], seconds)
+    request.redirects(10);
+    request.crossOrigin();
+    request.limit(4_000_000);
+    return request.send()
+}
+
+/// Opens the connection to a host before it is needed.
+pub func void connect_ahead(url: &str) {
+    get(url, &[], 15).connectAhead();
+}
+
+/// Downloads a public file. `progress` gets the bytes so far. False when it failed or was
+/// cancelled; then no file is left.
+pub func bool download(url: &str, to: &Path, cancelled: &AtomicBool, mut progress: impl FnMut(u64)) {
+    mut request = HttpRequest::get(url)
+    request.systemRoots();
+    request.proxy("");
+    request.timeout(0);
+    request.redirects(10);
+    request.crossOrigin();
+    return request
+        .download(to, |done, _| {
+            progress(done);
+            !cancelled.load(Ordering::SeqCst)
+        })
+        .ok()
+}

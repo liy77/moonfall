@@ -73,6 +73,9 @@ extern "system" {
     fn SendInput(count: u32, inputs: *const Input, size: i32) -> u32;
     fn GetAsyncKeyState(vk: i32) -> i16;
     fn GetDoubleClickTime() -> u32;
+    fn MapVirtualKeyW(code: u32, kind: u32) -> u32;
+    fn GetClientRect(hwnd: isize, rect: *mut Rect) -> i32;
+    fn ClientToScreen(hwnd: isize, point: *mut i32) -> i32;
 }
 
 #[link(name = "kernel32")]
@@ -280,6 +283,23 @@ const PROPS: [UIA_PROPERTY_ID; 16] = [
     UIA_ToggleToggleStatePropertyId,
 ]
 
+/// Controls, without the frames, pictures and lines that have no name: they are most of a web
+/// page, and dropping them where they live is much quicker than fetching them all.
+unsafe func windows::core::Result<IUIAutomationCondition> named_or_useful(automation: &IUIAutomation) {
+    const EMPTY_SAYS_NOTHING: [UIA_CONTROLTYPE_ID; 8] = [
+        UIA_GroupControlTypeId, UIA_PaneControlTypeId, UIA_CustomControlTypeId, UIA_TextControlTypeId,
+        UIA_ImageControlTypeId, UIA_SeparatorControlTypeId, UIA_ThumbControlTypeId, UIA_ToolBarControlTypeId,
+    ]
+    mut kinds = automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(EMPTY_SAYS_NOTHING[0].0))?
+    for kind in &EMPTY_SAYS_NOTHING[1..] {
+        next = automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(kind.0))?
+        kinds = automation.CreateOrCondition(&kinds, &next)?;
+    }
+    nameless = automation.CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(windows::core::BSTR::new()))?
+    silent = automation.CreateAndCondition(&nameless, &kinds)?
+    return automation.CreateAndCondition(&automation.ControlViewCondition()?, &automation.CreateNotCondition(&silent)?)
+}
+
 impl Observer {
     pub func Result<Self, String> new() {
         unsafe {
@@ -289,7 +309,7 @@ impl Observer {
             for p in PROPS {
                 cache.AddProperty(p).map_err(|e| e.to_string())?;
             }
-            condition = automation.ControlViewCondition().map_err(|e| e.to_string())?
+            condition = named_or_useful(&automation).map_err(|e| e.to_string())?
             Ok(Self { automation, cache, condition })
         }
     }
@@ -417,6 +437,35 @@ func Input mouse_at(flags: u32, x: i32, y: i32) {
     return Input { kind: INPUT_MOUSE, u: InputUnion { mouse: MouseInput { dx, dy, data: 0, flags, time: 0, extra: 0 } } }
 }
 
+/// One key (or the left button for 0) down or up, with its scan code: games read that one.
+pub(crate) func void quick_press(vk: u16, down: bool) {
+    if vk == 0 {
+        send(&[mouse(if down { MOUSEEVENTF_LEFTDOWN } else { MOUSEEVENTF_LEFTUP }, 0)])
+        return
+    }
+    mut input = key(vk, !down)
+    unsafe {
+        input.u.key.scan = MapVirtualKeyW(vk as u32, 0) as u16
+    }
+    send(&[input]);
+}
+
+pub(crate) func void quick_aim(x: i32, y: i32) {
+    send(&[mouse_at(0, x, y)]);
+}
+
+/// What a window shows without its frame, on the screen.
+pub(crate) func Option<(i32, i32, i32, i32)> client_area(hwnd: isize) {
+    mut rect = Rect::default()
+    mut corner = [0i32; 2]
+    unsafe {
+        if GetClientRect(hwnd, &mut rect) == 0 || ClientToScreen(hwnd, corner.as_mut_ptr()) == 0 {
+            return None
+        }
+    }
+    return Some((corner[0], corner[1], corner[0] + rect.right, corner[1] + rect.bottom))
+}
+
 /// The person's pointer goes back where they left it once the agent's input is delivered.
 struct GiveBack((i32, i32));
 
@@ -427,7 +476,7 @@ impl Drop for GiveBack {
     }
 }
 
-func Option<u16> vk_for(name: &str) {
+pub(crate) func Option<u16> vk_for(name: &str) {
     return Some(match name {
         "return" => 0x0d,
         "escape" => 0x1b,
@@ -880,6 +929,8 @@ pub import {
     move_to, own_process, press, process_name, root, scroll_at, scroll_tick, type_text, window_center, window_process,
     window_title, Live, Observer, UnderPoint,
 } from win
+#[cfg(target_os = "windows")]
+pub(crate) import {client_area, quick_aim, quick_press, vk_for} from win
 
 #[cfg(not(target_os = "windows"))]
 pub import {
@@ -893,7 +944,7 @@ pub import {
 // read there: the planner works from the screen picture, by its pixels.
 #[cfg(not(target_os = "windows"))]
 mod non_win {
-    import {Snapshot, Target} from crate::planner
+    import {Element, Snapshot, Target} from crate::planner
     import { Command, Stdio } from @process
     import { Duration } from @time
 
@@ -1027,12 +1078,50 @@ mod non_win {
         return dy == 0 || sys::wheel(0, dy).is_ok()
     }
 
-    pub struct Observer;
+    #[cfg(target_os = "linux")]
+    import {atspi as tree} from crate
+
+    /// macOS shows its controls to programs through another door; the picture stands in for now.
+    #[cfg(target_os = "macos")]
+    mod tree {
+        #[derive(Clone)]
+        pub struct Node;
+        impl Node {
+            pub func bool press(&self) { return false }
+            pub func bool focus(&self) { return false }
+            pub func bool set_text(&self, _text: &str) { return false }
+            pub func Option<(i32, i32, i32, i32)> reveal(&self) { return None }
+            pub func Option<(i32, i32, i32, i32)> rect(&self) { return None }
+        }
+        pub struct Read {
+            pub elements: Vec<crate::planner::Element>,
+            pub nodes: Vec<Node>,
+            pub truncated: bool,
+        }
+        pub struct Reader;
+        impl Reader {
+            pub func Option<Self> new() { return None }
+            pub func bool alive(&self) { return false }
+            pub func Option<Read> read(&self, _pid: u32, _title: &str, _bounds: (i32, i32, i32, i32)) { return None }
+        }
+    }
+
+    /// Reads windows over one connection, and remembers the last read for the gate.
+    pub struct Observer {
+        reader: std::cell::RefCell<Option<tree::Reader>>,
+        last: std::cell::RefCell<(isize, Vec<Element>)>,
+    }
 
     pub struct Live {
         pub snapshot: Snapshot,
         pub hwnd: isize,
+        nodes: Vec<tree::Node>,
         pub texts: Vec<(String, bool)>,
+    }
+
+    /// Under Wayland no program knows where its windows are on the screen.
+    func bool places_unknown() {
+        return cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
     }
 
     pub struct UnderPoint {
@@ -1043,38 +1132,86 @@ mod non_win {
     }
 
     impl Observer {
-        pub func Result<Self, String> new() { return Ok(Self) }
+        pub func Result<Self, String> new() {
+            return Ok(Self { reader: Default::default(), last: Default::default() })
+        }
 
-        /// The window in front by its app and title; its contents come from the picture.
+        /// The window in front: its app, its title and the controls it shows.
         pub func Result<Live, String> observe(&self, hwnd: isize) {
             if hwnd != -1 && !is_window(hwnd) {
                 return Err("a janela fechou".into())
             }
             app = if hwnd == -1 { "desktop".to_owned() } else { process_name(window_process(hwnd)) }
             window = if hwnd == -1 { String::new() } else { window_title(hwnd) }
-            return Ok(Live { snapshot: Snapshot { app, window, elements: Vec::new(), truncated: false }, hwnd, texts: Vec::new() })
+            mut snapshot = Snapshot { app, window, elements: Vec::new(), truncated: false }
+            mut nodes = Vec::new()
+            mut texts = vec![(snapshot.window.clone(), false)]
+            if let Some(area) = (hwnd != -1).then(|| bounds(hwnd)).flatten() {
+                mut reader = self.reader.borrow_mut()
+                if !reader.as_ref().is_some_and(|r| r.alive()) {
+                    *reader = tree::Reader::new();
+                }
+                if let Some(read) = reader.as_ref().and_then(|r| r.read(window_process(hwnd), &snapshot.window, area)) {
+                    for e in &read.elements {
+                        texts.push((e.name.clone(), e.offscreen))
+                        if let Some(v) = &e.value {
+                            if e.role != "textField" {
+                                texts.push((v.clone(), e.offscreen));
+                            }
+                        }
+                    }
+                    snapshot.elements = read.elements
+                    snapshot.truncated = read.truncated
+                    nodes = read.nodes;
+                }
+            }
+            *self.last.borrow_mut() = (hwnd, snapshot.elements.clone())
+            return Ok(Live { snapshot, hwnd, nodes, texts })
         }
 
-        /// What is under a point: the window there, by its app.
+        /// What is under a point: the smallest control read there, else the window by its app.
         pub func Option<UnderPoint> element_at(&self, x: i32, y: i32) {
             hwnd = sys::window_at(x, y)?
             pid = window_process(hwnd)
+            last = self.last.borrow()
+            if last.0 == hwnd {
+                inside = |e: &&Element| !e.offscreen && x >= e.rect.0 && x < e.rect.2 && y >= e.rect.1 && y < e.rect.3
+                size = |e: &&Element| (e.rect.2 - e.rect.0) as i64 * (e.rect.3 - e.rect.1) as i64
+                // A caption inside a control speaks for the control.
+                control = |e: &&Element| !matches!(e.role.as_str(), "staticText" | "image" | "header")
+                if let Some(e) = last.1.iter().filter(inside).filter(control).min_by_key(size).or_else(|| last.1.iter().filter(inside).min_by_key(size)) {
+                    return Some(UnderPoint { role: e.role.clone(), name: e.name.clone(), password: e.password, process: pid })
+                }
+            }
             return Some(UnderPoint { role: "window".into(), name: window_title(hwnd), password: false, process: pid })
         }
     }
 
     impl Live {
-        /// Only the focused place exists without elements: it is where the keyboard goes.
+        /// The middle of a control, scrolled into view first; the focused place without one is
+        /// the window, where the keyboard goes.
         pub func Option<(i32, i32)> screen_point(&self, target: &Target) {
+            middle = |r: (i32, i32, i32, i32)| ((r.0 + r.2) / 2, (r.1 + r.3) / 2)
             return match target {
-                Target::Focused => window_center(self.hwnd),
+                Target::Focused => self.snapshot.focused().map(|i| middle(self.snapshot.elements[i].rect)).or_else(|| window_center(self.hwnd)),
+                Target::Element(i) => {
+                    e = self.snapshot.elements.get(*i)?
+                    if e.offscreen { self.nodes.get(*i)?.reveal().map(middle) } else { Some(middle(e.rect)) }
+                }
                 _ => None,
             }
         }
 
-        pub func bool still_there(&self, id: usize) { return id < self.snapshot.elements.len() }
+        pub func bool still_there(&self, id: usize) {
+            return self.nodes.get(id).is_some_and(|n| n.rect().is_some())
+        }
 
         pub func Result<(), String> click(&self, target: &Target, button: &str, count: u32, pill: isize) {
+            if let Target::Element(i) = target {
+                if button == "left" && count == 1 && places_unknown() && self.nodes.get(*i).is_some_and(|n| n.press()) {
+                    return Ok(())
+                }
+            }
             let (x, y) = self.screen_point(target).ok_or("esse elemento não está nesta tela")?
             return click_at(x, y, button, count, pill)
         }
@@ -1084,7 +1221,7 @@ mod non_win {
         }
 
         /// Typing goes to the focused place of the window in front.
-        pub func Result<(), String> focus(&self, target: &Target, _pill: isize) {
+        pub func Result<(), String> focus(&self, target: &Target, pill: isize) {
             return match target {
                 Target::Focused => {
                     if self.hwnd > 0 && !activate(self.hwnd) {
@@ -1092,7 +1229,11 @@ mod non_win {
                     }
                     Ok(())
                 }
-                _ => Err("esse elemento não está nesta tela".into()),
+                Target::Element(i) if self.nodes.get(*i).is_some_and(|n| n.focus()) => {
+                    self.point_to(target)
+                    Ok(())
+                }
+                _ => self.click(target, "left", 1, pill),
             }
         }
 
@@ -1102,8 +1243,9 @@ mod non_win {
             }
         }
 
-        pub func Result<(), String> set_value(&self, _id: usize, _text: &str) {
-            return Err("sem leitura de elementos aqui: use type no campo focado".into())
+        pub func Result<(), String> set_value(&self, id: usize, text: &str) {
+            done = self.nodes.get(id).is_some_and(|n| n.set_text(text))
+            return if done { Ok(()) } else { Err("esse campo não aceita texto direto: use type nele".into()) }
         }
     }
 

@@ -5,6 +5,7 @@ import { TcpListener, TcpStream } from @net
 import { Command, Stdio } from @process
 import { Arc, Mutex } from @sync
 import {thread} from std
+import {services} from crate
 import { Duration, Instant } from @time
 
 // --- Windows Credential Manager (advapi32.dll) ---
@@ -202,15 +203,7 @@ func Option<LoginOutcome> poll_grok_login(
             }
             thread::sleep(std::time::Duration::from_millis(100));
         }
-        let Ok(out) = Command::new(crate::platform::CURL)
-            .args(["-s", "--max-time", "10", &url])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .output()
-        else {
-            return Some(LoginOutcome::Failed("curl não encontrado neste computador.".into()))
-        }
-        body = String::from_utf8_lossy(&out.stdout)
+        body = crate::web::get(&url, &[], 10).send().text()
         if let Some(token) = json_string(&body, "accessToken") {
             if !cred_write(GROK_HOST, &token) {
                 return Some(LoginOutcome::Failed(
@@ -379,36 +372,12 @@ func void respond_http(stream: &mut TcpStream, status: u16, text: &str) {
 }
 
 func Result<(u16, String), String> post_form(url: &str, body: &str) {
-    mut child = Command::new(crate::platform::CURL)
-        .args([
-            "-sS",
-            "--max-time",
-            "30",
-            "-w",
-            "\n%{http_code}",
-            "-H",
-            "Content-Type: application/x-www-form-urlencoded",
-            "-H",
-            "Accept: application/json",
-            "--data-binary",
-            "@-",
-            url,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "curl não encontrado neste computador.".to_owned())?
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(body.as_bytes())
+    headers = ["Accept: application/json".to_owned()]
+    reply = crate::web::post(url, &headers, "application/x-www-form-urlencoded", body.to_owned(), 30).send()
+    return match u16::try_from(reply.status()) {
+        Ok(code) => Ok((code, reply.text())),
+        Err(_) => Err("O ChatGPT não concluiu o login. Confira sua internet e tente de novo.".into()),
     }
-    out = child
-        .wait_with_output()
-        .map_err(|_| "O ChatGPT não concluiu o login. Confira sua internet e tente de novo.".to_owned())?
-    raw = String::from_utf8_lossy(&out.stdout)
-    let (resp_body, code_str) = raw.rsplit_once('\n').unwrap_or(("", raw.trim()))
-    code = code_str.trim().parse::<u16>().unwrap_or(0)
-    return Ok((code, resp_body.to_owned()))
 }
 
 impl ChatGPTLogin {
@@ -785,63 +754,28 @@ func Option<&'static str> signal_for_host(host: &str) {
     return KNOWN_HOSTS.iter().find(|(h, _)| *h == host).map(|(_, s)| *s)
 }
 
-func (&'static str, String) test_endpoint(host: &str, key: &str) {
-    match host {
-        "api.cursor.sh" => (
-            GROK_PROFILE_URL,
-            format!("header = \"Authorization: Bearer {key}\"\n"),
-        ),
-        XAI_HOST => ("https://api.x.ai/v1/models", format!("header = \"Authorization: Bearer {key}\"\n")),
-        "api.openai.com" | "chatgpt.com" => (
-            "https://api.openai.com/v1/models",
-            format!("header = \"Authorization: Bearer {key}\"\n"),
-        ),
-        "generativelanguage.googleapis.com" => (
-            "https://generativelanguage.googleapis.com/v1beta/models",
-            format!("header = \"x-goog-api-key: {key}\"\n"),
-        ),
-        "opencode.ai" => (
-            "https://opencode.ai/inference/openai/v1/models",
-            format!("header = \"Authorization: Bearer {key}\"\n"),
-        ),
-        "api.quebragalho.dev" => (
-            "https://api.quebragalho.dev/v1/models",
-            format!("header = \"Authorization: Bearer {key}\"\n"),
-        ),
-        "api.anthropic.com" => (
-            "https://api.anthropic.com/v1/models",
-            format!("header = \"x-api-key: {key}\"\nheader = \"anthropic-version: 2023-06-01\"\n"),
-        ),
-        _ => (
-            "https://api.typesafe.ai/v1/models",
-            format!("header = \"Authorization: Bearer {key}\"\n"),
-        ),
+/// Where a key is tried out, with the headers that carry it.
+func (String, Vec<String>) test_endpoint(host: &str, key: &str) {
+    if let Some(s) = services::by_host(host) {
+        // OpenRouter lists its models to anyone, so the key is asked about itself.
+        return (format!("{}/{}", s.base(), if s.id == "openrouter" { "key" } else { "models" }), s.headers(key))
     }
-}
-
-/// One curl call with its headers (and body) in a config read from stdin, so the key never
-/// reaches argv. The status code and the body, or None without curl.
-func Option<(String, String)> curl_config(url: &str, cfg: &str, body: Option<&serde_json::Value>) {
-    mut cfg = cfg.to_owned()
-    if let Some(body) = body {
-        text = body.to_string().replace('\\', "\\\\").replace('"', "\\\"")
-        cfg.push_str("header = \"Content-Type: application/json\"\n")
-        cfg.push_str(&format!("data-binary = \"{text}\"\n"));
+    url = match host {
+        GROK_HOST => GROK_PROFILE_URL,
+        XAI_HOST => "https://api.x.ai/v1/models",
+        "api.openai.com" | "chatgpt.com" => "https://api.openai.com/v1/models",
+        "generativelanguage.googleapis.com" => "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
+        "opencode.ai" => "https://opencode.ai/inference/openai/v1/models",
+        "api.quebragalho.dev" => "https://api.quebragalho.dev/v1/models",
+        "api.anthropic.com" => "https://api.anthropic.com/v1/models?limit=1000",
+        _ => "https://api.typesafe.ai/v1/models",
     }
-    mut child = Command::new(crate::platform::CURL)
-        .args(["-sS", "--max-time", "15", "-w", "\n%{http_code}", "-K", "-", url])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(cfg.as_bytes())
+    headers = match host {
+        "generativelanguage.googleapis.com" => vec![format!("x-goog-api-key: {key}")],
+        "api.anthropic.com" => vec![format!("x-api-key: {key}"), "anthropic-version: 2023-06-01".into()],
+        _ => vec![format!("Authorization: Bearer {key}")],
     }
-    out = child.wait_with_output().ok()?
-    let text = String::from_utf8_lossy(&out.stdout).into_owned()
-    let (body, code) = text.rsplit_once('\n').unwrap_or(("", text.as_str()))
-    return Some((code.trim().to_owned(), body.to_owned()))
+    return (url.to_owned(), headers)
 }
 
 /// The message an API put in its error body, cut short.
@@ -860,16 +794,13 @@ func (bool, String) jev_test(key: &str) {
         "state": { "text": "ping" },
         "questions": { "ping": { "type": "noul", "instructions": "Is `text` the word ping? 1 means yes." } },
     })
-    cfg = format!("header = \"Authorization: Bearer {key}\"\n")
-    let Some((code, reply)) = curl_config("https://api.typesafe.ai/v1/systemone", &cfg, Some(&body)) else {
-        return (false, "curl não encontrado neste computador.".into())
-    }
-    said = server_message(&reply).map(|m| format!(" O servidor disse: \u{201c}{m}\u{201d}")).unwrap_or_default()
-    match code.as_str() {
-        "200" | "201" => (true, "Conectado com sucesso.".into()),
-        "401" | "403" => (false, format!("A TypeSafe recusou esta chave (HTTP {code}).{said} Gere ou copie de novo em typesafe.ai e cole aqui.")),
-        "000" | "" => (false, "Sem resposta do servidor. Verifique sua internet.".into()),
-        _ => (false, format!("A TypeSafe respondeu HTTP {code}.{said}")),
+    reply = crate::web::post_json("https://api.typesafe.ai/v1/systemone", &[format!("Authorization: Bearer {key}")], body.to_string(), 15).send()
+    said = server_message(&reply.text()).map(|m| format!(" O servidor disse: \u{201c}{m}\u{201d}")).unwrap_or_default()
+    match reply.status() {
+        200 | 201 => (true, "Conectado com sucesso.".into()),
+        code @ (401 | 403) => (false, format!("A TypeSafe recusou esta chave (HTTP {code}).{said} Gere ou copie de novo em typesafe.ai e cole aqui.")),
+        ..=0 => (false, "Sem resposta do servidor. Verifique sua internet.".into()),
+        code => (false, format!("A TypeSafe respondeu HTTP {code}.{said}")),
     }
 }
 
@@ -878,11 +809,11 @@ pub func Option<bool> gemini_thinks(model: &str) {
     key = cred_read("generativelanguage.googleapis.com").map(|k| k.trim().to_owned()).filter(|k| !k.is_empty())?
     id: String = model.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')).collect()
     url = format!("https://generativelanguage.googleapis.com/v1beta/models/{id}")
-    let (code, body) = curl_config(&url, &format!("header = \"x-goog-api-key: {key}\"\n"), None)?
-    if code != "200" {
+    reply = crate::web::get(&url, &[format!("x-goog-api-key: {key}")], 15).send()
+    if reply.status() != 200 {
         return None
     }
-    json: serde_json::Value = serde_json::from_str(&body).ok()?
+    json: serde_json::Value = serde_json::from_slice(reply.bytes()).ok()?
     return Some(json.get("thinking").and_then(|v| v.as_bool()).unwrap_or(false))
 }
 
@@ -890,30 +821,14 @@ func (bool, String) run_http_test(host: &str, key: &str) {
     if host == "jev.dev" {
         return jev_test(key)
     }
-    let (url, cfg) = test_endpoint(host, key)
-    mut child = match Command::new(crate::platform::CURL)
-        .args(["-sS", "-o", "NUL", "-w", "%{http_code}", "--max-time", "10", "-K", "-", url])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(_) => return (false, "curl não encontrado neste computador.".into()),
-    }
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(cfg.as_bytes())
-    }
-    let Ok(out) = child.wait_with_output() else {
-        return (false, "Não foi possível testar a conexão.".into())
-    }
-    code = String::from_utf8_lossy(&out.stdout).trim().to_owned()
-    match code.as_str() {
-        "200" | "201" | "204" => (true, "Conectado com sucesso.".into()),
-        "401" | "403" => (false, format!("Chave recusada pelo servidor (HTTP {code}).")),
-        "400" if host == XAI_HOST => (false, "A xAI recusou a chave (HTTP 400).".into()),
-        "000" | "" => (false, "Sem resposta do servidor. Verifique sua internet.".into()),
-        _ => (false, format!("Servidor respondeu HTTP {code}.")),
+    let (url, headers) = test_endpoint(host, key)
+    return match crate::web::get(&url, &headers, 10).send().status() {
+        200 | 201 | 204 => (true, "Conectado com sucesso.".into()),
+        code @ (401 | 403) => (false, format!("Chave recusada pelo servidor (HTTP {code}).")),
+        400 if host == XAI_HOST => (false, "A xAI recusou a chave (HTTP 400).".into()),
+        ..=0 if services::by_host(host).is_some_and(|s| s.local) => (false, "O programa não está aberto neste computador.".into()),
+        ..=0 => (false, "Sem resposta do servidor. Verifique sua internet.".into()),
+        code => (false, format!("Servidor respondeu HTTP {code}.")),
     }
 }
 
@@ -931,42 +846,24 @@ pub func Result<Vec<String>, String> list_models(host: &str) {
     if host == "jev.dev" {
         return Ok(vec!["jev-1.16.0".into(), "jev-1.16".into(), "jev-1.14".into()])
     }
-    key = cred_read(host).map(|k| k.trim().to_owned()).filter(|k| !k.is_empty())
-    let Some(key) = key else {
-        return Err("Salve a chave deste provedor para ver os modelos dele.".into())
-    }
-    let (url, cfg) = match host {
-        "api.anthropic.com" => (
-            "https://api.anthropic.com/v1/models?limit=1000",
-            format!("header = \"x-api-key: {key}\"\nheader = \"anthropic-version: 2023-06-01\"\n"),
-        ),
-        "generativelanguage.googleapis.com" => (
-            "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
-            format!("header = \"x-goog-api-key: {key}\"\n"),
-        ),
+    service = services::by_host(host)
+    key = cred_read(host).map(|k| k.trim().to_owned()).unwrap_or_default()
+    let (url, headers) = match service {
+        Some(s) if s.ready() => (format!("{}/models", s.base()), s.headers(&key)),
+        Some(s) if s.local => return Err("O programa não está aberto neste computador.".into()),
+        Some(s) if s.host == services::CUSTOM_HOST => return Err("Salve o endereço para ver os modelos dele.".into()),
+        _ if key.is_empty() => return Err("Salve a chave deste provedor para ver os modelos dele.".into()),
         _ => test_endpoint(host, &key),
     }
-    mut child = Command::new(crate::platform::CURL)
-        .args(["-sS", "--max-time", "15", "-w", "\n%{http_code}", "-K", "-", url])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "curl não encontrado neste computador.".to_owned())?
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(cfg.as_bytes())
-    }
-    out = child.wait_with_output().map_err(|_| "Não foi possível falar com o provedor.".to_owned())?
-    text = String::from_utf8_lossy(&out.stdout)
-    let (body, code) = text.rsplit_once('\n').unwrap_or(("", text.as_ref()))
-    match code.trim() {
-        "200" => {}
-        "401" | "403" => return Err("O provedor recusou a chave salva.".into()),
-        "400" if host == XAI_HOST => return Err("A xAI recusou a chave salva.".into()),
-        "000" | "" => return Err("Sem resposta do provedor. Verifique sua internet.".into()),
+    reply = crate::web::get(&url, &headers, 15).send()
+    match reply.status() {
+        200 => {}
+        401 | 403 => return Err("O provedor recusou a chave salva.".into()),
+        400 if host == XAI_HOST => return Err("A xAI recusou a chave salva.".into()),
+        ..=0 => return Err("Sem resposta do provedor. Verifique sua internet.".into()),
         other => return Err(format!("O provedor respondeu HTTP {other}.")),
     }
-    json: serde_json::Value = serde_json::from_str(body).map_err(|_| "Resposta inesperada do provedor.".to_owned())?
+    json: serde_json::Value = serde_json::from_slice(reply.bytes()).map_err(|_| "Resposta inesperada do provedor.".to_owned())?
     items = json.get("data").or_else(|| json.get("models")).and_then(|v| v.as_array()).cloned().unwrap_or_default()
     generates = |m: &serde_json::Value| match m.get("supportedGenerationMethods").and_then(|v| v.as_array()) {
         // Gemini lists embedding and other models too; only the ones that write text fit here.
@@ -1198,6 +1095,11 @@ impl ProviderHost {
             return
         }
 
+        if let Some(s) = services::by_host(&host) {
+            self.service_action(b, s, action, key_input)
+            return
+        }
+
         match action {
             // 1 = Save API key to Windows Credential Manager
             1 => {
@@ -1240,6 +1142,31 @@ impl ProviderHost {
                 self.test_async(b, host, key);
             }
             _ => {}
+        }
+    }
+
+    /// Save (1) or test (2) one of the OpenAI-compatible services.
+    func void service_action(&mut self, b: &mut SignalBridge<'_>, s: &'static services::Service, action: i32, typed: String) {
+        if s.host == services::CUSTOM_HOST {
+            if let Err(message) = services::save_custom_url(b.get("customUrl").unwrap_or("")) {
+                b.set("providerNote", message)
+                return
+            }
+            b.set("customUrl", services::custom_url());
+        }
+        if !typed.is_empty() {
+            if !cred_write(s.host, &typed) {
+                b.set("providerNote", "Não foi possível salvar no Gerenciador de Credenciais.")
+                return
+            }
+            b.set("apiKey", "");
+        }
+        if action == 1 {
+            b.set("providerNote", if s.ready() || s.local { "Salvo." } else { "Cole uma chave de API antes de salvar." });
+        } else if !s.local && !s.ready() {
+            b.set("providerNote", "Falta a chave de API para testar.");
+        } else {
+            self.test_async(b, s.host.to_owned(), s.key());
         }
     }
 

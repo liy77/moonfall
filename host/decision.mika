@@ -4,10 +4,7 @@
 // the controls read from the window. Requests go through curl.exe with the key on stdin.
 
 import {Picture} from crate::capture
-import {config_string} from crate::llm
 import {providers} from crate
-import { Write } from @io
-import { Command, Stdio } from @process
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000
 const MAX_CHOICES: usize = 40
@@ -153,34 +150,15 @@ pub func Result<Found, String> locate(d: &Decider, picture: &Picture, what: &str
         return Ok(Found::Nothing)
     }
     built = build(d, &key, picture, what, candidates)
-    mut config = format!("url = {}\n", config_string(&built.url))
-    for h in &built.headers {
-        config += &format!("header = {}\n", config_string(h))
-    }
-    config += "header = \"Content-Type: application/json\"\n"
-    config += &format!("data-binary = {}\n", config_string(&built.body.to_string()))
-    mut command = Command::new(crate::platform::CURL)
-    command
-        .args(["-sS", "--max-time", "25", "--connect-timeout", "8", "-w", "\n%{http_code}", "-K", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-    crate::platform::no_window(&mut command)
-    mut child = command.spawn().map_err(|_| "curl não encontrado neste computador.".to_owned())?
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(config.as_bytes())
-    }
-    out = child.wait_with_output().map_err(|_| format!("Sem resposta de {}.", d.label))?
-    text = String::from_utf8_lossy(&out.stdout)
-    let (body, code) = text.rsplit_once('\n').unwrap_or(("", text.as_ref()))
-    match code.trim() {
-        "200" => {}
-        "401" | "403" => return Err(format!("{} recusou a chave.", d.label)),
-        "402" => return Err(format!("{} está sem créditos nesta conta.", d.label)),
-        "000" | "" => return Err(format!("Sem resposta de {}.", d.label)),
+    reply = crate::web::post_json(&built.url, &built.headers, built.body.to_string(), 25).send()
+    match reply.status() {
+        200 => {}
+        401 | 403 => return Err(format!("{} recusou a chave.", d.label)),
+        402 => return Err(format!("{} está sem créditos nesta conta.", d.label)),
+        ..=0 => return Err(format!("Sem resposta de {}.", d.label)),
         other => return Err(format!("{} respondeu HTTP {other}.", d.label)),
     }
-    json: serde_json::Value = serde_json::from_str(body).map_err(|_| format!("Resposta inesperada de {}.", d.label))?
+    json: serde_json::Value = serde_json::from_slice(reply.bytes()).map_err(|_| format!("Resposta inesperada de {}.", d.label))?
     return read_answers(&json, d.boxes())
 }
 

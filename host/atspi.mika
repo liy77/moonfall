@@ -1,0 +1,566 @@
+// Linux: what a window offers (buttons, fields, links, text), from the desktop's accessibility
+// bus. The window itself is asked for everything that shows, in one message, and the details of
+// all of it are asked for at once, so a page with hundreds of controls takes a few hundredths
+// of a second. A program without that search is walked down level by level.
+import {Element} from crate::planner
+import { c_char, c_int, c_void } from @c
+import {CStr, CString} from std::ffi
+import {Rc} from std::rc
+import { Duration, Instant } from @time
+
+const SESSION: c_int = 0
+const PATIENCE: c_int = 700
+const MOST: usize = 900
+
+const ACCESSIBLE: &str = "org.a11y.atspi.Accessible"
+const COMPONENT: &str = "org.a11y.atspi.Component"
+const PROPERTIES: &str = "org.freedesktop.DBus.Properties"
+
+const ACTIVE: u32 = 1
+const CHECKED: u32 = 4
+const EDITABLE: u32 = 7
+const ENABLED: u32 = 8
+const FOCUSED: u32 = 12
+const PRESSED: u32 = 20
+const SELECTED: u32 = 23
+const SENSITIVE: u32 = 24
+const SHOWING: u32 = 25
+
+/// The bus library's cursor over a message; it only has to be large enough.
+#[repr(C, align(8))]
+struct Iter([usize; 16])
+
+#[link(name = "dbus-1")]
+extern "C" {
+    fn dbus_threads_init_default() -> c_int;
+    fn dbus_bus_get_private(kind: c_int, error: *mut c_void) -> *mut c_void;
+    fn dbus_bus_register(connection: *mut c_void, error: *mut c_void) -> c_int;
+    fn dbus_connection_open_private(address: *const c_char, error: *mut c_void) -> *mut c_void;
+    fn dbus_connection_set_exit_on_disconnect(connection: *mut c_void, exit: c_int);
+    fn dbus_connection_get_is_connected(connection: *mut c_void) -> c_int;
+    fn dbus_connection_close(connection: *mut c_void);
+    fn dbus_connection_unref(connection: *mut c_void);
+    fn dbus_connection_flush(connection: *mut c_void);
+    fn dbus_connection_send_with_reply(connection: *mut c_void, message: *mut c_void, pending: *mut *mut c_void, timeout: c_int) -> c_int;
+    fn dbus_pending_call_block(pending: *mut c_void);
+    fn dbus_pending_call_steal_reply(pending: *mut c_void) -> *mut c_void;
+    fn dbus_pending_call_unref(pending: *mut c_void);
+    fn dbus_message_new_method_call(name: *const c_char, path: *const c_char, interface: *const c_char, method: *const c_char) -> *mut c_void;
+    fn dbus_message_unref(message: *mut c_void);
+    fn dbus_message_get_type(message: *mut c_void) -> c_int;
+    fn dbus_message_iter_init(message: *mut c_void, iter: *mut Iter) -> c_int;
+    fn dbus_message_iter_init_append(message: *mut c_void, iter: *mut Iter);
+    fn dbus_message_iter_append_basic(iter: *mut Iter, kind: c_int, value: *const c_void) -> c_int;
+    fn dbus_message_iter_open_container(iter: *mut Iter, kind: c_int, inside: *const c_char, sub: *mut Iter) -> c_int;
+    fn dbus_message_iter_close_container(iter: *mut Iter, sub: *mut Iter) -> c_int;
+    fn dbus_message_iter_get_arg_type(iter: *mut Iter) -> c_int;
+    fn dbus_message_iter_get_basic(iter: *mut Iter, value: *mut c_void);
+    fn dbus_message_iter_recurse(iter: *mut Iter, sub: *mut Iter);
+    fn dbus_message_iter_next(iter: *mut Iter) -> c_int;
+}
+
+/// What a message carries, both ways.
+#[derive(Clone, Debug, PartialEq)]
+enum Value {
+    Text(String),
+    Whole(i64),
+    List(Vec<Value>),
+}
+
+impl Value {
+    func &str text(&self) {
+        return if let Value::Text(s) = self { s } else { "" }
+    }
+
+    func i64 whole(&self) {
+        return if let Value::Whole(n) = self { *n } else { 0 }
+    }
+
+    func &[Value] list(&self) {
+        return if let Value::List(l) = self { l } else { &[] }
+    }
+}
+
+/// An argument with its bus type.
+enum Arg {
+    Text(&'static str),
+    Said(String),
+    Unsigned(u32),
+    Signed(i32),
+    Truth(bool),
+    Boxed(bool),
+    /// Everything that shows and has one of these roles.
+    Showing(Vec<u32>),
+}
+
+struct Ask<'a> {
+    name: &'a str,
+    path: &'a str,
+    interface: &'static str,
+    method: &'static str,
+    args: Vec<Arg>,
+}
+
+struct Bus(*mut c_void)
+
+impl Drop for Bus {
+    func void drop(&mut self) {
+        unsafe {
+            dbus_connection_close(self.0);
+            dbus_connection_unref(self.0);
+        }
+    }
+}
+
+unsafe func void put(iter: *mut Iter, kind: u8, value: *const c_void) {
+    dbus_message_iter_append_basic(iter, kind as c_int, value);
+}
+
+unsafe func void put_text(iter: *mut Iter, text: &str) {
+    let text = CString::new(text.replace('\0', "")).unwrap_or_default();
+    let at = text.as_ptr();
+    put(iter, b's', (&at as *const *const c_char).cast());
+}
+
+unsafe func void put_whole(iter: *mut Iter, kind: u8, value: u32) {
+    put(iter, kind, (&value as *const u32).cast());
+}
+
+unsafe func void inside(iter: *mut Iter, kind: u8, signature: Option<&CStr>, fill: impl FnOnce(*mut Iter)) {
+    let mut sub = Iter([0; 16]);
+    dbus_message_iter_open_container(iter, kind as c_int, signature.map_or(std::ptr::null(), |s| s.as_ptr()), &mut sub);
+    fill(&mut sub);
+    dbus_message_iter_close_container(iter, &mut sub);
+}
+
+unsafe func void append(iter: *mut Iter, arg: &Arg) {
+    match arg {
+        Arg::Text(s) => put_text(iter, s),
+        Arg::Said(s) => put_text(iter, s),
+        Arg::Unsigned(n) => put_whole(iter, b'u', *n),
+        Arg::Signed(n) => put_whole(iter, b'i', *n as u32),
+        Arg::Truth(b) => put_whole(iter, b'b', *b as u32),
+        Arg::Boxed(b) => inside(iter, b'v', Some(c"b"), |i| unsafe { put_whole(i, b'b', *b as u32) }),
+        Arg::Showing(roles) => {
+            let bits = |set: &[u32], words: usize| {
+                let mut out = vec![0u32; words];
+                for n in set {
+                    out[*n as usize / 32] |= 1 << (n % 32);
+                }
+                out
+            };
+            let (states, roles) = (bits(&[SHOWING], 2), bits(roles, 5));
+            let numbers = |i: *mut Iter, all: &[u32]| unsafe {
+                inside(i, b'a', Some(c"i"), |sub| unsafe {
+                    for n in all {
+                        put_whole(sub, b'i', *n);
+                    }
+                })
+            };
+            // All of the states, any of the roles, nothing about attributes and interfaces.
+            inside(iter, b'r', None, |i| unsafe {
+                numbers(i, &states);
+                put_whole(i, b'i', 1);
+                inside(i, b'a', Some(c"{ss}"), |_| {});
+                put_whole(i, b'i', 1);
+                numbers(i, &roles);
+                put_whole(i, b'i', 2);
+                inside(i, b'a', Some(c"s"), |_| {});
+                put_whole(i, b'i', 1);
+                put_whole(i, b'b', 0);
+            });
+        }
+    }
+}
+
+unsafe func Vec<Value> values(iter: &mut Iter) {
+    let mut out = Vec::new();
+    loop {
+        let kind = dbus_message_iter_get_arg_type(iter) as u8;
+        match kind {
+            0 => return out,
+            b's' | b'o' | b'g' => {
+                let mut at: *const c_char = std::ptr::null();
+                dbus_message_iter_get_basic(iter, (&mut at as *mut *const c_char).cast());
+                out.push(Value::Text(if at.is_null() { String::new() } else { CStr::from_ptr(at).to_string_lossy().into_owned() }));
+            }
+            b'a' | b'r' | b'e' | b'v' => {
+                let mut sub = Iter([0; 16]);
+                dbus_message_iter_recurse(iter, &mut sub);
+                let mut found = values(&mut sub);
+                if kind == b'v' {
+                    out.push(found.pop().unwrap_or(Value::Whole(0)));
+                } else {
+                    out.push(Value::List(found));
+                }
+            }
+            _ => {
+                let mut raw = 0u64;
+                dbus_message_iter_get_basic(iter, (&mut raw as *mut u64).cast());
+                out.push(Value::Whole(match kind {
+                    b'i' | b'n' => raw as u32 as i32 as i64,
+                    _ => raw as i64,
+                }));
+            }
+        }
+        if dbus_message_iter_next(iter) == 0 {
+            return out
+        }
+    }
+}
+
+impl Bus {
+    /// The bus programs show their controls on. The first call turns it on, for programs
+    /// started from then on (browsers only look when they start).
+    func Option<Self> open() {
+        unsafe {
+            dbus_threads_init_default();
+            let session = Bus::own(dbus_bus_get_private(SESSION, std::ptr::null_mut()))?;
+            let place = ("org.a11y.Bus", "/org/a11y/bus");
+            let on = Ask { name: place.0, path: place.1, interface: PROPERTIES, method: "Get", args: vec![Arg::Text("org.a11y.Status"), Arg::Text("IsEnabled")] };
+            if session.one(on).is_some_and(|v| v.whole() == 0) {
+                session.one(Ask { name: place.0, path: place.1, interface: PROPERTIES, method: "Set", args: vec![Arg::Text("org.a11y.Status"), Arg::Text("IsEnabled"), Arg::Boxed(true)] });
+            }
+            let address = session.one(Ask { name: place.0, path: place.1, interface: "org.a11y.Bus", method: "GetAddress", args: vec![] })?;
+            let address = CString::new(address.text()).ok()?;
+            let bus = Bus::own(dbus_connection_open_private(address.as_ptr(), std::ptr::null_mut()))?;
+            return (dbus_bus_register(bus.0, std::ptr::null_mut()) != 0).then_some(bus)
+        }
+    }
+
+    unsafe func Option<Self> own(connection: *mut c_void) {
+        if connection.is_null() {
+            return None
+        }
+        dbus_connection_set_exit_on_disconnect(connection, 0);
+        return Some(Bus(connection))
+    }
+
+    func bool alive(&self) {
+        return unsafe { dbus_connection_get_is_connected(self.0) != 0 }
+    }
+
+    /// Sends all the questions, then collects the answers: one wait instead of one for each.
+    func Vec<Option<Vec<Value>>> all(&self, asks: Vec<Ask<'_>>) {
+        unsafe {
+            let sent: Vec<*mut c_void> = asks
+                .into_iter()
+                .map(|a| {
+                    let text = |s: &str| CString::new(s).unwrap_or_default();
+                    let (name, path, interface, method) = (text(a.name), text(a.path), text(a.interface), text(a.method));
+                    let mut pending = std::ptr::null_mut();
+                    let message = dbus_message_new_method_call(name.as_ptr(), path.as_ptr(), interface.as_ptr(), method.as_ptr());
+                    if message.is_null() {
+                        return pending
+                    }
+                    let mut iter = Iter([0; 16]);
+                    dbus_message_iter_init_append(message, &mut iter);
+                    for arg in &a.args {
+                        append(&mut iter, arg);
+                    }
+                    dbus_connection_send_with_reply(self.0, message, &mut pending, PATIENCE);
+                    dbus_message_unref(message);
+                    pending
+                })
+                .collect();
+            dbus_connection_flush(self.0);
+            return sent
+                .into_iter()
+                .map(|pending| {
+                    if pending.is_null() {
+                        return None
+                    }
+                    dbus_pending_call_block(pending);
+                    let reply = dbus_pending_call_steal_reply(pending);
+                    dbus_pending_call_unref(pending);
+                    if reply.is_null() {
+                        return None
+                    }
+                    let mut iter = Iter([0; 16]);
+                    // 2 is an answer, 3 an error.
+                    let answer = (dbus_message_get_type(reply) == 2).then(|| if dbus_message_iter_init(reply, &mut iter) != 0 { values(&mut iter) } else { Vec::new() });
+                    dbus_message_unref(reply);
+                    answer
+                })
+                .collect()
+        }
+    }
+
+    /// The first value of one answer.
+    func Option<Value> one(&self, ask: Ask<'_>) {
+        return self.all(vec![ask]).pop()??.into_iter().next()
+    }
+}
+
+/// A control of a program.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Place {
+    name: String,
+    path: String,
+}
+
+func Vec<Place> places(value: Option<&Value>) {
+    return value
+        .map(|v| v.list())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|r| Some(Place { name: r.list().first()?.text().to_owned(), path: r.list().get(1)?.text().to_owned() }))
+        .filter(|p| !p.path.is_empty() && !p.path.ends_with("/null"))
+        .collect()
+}
+
+impl Place {
+    func Ask<'_> ask(&self, interface: &'static str, method: &'static str, args: Vec<Arg>) {
+        return Ask { name: &self.name, path: &self.path, interface, method, args }
+    }
+
+    func Ask<'_> title(&self) {
+        return self.ask(PROPERTIES, "Get", vec![Arg::Text(ACCESSIBLE), Arg::Text("Name")])
+    }
+
+    func Ask<'_> extents(&self) {
+        return self.ask(COMPONENT, "GetExtents", vec![Arg::Unsigned(0)])
+    }
+}
+
+/// One control the planner can name, with the way to act on it.
+#[derive(Clone)]
+pub struct Node {
+    bus: Rc<Bus>,
+    place: Place,
+    shift: (i32, i32),
+}
+
+impl Node {
+    /// Does what a click on it does, without the pointer.
+    pub func bool press(&self) {
+        return self.bus.one(self.place.ask("org.a11y.atspi.Action", "DoAction", vec![Arg::Signed(0)])).is_some_and(|v| v.whole() != 0)
+    }
+
+    pub func bool focus(&self) {
+        return self.bus.one(self.place.ask(COMPONENT, "GrabFocus", vec![])).is_some_and(|v| v.whole() != 0)
+    }
+
+    pub func bool set_text(&self, text: &str) {
+        return self.bus.one(self.place.ask("org.a11y.atspi.EditableText", "SetTextContents", vec![Arg::Said(text.to_owned())])).is_some_and(|v| v.whole() != 0)
+    }
+
+    /// Scrolls it into view and says where it is then.
+    pub func Option<(i32, i32, i32, i32)> reveal(&self) {
+        // 6: anywhere in the window.
+        self.bus.one(self.place.ask(COMPONENT, "ScrollTo", vec![Arg::Unsigned(6)]));
+        std::thread::sleep(Duration::from_millis(120));
+        return rect_of(self.bus.one(self.place.extents()).as_ref(), self.shift)
+    }
+
+    pub func Option<(i32, i32, i32, i32)> rect(&self) {
+        return rect_of(self.bus.one(self.place.extents()).as_ref(), self.shift)
+    }
+}
+
+func Option<(i32, i32, i32, i32)> rect_of(value: Option<&Value>, shift: (i32, i32)) {
+    let v: Vec<i32> = value?.list().iter().map(|n| n.whole() as i32).collect();
+    return (v.len() == 4 && v[2] > 1 && v[3] > 1).then(|| (v[0] + shift.0, v[1] + shift.1, v[0] + v[2] + shift.0, v[1] + v[3] + shift.1))
+}
+
+/// The name the planner knows a role by. The numbers are the bus's own.
+func Option<&'static str> role_name(role: i64) {
+    return Some(match role {
+        43 | 62 | 129 => "button",
+        88 => "link",
+        7 | 8 | 130 => "checkbox",
+        44 | 45 => "radio",
+        33 | 35 | 59 => "menuItem",
+        37 => "tab",
+        11 => "comboBox",
+        51 => "slider",
+        52 => "spinner",
+        13 | 26 | 32 => "listItem",
+        91 => "treeItem",
+        56 => "cell",
+        90 => "row",
+        40 | 61 | 79 => "textField",
+        60 => "document",
+        10 | 47 | 57 | 58 => "header",
+        29 | 83 | 101 | 116 => "staticText",
+        27 => "image",
+        _ => return None,
+    })
+}
+
+const ROLES: [u32; 31] = [7, 8, 10, 11, 13, 26, 27, 29, 32, 33, 35, 37, 40, 43, 44, 45, 47, 51, 52, 56, 57, 58, 59, 60, 61, 62, 79, 83, 88, 90, 91]
+const LATER_ROLES: [u32; 4] = [101, 116, 129, 130]
+
+pub struct Read {
+    pub elements: Vec<Element>,
+    pub nodes: Vec<Node>,
+    pub truncated: bool,
+}
+
+/// The connection, kept while the agent works.
+pub struct Reader {
+    bus: Rc<Bus>,
+}
+
+impl Reader {
+    pub func Option<Self> new() {
+        return Some(Self { bus: Rc::new(Bus::open()?) })
+    }
+
+    pub func bool alive(&self) {
+        return self.bus.alive()
+    }
+
+    /// The window of a program by its title; the one in use when no title is the same.
+    func Option<Place> window(&self, pid: u32, title: &str) {
+        let root = Place { name: "org.a11y.atspi.Registry".into(), path: "/org/a11y/atspi/accessible/root".into() };
+        let programs = places(self.bus.one(root.ask(ACCESSIBLE, "GetChildren", vec![])).as_ref());
+        let owners = self.bus.all(programs
+            .iter()
+            .map(|p| Ask { name: "org.freedesktop.DBus", path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus", method: "GetConnectionUnixProcessID", args: vec![Arg::Said(p.name.clone())] })
+            .collect());
+        let mine: Vec<&Place> = programs.iter().zip(&owners).filter(|(_, o)| o.as_ref().and_then(|v| v.first()).is_some_and(|v| v.whole() == pid as i64)).map(|(p, _)| p).collect();
+        // In a sandbox the program has another number: then only the title tells.
+        let known = !mine.is_empty();
+        let asked: Vec<&Place> = if known { mine } else { programs.iter().collect() };
+        let windows: Vec<Place> = self.bus.all(asked.iter().map(|p| p.ask(ACCESSIBLE, "GetChildren", vec![])).collect()).iter().flatten().flat_map(|v| places(v.first())).collect();
+        let details = self.bus.all(windows.iter().flat_map(|w| [w.title(), w.ask(ACCESSIBLE, "GetState", vec![])]).collect());
+        let mut best: Option<(i32, usize)> = None;
+        for i in 0..windows.len() {
+            let name = details[2 * i].as_ref().and_then(|v| v.first()).map(|v| v.text()).unwrap_or("");
+            let state = states(details[2 * i + 1].as_ref());
+            let same = !name.is_empty() && (name == title || title.starts_with(name));
+            if !known && !same {
+                continue;
+            }
+            let score = 4 * same as i32 + 2 * has(state, ACTIVE) as i32 + has(state, SHOWING) as i32;
+            if best.is_none_or(|b| score > b.0) {
+                best = Some((score, i));
+            }
+        }
+        return best.map(|(_, i)| windows[i].clone())
+    }
+
+    /// Everything that shows below a window, for programs that cannot search themselves.
+    func Vec<Place> walk(&self, window: &Place, end: Instant) {
+        let mut out = Vec::new();
+        let mut level = vec![window.clone()];
+        while !level.is_empty() && out.len() < 4 * MOST && Instant::now() < end {
+            let answers = self.bus.all(level.iter().flat_map(|p| [p.ask(ACCESSIBLE, "GetState", vec![]), p.ask(ACCESSIBLE, "GetChildren", vec![])]).collect());
+            let mut next = Vec::new();
+            for (i, place) in level.into_iter().enumerate() {
+                if has(states(answers[2 * i].as_ref()), SHOWING) || out.is_empty() {
+                    next.extend(places(answers[2 * i + 1].as_ref().and_then(|v| v.first())));
+                    out.push(place);
+                }
+            }
+            level = next;
+        }
+        return out
+    }
+
+    pub func Option<Read> read(&self, pid: u32, title: &str, bounds: (i32, i32, i32, i32)) {
+        let end = Instant::now() + Duration::from_millis(900);
+        let window = self.window(pid, title)?;
+        let roles: Vec<u32> = ROLES.iter().chain(&LATER_ROLES).copied().collect();
+        let search = window.ask("org.a11y.atspi.Collection", "GetMatches", vec![Arg::Showing(roles), Arg::Unsigned(1), Arg::Signed(0), Arg::Truth(true)]);
+        let mut found = match self.bus.one(search) {
+            Some(v) => places(Some(&v)),
+            None => self.walk(&window, end),
+        };
+        let truncated = found.len() > 2 * MOST;
+        found.truncate(2 * MOST);
+        // Some programs count from the corner of their window, not of the screen.
+        let own = rect_of(self.bus.one(window.extents()).as_ref(), (0, 0));
+        let shift = match own {
+            Some((0, 0, _, _)) if bounds.0.abs() > 8 || bounds.1.abs() > 8 => (bounds.0, bounds.1),
+            _ => (0, 0),
+        };
+        let details = self.bus.all(found
+            .iter()
+            .flat_map(|p| [p.ask(ACCESSIBLE, "GetRole", vec![]), p.ask(ACCESSIBLE, "GetState", vec![]), p.title(), p.extents()])
+            .collect());
+        let mut read = Read { elements: Vec::new(), nodes: Vec::new(), truncated };
+        for (place, d) in found.into_iter().zip(details.chunks(4)) {
+            let first = |k: usize| d[k].as_ref().and_then(|v| v.first());
+            let Some(number) = first(0).map(|v| v.whole()) else { continue };
+            let Some(role) = role_name(number) else { continue };
+            let Some(rect) = rect_of(first(3), shift) else { continue };
+            let state = states(d[1].as_ref());
+            let name = first(2).map(|v| v.text().split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+            let editable = has(state, EDITABLE);
+            let role = if role == "textField" && !editable && number != 40 { "staticText" } else { role };
+            if name.is_empty() && matches!(role, "staticText" | "image" | "header" | "row" | "cell" | "listItem") {
+                continue;
+            }
+            if read.elements.len() >= MOST {
+                read.truncated = true;
+                break;
+            }
+            let password = number == 40;
+            read.elements.push(Element {
+                role: role.to_owned(),
+                name,
+                value: None,
+                enabled: has(state, ENABLED) || has(state, SENSITIVE),
+                focused: has(state, FOCUSED),
+                selected: has(state, CHECKED) || has(state, SELECTED) || has(state, PRESSED),
+                offscreen: rect.2 <= bounds.0 || rect.0 >= bounds.2 || rect.3 <= bounds.1 || rect.1 >= bounds.3,
+                password,
+                actions: match role {
+                    "button" | "link" | "menuItem" | "tab" | "listItem" | "treeItem" => vec!["press"],
+                    "checkbox" | "radio" => vec!["toggle"],
+                    "comboBox" => vec!["expand"],
+                    "textField" if !password => vec!["set-value"],
+                    _ => Vec::new(),
+                },
+                rect,
+            });
+            read.nodes.push(Node { bus: self.bus.clone(), place, shift });
+        }
+        // What the fields hold; never of a password.
+        let fields: Vec<usize> = (0..read.elements.len()).filter(|i| read.elements[*i].role == "textField" && !read.elements[*i].password).take(60).collect();
+        let held = self.bus.all(fields.iter().map(|i| read.nodes[*i].place.ask("org.a11y.atspi.Text", "GetText", vec![Arg::Signed(0), Arg::Signed(400)])).collect());
+        for (i, text) in fields.into_iter().zip(held) {
+            read.elements[i].value = text.and_then(|v| v.into_iter().next()).map(|v| v.text().to_owned()).filter(|t| !t.is_empty());
+        }
+        return Some(read)
+    }
+}
+
+func u64 states(answer: Option<&Vec<Value>>) {
+    let words = answer.and_then(|v| v.first()).map(|v| v.list()).unwrap_or_default();
+    return words.iter().take(2).enumerate().fold(0, |all, (i, w)| all | (w.whole() as u32 as u64) << (32 * i))
+}
+
+func bool has(states: u64, which: u32) {
+    return states >> which & 1 == 1
+}
+
+/// Turns the accessibility bus on, so that browsers started later show their controls.
+pub func void wake() {
+    let _ = std::thread::Builder::new().name("moonfall-a11y".into()).spawn(|| {
+        let _ = Bus::open();
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    import {*} from super
+
+    /// Needs a desktop with the accessibility bus: `MOONFALL_READ=<pid>`.
+    #[test]
+    #[ignore]
+    func void reads_a_window() {
+        let pid: u32 = std::env::var("MOONFALL_READ").unwrap().parse().unwrap();
+        let reader = Reader::new().unwrap();
+        for _ in 0..5 {
+            let begin = Instant::now();
+            let read = reader.read(pid, "", (0, 0, 1280, 720)).unwrap();
+            println!("read {} in {:.1} ms", read.elements.len(), begin.elapsed().as_secs_f64() * 1000.0);
+        }
+        for e in reader.read(pid, "", (0, 0, 1280, 720)).unwrap().elements.iter().take(25) {
+            println!("  {} {:?} value {:?} pw {} sel {} act {:?} {:?}", e.role, e.name, e.value, e.password, e.selected, e.actions, e.rect);
+        }
+    }
+}

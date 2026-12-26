@@ -6,294 +6,216 @@
           Segment("Voz")
           Segment("Local")
         }
-        Button("+", material: "liquid-glass", tint: #060b1c, tintOpacity: 0.9, size: 17, x: Window.width - 260, y: 79, width: 36, height: 36, radius: 18,
-               onClick: { editing = 1; editChatGPT = 0; editGrok = 0; editName = "OpenAI Compatible"; editHost = "api.openai.com"; providerNote = "" })
+        if serviceMenu == 1 {
+          Button("×", material: "liquid-glass", tint: #060b1c, tintOpacity: 0.9, size: 17, x: Window.width - 260, y: 79, width: 36, height: 36, radius: 18,
+                 onClick: { serviceMenu = 0 })
+        } else {
+          Button("+", material: "liquid-glass", tint: #060b1c, tintOpacity: 0.9, size: 17, x: Window.width - 260, y: 79, width: 36, height: 36, radius: 18,
+                 onClick: { editing = 0; serviceMenu = 1 })
+        }
+        if serviceMenu == 1 {
+          Text("Adicionar provedor", x: 24, y: 136, size: 18, weight: bold, color: #ffffff)
+          Text("Serviços com a API da OpenAI, na nuvem ou no seu PC. Depois arraste para escolher a ordem.", x: 24, y: 164, width: Window.width - 248, size: 12, color: #ffffffcc, wrap: word)
+          Button("", material: "liquid-glass", x: 24, y: 202, width: 196, height: 92, radius: 16, onClick: { serviceAdd = 1 })
+          Image("assets/providers/openrouter.png", x: 108, y: 220, width: 28, height: 28, fillMode: fit)
+          Text("OpenRouter", x: 24, y: 258, width: 196, size: 13, weight: bold, color: #ffffff, align: center)
+          Button("", material: "liquid-glass", x: 232, y: 202, width: 196, height: 92, radius: 16, onClick: { serviceAdd = 2 })
+          Image("assets/providers/deepseek.png", x: 316, y: 220, width: 28, height: 28, fillMode: fit)
+          Text("DeepSeek", x: 232, y: 258, width: 196, size: 13, weight: bold, color: #ffffff, align: center)
+          Button("", material: "liquid-glass", x: 440, y: 202, width: 196, height: 92, radius: 16, onClick: { serviceAdd = 3 })
+          Image("assets/providers/groq.png", x: 524, y: 220, width: 28, height: 28, fillMode: fit)
+          Text("Groq", x: 440, y: 258, width: 196, size: 13, weight: bold, color: #ffffff, align: center)
+          Button("", material: "liquid-glass", x: 648, y: 202, width: 196, height: 92, radius: 16, onClick: { serviceAdd = 4 })
+          Image("assets/providers/moonshot.png", x: 732, y: 220, width: 28, height: 28, fillMode: fit)
+          Text("Moonshot Kimi", x: 648, y: 258, width: 196, size: 13, weight: bold, color: #ffffff, align: center)
+          Button("", material: "liquid-glass", x: 24, y: 306, width: 196, height: 92, radius: 16, onClick: { serviceAdd = 5 })
+          Image("assets/providers/fireworks.png", x: 108, y: 324, width: 28, height: 28, fillMode: fit)
+          Text("Fireworks", x: 24, y: 362, width: 196, size: 13, weight: bold, color: #ffffff, align: center)
+          Button("", material: "liquid-glass", x: 232, y: 306, width: 196, height: 92, radius: 16, onClick: { serviceAdd = 6 })
+          Image("assets/providers/ollama.png", x: 316, y: 324, width: 28, height: 28, fillMode: fit)
+          Text("Ollama", x: 232, y: 362, width: 196, size: 13, weight: bold, color: #ffffff, align: center)
+          Button("", material: "liquid-glass", x: 440, y: 306, width: 196, height: 92, radius: 16, onClick: { serviceAdd = 7 })
+          Image("assets/providers/lmstudio.png", x: 524, y: 324, width: 28, height: 28, fillMode: fit)
+          Text("LM Studio", x: 440, y: 362, width: 196, size: 13, weight: bold, color: #ffffff, align: center)
+          Button("", material: "liquid-glass", x: 648, y: 306, width: 196, height: 92, radius: 16, onClick: { serviceAdd = 8 })
+          Image("assets/providers/server.png", x: 732, y: 324, width: 28, height: 28, fillMode: fit)
+          Text("Outro endereço", x: 648, y: 362, width: 196, size: 13, weight: bold, color: #ffffff, align: center)
+        } else {
         if editing == 0 {
           if provGroup == 0 {
             Text("É o que torna o app funcional: entende o pedido, olha a tela e decide o próximo passo.", x: 24, y: 128, width: Window.width - 248, size: 13, color: #ffffffcc, wrap: word)
-            if dCount >= 1 {
-              Stack(freeLayout: true, x: 24, y: dY1, width: Window.width - 248, height: 40) {
-                if dL1 == 1 {
-                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
-                } else {
-                  if dP1 == 1 {
-                    Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
-                  } else {
-                    Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+            Scroll(x: 24, y: 150, width: Window.width - 248, height: Window.height - 256, fadeEdges: 8) {
+              Stack(freeLayout: true, width: Window.width - 248, height: dCount * 46 + 16) {
+                if dCount >= 1 {
+                  Stack(freeLayout: true, x: 0, y: dY1, width: Window.width - 248, height: 40) {
+                    if dL1 == 1 {
+                      Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                    } else {
+                      if dP1 == 1 {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
+                      } else {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                      }
+                    }
+                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
+                    Image("${dI1}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
+                    Text("${dN1}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
+                    if dR1 != "" {
+                      if dP1 == 1 {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
+                      } else {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
+                      }
+                      Text("${dR1}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                    }
+                    if dK1 == 1 {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
+                      Text("${dS1}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                    } else {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
+                      Text("${dS1}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                    }
+                    Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 101 })
+                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: dDy1, dropSignal: rowDrop)
                   }
                 }
-                Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
-                Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
-                if dI1 == 1 {
-                  Image("assets/providers/grok.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI1 == 2 {
-                  Image("assets/providers/jev.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI1 == 3 {
-                  Image("assets/providers/gemini.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI1 == 4 {
-                  Image("assets/providers/opencode.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI1 == 5 {
-                  Image("assets/providers/quebragalho.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI1 == 6 {
-                  Image("assets/providers/openai.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI1 == 7 {
-                  Image("assets/providers/claude.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI1 == 8 {
-                  Image("assets/providers/anthropic.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                Text("${dN1}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
-                if dR1 != "" {
-                  if dP1 == 1 {
-                    Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
-                  } else {
-                    Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
-                  }
-                  Text("${dR1}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
-                }
-                if dK1 == 1 {
-                  Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                  Text("${dS1}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
-                } else {
-                  Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                  Text("${dS1}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
-                }
-                Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 11 })
-                MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: dDy1, dropSignal: rowDrop)
-              }
-            }
-            if dCount >= 2 {
-              Stack(freeLayout: true, x: 24, y: dY2, width: Window.width - 248, height: 40) {
-                if dL2 == 1 {
-                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
-                } else {
-                  if dP2 == 1 {
-                    Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
-                  } else {
-                    Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                if dCount >= 2 {
+                  Stack(freeLayout: true, x: 0, y: dY2, width: Window.width - 248, height: 40) {
+                    if dL2 == 1 {
+                      Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                    } else {
+                      if dP2 == 1 {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
+                      } else {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                      }
+                    }
+                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
+                    Image("${dI2}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
+                    Text("${dN2}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
+                    if dR2 != "" {
+                      if dP2 == 1 {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
+                      } else {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
+                      }
+                      Text("${dR2}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                    }
+                    if dK2 == 1 {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
+                      Text("${dS2}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                    } else {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
+                      Text("${dS2}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                    }
+                    Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 102 })
+                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: dDy2, dropSignal: rowDrop)
                   }
                 }
-                Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
-                Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
-                if dI2 == 1 {
-                  Image("assets/providers/grok.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI2 == 2 {
-                  Image("assets/providers/jev.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI2 == 3 {
-                  Image("assets/providers/gemini.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI2 == 4 {
-                  Image("assets/providers/opencode.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI2 == 5 {
-                  Image("assets/providers/quebragalho.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI2 == 6 {
-                  Image("assets/providers/openai.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI2 == 7 {
-                  Image("assets/providers/claude.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI2 == 8 {
-                  Image("assets/providers/anthropic.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                Text("${dN2}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
-                if dR2 != "" {
-                  if dP2 == 1 {
-                    Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
-                  } else {
-                    Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
-                  }
-                  Text("${dR2}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
-                }
-                if dK2 == 1 {
-                  Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                  Text("${dS2}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
-                } else {
-                  Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                  Text("${dS2}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
-                }
-                Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 12 })
-                MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: dDy2, dropSignal: rowDrop)
-              }
-            }
-            if dCount >= 3 {
-              Stack(freeLayout: true, x: 24, y: dY3, width: Window.width - 248, height: 40) {
-                if dL3 == 1 {
-                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
-                } else {
-                  if dP3 == 1 {
-                    Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
-                  } else {
-                    Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                if dCount >= 3 {
+                  Stack(freeLayout: true, x: 0, y: dY3, width: Window.width - 248, height: 40) {
+                    if dL3 == 1 {
+                      Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                    } else {
+                      if dP3 == 1 {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
+                      } else {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                      }
+                    }
+                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
+                    Image("${dI3}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
+                    Text("${dN3}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
+                    if dR3 != "" {
+                      if dP3 == 1 {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
+                      } else {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
+                      }
+                      Text("${dR3}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                    }
+                    if dK3 == 1 {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
+                      Text("${dS3}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                    } else {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
+                      Text("${dS3}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                    }
+                    Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 103 })
+                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: dDy3, dropSignal: rowDrop)
                   }
                 }
-                Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
-                Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
-                if dI3 == 1 {
-                  Image("assets/providers/grok.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI3 == 2 {
-                  Image("assets/providers/jev.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI3 == 3 {
-                  Image("assets/providers/gemini.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI3 == 4 {
-                  Image("assets/providers/opencode.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI3 == 5 {
-                  Image("assets/providers/quebragalho.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI3 == 6 {
-                  Image("assets/providers/openai.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI3 == 7 {
-                  Image("assets/providers/claude.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI3 == 8 {
-                  Image("assets/providers/anthropic.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                Text("${dN3}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
-                if dR3 != "" {
-                  if dP3 == 1 {
-                    Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
-                  } else {
-                    Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
-                  }
-                  Text("${dR3}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
-                }
-                if dK3 == 1 {
-                  Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                  Text("${dS3}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
-                } else {
-                  Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                  Text("${dS3}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
-                }
-                Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 13 })
-                MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: dDy3, dropSignal: rowDrop)
-              }
-            }
-            if dCount >= 4 {
-              Stack(freeLayout: true, x: 24, y: dY4, width: Window.width - 248, height: 40) {
-                if dL4 == 1 {
-                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
-                } else {
-                  if dP4 == 1 {
-                    Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
-                  } else {
-                    Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                if dCount >= 4 {
+                  Stack(freeLayout: true, x: 0, y: dY4, width: Window.width - 248, height: 40) {
+                    if dL4 == 1 {
+                      Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                    } else {
+                      if dP4 == 1 {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
+                      } else {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                      }
+                    }
+                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
+                    Image("${dI4}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
+                    Text("${dN4}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
+                    if dR4 != "" {
+                      if dP4 == 1 {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
+                      } else {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
+                      }
+                      Text("${dR4}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                    }
+                    if dK4 == 1 {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
+                      Text("${dS4}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                    } else {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
+                      Text("${dS4}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                    }
+                    Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 104 })
+                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: dDy4, dropSignal: rowDrop)
                   }
                 }
-                Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
-                Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
-                if dI4 == 1 {
-                  Image("assets/providers/grok.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI4 == 2 {
-                  Image("assets/providers/jev.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI4 == 3 {
-                  Image("assets/providers/gemini.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI4 == 4 {
-                  Image("assets/providers/opencode.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI4 == 5 {
-                  Image("assets/providers/quebragalho.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI4 == 6 {
-                  Image("assets/providers/openai.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI4 == 7 {
-                  Image("assets/providers/claude.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI4 == 8 {
-                  Image("assets/providers/anthropic.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                Text("${dN4}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
-                if dR4 != "" {
-                  if dP4 == 1 {
-                    Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
-                  } else {
-                    Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
-                  }
-                  Text("${dR4}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
-                }
-                if dK4 == 1 {
-                  Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                  Text("${dS4}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
-                } else {
-                  Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                  Text("${dS4}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
-                }
-                Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 14 })
-                MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: dDy4, dropSignal: rowDrop)
-              }
-            }
-            if dCount >= 5 {
-              Stack(freeLayout: true, x: 24, y: dY5, width: Window.width - 248, height: 40) {
-                if dL5 == 1 {
-                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
-                } else {
-                  if dP5 == 1 {
-                    Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
-                  } else {
-                    Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                if dCount >= 5 {
+                  Stack(freeLayout: true, x: 0, y: dY5, width: Window.width - 248, height: 40) {
+                    if dL5 == 1 {
+                      Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                    } else {
+                      if dP5 == 1 {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
+                      } else {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                      }
+                    }
+                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
+                    Image("${dI5}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
+                    Text("${dN5}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
+                    if dR5 != "" {
+                      if dP5 == 1 {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
+                      } else {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
+                      }
+                      Text("${dR5}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                    }
+                    if dK5 == 1 {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
+                      Text("${dS5}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                    } else {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
+                      Text("${dS5}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                    }
+                    Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 105 })
+                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: dDy5, dropSignal: rowDrop)
                   }
                 }
-                Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
-                Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
-                if dI5 == 1 {
-                  Image("assets/providers/grok.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI5 == 2 {
-                  Image("assets/providers/jev.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI5 == 3 {
-                  Image("assets/providers/gemini.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI5 == 4 {
-                  Image("assets/providers/opencode.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI5 == 5 {
-                  Image("assets/providers/quebragalho.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI5 == 6 {
-                  Image("assets/providers/openai.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI5 == 7 {
-                  Image("assets/providers/claude.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if dI5 == 8 {
-                  Image("assets/providers/anthropic.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                Text("${dN5}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
-                if dR5 != "" {
-                  if dP5 == 1 {
-                    Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
-                  } else {
-                    Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
-                  }
-                  Text("${dR5}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
-                }
-                if dK5 == 1 {
-                  Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                  Text("${dS5}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
-                } else {
-                  Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                  Text("${dS5}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
-                }
-                Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 15 })
-                MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: dDy5, dropSignal: rowDrop)
               }
             }
             Text("Arraste as linhas para mudar a ordem. O primeiro pronto faz o trabalho; os outros entram se ele falhar.", x: 24, y: 384, width: Window.width - 248, size: 11, color: #ffffffcc, wrap: word)
@@ -303,346 +225,484 @@
           }
           if provGroup == 1 {
             Text("Gera texto em pedidos de vários passos, como escrever e responder.", x: 24, y: 128, width: Window.width - 248, size: 13, color: #ffffffcc, wrap: word)
-            if tCount >= 1 {
-              Stack(freeLayout: true, x: 24, y: tY1, width: Window.width - 248, height: 40) {
-                if tL1 == 1 {
-                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
-                } else {
-                  if tP1 == 1 {
-                    Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
-                  } else {
-                    Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+            Scroll(x: 24, y: 150, width: Window.width - 248, height: Window.height - 256, fadeEdges: 8) {
+              Stack(freeLayout: true, width: Window.width - 248, height: tCount * 46 + 16) {
+                if tCount >= 1 {
+                  Stack(freeLayout: true, x: 0, y: tY1, width: Window.width - 248, height: 40) {
+                    if tL1 == 1 {
+                      Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                    } else {
+                      if tP1 == 1 {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
+                      } else {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                      }
+                    }
+                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
+                    Image("${tI1}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
+                    Text("${tN1}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
+                    if tR1 != "" {
+                      if tP1 == 1 {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
+                      } else {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
+                      }
+                      Text("${tR1}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                    }
+                    if tK1 == 1 {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
+                      Text("${tS1}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                    } else {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
+                      Text("${tS1}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                    }
+                    Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 201 })
+                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy1, dropSignal: rowDrop)
                   }
                 }
-                Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
-                Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
-                if tI1 == 1 {
-                  Image("assets/providers/grok.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI1 == 2 {
-                  Image("assets/providers/jev.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI1 == 3 {
-                  Image("assets/providers/gemini.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI1 == 4 {
-                  Image("assets/providers/opencode.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI1 == 5 {
-                  Image("assets/providers/quebragalho.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI1 == 6 {
-                  Image("assets/providers/openai.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI1 == 7 {
-                  Image("assets/providers/claude.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI1 == 8 {
-                  Image("assets/providers/anthropic.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                Text("${tN1}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
-                if tR1 != "" {
-                  if tP1 == 1 {
-                    Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
-                  } else {
-                    Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
-                  }
-                  Text("${tR1}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
-                }
-                if tK1 == 1 {
-                  Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                  Text("${tS1}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
-                } else {
-                  Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                  Text("${tS1}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
-                }
-                Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 21 })
-                MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy1, dropSignal: rowDrop)
-              }
-            }
-            if tCount >= 2 {
-              Stack(freeLayout: true, x: 24, y: tY2, width: Window.width - 248, height: 40) {
-                if tL2 == 1 {
-                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
-                } else {
-                  if tP2 == 1 {
-                    Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
-                  } else {
-                    Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                if tCount >= 2 {
+                  Stack(freeLayout: true, x: 0, y: tY2, width: Window.width - 248, height: 40) {
+                    if tL2 == 1 {
+                      Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                    } else {
+                      if tP2 == 1 {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
+                      } else {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                      }
+                    }
+                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
+                    Image("${tI2}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
+                    Text("${tN2}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
+                    if tR2 != "" {
+                      if tP2 == 1 {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
+                      } else {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
+                      }
+                      Text("${tR2}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                    }
+                    if tK2 == 1 {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
+                      Text("${tS2}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                    } else {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
+                      Text("${tS2}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                    }
+                    Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 202 })
+                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy2, dropSignal: rowDrop)
                   }
                 }
-                Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
-                Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
-                if tI2 == 1 {
-                  Image("assets/providers/grok.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI2 == 2 {
-                  Image("assets/providers/jev.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI2 == 3 {
-                  Image("assets/providers/gemini.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI2 == 4 {
-                  Image("assets/providers/opencode.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI2 == 5 {
-                  Image("assets/providers/quebragalho.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI2 == 6 {
-                  Image("assets/providers/openai.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI2 == 7 {
-                  Image("assets/providers/claude.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI2 == 8 {
-                  Image("assets/providers/anthropic.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                Text("${tN2}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
-                if tR2 != "" {
-                  if tP2 == 1 {
-                    Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
-                  } else {
-                    Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
-                  }
-                  Text("${tR2}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
-                }
-                if tK2 == 1 {
-                  Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                  Text("${tS2}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
-                } else {
-                  Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                  Text("${tS2}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
-                }
-                Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 22 })
-                MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy2, dropSignal: rowDrop)
-              }
-            }
-            if tCount >= 3 {
-              Stack(freeLayout: true, x: 24, y: tY3, width: Window.width - 248, height: 40) {
-                if tL3 == 1 {
-                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
-                } else {
-                  if tP3 == 1 {
-                    Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
-                  } else {
-                    Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                if tCount >= 3 {
+                  Stack(freeLayout: true, x: 0, y: tY3, width: Window.width - 248, height: 40) {
+                    if tL3 == 1 {
+                      Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                    } else {
+                      if tP3 == 1 {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
+                      } else {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                      }
+                    }
+                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
+                    Image("${tI3}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
+                    Text("${tN3}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
+                    if tR3 != "" {
+                      if tP3 == 1 {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
+                      } else {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
+                      }
+                      Text("${tR3}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                    }
+                    if tK3 == 1 {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
+                      Text("${tS3}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                    } else {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
+                      Text("${tS3}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                    }
+                    Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 203 })
+                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy3, dropSignal: rowDrop)
                   }
                 }
-                Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
-                Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
-                if tI3 == 1 {
-                  Image("assets/providers/grok.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI3 == 2 {
-                  Image("assets/providers/jev.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI3 == 3 {
-                  Image("assets/providers/gemini.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI3 == 4 {
-                  Image("assets/providers/opencode.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI3 == 5 {
-                  Image("assets/providers/quebragalho.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI3 == 6 {
-                  Image("assets/providers/openai.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI3 == 7 {
-                  Image("assets/providers/claude.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI3 == 8 {
-                  Image("assets/providers/anthropic.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                Text("${tN3}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
-                if tR3 != "" {
-                  if tP3 == 1 {
-                    Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
-                  } else {
-                    Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
-                  }
-                  Text("${tR3}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
-                }
-                if tK3 == 1 {
-                  Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                  Text("${tS3}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
-                } else {
-                  Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                  Text("${tS3}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
-                }
-                Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 23 })
-                MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy3, dropSignal: rowDrop)
-              }
-            }
-            if tCount >= 4 {
-              Stack(freeLayout: true, x: 24, y: tY4, width: Window.width - 248, height: 40) {
-                if tL4 == 1 {
-                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
-                } else {
-                  if tP4 == 1 {
-                    Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
-                  } else {
-                    Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                if tCount >= 4 {
+                  Stack(freeLayout: true, x: 0, y: tY4, width: Window.width - 248, height: 40) {
+                    if tL4 == 1 {
+                      Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                    } else {
+                      if tP4 == 1 {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
+                      } else {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                      }
+                    }
+                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
+                    Image("${tI4}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
+                    Text("${tN4}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
+                    if tR4 != "" {
+                      if tP4 == 1 {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
+                      } else {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
+                      }
+                      Text("${tR4}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                    }
+                    if tK4 == 1 {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
+                      Text("${tS4}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                    } else {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
+                      Text("${tS4}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                    }
+                    Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 204 })
+                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy4, dropSignal: rowDrop)
                   }
                 }
-                Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
-                Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
-                if tI4 == 1 {
-                  Image("assets/providers/grok.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI4 == 2 {
-                  Image("assets/providers/jev.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI4 == 3 {
-                  Image("assets/providers/gemini.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI4 == 4 {
-                  Image("assets/providers/opencode.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI4 == 5 {
-                  Image("assets/providers/quebragalho.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI4 == 6 {
-                  Image("assets/providers/openai.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI4 == 7 {
-                  Image("assets/providers/claude.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI4 == 8 {
-                  Image("assets/providers/anthropic.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                Text("${tN4}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
-                if tR4 != "" {
-                  if tP4 == 1 {
-                    Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
-                  } else {
-                    Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
-                  }
-                  Text("${tR4}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
-                }
-                if tK4 == 1 {
-                  Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                  Text("${tS4}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
-                } else {
-                  Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                  Text("${tS4}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
-                }
-                Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 24 })
-                MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy4, dropSignal: rowDrop)
-              }
-            }
-            if tCount >= 5 {
-              Stack(freeLayout: true, x: 24, y: tY5, width: Window.width - 248, height: 40) {
-                if tL5 == 1 {
-                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
-                } else {
-                  if tP5 == 1 {
-                    Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
-                  } else {
-                    Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                if tCount >= 5 {
+                  Stack(freeLayout: true, x: 0, y: tY5, width: Window.width - 248, height: 40) {
+                    if tL5 == 1 {
+                      Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                    } else {
+                      if tP5 == 1 {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
+                      } else {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                      }
+                    }
+                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
+                    Image("${tI5}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
+                    Text("${tN5}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
+                    if tR5 != "" {
+                      if tP5 == 1 {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
+                      } else {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
+                      }
+                      Text("${tR5}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                    }
+                    if tK5 == 1 {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
+                      Text("${tS5}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                    } else {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
+                      Text("${tS5}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                    }
+                    Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 205 })
+                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy5, dropSignal: rowDrop)
                   }
                 }
-                Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
-                Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
-                if tI5 == 1 {
-                  Image("assets/providers/grok.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI5 == 2 {
-                  Image("assets/providers/jev.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI5 == 3 {
-                  Image("assets/providers/gemini.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI5 == 4 {
-                  Image("assets/providers/opencode.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI5 == 5 {
-                  Image("assets/providers/quebragalho.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI5 == 6 {
-                  Image("assets/providers/openai.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI5 == 7 {
-                  Image("assets/providers/claude.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI5 == 8 {
-                  Image("assets/providers/anthropic.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                Text("${tN5}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
-                if tR5 != "" {
-                  if tP5 == 1 {
-                    Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
-                  } else {
-                    Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
-                  }
-                  Text("${tR5}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
-                }
-                if tK5 == 1 {
-                  Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                  Text("${tS5}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
-                } else {
-                  Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                  Text("${tS5}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
-                }
-                Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 25 })
-                MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy5, dropSignal: rowDrop)
-              }
-            }
-            if tCount >= 6 {
-              Stack(freeLayout: true, x: 24, y: tY6, width: Window.width - 248, height: 40) {
-                if tL6 == 1 {
-                  Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
-                } else {
-                  if tP6 == 1 {
-                    Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
-                  } else {
-                    Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                if tCount >= 6 {
+                  Stack(freeLayout: true, x: 0, y: tY6, width: Window.width - 248, height: 40) {
+                    if tL6 == 1 {
+                      Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                    } else {
+                      if tP6 == 1 {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
+                      } else {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                      }
+                    }
+                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
+                    Image("${tI6}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
+                    Text("${tN6}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
+                    if tR6 != "" {
+                      if tP6 == 1 {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
+                      } else {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
+                      }
+                      Text("${tR6}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                    }
+                    if tK6 == 1 {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
+                      Text("${tS6}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                    } else {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
+                      Text("${tS6}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                    }
+                    Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 206 })
+                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy6, dropSignal: rowDrop)
                   }
                 }
-                Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
-                Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
-                if tI6 == 1 {
-                  Image("assets/providers/grok.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI6 == 2 {
-                  Image("assets/providers/jev.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI6 == 3 {
-                  Image("assets/providers/gemini.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI6 == 4 {
-                  Image("assets/providers/opencode.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI6 == 5 {
-                  Image("assets/providers/quebragalho.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI6 == 6 {
-                  Image("assets/providers/openai.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI6 == 7 {
-                  Image("assets/providers/claude.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                if tI6 == 8 {
-                  Image("assets/providers/anthropic.png", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
-                }
-                Text("${tN6}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
-                if tR6 != "" {
-                  if tP6 == 1 {
-                    Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
-                  } else {
-                    Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
+                if tCount >= 7 {
+                  Stack(freeLayout: true, x: 0, y: tY7, width: Window.width - 248, height: 40) {
+                    if tL7 == 1 {
+                      Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                    } else {
+                      if tP7 == 1 {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
+                      } else {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                      }
+                    }
+                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
+                    Image("${tI7}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
+                    Text("${tN7}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
+                    if tR7 != "" {
+                      if tP7 == 1 {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
+                      } else {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
+                      }
+                      Text("${tR7}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                    }
+                    if tK7 == 1 {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
+                      Text("${tS7}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                    } else {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
+                      Text("${tS7}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                    }
+                    Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 207 })
+                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy7, dropSignal: rowDrop)
                   }
-                  Text("${tR6}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
                 }
-                if tK6 == 1 {
-                  Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                  Text("${tS6}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
-                } else {
-                  Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                  Text("${tS6}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                if tCount >= 8 {
+                  Stack(freeLayout: true, x: 0, y: tY8, width: Window.width - 248, height: 40) {
+                    if tL8 == 1 {
+                      Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                    } else {
+                      if tP8 == 1 {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
+                      } else {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                      }
+                    }
+                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
+                    Image("${tI8}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
+                    Text("${tN8}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
+                    if tR8 != "" {
+                      if tP8 == 1 {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
+                      } else {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
+                      }
+                      Text("${tR8}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                    }
+                    if tK8 == 1 {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
+                      Text("${tS8}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                    } else {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
+                      Text("${tS8}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                    }
+                    Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 208 })
+                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy8, dropSignal: rowDrop)
+                  }
                 }
-                Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 26 })
-                MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy6, dropSignal: rowDrop)
+                if tCount >= 9 {
+                  Stack(freeLayout: true, x: 0, y: tY9, width: Window.width - 248, height: 40) {
+                    if tL9 == 1 {
+                      Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                    } else {
+                      if tP9 == 1 {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
+                      } else {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                      }
+                    }
+                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
+                    Image("${tI9}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
+                    Text("${tN9}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
+                    if tR9 != "" {
+                      if tP9 == 1 {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
+                      } else {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
+                      }
+                      Text("${tR9}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                    }
+                    if tK9 == 1 {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
+                      Text("${tS9}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                    } else {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
+                      Text("${tS9}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                    }
+                    Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 209 })
+                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy9, dropSignal: rowDrop)
+                  }
+                }
+                if tCount >= 10 {
+                  Stack(freeLayout: true, x: 0, y: tY10, width: Window.width - 248, height: 40) {
+                    if tL10 == 1 {
+                      Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                    } else {
+                      if tP10 == 1 {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
+                      } else {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                      }
+                    }
+                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
+                    Image("${tI10}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
+                    Text("${tN10}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
+                    if tR10 != "" {
+                      if tP10 == 1 {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
+                      } else {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
+                      }
+                      Text("${tR10}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                    }
+                    if tK10 == 1 {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
+                      Text("${tS10}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                    } else {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
+                      Text("${tS10}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                    }
+                    Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 210 })
+                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy10, dropSignal: rowDrop)
+                  }
+                }
+                if tCount >= 11 {
+                  Stack(freeLayout: true, x: 0, y: tY11, width: Window.width - 248, height: 40) {
+                    if tL11 == 1 {
+                      Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                    } else {
+                      if tP11 == 1 {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
+                      } else {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                      }
+                    }
+                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
+                    Image("${tI11}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
+                    Text("${tN11}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
+                    if tR11 != "" {
+                      if tP11 == 1 {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
+                      } else {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
+                      }
+                      Text("${tR11}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                    }
+                    if tK11 == 1 {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
+                      Text("${tS11}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                    } else {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
+                      Text("${tS11}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                    }
+                    Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 211 })
+                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy11, dropSignal: rowDrop)
+                  }
+                }
+                if tCount >= 12 {
+                  Stack(freeLayout: true, x: 0, y: tY12, width: Window.width - 248, height: 40) {
+                    if tL12 == 1 {
+                      Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                    } else {
+                      if tP12 == 1 {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
+                      } else {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                      }
+                    }
+                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
+                    Image("${tI12}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
+                    Text("${tN12}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
+                    if tR12 != "" {
+                      if tP12 == 1 {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
+                      } else {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
+                      }
+                      Text("${tR12}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                    }
+                    if tK12 == 1 {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
+                      Text("${tS12}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                    } else {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
+                      Text("${tS12}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                    }
+                    Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 212 })
+                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy12, dropSignal: rowDrop)
+                  }
+                }
+                if tCount >= 13 {
+                  Stack(freeLayout: true, x: 0, y: tY13, width: Window.width - 248, height: 40) {
+                    if tL13 == 1 {
+                      Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                    } else {
+                      if tP13 == 1 {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
+                      } else {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                      }
+                    }
+                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
+                    Image("${tI13}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
+                    Text("${tN13}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
+                    if tR13 != "" {
+                      if tP13 == 1 {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
+                      } else {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
+                      }
+                      Text("${tR13}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                    }
+                    if tK13 == 1 {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
+                      Text("${tS13}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                    } else {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
+                      Text("${tS13}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                    }
+                    Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 213 })
+                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy13, dropSignal: rowDrop)
+                  }
+                }
+                if tCount >= 14 {
+                  Stack(freeLayout: true, x: 0, y: tY14, width: Window.width - 248, height: 40) {
+                    if tL14 == 1 {
+                      Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff26, borderColor: #c8d6ff8c, borderWidth: 1, shadow: "0 10 24 #00000099")
+                    } else {
+                      if tP14 == 1 {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #1f6feb24, borderColor: #6aa8ff4d, borderWidth: 1)
+                      } else {
+                        Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
+                      }
+                    }
+                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
+                    Image("${tI14}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
+                    Text("${tN14}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
+                    if tR14 != "" {
+                      if tP14 == 1 {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #1f6feb73)
+                      } else {
+                        Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
+                      }
+                      Text("${tR14}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                    }
+                    if tK14 == 1 {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
+                      Text("${tS14}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                    } else {
+                      Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
+                      Text("${tS14}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                    }
+                    Button("›", material: "liquid-glass", size: 16, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 214 })
+                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy14, dropSignal: rowDrop)
+                  }
+                }
               }
             }
             Text("Arraste as linhas para mudar a ordem. O primeiro pronto faz o trabalho; os outros entram se ele falhar.", x: 24, y: 430, width: Window.width - 248, size: 11, color: #ffffffcc, wrap: word)
@@ -807,15 +867,31 @@
                 Button("Verificar de novo", material: "liquid-glass", size: 13, x: 24, y: 326, width: 150, height: 32,
                        onClick: { claudeCheck = 1 })
               } else {
-                Text("A chave só vai para ${editHost}.", x: 24, y: 210, size: 12, color: #ffffffcc)
-                TextField(value: apiKey, onChange: { |v| apiKey = v }, placeholder: "Nova chave de API", password: true, material: "liquid-glass",
-                          x: 24, y: 234, width: Window.width - 248, height: 40, radius: 12)
-                Text("A chave fica no Gerenciador de Credenciais do Windows. Deixe em branco para manter a atual.",
-                     x: 24, y: 282, width: Window.width - 248, size: 12, color: #ffffffcc, wrap: word)
-                Button("Salvar", material: "liquid-glass", tint: #142449, tintOpacity: 0.95, size: 13, x: 24, y: 322, width: 84, height: 32,
-                       onClick: { providerAction = 1 })
+                if editLocal == 1 {
+                  Text("Roda neste computador, sem chave. Deixe o programa aberto e escolha um modelo abaixo.", x: 24, y: 210, width: Window.width - 248, size: 13, color: #ffffffcc, wrap: word)
+                } else {
+                  if editCustom == 1 {
+                    Text("Qualquer servidor com a API da OpenAI. A chave só vai para esse endereço.", x: 24, y: 210, width: Window.width - 248, size: 12, color: #ffffffcc)
+                    TextField(value: customUrl, onChange: { |v| customUrl = v }, placeholder: "https://servidor/v1", material: "liquid-glass",
+                              x: 24, y: 232, width: Window.width - 248, height: 36, radius: 12)
+                    TextField(value: apiKey, onChange: { |v| apiKey = v }, placeholder: "Chave de API (se precisar)", password: true, material: "liquid-glass",
+                              x: 24, y: 274, width: Window.width - 248, height: 36, radius: 12)
+                  } else {
+                    Text("A chave só vai para ${editHost}.", x: 24, y: 210, size: 12, color: #ffffffcc)
+                    TextField(value: apiKey, onChange: { |v| apiKey = v }, placeholder: "Nova chave de API", password: true, material: "liquid-glass",
+                              x: 24, y: 234, width: Window.width - 248, height: 40, radius: 12)
+                    Text("A chave fica no Gerenciador de Credenciais do Windows. Deixe em branco para manter a atual.",
+                         x: 24, y: 282, width: Window.width - 248, size: 12, color: #ffffffcc, wrap: word)
+                  }
+                  Button("Salvar", material: "liquid-glass", tint: #142449, tintOpacity: 0.95, size: 13, x: 24, y: 322, width: 84, height: 32,
+                         onClick: { providerAction = 1 })
+                }
                 Button("Testar conexão", material: "liquid-glass", size: 13, x: 118, y: 322, width: 132, height: 32,
                        onClick: { providerAction = 2 })
+                if editService == 1 {
+                  Button("Remover da lista", material: "liquid-glass", tint: #5a1a1a, tintOpacity: 0.55, size: 13, x: 260, y: 322, width: 142, height: 32,
+                         onClick: { serviceRemove = 1 })
+                }
               }
             }
           }
@@ -828,15 +904,7 @@
             Button("${modelName}", material: "liquid-glass", size: 13, x: 24, y: 418, width: 392, height: 34, radius: 17, onClick: { comboTap = 1 })
             Image("assets/ui/chevron_down.png", x: 390, y: 429, width: 12, height: 12, fillMode: fit)
           }
-          if modelIcon == 1 { Image("assets/providers/grok.png", x: 38, y: 426, width: 18, height: 18, fillMode: fit) }
-          if modelIcon == 2 { Image("assets/providers/jev.png", x: 38, y: 426, width: 18, height: 18, fillMode: fit) }
-          if modelIcon == 3 { Image("assets/providers/gemini.png", x: 38, y: 426, width: 18, height: 18, fillMode: fit) }
-          if modelIcon == 4 { Image("assets/providers/opencode.png", x: 38, y: 426, width: 18, height: 18, fillMode: fit) }
-          if modelIcon == 5 { Image("assets/providers/quebragalho.png", x: 38, y: 426, width: 18, height: 18, fillMode: fit) }
-          if modelIcon == 6 { Image("assets/providers/openai.png", x: 38, y: 426, width: 18, height: 18, fillMode: fit) }
-          if modelIcon == 7 { Image("assets/providers/claude.png", x: 38, y: 426, width: 18, height: 18, fillMode: fit) }
-          if modelIcon == 8 { Image("assets/providers/anthropic.png", x: 38, y: 426, width: 18, height: 18, fillMode: fit) }
-          if modelIcon == 9 { Image("assets/providers/grok_model.png", x: 38, y: 426, width: 18, height: 18, fillMode: fit) }
+          if modelIcon != "" { Image("${modelIcon}", x: 38, y: 426, width: 18, height: 18, fillMode: fit) }
           Text("Esforço de raciocínio", x: 432, y: 400, size: 12, color: #ffffffcc)
           if effortMax > 0 {
             if fastAvailable == 1 {
@@ -880,15 +948,7 @@
                   } else {
                     Button("      ${opt1}", variant: "row", size: 13, x: 0, y: 0, width: 392, height: 32, radius: 10, onClick: { optPick = 1 })
                   }
-                  if optIcon1 == 1 { Image("assets/providers/grok.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon1 == 2 { Image("assets/providers/jev.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon1 == 3 { Image("assets/providers/gemini.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon1 == 4 { Image("assets/providers/opencode.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon1 == 5 { Image("assets/providers/quebragalho.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon1 == 6 { Image("assets/providers/openai.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon1 == 7 { Image("assets/providers/claude.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon1 == 8 { Image("assets/providers/anthropic.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon1 == 9 { Image("assets/providers/grok_model.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
+                  if optIcon1 != "" { Image("${optIcon1}", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
                 }
               }
               if optCount >= 2 {
@@ -898,15 +958,7 @@
                   } else {
                     Button("      ${opt2}", variant: "row", size: 13, x: 0, y: 0, width: 392, height: 32, radius: 10, onClick: { optPick = 2 })
                   }
-                  if optIcon2 == 1 { Image("assets/providers/grok.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon2 == 2 { Image("assets/providers/jev.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon2 == 3 { Image("assets/providers/gemini.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon2 == 4 { Image("assets/providers/opencode.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon2 == 5 { Image("assets/providers/quebragalho.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon2 == 6 { Image("assets/providers/openai.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon2 == 7 { Image("assets/providers/claude.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon2 == 8 { Image("assets/providers/anthropic.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon2 == 9 { Image("assets/providers/grok_model.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
+                  if optIcon2 != "" { Image("${optIcon2}", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
                 }
               }
               if optCount >= 3 {
@@ -916,15 +968,7 @@
                   } else {
                     Button("      ${opt3}", variant: "row", size: 13, x: 0, y: 0, width: 392, height: 32, radius: 10, onClick: { optPick = 3 })
                   }
-                  if optIcon3 == 1 { Image("assets/providers/grok.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon3 == 2 { Image("assets/providers/jev.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon3 == 3 { Image("assets/providers/gemini.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon3 == 4 { Image("assets/providers/opencode.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon3 == 5 { Image("assets/providers/quebragalho.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon3 == 6 { Image("assets/providers/openai.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon3 == 7 { Image("assets/providers/claude.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon3 == 8 { Image("assets/providers/anthropic.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon3 == 9 { Image("assets/providers/grok_model.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
+                  if optIcon3 != "" { Image("${optIcon3}", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
                 }
               }
               if optCount >= 4 {
@@ -934,15 +978,7 @@
                   } else {
                     Button("      ${opt4}", variant: "row", size: 13, x: 0, y: 0, width: 392, height: 32, radius: 10, onClick: { optPick = 4 })
                   }
-                  if optIcon4 == 1 { Image("assets/providers/grok.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon4 == 2 { Image("assets/providers/jev.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon4 == 3 { Image("assets/providers/gemini.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon4 == 4 { Image("assets/providers/opencode.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon4 == 5 { Image("assets/providers/quebragalho.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon4 == 6 { Image("assets/providers/openai.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon4 == 7 { Image("assets/providers/claude.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon4 == 8 { Image("assets/providers/anthropic.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon4 == 9 { Image("assets/providers/grok_model.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
+                  if optIcon4 != "" { Image("${optIcon4}", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
                 }
               }
               if optCount >= 5 {
@@ -952,15 +988,7 @@
                   } else {
                     Button("      ${opt5}", variant: "row", size: 13, x: 0, y: 0, width: 392, height: 32, radius: 10, onClick: { optPick = 5 })
                   }
-                  if optIcon5 == 1 { Image("assets/providers/grok.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon5 == 2 { Image("assets/providers/jev.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon5 == 3 { Image("assets/providers/gemini.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon5 == 4 { Image("assets/providers/opencode.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon5 == 5 { Image("assets/providers/quebragalho.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon5 == 6 { Image("assets/providers/openai.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon5 == 7 { Image("assets/providers/claude.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon5 == 8 { Image("assets/providers/anthropic.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon5 == 9 { Image("assets/providers/grok_model.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
+                  if optIcon5 != "" { Image("${optIcon5}", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
                 }
               }
               if optCount >= 6 {
@@ -970,15 +998,7 @@
                   } else {
                     Button("      ${opt6}", variant: "row", size: 13, x: 0, y: 0, width: 392, height: 32, radius: 10, onClick: { optPick = 6 })
                   }
-                  if optIcon6 == 1 { Image("assets/providers/grok.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon6 == 2 { Image("assets/providers/jev.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon6 == 3 { Image("assets/providers/gemini.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon6 == 4 { Image("assets/providers/opencode.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon6 == 5 { Image("assets/providers/quebragalho.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon6 == 6 { Image("assets/providers/openai.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon6 == 7 { Image("assets/providers/claude.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon6 == 8 { Image("assets/providers/anthropic.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon6 == 9 { Image("assets/providers/grok_model.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
+                  if optIcon6 != "" { Image("${optIcon6}", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
                 }
               }
               if optCount >= 7 {
@@ -988,15 +1008,7 @@
                   } else {
                     Button("      ${opt7}", variant: "row", size: 13, x: 0, y: 0, width: 392, height: 32, radius: 10, onClick: { optPick = 7 })
                   }
-                  if optIcon7 == 1 { Image("assets/providers/grok.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon7 == 2 { Image("assets/providers/jev.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon7 == 3 { Image("assets/providers/gemini.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon7 == 4 { Image("assets/providers/opencode.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon7 == 5 { Image("assets/providers/quebragalho.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon7 == 6 { Image("assets/providers/openai.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon7 == 7 { Image("assets/providers/claude.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon7 == 8 { Image("assets/providers/anthropic.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon7 == 9 { Image("assets/providers/grok_model.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
+                  if optIcon7 != "" { Image("${optIcon7}", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
                 }
               }
               if optCount >= 8 {
@@ -1006,15 +1018,7 @@
                   } else {
                     Button("      ${opt8}", variant: "row", size: 13, x: 0, y: 0, width: 392, height: 32, radius: 10, onClick: { optPick = 8 })
                   }
-                  if optIcon8 == 1 { Image("assets/providers/grok.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon8 == 2 { Image("assets/providers/jev.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon8 == 3 { Image("assets/providers/gemini.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon8 == 4 { Image("assets/providers/opencode.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon8 == 5 { Image("assets/providers/quebragalho.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon8 == 6 { Image("assets/providers/openai.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon8 == 7 { Image("assets/providers/claude.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon8 == 8 { Image("assets/providers/anthropic.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                  if optIcon8 == 9 { Image("assets/providers/grok_model.png", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
+                  if optIcon8 != "" { Image("${optIcon8}", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
                 }
               }
               if optNote != "" {
@@ -1022,6 +1026,7 @@
               }
             }
           }
+        }
         }
         Text("Provedores de decisão e geração podem receber seu comando, textos e imagens da tela.", x: 24, y: 470, width: 656, size: 13, color: #ffffffcc, wrap: word)
       }

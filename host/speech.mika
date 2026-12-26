@@ -5,7 +5,7 @@
 // logged. A new reply, a dictation or a new request cuts it short.
 
 import { SignalBridge } from @uikit
-import { Read, Write } from @io
+import { Read } from @io
 import { Command, Stdio } from @process
 import { AtomicBool, AtomicU32, AtomicU64, Ordering } from @atomic
 import { Arc, Mutex } from @sync
@@ -128,50 +128,6 @@ func void save(speak: bool, voice: &str, local: bool) {
     let _ = std::fs::write(path(), text + "\n")
 }
 
-func String config_string(value: &str) {
-    mut out = String::with_capacity(value.len() + 2)
-    out.push('"')
-    for c in value.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c => out.push(c),
-        }
-    }
-    out.push('"')
-    return out
-}
-
-/// Runs curl with its whole configuration (key included) on stdin; returns the body and the
-/// HTTP status.
-func Result<(Vec<u8>, u16), String> curl(config: &str, max_time: u32) {
-    mut command = Command::new(crate::platform::CURL)
-    command
-        .args(["-sS", "--max-time", &max_time.to_string(), "--connect-timeout", "8", "-w", "%{http_code}", "-K", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-    crate::platform::no_window(&mut command)
-    mut child = command.spawn().map_err(|_| "curl não encontrado neste computador.".to_owned())?
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(config.as_bytes())
-    }
-    mut out = Vec::new()
-    if let Some(mut stdout) = child.stdout.take() {
-        let _ = stdout.read_to_end(&mut out)
-    }
-    let _ = child.wait()
-    if out.len() < 3 {
-        return Err("Sem resposta da xAI.".into())
-    }
-    status = std::str::from_utf8(&out[out.len() - 3..]).ok().and_then(|s| s.parse().ok()).unwrap_or(0)
-    out.truncate(out.len() - 3)
-    return Ok((out, status))
-}
-
 func Result<Vec<u8>, String> synthesize(key: &str, voice: &str, text: &str) {
     language = crate::i18n::LANGS.get(crate::i18n::current()).map(|l| l.3).unwrap_or("pt-BR")
     body = serde_json::json!({
@@ -180,14 +136,11 @@ func Result<Vec<u8>, String> synthesize(key: &str, voice: &str, text: &str) {
         "language": language,
         "output_format": { "codec": "wav", "sample_rate": 24000 },
     })
-    config = format!(
-        "url = {}\nheader = {}\nheader = \"Content-Type: application/json\"\ndata-binary = {}\n",
-        config_string(TTS_URL),
-        config_string(&format!("Authorization: Bearer {key}")),
-        config_string(&body.to_string()),
-    )
-    let (mut audio, status) = curl(&config, 30)?
+    reply = crate::web::post_json(TTS_URL, &[format!("Authorization: Bearer {key}")], body.to_string(), 30).send()
+    status = reply.status()
+    mut audio = reply.intoBytes()
     match status {
+        ..=0 => Err("Sem resposta da xAI.".into()),
         200 if fix_wav(&mut audio) => Ok(audio),
         200 => Err("A xAI mandou um áudio que não sei tocar.".into()),
         401 | 403 => Err("A xAI recusou a chave para voz.".into()),
@@ -493,9 +446,9 @@ impl SpeechHost {
             out = slot.clone()
             let _ = std::thread::Builder::new().name("moonfall-voices".into()).spawn(move || {
                 let Some(key) = crate::providers::xai_key() else { return }
-                config = format!("url = {}\nheader = {}\n", config_string(VOICES_URL), config_string(&format!("Authorization: Bearer {key}")))
-                voices = curl(&config, 12).ok().filter(|(_, s)| *s == 200).and_then(|(body, _)| {
-                    json: serde_json::Value = serde_json::from_slice(&body).ok()?
+                reply = crate::web::get(VOICES_URL, &[format!("Authorization: Bearer {key}")], 12).send()
+                voices = reply.ok().then(|| reply.bytes()).and_then(|body| {
+                    json: serde_json::Value = serde_json::from_slice(body).ok()?
                     list: Vec<String> = json["voices"]
                         .as_array()?
                         .iter()
@@ -586,7 +539,7 @@ mod tests {
     #[test]
     func void labels_and_config_escaping() {
         assert_eq!(super::label("eve"), "Eve")
-        assert_eq!(super::config_string("a\"b\\c\nd"), "\"a\\\"b\\\\c\\nd\"");
+        assert_eq!(crate::llm::config_string("a\"b\\c\nd"), "\"a\\\"b\\\\c\\nd\"");
     }
 
     #[test]

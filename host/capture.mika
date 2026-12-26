@@ -82,6 +82,7 @@ extern "system" {
         info: *const DibHeader, usage: u32, rop: u32,
     ) -> i32;
     fn GetStockObject(index: i32) -> isize;
+    fn GetDIBits(dc: isize, bitmap: isize, start: u32, lines: u32, bits: *mut c_void, info: *mut DibHeader, usage: u32) -> i32;
 }
 
 /// BITMAPINFOHEADER of a top-down 32-bit picture (BITMAPINFO without colour table).
@@ -189,7 +190,7 @@ func Option<Rect> bounds(hwnd: isize) {
 }
 
 /// While alive, the app's own visible windows are left out of screen captures.
-struct HideOwn {
+pub(crate) struct HideOwn {
     windows: Vec<isize>,
 }
 
@@ -207,7 +208,7 @@ unsafe extern "system" func i32 collect_own(hwnd: isize, lparam: isize) {
 }
 
 impl HideOwn {
-    func Self start() {
+    pub(crate) func Self start() {
         mut windows: Vec<isize> = Vec::new()
         unsafe {
             EnumWindows(collect_own, (&mut windows as *mut Vec<isize>) as isize)
@@ -299,6 +300,58 @@ pub static LAST_SOURCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU
 /// Takes the picture of a window as it is on screen. `masks` are screen rectangles (physical
 /// pixels) painted black before encoding: the password fields.
 /// The window's pixels as they are on screen (one word per pixel), width and height.
+/// Small looks at a window, to see when it changes and when it stands still again.
+pub struct Looker
+
+impl Looker {
+    pub func Option<Self> new() {
+        return Some(Looker)
+    }
+
+    /// 96 x 54 points of the window as it is on the screen, in a few milliseconds.
+    pub func Option<Vec<u32>> look(&mut self, hwnd: isize) {
+        const W: i32 = 96
+        const H: i32 = 54
+        const COLORONCOLOR: i32 = 3
+        r = bounds(hwnd)?
+        let (w, h) = (r.right - r.left, r.bottom - r.top)
+        if w < 16 || h < 16 {
+            return None
+        }
+        unsafe {
+            screen = GetDC(0)
+            if screen == 0 {
+                return None
+            }
+            dc = CreateCompatibleDC(screen)
+            bitmap = CreateCompatibleBitmap(screen, W, H)
+            old = SelectObject(dc, bitmap)
+            SetStretchBltMode(dc, COLORONCOLOR)
+            copied = StretchBlt(dc, 0, 0, W, H, screen, r.left, r.top, w, h, SRCCOPY) != 0
+            SelectObject(dc, old)
+            mut header = DibHeader {
+                size: std::mem::size_of::<DibHeader>() as u32,
+                width: W,
+                height: -H,
+                planes: 1,
+                bit_count: 32,
+                compression: 0,
+                size_image: 0,
+                x_ppm: 0,
+                y_ppm: 0,
+                clr_used: 0,
+                clr_important: 0,
+            }
+            mut pixels = vec![0u32; (W * H) as usize]
+            read = copied && GetDIBits(dc, bitmap, 0, H as u32, pixels.as_mut_ptr().cast(), &mut header, 0) == H
+            DeleteObject(bitmap)
+            DeleteDC(dc)
+            ReleaseDC(0, screen)
+            return read.then_some(pixels)
+        }
+    }
+}
+
 pub func Option<(Vec<u32>, usize, usize)> raw(hwnd: isize) {
     r = bounds(hwnd)?
     _hidden = HideOwn::start()
@@ -395,7 +448,7 @@ func Option<Picture> encode(
     }
 }
 
-mod wgc {
+pub(crate) mod wgc {
     import { Duration, Instant } from @time
     import {factory, Interface} from windows::core
     import {Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession} from windows::Graphics::Capture
@@ -534,6 +587,118 @@ mod wgc {
         }
     }
 
+    /// The monitor under a window, frame after frame, as fast as it is refreshed.
+    pub struct Stream {
+        pool: Direct3D11CaptureFramePool,
+        session: GraphicsCaptureSession,
+        monitor: windows::Win32::Foundation::RECT,
+        devices: Devices,
+        staging: Option<(ID3D11Texture2D, u32, u32)>,
+    }
+
+    impl Stream {
+        pub func Option<Self> open(at: (i32, i32)) {
+            unsafe {
+                let _ = RoInitialize(RO_INIT_MULTITHREADED)
+                if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
+                    return None
+                }
+                monitor = MonitorFromPoint(POINT { x: at.0, y: at.1 }, MONITOR_DEFAULTTONEAREST)
+                mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() }
+                if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+                    return None
+                }
+                // A device of its own: a screenshot taken meanwhile must not hold a frame up.
+                devices = make_devices()?
+                interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().ok()?
+                item: GraphicsCaptureItem = interop.CreateForMonitor(monitor).ok()?
+                pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&devices.2, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, item.Size().ok()?).ok()?
+                session = pool.CreateCaptureSession(&item).ok()?
+                let _ = session.SetIsCursorCaptureEnabled(false)
+                let _ = session.SetIsBorderRequired(false)
+                session.StartCapture().ok()?
+                return Some(Self { pool, session, monitor: info.rcMonitor, devices, staging: None })
+            }
+        }
+
+        /// The newest frame of the screen rectangle `r`, and how many seconds ago it was on the
+        /// screen. None when there is no new one.
+        pub func Option<f64> next(&mut self, r: (i32, i32, i32, i32), out: &mut crate::rhythm::Grey) {
+            mut frame = self.pool.TryGetNextFrame().ok()?
+            while let Ok(newer) = self.pool.TryGetNextFrame() {
+                let _ = frame.Close()
+                frame = newer
+            }
+            unsafe {
+                texture: ID3D11Texture2D = frame.Surface().ok()?.cast::<IDirect3DDxgiInterfaceAccess>().ok()?.GetInterface().ok()?
+                shown = frame.SystemRelativeTime().map(|t| t.Duration).unwrap_or(0)
+                mut desc = D3D11_TEXTURE2D_DESC::default()
+                texture.GetDesc(&mut desc)
+                m = self.monitor
+                cx = (r.0 - m.left).max(0) as u32
+                cy = (r.1 - m.top).max(0) as u32
+                w = ((r.2 - r.0).max(0) as u32).min(desc.Width.saturating_sub(cx))
+                h = ((r.3 - r.1).max(0) as u32).min(desc.Height.saturating_sub(cy))
+                if w < 64 || h < 64 {
+                    return None
+                }
+                let Devices(device, context, _) = &self.devices
+                if self.staging.as_ref().is_none_or(|s| s.1 != w || s.2 != h) {
+                    staging_desc = D3D11_TEXTURE2D_DESC {
+                        Width: w,
+                        Height: h,
+                        MipLevels: 1,
+                        ArraySize: 1,
+                        Format: desc.Format,
+                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                        Usage: D3D11_USAGE_STAGING,
+                        BindFlags: 0,
+                        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                        MiscFlags: 0,
+                    }
+                    mut made: Option<ID3D11Texture2D> = None
+                    device.CreateTexture2D(&staging_desc, None, Some(&mut made)).ok()?
+                    self.staging = Some((made?, w, h))
+                }
+                staging = &self.staging.as_ref()?.0
+                area = D3D11_BOX { left: cx, top: cy, front: 0, right: cx + w, bottom: cy + h, back: 1 }
+                context.CopySubresourceRegion(staging, 0, 0, 0, 0, &texture, 0, Some(&area))
+                mut mapped = D3D11_MAPPED_SUBRESOURCE::default()
+                context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).ok()?
+                stride = mapped.RowPitch as usize
+                data = std::slice::from_raw_parts(mapped.pData as *const u8, stride * (h as usize - 1) + w as usize * 4)
+                out.fill(data, stride, w as usize, h as usize)
+                context.Unmap(staging, 0)
+                let _ = frame.Close()
+                return Some(age_of(shown))
+            }
+        }
+    }
+
+    impl Drop for Stream {
+        func void drop(&mut self) {
+            let _ = self.session.Close()
+            let _ = self.pool.Close()
+        }
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn QueryPerformanceCounter(count: *mut i64) -> i32;
+        fn QueryPerformanceFrequency(frequency: *mut i64) -> i32;
+    }
+
+    /// Seconds since a moment of the system's clock in units of 100 ns.
+    func f64 age_of(moment: i64) {
+        let (mut now, mut rate) = (0i64, 1i64)
+        unsafe {
+            QueryPerformanceCounter(&mut now)
+            QueryPerformanceFrequency(&mut rate);
+        }
+        age = now as f64 / rate.max(1) as f64 - moment as f64 / 1e7
+        return if moment > 0 && (0.0..0.2).contains(&age) { age } else { 0.0 }
+    }
+
     /// The GPU device the captures share: making it costs more than a capture.
     struct Devices(ID3D11Device, ID3D11DeviceContext, IDirect3DDevice);
     // Used only under the mutex, one capture at a time.
@@ -616,7 +781,9 @@ mod tests {
 }
 
 #[cfg(target_os = "windows")]
-pub import {base64, raw, window, Picture, LAST_SOURCE} from win
+pub import {base64, raw, window, Looker, Picture, LAST_SOURCE} from win
+#[cfg(target_os = "windows")]
+pub(crate) import {wgc, HideOwn} from win
 
 #[cfg(not(target_os = "windows"))]
 #[derive(Clone, Debug)]
@@ -689,9 +856,21 @@ pub func Option<(Vec<u32>, usize, usize)> raw(_hwnd: isize) {
     return None
 }
 
+#[cfg(target_os = "linux")]
+pub import {Looker} from sys
+
+/// macOS has no quick look at another program's window: steps keep their fixed waits.
+#[cfg(target_os = "macos")]
+pub struct Looker
+#[cfg(target_os = "macos")]
+impl Looker {
+    pub func Option<Self> new() { return None }
+    pub func Option<Vec<u32>> look(&mut self, _hwnd: isize) { return None }
+}
+
 #[cfg(not(target_os = "windows"))]
 pub func Option<Picture> window(hwnd: isize, masks: &[(i32, i32, i32, i32)]) {
-    let (l, t, r, b) = crate::uia::bounds(hwnd)?
+    let (l, t, r, b) = sys::on_screen(crate::uia::bounds(hwnd)?)
     let (w, h) = (r - l, b - t)
     if w < 16 || h < 16 {
         return None
@@ -746,6 +925,9 @@ mod sys {
         fn XOpenDisplay(name: *const c_char) -> *mut c_void;
         fn XCloseDisplay(display: *mut c_void) -> c_int;
         fn XDefaultRootWindow(display: *mut c_void) -> c_ulong;
+        fn XDefaultScreen(display: *mut c_void) -> c_int;
+        fn XDisplayWidth(display: *mut c_void, screen: c_int) -> c_int;
+        fn XDisplayHeight(display: *mut c_void, screen: c_int) -> c_int;
         fn XGetImage(display: *mut c_void, d: c_ulong, x: c_int, y: c_int, w: c_uint, h: c_uint, planes: c_ulong, format: c_int) -> *mut XImage;
     }
 
@@ -816,6 +998,76 @@ mod sys {
     }
 
     /// The screen rectangle from the X server, as RGB rows.
+    /// The part of a rectangle that is on the X screen: a read beyond it is an error that would
+    /// end the program.
+    pub func (i32, i32, i32, i32) on_screen(r: (i32, i32, i32, i32)) {
+        static SIZE: std::sync::Mutex<Option<(std::time::Instant, i32, i32)>> = std::sync::Mutex::new(None)
+        let Ok(mut size) = SIZE.lock() else { return r }
+        if size.is_none_or(|s| s.0.elapsed().as_secs() > 5) {
+            unsafe {
+                display = XOpenDisplay(std::ptr::null())
+                if display.is_null() {
+                    return r
+                }
+                screen = XDefaultScreen(display)
+                *size = Some((std::time::Instant::now(), XDisplayWidth(display, screen), XDisplayHeight(display, screen)))
+                XCloseDisplay(display);
+            }
+        }
+        let Some((_, w, h)) = *size else { return r }
+        return (r.0.clamp(0, w), r.1.clamp(0, h), r.2.clamp(0, w), r.3.clamp(0, h))
+    }
+
+    /// Small looks at a window, to see when it changes and when it stands still again.
+    pub struct Looker {
+        display: *mut c_void,
+    }
+
+    impl Looker {
+        pub func Option<Self> new() {
+            // Under Wayland the X screen shows only a part of what is there.
+            if std::env::var("XDG_SESSION_TYPE").is_ok_and(|s| s == "wayland") {
+                return None
+            }
+            display = unsafe { XOpenDisplay(std::ptr::null()) }
+            return (!display.is_null()).then_some(Looker { display })
+        }
+
+        /// Points on 40 lines across the window, in a few milliseconds.
+        pub func Option<Vec<u32>> look(&mut self, hwnd: isize) {
+            const LINES: i32 = 40
+            let (l, t, r, b) = on_screen(crate::uia::bounds(hwnd)?)
+            let (w, h) = (r - l, b - t)
+            if w < 16 || h < LINES {
+                return None
+            }
+            mut out = Vec::with_capacity(LINES as usize * 200)
+            for n in 0..LINES {
+                unsafe {
+                    image = XGetImage(self.display, XDefaultRootWindow(self.display), l, t + (2 * n + 1) * h / (2 * LINES), w as c_uint, 1, !0, 2)
+                    if image.is_null() {
+                        return None
+                    }
+                    img = &*image
+                    if img.bits_per_pixel == 32 && !img.data.is_null() {
+                        row = std::slice::from_raw_parts(img.data as *const u32, w as usize)
+                        out.extend(row.iter().step_by((w as usize / 200).max(1)));
+                    }
+                    if let Some(destroy) = img.f.destroy_image {
+                        destroy(image);
+                    }
+                }
+            }
+            return Some(out)
+        }
+    }
+
+    impl Drop for Looker {
+        func void drop(&mut self) {
+            unsafe { XCloseDisplay(self.display) };
+        }
+    }
+
     func Option<Vec<u8>> x11_rgb(l: i32, t: i32, w: i32, h: i32) {
         unsafe {
             display = XOpenDisplay(std::ptr::null())
@@ -961,6 +1213,7 @@ mod sys {
 // sips scales and re-encodes it.
 #[cfg(target_os = "macos")]
 mod sys {
+    pub func (i32, i32, i32, i32) on_screen(r: (i32, i32, i32, i32)) { return r }
     import { Command, Stdio } from @process
 
     func bool ok(program: &str, args: &[&str]) {

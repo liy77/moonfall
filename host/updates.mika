@@ -1,7 +1,6 @@
 // App update check (parity with macOS Updates/AppVersionNumber.swift & UpdateFeed.swift).
 // Checks GitHub's latest release on demand using curl; sends no telemetry or personal data.
 
-import { Command } from @process
 
 pub const CURRENT_VERSION: &str = "0.2.0"
 const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/liy77/moonfall/releases/latest"
@@ -51,27 +50,12 @@ pub func bool is_newer(candidate: Version) {
 /// Checks GitHub for a newer release. Returns `Ok(Some(release))` when an update is available,
 /// `Ok(None)` when already up to date.
 pub func Result<Option<Release>, String> check_latest() {
-    mut cmd = Command::new("curl")
-    cmd.args([
-        "-fsSL",
-        "--max-time",
-        "10",
-        "-H",
-        "Accept: application/vnd.github+json",
-        "-H",
-        "User-Agent: MoonFall",
-        LATEST_RELEASE_URL,
-    ])
-    #[cfg(target_os = "windows")]
-    {
-        import {CommandExt} from @os::windows::process
-        cmd.creation_flags(0x0800_0000);
-    }
-    out = cmd.output().map_err(|_| "Não consegui verificar atualizações agora.".to_owned())?
-    if !out.status.success() {
+    headers = ["Accept: application/vnd.github+json".to_owned(), "User-Agent: MoonFall".to_owned()]
+    reply = crate::web::get(LATEST_RELEASE_URL, &headers, 10).send()
+    if !reply.ok() {
         return Err("Não consegui verificar atualizações agora.".to_owned())
     }
-    body = String::from_utf8_lossy(&out.stdout)
+    body = reply.text()
     let Some(rel) = parse_release_json(&body) else {
         return Ok(None)
     }

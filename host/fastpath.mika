@@ -351,11 +351,13 @@ pub func bool keep_scrolling(hwnd: isize, up: bool) {
     return actions::keep_scrolling(hwnd, up)
 }
 
+/// Something runs on until the person says stop: a page that scrolls, or a game.
 pub func bool scrolling() {
-    return actions::scrolling()
+    return actions::scrolling() || crate::play::active()
 }
 
 pub func void stop_scrolling() {
+    crate::play::stop()
     actions::stop_scrolling()
 }
 
@@ -453,6 +455,8 @@ mod actions {
         /// Scrolls the window in use; positive is down.
         Scroll(i32),
         AutoScroll(AutoScroll),
+        Play(crate::play::Game),
+        StopPlaying,
         /// "abre o último site sobre X": the words to look for in the browser history.
         LastSite(String),
     }
@@ -874,6 +878,12 @@ mod actions {
         if let Some(q) = last_site(&joined) {
             return Some(Action::LastSite(q))
         }
+        if crate::play::active() && words.iter().any(|w| matches!(*w, "para" | "pare" | "parar" | "chega" | "stop")) {
+            return Some(Action::StopPlaying)
+        }
+        if let Some(game) = crate::play::asked(&words) {
+            return Some(Action::Play(game))
+        }
         if let Some(a) = autoscroll(&words, &joined) {
             return Some(Action::AutoScroll(a))
         }
@@ -1106,6 +1116,16 @@ mod actions {
                 } else {
                     Outcome::Done(tr("Tentei rolar, mas a página não se mexeu."))
                 }
+            }
+            // "Abre o osu e joga" goes to the planner, which opens it first.
+            Action::Play(_) if super::needs_opening(text) => return None,
+            Action::Play(game) => match crate::play::start(crate::context::target_window(text), game) {
+                Ok(()) => Outcome::Done(marked("♪", "Pode começar a música, eu jogo. Esc ou “para” me faz parar.")),
+                Err(message) => Outcome::Done(tr(message)),
+            },
+            Action::StopPlaying => {
+                crate::play::stop()
+                Outcome::Done(marked("■", "Parei de jogar."))
             }
             // "Abre o X e rola até eu mandar parar": instant only when X is already on screen.
             Action::AutoScroll(AutoScroll::Start(_)) if super::needs_opening(text) => return None,

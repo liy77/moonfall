@@ -218,17 +218,6 @@ pub func Result<String, String> open_file(path: &str) {
     return Ok(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_owned()))
 }
 
-func std::process::Command curl() {
-    mut command = std::process::Command::new(crate::platform::CURL)
-    #[cfg(target_os = "windows")]
-    {
-        import {CommandExt} from @os::windows::process
-        command.creation_flags(0x0800_0000);
-    }
-    command.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-    return command
-}
-
 func String encode(query: &str) {
     mut out = String::new()
     for b in query.bytes() {
@@ -293,11 +282,7 @@ func String strip_html(html: &str) {
 /// A quick web search: the first results' titles, addresses and summaries.
 pub func Result<String, String> web_search(query: &str) {
     url = format!("https://html.duckduckgo.com/html/?q={}&kl=br-pt", encode(query.trim()))
-    out = curl()
-        .args(["-sL", "-m", "7", "-A", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36", &url])
-        .output()
-        .map_err(|_| "curl não encontrado neste computador".to_owned())?
-    html = String::from_utf8_lossy(&out.stdout).into_owned()
+    html = crate::web::page(&url, 7).text()
     mut results = Vec::new()
     for block in html.split("class=\"result__body").skip(1).take(8) {
         raw = block.split("class=\"result__a\" href=\"").nth(1).and_then(|s| s.split('"').next()).unwrap_or("")
@@ -322,13 +307,10 @@ pub func Result<String, String> read_url(url: &str) {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("endereço inválido".into())
     }
-    out = curl()
-        .args(["-sL", "-m", "9", "--max-filesize", "4000000", "-A", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36", url])
-        .output()
-        .map_err(|_| "curl não encontrado neste computador".to_owned())?
-    if out.stdout.is_empty() {
+    reply = crate::web::page(url, 9)
+    if reply.bytes().is_empty() {
         return Err("a página não respondeu".into())
     }
-    text = strip_html(&String::from_utf8_lossy(&out.stdout))
+    text = strip_html(&reply.text())
     return Ok(text.chars().take(6000).collect())
 }

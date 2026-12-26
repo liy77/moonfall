@@ -1520,6 +1520,7 @@ func void open_pill() {
     if main == 0 || PILL.swap(true, Ordering::SeqCst) {
         return
     }
+    crate::agent::get_ready()
     PILL_RESIZING.store(true, Ordering::SeqCst)
     front = unsafe { GetForegroundWindow() }
     if front != main {
@@ -2386,6 +2387,7 @@ mod imp {
         if PILL.swap(true, Ordering::SeqCst) {
             return
         }
+        crate::agent::get_ready()
         front = crate::uia::foreground()
         if front != 0 && crate::uia::window_process(front) != std::process::id() {
             PREVIOUS.store(front, Ordering::SeqCst);

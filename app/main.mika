@@ -74,6 +74,19 @@ mod prefs
 mod mascot_frame
 #[path = "../host/providers.mika"]
 mod providers
+#[path = "../host/rhythm.mika"]
+mod rhythm
+#[path = "../host/play.mika"]
+mod play
+#[path = "../host/quick.mika"]
+mod quick
+#[cfg(target_os = "linux")]
+#[path = "../host/atspi.mika"]
+mod atspi
+#[path = "../host/web.mika"]
+mod web
+#[path = "../host/services.mika"]
+mod services
 #[path = "../host/roster.mika"]
 mod roster
 #[path = "../host/safeguards.mika"]
@@ -190,6 +203,8 @@ func Result<(), String> run() {
     }
     mut ready = |_: &str| {
         tools::warm()
+        #[cfg(target_os = "linux")]
+        atspi::wake()
         tray::install()
     }
     options = Options {

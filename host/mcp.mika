@@ -5,7 +5,6 @@
 // stopped. The token and the environment variables live in the Windows Credential Manager;
 // `mcp.json` keeps the rest and the tool list of the last test, which the planner reads.
 
-import {config_string} from crate::llm
 import {cred_delete, cred_read, cred_write} from crate::providers
 import { SignalBridge } from @uikit
 import {json, Value} from serde_json
@@ -342,55 +341,21 @@ func Option<Value> find_reply(text: &str, id: u64) {
     return None
 }
 
-/// One Streamable HTTP POST. The body and the session id come back; the token and the body go
-/// to curl through its config on stdin.
+/// One Streamable HTTP POST: the body and the session id that come back.
 func Result<(String, Option<String>), String> http_post(url: &str, token: Option<&str>, session: Option<&str>, body: &Value, seconds: u64) {
-    mut config = format!(
-        "url = {}\nheader = \"Content-Type: application/json\"\nheader = \"Accept: application/json, text/event-stream\"\nheader = \"MCP-Protocol-Version: {PROTOCOL}\"\n",
-        config_string(url)
-    )
+    mut headers = vec!["Accept: application/json, text/event-stream".to_owned(), format!("MCP-Protocol-Version: {PROTOCOL}")]
     if let Some(t) = token {
-        config += &format!("header = {}\n", config_string(&format!("Authorization: Bearer {t}")))
+        headers.push(format!("Authorization: Bearer {t}"));
     }
     if let Some(s) = session {
-        config += &format!("header = {}\n", config_string(&format!("Mcp-Session-Id: {s}")))
+        headers.push(format!("Mcp-Session-Id: {s}"));
     }
-    config += &format!("data-binary = {}\n", config_string(&body.to_string()))
-    mut command = Command::new(crate::platform::CURL)
-    command
-        .args(["-sS", "-N", "-D", "-", "--max-time", &seconds.to_string(), "--connect-timeout", "10", "-K", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-    crate::platform::no_window(&mut command)
-    mut child = command.spawn().map_err(|_| "curl não encontrado neste computador.".to_owned())?
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(config.as_bytes())
-    }
-    out = child.wait_with_output().map_err(|_| "Não consegui falar com o servidor.".to_owned())?
-    text = String::from_utf8_lossy(&out.stdout).into_owned()
-    // Headers first (maybe after a 100 Continue), then the body.
-    mut rest = text.as_str()
-    mut status = 0u16
-    mut new_session = None
-    while rest.starts_with("HTTP/") {
-        end = rest.find("\r\n\r\n").map(|i| (i, 4)).or_else(|| rest.find("\n\n").map(|i| (i, 2)))
-        let Some((i, skip)) = end else { break }
-        head = &rest[..i]
-        status = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0)
-        for line in head.lines() {
-            if let Some((k, v)) = line.split_once(':') {
-                if k.trim().eq_ignore_ascii_case("mcp-session-id") {
-                    new_session = Some(v.trim().to_owned())
-                }
-            }
-        }
-        rest = &rest[i + skip..]
-    }
-    match status {
-        200..=299 => Ok((rest.to_owned(), new_session)),
-        0 => Err("Sem resposta do servidor. Verifique o endereço e a internet.".into()),
-        401 | 403 => Err(format!("O servidor recusou o acesso (HTTP {status}). Confira o token.")),
+    reply = crate::web::post_json(url, &headers, body.to_string(), seconds).send()
+    new_session = reply.header("mcp-session-id").map(str::to_owned)
+    match reply.status() {
+        200..=299 => Ok((reply.text(), new_session)),
+        ..=0 => Err("Sem resposta do servidor. Verifique o endereço e a internet.".into()),
+        s @ (401 | 403) => Err(format!("O servidor recusou o acesso (HTTP {s}). Confira o token.")),
         404 => Err(NOT_FOUND.into()),
         s => Err(format!("O servidor respondeu HTTP {s}.")),
     }

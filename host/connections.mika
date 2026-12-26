@@ -142,14 +142,14 @@ func Command curl() {
     return command
 }
 
-/// Runs curl with `config` on stdin; its stdout and exit code.
-func Result<(String, i32), String> run_curl(mut command: Command, config: &str, name: &str) {
+/// Runs curl (it speaks SMTP) with `config` on stdin; its exit code.
+func Result<i32, String> run_curl(mut command: Command, config: &str, name: &str) {
     mut child = command.spawn().map_err(|_| "curl não encontrado neste computador.".to_owned())?
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(config.as_bytes())
     }
     output = child.wait_with_output().map_err(|_| format!("Não consegui falar com o {name}."))?
-    return Ok((String::from_utf8_lossy(&output.stdout).trim().to_owned(), output.status.code().unwrap_or(-1)))
+    return Ok(output.status.code().unwrap_or(-1))
 }
 
 /// Sends `text` to the service's channel. Errors never carry the address.
@@ -157,18 +157,9 @@ pub func Result<(), String> post(service: Service, text: &str) {
     let Some(address) = url(service) else {
         return Err(format!("O {} não está conectado. Conecte em Ajustes › Conexões.", service.name()))
     }
-    config = format!(
-        "url = {}\nheader = \"Content-Type: application/json\"\ndata-binary = {}\n",
-        config_string(&address),
-        config_string(&body(service, text)),
-    )
-    mut command = curl()
-    command.args(["-sS", "--max-time", "15", "--connect-timeout", "8", "-o", "NUL", "-w", "%{http_code}", "-K", "-"])
-    let (out, _) = run_curl(command, &config, service.name())?
-    code: u16 = out.parse().unwrap_or(0)
-    match code {
+    match crate::web::post_json(&address, &[], body(service, text), 15).send().status() {
         200..=299 => Ok(()),
-        0 => Err(format!("Sem resposta do {}. Verifique sua internet.", service.name())),
+        ..=0 => Err(format!("Sem resposta do {}. Verifique sua internet.", service.name())),
         401 | 403 | 404 | 410 => Err(format!("O {} recusou o webhook. Gere outro e conecte de novo.", service.name())),
         429 => Err(format!("O {} pediu para esperar um pouco antes de enviar de novo.", service.name())),
         c => Err(format!("O {} respondeu HTTP {c}.", service.name())),
@@ -282,8 +273,7 @@ pub func Result<(), String> send_email(to: &str, subject: &str, text: &str) {
     command.args(["-sS", "--max-time", "30", "--connect-timeout", "10", "-K", "-"])
     result = run_curl(command, &config, "servidor de e-mail")
     let _ = std::fs::remove_file(&path)
-    let (_, code) = result?
-    match code {
+    match result? {
         0 => Ok(()),
         67 => Err("O servidor recusou o login. Use uma senha de app, não a senha normal da conta.".into()),
         6 | 7 => Err("Não encontrei o servidor SMTP. Confira o endereço e a porta.".into()),

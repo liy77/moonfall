@@ -7,7 +7,8 @@
 import {Decider, Wire} from crate::decision
 import {i18n} from crate
 import {self, ClaudeState, Kind} from crate::llm
-import {providers} from crate
+import {models, providers, services} from crate
+import {Service, SERVICES} from crate::services
 import { SignalBridge } from @uikit
 import { Arc, Mutex } from @sync
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -39,33 +40,38 @@ impl Group {
 
 /// One provider: its id, the name its model choice is saved under, its icon, and the host its
 /// editor saves the key for.
+#[derive(Clone, Copy)]
 struct Entry {
     id: &'static str,
     name: &'static str,
-    icon: i32,
+    icon: &'static str,
     host: &'static str,
     credential: &'static str,
 }
 
 const ENTRIES: &[Entry] = &[
-    Entry { id: "grok", name: "Grok Build", icon: 1, host: "api.cursor.sh", credential: "api.x.ai" },
-    Entry { id: "jev", name: "TypeSafe Jev", icon: 2, host: "jev.dev", credential: "jev.dev" },
-    Entry { id: "gemini-decisions", name: "Google Gemini Decisions", icon: 3, host: "generativelanguage.googleapis.com", credential: "generativelanguage.googleapis.com" },
-    Entry { id: "opencode", name: "OpenCode", icon: 4, host: "opencode.ai", credential: "opencode.ai" },
-    Entry { id: "quebragalho", name: "QuebraGalho", icon: 5, host: "api.quebragalho.dev", credential: "api.quebragalho.dev" },
-    Entry { id: "chatgpt", name: "ChatGPT (seu plano)", icon: 6, host: "chatgpt.com", credential: "chatgpt.com" },
-    Entry { id: "claude", name: "Claude (sua assinatura)", icon: 7, host: "claude.ai", credential: "" },
-    Entry { id: "gemini", name: "Google Gemini", icon: 3, host: "generativelanguage.googleapis.com", credential: "generativelanguage.googleapis.com" },
-    Entry { id: "anthropic", name: "Anthropic", icon: 8, host: "api.anthropic.com", credential: "api.anthropic.com" },
-    Entry { id: "openai", name: "OpenAI Compatible", icon: 6, host: "api.openai.com", credential: "api.openai.com" },
+    Entry { id: "grok", name: "Grok Build", icon: "grok", host: "api.cursor.sh", credential: "api.x.ai" },
+    Entry { id: "jev", name: "TypeSafe Jev", icon: "jev", host: "jev.dev", credential: "jev.dev" },
+    Entry { id: "gemini-decisions", name: "Google Gemini Decisions", icon: "gemini", host: "generativelanguage.googleapis.com", credential: "generativelanguage.googleapis.com" },
+    Entry { id: "opencode", name: "OpenCode", icon: "opencode", host: "opencode.ai", credential: "opencode.ai" },
+    Entry { id: "quebragalho", name: "QuebraGalho", icon: "quebragalho", host: "api.quebragalho.dev", credential: "api.quebragalho.dev" },
+    Entry { id: "chatgpt", name: "ChatGPT (seu plano)", icon: "openai", host: "chatgpt.com", credential: "chatgpt.com" },
+    Entry { id: "claude", name: "Claude (sua assinatura)", icon: "claude", host: "claude.ai", credential: "" },
+    Entry { id: "gemini", name: "Google Gemini", icon: "gemini", host: "generativelanguage.googleapis.com", credential: "generativelanguage.googleapis.com" },
+    Entry { id: "anthropic", name: "Anthropic", icon: "anthropic", host: "api.anthropic.com", credential: "api.anthropic.com" },
+    Entry { id: "openai", name: "OpenAI Compatible", icon: "openai", host: "api.openai.com", credential: "api.openai.com" },
 ]
 
-func Option<&'static Entry> entry(id: &str) {
-    return ENTRIES.iter().find(|e| e.id == id)
+func Option<Entry> entry(id: &str) {
+    return ENTRIES.iter().find(|e| e.id == id).copied().or_else(|| services::by_id(id).map(of_service))
 }
 
-func Option<&'static Entry> entry_by_name(name: &str) {
-    return ENTRIES.iter().find(|e| e.name == name)
+func Entry of_service(s: &'static Service) {
+    return Entry { id: s.id, name: s.name, icon: s.icon, host: s.host, credential: "" }
+}
+
+func Option<Entry> entry_by_name(name: &str) {
+    return ENTRIES.iter().find(|e| e.name == name).copied().or_else(|| SERVICES.iter().find(|s| s.name == name).map(of_service))
 }
 
 func Option<Kind> text_kind(id: &str) {
@@ -76,7 +82,7 @@ func Option<Kind> text_kind(id: &str) {
         "gemini" => Kind::Gemini,
         "anthropic" => Kind::Anthropic,
         "openai" => Kind::OpenAI,
-        _ => return None,
+        _ => Kind::Service(services::by_id(id)?.id),
     })
 }
 
@@ -93,11 +99,13 @@ func std::path::PathBuf path() {
     return crate::tray::data_dir().join("providers.json")
 }
 
-/// The saved order, with any provider it lacks added at the end and unknown ones dropped.
+/// The saved order, with any built-in provider it lacks added at the end and unknown ones
+/// dropped. The services are only there once the person adds them.
 func Vec<String> order(saved: &[String], group: Group) {
     mut out: Vec<String> = Vec::new()
     for id in saved {
-        if group.defaults().contains(&id.as_str()) && !out.contains(id) {
+        known = group.defaults().contains(&id.as_str()) || (group == Group::Text && services::by_id(id).is_some())
+        if known && !out.contains(id) {
             out.push(id.clone());
         }
     }
@@ -164,7 +172,7 @@ func bool ready(e: &Entry, s: &Saved) {
         "claude" => {
             s.claude_consent && llm::find_claude().is_some() && !matches!(*CLAUDE.lock().unwrap_or_else(|p| p.into_inner()), Some(ClaudeState::SignedOut))
         }
-        _ => has_credential(e),
+        id => services::by_id(id).map_or_else(|| has_credential(e), Service::ready),
     }
 }
 
@@ -228,8 +236,19 @@ func (&'static str, bool) status(e: &Entry, s: &Saved, on: bool) {
                 }
             }
         }
-        _ => {
-            if has_credential(e) { ("Chave salva", true) } else { ("Falta a chave", false) }
+        id => match services::by_id(id) {
+            Some(service) if service.local => {
+                if service.ready() { ("Aberto neste PC", true) } else { ("Fechado neste PC", false) }
+            }
+            Some(service) if service.host == services::CUSTOM_HOST => {
+                if service.ready() { ("Pronto", true) } else { ("Falta o endereço", false) }
+            }
+            Some(service) => {
+                if service.ready() { ("Chave salva", true) } else { ("Falta a chave", false) }
+            }
+            None => {
+                if has_credential(e) { ("Chave salva", true) } else { ("Falta a chave", false) }
+            }
         }
     }
 }
@@ -245,8 +264,12 @@ func &'static str claude_text(state: Option<ClaudeState>) {
 
 type Check = Arc<Mutex<Option<ClaudeState>>>
 
+/// The most rows a list can have.
+const ROWS: usize = 14
 /// Distance between two provider rows.
 const PITCH: i32 = 46
+/// Where the first row sits in its list.
+const TOP: i32 = 8
 /// A row's drag distance while nobody holds it; a press sets it to 0.
 const IDLE: i32 = 9999
 
@@ -263,8 +286,6 @@ struct Drag {
 pub struct RosterHost {
     visible: bool,
     drag: Option<Drag>,
-    /// Where the first row sits on the screen showing the lists.
-    top: i32,
     /// Signals whose change means a credential may have changed.
     watched: String,
     edit_key: String,
@@ -288,11 +309,11 @@ impl RosterHost {
             p = g.prefix()
             list = s.list(g)
             mut first = true
-            for (k, id) in list.iter().enumerate() {
+            for (k, id) in list.iter().take(ROWS).enumerate() {
                 let Some(e) = entry(id) else { continue }
                 on = s.is_on(g, id)
-                let (text, ok) = status(e, &s, on)
-                usable = on && ready(e, &s)
+                let (text, ok) = status(&e, &s, on)
+                usable = on && ready(&e, &s)
                 role = if !on {
                     ""
                 } else if usable && first {
@@ -306,7 +327,7 @@ impl RosterHost {
                 n = k + 1
                 b.set_i32(&format!("{p}P{n}"), i32::from(role == "Principal"))
                 b.set(&format!("{p}N{n}"), &i18n::tr(e.name))
-                b.set_i32(&format!("{p}I{n}"), e.icon)
+                b.set(&format!("{p}I{n}"), models::icon_path(e.icon))
                 b.set(&format!("{p}S{n}"), &i18n::tr(text))
                 b.set_i32(&format!("{p}K{n}"), i32::from(ok))
                 b.set(&format!("{p}R{n}"), &i18n::tr(role));
@@ -317,7 +338,7 @@ impl RosterHost {
 
     /// Puts every row in its slot, or, while one is dragged, that row under the pointer and the
     /// others where they would land if it were dropped now.
-    func void place(&self, b: &mut SignalBridge<'_>, top: i32) {
+    func void place(&self, b: &mut SignalBridge<'_>) {
         s = load()
         for g in [Group::Decision, Group::Text] {
             p = g.prefix()
@@ -326,8 +347,8 @@ impl RosterHost {
             for k in 0..n {
                 let (y, lifted) = match dragged {
                     Some(d) if d.from == k => {
-                        let y = top + (k as i32) * PITCH + d.dy
-                        (y.clamp(top - PITCH / 2, top + (n as i32 - 1) * PITCH + PITCH / 2), 1)
+                        let y = TOP + (k as i32) * PITCH + d.dy
+                        (y.clamp(TOP - PITCH / 2, TOP + (n as i32 - 1) * PITCH + PITCH / 2), 1)
                     }
                     Some(d) => {
                         mut slot = k
@@ -336,9 +357,9 @@ impl RosterHost {
                         } else if k < d.from && k >= d.to {
                             slot += 1
                         }
-                        (top + slot as i32 * PITCH, 0)
+                        (TOP + slot as i32 * PITCH, 0)
                     }
-                    None => (top + k as i32 * PITCH, 0),
+                    None => (TOP + k as i32 * PITCH, 0),
                 }
                 b.set_i32(&format!("{p}Y{}", k + 1), y)
                 b.set_i32(&format!("{p}L{}", k + 1), lifted);
@@ -372,7 +393,7 @@ impl RosterHost {
             b.set_i32("rowDrop", 0)
             if let Some(d) = self.drag.take() {
                 if d.dy.abs() < 4 {
-                    b.set_i32("rowOpen", if d.group == Group::Decision { 10 } else { 20 } + d.from as i32 + 1);
+                    b.set_i32("rowOpen", if d.group == Group::Decision { 100 } else { 200 } + d.from as i32 + 1);
                 } else if d.from != d.to {
                     mut s = load()
                     list = s.list_mut(d.group)
@@ -382,7 +403,7 @@ impl RosterHost {
                 }
             }
             for g in [Group::Decision, Group::Text] {
-                for k in 1..=g.defaults().len() {
+                for k in 1..=ROWS {
                     b.set_i32(&format!("{}Dy{k}", g.prefix()), IDLE);
                 }
             }
@@ -428,9 +449,7 @@ impl RosterHost {
             dirty = true
         }
 
-        top = if b.get_i32("screen") == 1 { 152 } else { 176 }
-        mut moved = top != self.top
-        self.top = top
+        mut moved = false
         if self.drag_rows(b) {
             if b.get_i32("rowDrop") == 0 && self.drag.is_some() {
                 moved = true
@@ -439,17 +458,50 @@ impl RosterHost {
             }
         }
 
+        // Adding a service puts it at the end of Texto and opens its editor.
+        add = b.get_i32("serviceAdd")
+        if add != 0 {
+            b.set_i32("serviceAdd", 0)
+            b.set_i32("serviceMenu", 0)
+            if let Some(service) = SERVICES.get(add as usize - 1) {
+                mut s = load()
+                at = s.text.iter().position(|id| id == service.id).unwrap_or(s.text.len())
+                if at == s.text.len() {
+                    s.text.push(service.id.to_owned())
+                    save(&s);
+                }
+                b.set_i32("provGroup", 1)
+                b.set_i32("rowOpen", 200 + at as i32 + 1)
+                dirty = true
+            }
+        }
+        if b.get_i32("serviceRemove") == 1 {
+            b.set_i32("serviceRemove", 0)
+            if let Some(service) = services::by_host(b.get("editHost").unwrap_or("")) {
+                mut s = load()
+                s.text.retain(|id| id != service.id)
+                save(&s)
+                b.set_i32("editing", 0)
+                dirty = true
+            }
+        }
+
         open = b.get_i32("rowOpen")
         if open != 0 {
             b.set_i32("rowOpen", 0)
-            group = if open / 10 == 1 { Group::Decision } else { Group::Text }
-            k = (open % 10) as usize
-            s = load()
+            group = if open / 100 == 1 { Group::Decision } else { Group::Text }
+            k = (open % 100) as usize
+            let s = load()
             if let Some(e) = s.list(group).get(k.wrapping_sub(1)).and_then(|id| entry(id)) {
                 b.set("editName", e.name)
                 b.set("editHost", e.host)
                 b.set_i32("editGrok", i32::from(e.id == "grok"))
                 b.set_i32("editChatGPT", i32::from(e.id == "chatgpt"))
+                let service = services::by_id(e.id)
+                b.set_i32("editService", i32::from(service.is_some()))
+                b.set_i32("editLocal", i32::from(service.is_some_and(|s| s.local)))
+                b.set_i32("editCustom", i32::from(e.host == services::CUSTOM_HOST))
+                b.set("customUrl", services::custom_url())
                 b.set("providerNote", "")
                 b.set("apiKey", "")
                 b.set_i32("editing", 1);
@@ -531,7 +583,7 @@ impl RosterHost {
             self.fill(b);
         }
         if dirty || moved {
-            self.place(b, top);
+            self.place(b);
         }
     }
 }
@@ -546,6 +598,11 @@ mod tests {
         o = order(&saved, Group::Text)
         assert_eq!(o, ["claude", "grok", "chatgpt", "gemini", "anthropic", "openai"])
         assert_eq!(order(&[], Group::Decision), Group::Decision.defaults())
+        // A service is listed once added, and only in Texto.
+        with: Vec<String> = ["openrouter", "ollama"].iter().map(|s| s.to_string()).collect()
+        assert_eq!(order(&with, Group::Text)[..3], ["openrouter", "ollama", "grok"])
+        assert_eq!(order(&with, Group::Decision), Group::Decision.defaults())
+        assert_eq!(text_kind("groq"), Some(Kind::Service("groq")))
         let s = Saved { off: vec!["text:grok".into()], ..Default::default() }
         assert!(!s.is_on(Group::Text, "grok") && s.is_on(Group::Decision, "grok"));
     }
