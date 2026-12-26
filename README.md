@@ -39,7 +39,7 @@ Wake word, continuous conversation and interruption: speak over Luna and she sto
 <td width="50%" valign="top">
 
 ### 🖱️ Acts on your desktop
-Opens apps and sites, scrolls until you say stop, clicks and types, reads and captures the screen, works with files and controls the browser.
+Opens apps and sites, clicks and types, reads whole pages, switches tabs and works with files. **"Click Save"** takes a fraction of a second: the button is found by its name, without asking a model.
 
 </td>
 </tr>
@@ -61,13 +61,27 @@ Takes notes on its own, shows them under the bar and lets you edit them. Finds "
 <td width="50%" valign="top">
 
 ### 🔌 Bring your model
-**Grok**, **ChatGPT**, **Claude Code**, **Gemini**, **OpenAI-compatible** APIs and local models, plus **MCP** servers and skills.
+**Grok**, **ChatGPT**, **Claude Code**, **Gemini**, **Anthropic**, **OpenAI**, **OpenRouter**, **DeepSeek**, **Groq**, **Kimi**, **Fireworks**, **Ollama**, **LM Studio** or any OpenAI-compatible address, plus **MCP** servers and skills.
 
 </td>
 <td width="50%" valign="top">
 
 ### 🪟 Liquid glass
 A floating bar with live desktop refraction, sound waves, activity log and text that adapts its color to what is behind it.
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### 🤝 Between apps
+Drags a file from its folder into a chat or an e-mail, messages a person in WhatsApp, Telegram, Discord, Slack or Teams (always asking first), and takes the result of one thing to another place.
+
+</td>
+<td width="50%" valign="top">
+
+### 🎵 Plays rhythm games
+Circles, sliders and spinners, or falling lanes: she watches the screen and plays in time, on Windows and Linux (X11). Online rankings forbid bots, so play offline.
 
 </td>
 </tr>
@@ -98,6 +112,9 @@ She shows what she is doing, and while idle she follows your mouse with her eyes
 > "Open YouTube in my browser"
 > "Scroll the feed until I tell you to stop"
 > "Open the last site about Rust I visited"
+> "Drag the contract PDF into the chat with Ana"
+> "Tell João on Discord I'll be 10 minutes late"
+> "Sum up this page and save it to a file"
 > "Remember that my favorite browser is Firefox"
 
 The default shortcut is <kbd>Alt</kbd> + <kbd>Space</kbd>, and you can change it in **Settings → Shortcut**.
@@ -123,6 +140,10 @@ With `mikasa` on your `PATH` (or in `$env:MIKASA`):
 powershell tools/build-app.ps1      # creates dist\MoonFall.exe (closes a running MoonFall)
 cd dist/rust; cargo test --profile native
 ```
+
+### Linux
+
+Luna reads the buttons and fields of other apps through the desktop's accessibility service (AT-SPI), which she turns on when she starts. Open your browser after her, and start Chromium browsers with `--force-renderer-accessibility` so that they also show what is inside the pages. X11 gives the best results; under Wayland, moving windows and dragging depend on the desktop.
 
 ## 🗂️ Project layout
 
