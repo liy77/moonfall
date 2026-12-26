@@ -1169,6 +1169,8 @@ pub struct VoiceHost {
     saved: VoiceSettings,
     mics: Vec<String>,
     mic_choice: usize,
+    /// Whether the microphone list is open, to read the devices once as it opens.
+    mic_menu: bool,
     mic_open: usize,
     dictation: Option<Dictation>,
     transcribing: Option<Slot>,
@@ -1189,6 +1191,7 @@ impl Default for VoiceHost {
             saved: VoiceSettings::default(),
             mics: Vec::new(),
             mic_choice: 0,
+            mic_menu: false,
             mic_open: 0,
             dictation: None,
             transcribing: None,
@@ -1203,6 +1206,15 @@ impl Default for VoiceHost {
 pub static BARGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false)
 
 impl VoiceHost {
+    func void choose_microphone(&mut self, b: &mut SignalBridge<'_>, index: usize) {
+        self.mic_choice = index
+        let name = self.mics[index].clone()
+        b.set("micName", name.as_str())
+        b.set("micStatus", "")
+        save_microphone(&name)
+        *MIC_CHOICE.lock().unwrap_or_else(|p| p.into_inner()) = (index > 0).then(|| name.clone());
+    }
+
     func void end_conversation(&mut self, b: &mut SignalBridge<'_>) {
         self.converse = false
         self.resume_since = None
@@ -1445,12 +1457,24 @@ impl VoiceHost {
             at = current
                 .and_then(|name| self.mics.iter().position(|m| *m == name))
                 .unwrap_or(0)
-            self.mic_choice = if pick == 1 { (at + 1) % n } else { (at + n - 1) % n }
-            let name = self.mics[self.mic_choice].clone()
-            b.set("micName", name.as_str())
-            b.set("micStatus", "")
-            save_microphone(&name)
-            *MIC_CHOICE.lock().unwrap_or_else(|p| p.into_inner()) = (self.mic_choice > 0).then(|| name.clone())
+            self.choose_microphone(b, if pick == 1 { (at + 1) % n } else { (at + n - 1) % n });
+        }
+        open = b.get_i32("micOpen") == 1
+        if open && !self.mic_menu {
+            self.mics = list_microphones()
+            for i in 0..8 {
+                b.set(&format!("mic{i}"), self.mics.get(i).map(|m| m.as_str()).unwrap_or(""));
+            }
+            b.set_i32("micCount", self.mics.len().min(8) as i32);
+        }
+        self.mic_menu = open
+        set = b.get_i32("micSet")
+        if set != 0 {
+            b.set_i32("micSet", 0)
+            b.set_i32("micOpen", 0)
+            if (set as usize) <= self.mics.len() {
+                self.choose_microphone(b, set as usize - 1);
+            }
         }
 
         // Stop mic test automatically when leaving the Voice screen.

@@ -63,6 +63,23 @@ struct State {
     outcome: Option<Outcome>,
     /// The emoji the planner chose for this turn (index into `planner::REACTIONS`, 1-based).
     reaction: u8,
+    /// What was done in this turn, shown under the request while the pill is expanded.
+    log: Vec<String>,
+}
+
+/// How a memory note starts in the activity log; those lines also stay under the reply.
+const MEMO: &str = "✎ Anotando na memória: "
+
+func void log_activity(state: &Arc<Mutex<State>>, text: &str) {
+    if let Ok(mut s) = state.lock() {
+        line = short(text, 56)
+        if s.log.last() != Some(&line) {
+            s.log.push(line)
+            if s.log.len() > 4 {
+                s.log.remove(0);
+            }
+        }
+    }
 }
 
 struct Worker {
@@ -179,9 +196,14 @@ impl AgentHost {
                 s.decision = Some(decision == 1)
             }
         }
-        let (title, detail, phase, outcome, reaction) = match worker.state.lock() {
-            Ok(mut s) => (s.title.clone(), s.detail.clone(), s.phase, s.outcome.take(), s.reaction),
-            Err(_) => (String::new(), String::new(), 1, Some(Outcome::Message("O agente parou de responder.".into())), 0),
+        let (title, detail, phase, outcome, reaction, log) = match worker.state.lock() {
+            Ok(mut s) => (s.title.clone(), s.detail.clone(), s.phase, s.outcome.take(), s.reaction, s.log.clone()),
+            Err(_) => (String::new(), String::new(), 1, Some(Outcome::Message("O agente parou de responder.".into())), 0, Vec::new()),
+        }
+        lines = log.iter().filter(|l| **l != title).cloned().collect::<Vec<_>>()
+        if b.get("pillLog").unwrap_or_default() != lines.join("\n") {
+            b.set("pillLog", lines.join("\n"))
+            b.set_i32("pillLogLines", lines.len() as i32);
         }
         if reaction != 0 {
             self.react(b, reaction);
@@ -284,6 +306,12 @@ impl AgentHost {
                 journal::record(&request, Kind::Cancelled, "")
                 self.show(b, "Cancelado.", "", 0);
             }
+        }
+        // What was noted about the person stays visible under the reply.
+        noted = log.iter().filter(|l| l.starts_with(MEMO)).cloned().collect::<Vec<_>>().join("\n")
+        if !noted.is_empty() && b.get_i32("pillAgent") >= 3 {
+            shown = b.get("pillDetail").unwrap_or_default().to_owned()
+            b.set("pillDetail", format!("{shown}\n{noted}"));
         }
     }
 
@@ -398,6 +426,9 @@ struct Turn<'a> {
 }
 
 func void set_status(state: &Arc<Mutex<State>>, title: &str) {
+    if !title.starts_with("Pensando") {
+        log_activity(state, title)
+    }
     if let Ok(mut s) = state.lock() {
         s.title = title.to_owned()
     }
@@ -1115,6 +1146,7 @@ impl Turn<'_> {
                 // number that looks like a card, an ID or a secret.
                 if !safety::has_card_or_id(&text) && !safety::has_secret(&text) {
                     self.noted = true
+                    log_activity(self.state, &safety::redact(&text))
                     cursor::note(&short(&safety::redact(&text), 90));
                 }
                 return true
@@ -1128,6 +1160,7 @@ impl Turn<'_> {
             Line::Remember(fact) => {
                 said = format!("{} {}", self.request, crate::context::recent_user_words())
                 if prefs::memory_auto() && notes::remember_from_request(&fact, &said) {
+                    log_activity(self.state, &format!("{MEMO}{fact}"))
                     cursor::note(&i18n::tr("Anotei na Memória."));
                 }
                 return true

@@ -4,7 +4,14 @@
             Text("Microfone", x: 24, y: 4, size: 12, color: #ffffffcc)
             Rectangle(x: 24, y: 22, width: 520, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
             Button("‹", material: "liquid-glass", size: 16, x: 27, y: 25, width: 26, height: 26, radius: 13, onClick: { micPick = 2 })
-            Text("${micName}", x: 62, y: 30, width: 444, size: 13, color: #ffffff)
+            if micOpen == 1 {
+              Button("", variant: "row", x: 57, y: 24, width: 454, height: 28, radius: 14, onClick: { micOpen = 0 })
+            } else {
+              Button("", variant: "row", x: 57, y: 24, width: 454, height: 28, radius: 14, onClick: { micOpen = 1 })
+            }
+            Image("assets/icons/mic.png", x: 64, y: 30, width: 16, height: 16, fillMode: fit)
+            Text("${micName}", x: 88, y: 30, width: 396, size: 13, color: #ffffff, wrap: ellipsis)
+            Image("assets/icons/down.png", x: 490, y: 30, width: 16, height: 16, fillMode: fit)
             Button("›", material: "liquid-glass", size: 16, x: 515, y: 25, width: 26, height: 26, radius: 13, onClick: { micPick = 1 })
             if micTest == 1 {
               Button("Parar teste", material: "liquid-glass", size: 13, x: 710, y: 22, width: 130, height: 32, onClick: { micTest = 0 })
@@ -17,7 +24,8 @@
             Rectangle(x: 24, y: 124, width: Window.width - 248, height: 112, radius: 14, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
             Radio("", selected: voice == 0, group: "voice1", material: "liquid-glass", onClick: { voice = 0 },
                   x: 36, y: 136, width: 24, height: 24)
-            Text("Parakeet", x: 68, y: 137, size: 14, weight: bold, color: #ffffff)
+            Image("assets/icons/nvidia.png", x: 68, y: 138, width: 18, height: 18, fillMode: fit)
+            Text("Parakeet", x: 94, y: 137, size: 14, weight: bold, color: #ffffff)
             Text("recomendado para o seu PC", x: 664, y: 139, size: 11, weight: bold, color: #c8d6ff)
             Text("Transcrição local com ONNX Runtime, sem chave e sem nuvem. O modelo é baixado uma vez e fica neste PC.",
                  x: 68, y: 159, width: 756, size: 13, color: #ffffffcc, wrap: word)
@@ -39,16 +47,18 @@
             }
             Radio("", selected: voice == 1, group: "voice1", material: "liquid-glass", onClick: { voice = 1 },
                   x: 36, y: 252, width: 24, height: 24)
-            Text("Nuvem (sua chave)", x: 68, y: 252, size: 14, weight: bold, color: #ffffff)
+            Image("assets/icons/cloud.png", x: 68, y: 253, width: 18, height: 18, fillMode: fit)
+            Text("Nuvem (sua chave)", x: 94, y: 252, size: 14, weight: bold, color: #ffffff)
             Text("Usa sua própria chave de API em um serviço compatível com OpenAI.", x: 68, y: 273, width: 756, size: 13, color: #ffffffcc, wrap: word)
             if voice == 1 {
               Text("Seu áudio será enviado ao provedor. Adicione e ative OpenAI Speech-to-Text em Provedores.",
                    x: 68, y: 294, width: 756, size: 12, color: #c8d6ff, wrap: word)
             }
-            Switch(value: speakReplies, material: "liquid-glass", x: 24, y: 328, width: 38, height: 23)
-            Text("Responder com voz", x: 71, y: 330, size: 13, weight: bold, color: #ffffff)
+            Rectangle(x: 24, y: 318, width: Window.width - 248, height: 194, radius: 14, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
+            Switch(value: speakReplies, material: "liquid-glass", x: 36, y: 328, width: 38, height: 23)
+            Text("Responder com voz", x: 83, y: 330, size: 13, weight: bold, color: #ffffff)
             Text("Lê em voz alta respostas, perguntas e pedidos de confirmação. Nunca usa a voz padrão do Windows.",
-                 x: 71, y: 350, width: 769, size: 11, color: #ffffffa6, wrap: word)
+                 x: 83, y: 350, width: 741, size: 11, color: #ffffffa6, wrap: word)
             Radio("xAI (nuvem)", selected: ttsBackend == 0, group: "tts1", material: "liquid-glass", onClick: { ttsBackend = 0 }, x: 71, y: 376, width: 140, height: 26)
             Radio("Kokoro (local)", selected: ttsBackend == 1, group: "tts1", material: "liquid-glass", onClick: { ttsBackend = 1 }, x: 224, y: 376, width: 160, height: 26)
             if ttsBackend == 0 {
@@ -117,8 +127,10 @@
                 }
                 Text("${ttsVoice7}", x: 619, y: 454, width: 140, size: 13, color: #ffffff)
               }
-              Button("Ouvir exemplo", material: "liquid-glass", size: 13, x: 71, y: 486, width: 150, height: 32, onClick: { ttsTest = 1 })
-              Text("${ttsNote}", x: 236, y: 494, width: 604, size: 11, color: #ffbd7a)
+              Button("", material: "liquid-glass", x: 71, y: 474, width: 160, height: 32, radius: 16, onClick: { ttsTest = 1 })
+              Image("assets/icons/sound.png", x: 88, y: 482, width: 16, height: 16, fillMode: fit)
+              Text("Ouvir exemplo", x: 112, y: 482, size: 13, color: #ffffff)
+              Text("${ttsNote}", x: 246, y: 482, width: 604, size: 11, color: #ffbd7a)
             } else {
               Rectangle(x: 71, y: 410, width: 769, height: 84, radius: 14, background: #ffffff0b, borderColor: #ffffff17, borderWidth: 1)
               Text("Kokoro (ONNX · 115 MB)", x: 87, y: 420, size: 13, weight: bold, color: #ffffff)
@@ -139,30 +151,36 @@
             }
             Rectangle(x: 24, y: 520, width: Window.width - 248, height: 62, radius: 12, background: #ffffff0a)
             Switch(value: lowerSound, material: "liquid-glass", x: 36, y: 530, width: 38, height: 23)
-            Text("Abaixar o som enquanto você fala", x: 83, y: 531, size: 13, weight: bold, color: #ffffff)
-            Text("Ajuda o MoonFall a ouvir você com música ou barulho tocando no PC.", x: 83, y: 551, width: 741, size: 11, color: #ffffffa6, wrap: word)
+            Image("assets/icons/lower.png", x: 83, y: 531, width: 16, height: 16, fillMode: fit)
+            Text("Abaixar o som enquanto você fala", x: 107, y: 531, size: 13, weight: bold, color: #ffffff)
+            Text("Ajuda o MoonFall a ouvir você com música ou barulho tocando no PC.", x: 107, y: 551, width: 717, size: 11, color: #ffffffa6, wrap: word)
             Rectangle(x: 24, y: 592, width: Window.width - 248, height: 62, radius: 12, background: #ffffff0a)
             Switch(value: reduceNoise, material: "liquid-glass", x: 36, y: 602, width: 38, height: 23)
-            Text("Reduzir ruído", x: 83, y: 603, size: 13, weight: bold, color: #ffffff)
-            Text("Ajuda em lugar barulhento. Enquanto estiver ligado, outros apps podem receber o som do microfone bem mais baixo.", x: 83, y: 623, width: 741, size: 11, color: #ffffffa6, wrap: word)
+            Image("assets/icons/noise.png", x: 83, y: 603, width: 16, height: 16, fillMode: fit)
+            Text("Reduzir ruído", x: 107, y: 603, size: 13, weight: bold, color: #ffffff)
+            Text("Ajuda em lugar barulhento. Enquanto estiver ligado, outros apps podem receber o som do microfone bem mais baixo.", x: 107, y: 623, width: 717, size: 11, color: #ffffffa6, wrap: word)
             if voice == 0 {
               Rectangle(x: 24, y: 664, width: Window.width - 248, height: 62, radius: 12, background: #ffffff0a)
               Switch(value: keepLoaded, material: "liquid-glass", x: 36, y: 674, width: 38, height: 23)
-              Text("Manter a voz sempre pronta", x: 83, y: 675, size: 13, weight: bold, color: #ffffff)
-              Text("Responde mais rápido ao apertar o atalho, mas pode ocupar até 1,3 GB de memória o tempo todo.", x: 83, y: 695, width: 741, size: 11, color: #ffffffa6, wrap: word)
+              Image("assets/icons/ready.png", x: 83, y: 675, width: 16, height: 16, fillMode: fit)
+              Text("Manter a voz sempre pronta", x: 107, y: 675, size: 13, weight: bold, color: #ffffff)
+              Text("Responde mais rápido ao apertar o atalho, mas pode ocupar até 1,3 GB de memória o tempo todo.", x: 107, y: 695, width: 717, size: 11, color: #ffffffa6, wrap: word)
             }
             Rectangle(x: 24, y: 744, width: Window.width - 248, height: 62, radius: 12, background: #ffffff0a)
             Switch(value: echoCancel, material: "liquid-glass", x: 36, y: 754, width: 38, height: 23)
-            Text("Cancelamento de eco", x: 83, y: 755, size: 13, weight: bold, color: #ffffff)
-            Text("Tira do microfone o que o PC está tocando, como a voz do MoonFall e vídeos, com o processador de voz do Windows.", x: 83, y: 775, width: 741, size: 11, color: #ffffffa6, wrap: word)
+            Image("assets/icons/echo.png", x: 83, y: 755, width: 16, height: 16, fillMode: fit)
+            Text("Cancelamento de eco", x: 107, y: 755, size: 13, weight: bold, color: #ffffff)
+            Text("Tira do microfone o que o PC está tocando, como a voz do MoonFall e vídeos, com o processador de voz do Windows.", x: 107, y: 775, width: 717, size: 11, color: #ffffffa6, wrap: word)
             Rectangle(x: 24, y: 816, width: Window.width - 248, height: 62, radius: 12, background: #ffffff0a)
             Switch(value: musicFilter, material: "liquid-glass", x: 36, y: 826, width: 38, height: 23)
-            Text("Filtro de música", x: 83, y: 827, size: 13, weight: bold, color: #ffffff)
-            Text("Enquanto espera o nome, ignora música e vídeos tocando neste PC para não acordar sozinho.", x: 83, y: 847, width: 741, size: 11, color: #ffffffa6, wrap: word)
+            Image("assets/icons/music.png", x: 83, y: 827, width: 16, height: 16, fillMode: fit)
+            Text("Filtro de música", x: 107, y: 827, size: 13, weight: bold, color: #ffffff)
+            Text("Enquanto espera o nome, ignora música e vídeos tocando neste PC para não acordar sozinho.", x: 107, y: 847, width: 717, size: 11, color: #ffffffa6, wrap: word)
             Rectangle(x: 24, y: 888, width: Window.width - 248, height: 78, radius: 12, background: #ffffff0a)
             Switch(value: spokenApproval, material: "liquid-glass", x: 36, y: 898, width: 38, height: 23)
-            Text("Aprovar falando", x: 83, y: 899, size: 13, weight: bold, color: #ffffff)
-            Text("Quando eu perguntar “Posso continuar?”, responda “sim” ou “não” em voz alta. Desligado, só vale o clique. Pagamentos, compras e exclusões definitivas pedem sempre o clique.", x: 83, y: 919, width: 741, size: 11, color: #ffffffa6, wrap: word)
+            Image("assets/icons/approve.png", x: 83, y: 899, width: 16, height: 16, fillMode: fit)
+            Text("Aprovar falando", x: 107, y: 899, size: 13, weight: bold, color: #ffffff)
+            Text("Quando eu perguntar “Posso continuar?”, responda “sim” ou “não” em voz alta. Desligado, só vale o clique. Pagamentos, compras e exclusões definitivas pedem sempre o clique.", x: 107, y: 919, width: 717, size: 11, color: #ffffffa6, wrap: word)
             Text("Palavras pessoais", x: 24, y: 984, size: 15, weight: bold, color: #ffffff)
             Text("Nomes de apps, sites e pessoas que a transcrição erra. Onde o Parakeet ficar em dúvida e o som combinar, entra a sua palavra. Ficam só neste PC.", x: 24, y: 1006, width: Window.width - 248, size: 11, color: #ffffffcc, wrap: word)
             TextField(value: wordNew, onChange: { |v| wordNew = v }, placeholder: "Ex.: Notion, Jira, Kauã", material: "liquid-glass",
@@ -238,8 +256,9 @@
             Stack(freeLayout: true, x: 0, y: wakeY, width: Window.width - 200, height: 470) {
               Rectangle(x: 24, y: 0, width: Window.width - 248, height: 62, radius: 12, background: #ffffff0a)
               Switch(value: wakeOn, material: "liquid-glass", x: 36, y: 10, width: 38, height: 23)
-              Text("Acionar pela voz", x: 83, y: 11, size: 13, weight: bold, color: #ffffff)
-              Text("Diga o nome para abrir o MoonFall já com o pedido: “MoonFall, abre o YouTube”. O microfone fica ligado e tudo é transcrito neste PC.", x: 83, y: 31, width: 741, size: 11, color: #ffffffa6, wrap: word)
+              Image("assets/icons/mic.png", x: 83, y: 11, width: 16, height: 16, fillMode: fit)
+              Text("Acionar pela voz", x: 107, y: 11, size: 13, weight: bold, color: #ffffff)
+              Text("Diga o nome para abrir o MoonFall já com o pedido: “MoonFall, abre o YouTube”. O microfone fica ligado e tudo é transcrito neste PC.", x: 107, y: 31, width: 717, size: 11, color: #ffffffa6, wrap: word)
               if wakeOn == 1 {
                 Text("${wakeState}", x: 24, y: 72, width: Window.width - 248, size: 11, color: #c8d6ff)
                 Text("Frases que chamam", x: 24, y: 96, size: 13, weight: bold, color: #ffffff)
@@ -301,6 +320,17 @@
                   Text("${wakeSecs} segundos", x: 520, y: 423, size: 12, color: #ffffffcc)
                 }
               }
+            }
+            if micOpen == 1 {
+              Rectangle(x: 24, y: 58, width: 520, height: micCount * 34 + 10, radius: 16, background: #1a1c29, borderColor: #ffffff2a, borderWidth: 1, shadow: "0 8px 24px #000000aa")
+              if micCount > 0 { Button("${mic0}", variant: "row", size: 13, x: 30, y: 63, width: 508, height: 32, radius: 10, onClick: { micSet = 1 }) }
+              if micCount > 1 { Button("${mic1}", variant: "row", size: 13, x: 30, y: 97, width: 508, height: 32, radius: 10, onClick: { micSet = 2 }) }
+              if micCount > 2 { Button("${mic2}", variant: "row", size: 13, x: 30, y: 131, width: 508, height: 32, radius: 10, onClick: { micSet = 3 }) }
+              if micCount > 3 { Button("${mic3}", variant: "row", size: 13, x: 30, y: 165, width: 508, height: 32, radius: 10, onClick: { micSet = 4 }) }
+              if micCount > 4 { Button("${mic4}", variant: "row", size: 13, x: 30, y: 199, width: 508, height: 32, radius: 10, onClick: { micSet = 5 }) }
+              if micCount > 5 { Button("${mic5}", variant: "row", size: 13, x: 30, y: 233, width: 508, height: 32, radius: 10, onClick: { micSet = 6 }) }
+              if micCount > 6 { Button("${mic6}", variant: "row", size: 13, x: 30, y: 267, width: 508, height: 32, radius: 10, onClick: { micSet = 7 }) }
+              if micCount > 7 { Button("${mic7}", variant: "row", size: 13, x: 30, y: 301, width: 508, height: 32, radius: 10, onClick: { micSet = 8 }) }
             }
           }
         }

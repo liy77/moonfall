@@ -658,7 +658,7 @@ func void animate_pill() {
 /// bars in a pink-violet-blue-cyan gradient across the field, each with a soft glow.
 func void draw_waves(pixels: &mut [u32], w: i32, h: i32, scale: f32) {
     target = LISTEN_LEVEL.load(Ordering::Relaxed)
-    if target < 0 {
+    if target < 0 || !super::WAVES_VISIBLE.load(Ordering::Relaxed) {
         WAVE_LEVEL.store(0f32.to_bits(), Ordering::Relaxed)
         return
     }
@@ -2290,7 +2290,7 @@ mod imp {
     /// Listening waves, painted before the pill is keyed, matching the Windows layer.
     func void paint_waves(pixels: &mut [u32], w: i32, h: i32, scale: f32) {
         target = LISTEN_LEVEL.load(Ordering::Relaxed)
-        if target < 0 {
+        if target < 0 || !super::WAVES_VISIBLE.load(Ordering::Relaxed) {
             WAVE_LEVEL.store(0f32.to_bits(), Ordering::Relaxed)
             return
         }
@@ -3081,26 +3081,36 @@ pub import {*} from imp
 /// Extra pill height for `text` wrapped at `width` logical pixels: the bar holds two lines,
 /// and grows up to six. Estimated a little wide so a line never reaches the buttons.
 func i32 text_extra(text: &str, width: f32, size: f32) {
-    chars = text.chars().count() as f32
-    if chars == 0. {
+    if text.is_empty() {
         return 0
     }
     per_line = (width / (size * 0.56)).max(8.) * 0.88
-    lines = (chars / per_line).ceil().clamp(1., 6.) as i32
+    wrapped = text.split('\n').map(|l| (l.chars().count() as f32 / per_line).ceil().max(1.) as i32).sum::<i32>()
+    lines = wrapped.min(9)
     if lines <= 2 {
         return 0
     }
     return (lines - 2) * (size * 1.25).ceil() as i32 + 6
 }
 
+/// The waves belong to the listening layout; elsewhere they would be painted over the text.
+static WAVES_VISIBLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false)
+
 /// The pill grows with what it shows: what is being heard, the safety question, the answer.
 func void update_pill_extra(b: &mut mui_runtime::native::SignalBridge<'_>) {
+    listening = b.get_i32("screen") == 2 && b.get_i32("pillAgent") == 0 && b.get_i32("pillMic") == 1
+    WAVES_VISIBLE.store(listening, std::sync::atomic::Ordering::Relaxed)
     if b.get_i32("screen") != 2 || b.get_i32("pillOptCount") != 0 {
         return
     }
     agent = b.get_i32("pillAgent")
     detail = b.get("pillDetail").unwrap_or_default().to_owned()
-    want = if agent == 0 && b.get_i32("pillMic") == 1 {
+    want = if agent == 1 {
+        match b.get_i32("pillLogLines") {
+            0 => 0,
+            n => n * 17 + 8,
+        }
+    } else if agent == 0 && b.get_i32("pillMic") == 1 {
         text_extra(b.get("pillText").unwrap_or_default(), 236., 15.)
     } else if agent == 2 {
         text_extra(&detail, 200., 13.)

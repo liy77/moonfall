@@ -298,6 +298,8 @@ pub struct NotesHost {
     fact_page: usize,
     /// The skill switches as last shown, to tell a click from a redraw.
     shown_on: [bool; ROWS],
+    /// The fact the pencil put in the field, replaced by the next save.
+    editing: Option<usize>,
 }
 
 impl NotesHost {
@@ -393,21 +395,44 @@ impl NotesHost {
         if b.get_i32("memAdd") == 1 {
             b.set_i32("memAdd", 0)
             fact = clean(&b.get("memInput").unwrap_or_default(), FACT_MAX)
-            match refuse_fact(&fact, &self.facts) {
+            mut others = self.facts.clone()
+            editing = self.editing.filter(|&i| i < others.len())
+            if let Some(i) = editing {
+                others.remove(i);
+            }
+            match refuse_fact(&fact, &others) {
                 Some(why) => b.set("memNote", why),
                 None => {
-                    self.facts.push(fact)
-                    self.fact_page = (self.facts.len() - 1) / ROWS
+                    match editing {
+                        Some(i) => self.facts[i] = fact,
+                        None => {
+                            self.facts.push(fact)
+                            self.fact_page = (self.facts.len() - 1) / ROWS
+                        }
+                    }
+                    self.editing = None
+                    b.set_i32("memEditing", 0)
                     b.set("memInput", "")
                     b.set("memNote", "")
                     changed = true
                 }
             }
         }
+        edit = b.get_i32("memEdit")
+        if edit != 0 {
+            b.set_i32("memEdit", 0)
+            index = self.fact_page * ROWS + edit as usize - 1
+            if let Some(fact) = self.facts.get(index) {
+                b.set("memInput", fact.as_str())
+                b.set("memNote", "Edite o texto acima e clique em Salvar.")
+                b.set_i32("memEditing", 1)
+                self.editing = Some(index);
+            }
+        }
         remove = b.get_i32("memRemove")
         if remove != 0 {
             b.set_i32("memRemove", 0)
-            index = self.fact_page * ROWS + remove as usize - 1
+            let index = self.fact_page * ROWS + remove as usize - 1
             if index < self.facts.len() {
                 self.facts.remove(index)
                 changed = true
@@ -429,6 +454,11 @@ impl NotesHost {
             self.show_facts(b);
         }
         if changed {
+            if self.editing.take().is_some() {
+                b.set("memInput", "")
+                b.set("memNote", "")
+                b.set_i32("memEditing", 0);
+            }
             save_facts(&self.facts)
             self.show_facts(b);
         }
