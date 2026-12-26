@@ -399,6 +399,8 @@ func Option<&'static str> role_name(role: i64) {
 }
 
 const ROLES: [u32; 31] = [7, 8, 10, 11, 13, 26, 27, 29, 32, 33, 35, 37, 40, 43, 44, 45, 47, 51, 52, 56, 57, 58, 59, 60, 61, 62, 79, 83, 88, 90, 91]
+/// What holds words: headings, paragraphs, items, cells, labels, links, buttons and plain text.
+const PAGE_ROLES: [u32; 14] = [29, 32, 43, 56, 57, 58, 61, 73, 79, 83, 85, 88, 94, 116]
 const LATER_ROLES: [u32; 4] = [101, 116, 129, 130]
 
 pub struct Read {
@@ -469,19 +471,31 @@ impl Reader {
         return out
     }
 
-    /// The words of the window from top to bottom, also those further down the page.
+    /// The words of the document in the window (else of the window itself) from top to bottom,
+    /// also those further down.
     pub func Option<String> page(&self, pid: u32, title: &str, most: usize) {
         window = self.window(pid, title)?
-        search = window.ask("org.a11y.atspi.Collection", "GetMatches", vec![Arg::Having { roles: vec![29, 61, 116], states: &[] }, Arg::Unsigned(1), Arg::Signed(3000), Arg::Truth(true)])
-        found = places(self.bus.one(search).as_ref())
+        search = |inside: &Place, roles: &[u32], states: &'static [u32], count: i32| {
+            ask = inside.ask("org.a11y.atspi.Collection", "GetMatches", vec![Arg::Having { roles: roles.to_vec(), states }, Arg::Unsigned(1), Arg::Signed(count), Arg::Truth(true)])
+            places(self.bus.one(ask).as_ref())
+        }
+        document = search(&window, &[82, 92, 93, 94, 95, 96], &[SHOWING], 1).pop()
+        found = search(document.as_ref().unwrap_or(&window), &PAGE_ROLES, &[], 4000)
         mut out = String::new()
+        mut last: Vec<String> = Vec::new()
         for some in found.chunks(400) {
-            for name in self.bus.all(some.iter().map(|p| p.title()).collect()) {
-                text = name.and_then(|v| v.into_iter().next()).map(|v| v.text().trim().to_owned()).unwrap_or_default()
-                if !text.is_empty() {
-                    out += &text
-                    out.push('\n');
+            answers = self.bus.all(some.iter().flat_map(|p| [p.title(), p.ask("org.a11y.atspi.Text", "GetText", vec![Arg::Signed(0), Arg::Signed(4000)])]).collect())
+            for both in answers.chunks(2) {
+                first = |k: usize| both[k].as_ref().and_then(|v| v.first()).map(|v| v.text().replace('\u{fffc}', " ").trim().to_owned()).unwrap_or_default()
+                let (name, held) = (first(0), first(1))
+                text = if held.len() > name.len() { held } else { name }
+                // A link and the words in it say the same once.
+                if text.is_empty() || last.iter().rev().take(6).any(|l| l.contains(&text)) {
+                    continue
                 }
+                out += &text
+                out.push('\n')
+                last.push(text);
             }
             if out.len() >= most {
                 break

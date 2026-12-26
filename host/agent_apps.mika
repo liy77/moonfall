@@ -403,13 +403,14 @@ impl Turn<'_> {
         open: Vec<isize> = crate::context::windows().iter().map(|w| w.id).collect()
         mut dropped = false
         mut folder = 0
+        mut kept: Option<desk::Kept> = None
         if desk::reveal(&file) {
-            shown = self.until(6000, |t| {
-                live = t.live.as_ref()?
-                (t.hwnd != target).then(|| file_item(&live.snapshot.elements, &name)).flatten().map(|_| ())
-            })
-            if shown.is_some() {
-                folder = self.hwnd
+            // Some file managers do not tell which files they show: those get no long wait.
+            if self.until(6000, |t| (t.hwnd != target).then_some(())).is_some() {
+                folder = self.hwnd;
+            }
+            if folder != 0 && self.until(1500, |t| file_item(&t.live.as_ref()?.snapshot.elements, &name)).is_some() {
+                kept = Some(desk::Kept::of(target))
                 desk::arrange(target, Place::Right)
                 desk::arrange(folder, Place::Left)
                 uia::settle(300, || self.cancelled())
@@ -419,6 +420,9 @@ impl Turn<'_> {
         // A folder opened for this is put away.
         if folder != 0 && !open.contains(&folder) {
             desk::arrange(folder, Place::Close);
+        }
+        if let Some(kept) = kept {
+            kept.back(target);
         }
         uia::activate(target)
         uia::settle(200, || self.cancelled())
@@ -430,12 +434,24 @@ impl Turn<'_> {
         if !dropped {
             self.look_again()
             self.on_hold()
-            pasted = self.hwnd == target && desk::copy_file(&file) && uia::press("ctrl+v").is_ok()
+            mut pasted = false
+            if self.hwnd == target && desk::copy_file(&file) {
+                if let Some(live) = &self.live {
+                    if let Some(field) = compose_field(&live.snapshot.elements) {
+                        let _ = live.focus(&Target::Element(field), self.pill);
+                    }
+                }
+                uia::settle(150, || self.cancelled())
+                mut looker = capture::Looker::new()
+                before = looker.as_mut().and_then(|l| l.look(target))
+                if uia::press("ctrl+v").is_ok() {
+                    pasted = self.changes(looker, before, target, 25);
+                }
+            }
             if !pasted {
-                self.failed(entry, "the app did not take the file")
+                self.failed(entry, "the app showed no sign of taking the file")
                 return false
             }
-            uia::settle(500, || self.cancelled())
             entry += " (pasted instead)";
         }
         self.look_again()
@@ -461,13 +477,24 @@ impl Turn<'_> {
         if self.cancelled() || uia::drag(from, to, self.pill).is_err() {
             return false
         }
-        for _ in 0..12 {
+        return self.changes(looker, before, target, 12)
+    }
+
+    /// Whether a window comes to look different within so many tenths of a second. A cursor that
+    /// blinks is no difference.
+    func bool changes(&self, mut looker: Option<capture::Looker>, before: Option<Vec<u32>>, window: isize, tenths: u32) {
+        let Some(before) = before else {
+            uia::settle(700, || self.cancelled())
+            return !self.cancelled()
+        }
+        for _ in 0..tenths {
             if !uia::settle(100, || self.cancelled()) {
                 return false
             }
-            after = looker.as_mut().and_then(|l| l.look(target))
-            if before.is_none() || after != before {
-                return true
+            if let Some(after) = looker.as_mut().and_then(|l| l.look(window)) {
+                if after.len() != before.len() || after.iter().zip(&before).filter(|(a, b)| a != b).count() > 12 {
+                    return true
+                }
             }
         }
         return false

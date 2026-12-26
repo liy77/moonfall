@@ -87,7 +87,7 @@ pub func Result<PathBuf, String> move_file(path: &str, to: &str) {
     return Ok(into)
 }
 
-pub import {arrange, copy_file, copy_text, paste_text, reveal} from sys
+pub import {arrange, copy_file, copy_text, paste_text, reveal, Kept} from sys
 
 #[cfg(not(target_os = "windows"))]
 func String file_url(path: &Path) {
@@ -124,6 +124,36 @@ mod sys {
         fn PostMessageW(hwnd: isize, message: u32, w: usize, l: isize) -> i32;
         fn MonitorFromWindow(hwnd: isize, flags: u32) -> isize;
         fn GetMonitorInfoW(monitor: isize, info: *mut Monitor) -> i32;
+    }
+
+    /// WINDOWPLACEMENT.
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct Kept {
+        size: u32,
+        flags: u32,
+        show: u32,
+        points: [i32; 4],
+        normal: Rect,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowPlacement(hwnd: isize, out: *mut Kept) -> i32;
+        fn SetWindowPlacement(hwnd: isize, kept: *const Kept) -> i32;
+    }
+
+    impl Kept {
+        /// How a window sits now, to put it back later.
+        pub func Self of(hwnd: isize) {
+            mut kept = Kept { size: std::mem::size_of::<Kept>() as u32, ..Default::default() }
+            unsafe { GetWindowPlacement(hwnd, &mut kept) };
+            return kept
+        }
+
+        pub func void back(&self, hwnd: isize) {
+            unsafe { SetWindowPlacement(hwnd, self) };
+        }
     }
 
     #[link(name = "kernel32")]
@@ -362,35 +392,76 @@ mod sys {
         fn XSync(display: *mut c_void, discard: c_int) -> c_int;
     }
 
-    /// Asks the window manager; under Wayland only programs that run through X listen.
+    /// A connection for messages to the window manager; under Wayland only programs that run
+    /// through X listen.
+    struct Manager(*mut c_void)
+
+    impl Drop for Manager {
+        func void drop(&mut self) {
+            unsafe {
+                XSync(self.0, 0)
+                XCloseDisplay(self.0);
+            }
+        }
+    }
+
+    impl Manager {
+        func Option<Self> open() {
+            display = unsafe { XOpenDisplay(std::ptr::null()) }
+            return (!display.is_null()).then_some(Manager(display))
+        }
+
+        func c_long atom(&self, name: &str) {
+            return unsafe { XInternAtom(self.0, CString::new(name).unwrap_or_default().as_ptr(), 0) as c_long }
+        }
+
+        func bool tell(&self, hwnd: isize, name: &str, data: [c_long; 5]) {
+            mut event = Message { kind: 33, serial: 0, sent: 1, display: self.0, window: hwnd as c_ulong, name: self.atom(name) as c_ulong, format: 32, data, rest: [0; 12] }
+            return unsafe { XSendEvent(self.0, XDefaultRootWindow(self.0), 0, 0x180000, &mut event) != 0 }
+        }
+
+        func bool full(&self, hwnd: isize, on: bool) {
+            return self.tell(hwnd, "_NET_WM_STATE", [on as c_long, self.atom("_NET_WM_STATE_MAXIMIZED_VERT"), self.atom("_NET_WM_STATE_MAXIMIZED_HORZ"), 2, 0])
+        }
+
+        func bool place(&self, hwnd: isize, x: i32, y: i32, w: i32, h: i32) {
+            // All four numbers, for the inside of the window, from a tool.
+            return self.tell(hwnd, "_NET_MOVERESIZE_WINDOW", [10 | 0xf << 8 | 2 << 12, x as c_long, y as c_long, w as c_long, h as c_long])
+        }
+    }
+
     pub func bool arrange(hwnd: isize, place: Place) {
         let Some((l, t, r, b)) = crate::tray::primary_bounds() else { return false }
-        unsafe {
-            display = XOpenDisplay(std::ptr::null())
-            if display.is_null() {
-                return false
+        let Some(manager) = Manager::open() else { return false }
+        return match place {
+            Place::Full => manager.full(hwnd, true),
+            Place::Down => unsafe { XIconifyWindow(manager.0, hwnd as c_ulong, XDefaultScreen(manager.0)) != 0 },
+            Place::Close => manager.tell(hwnd, "_NET_CLOSE_WINDOW", [0, 2, 0, 0, 0]),
+            Place::Left | Place::Right => {
+                manager.full(hwnd, false)
+                half = (r - l) / 2
+                // The title bar goes above the inside.
+                manager.place(hwnd, if place == Place::Left { l } else { l + half }, t + 28, half, b - t - 28)
             }
-            atom = |name: &str| unsafe { XInternAtom(display, CString::new(name).unwrap_or_default().as_ptr(), 0) }
-            tell = |name: &str, data: [c_long; 5]| unsafe {
-                mut event = Message { kind: 33, serial: 0, sent: 1, display, window: hwnd as c_ulong, name: atom(name), format: 32, data, rest: [0; 12] }
-                XSendEvent(display, XDefaultRootWindow(display), 0, 0x180000, &mut event) != 0
+        }
+    }
+
+    /// How a window sits now, to put it back later.
+    pub struct Kept(Option<(i32, i32, i32, i32)>)
+
+    impl Kept {
+        pub func Self of(hwnd: isize) {
+            return Kept(crate::uia::bounds(hwnd))
+        }
+
+        pub func void back(&self, hwnd: isize) {
+            let (Some((l, t, r, b)), Some(manager)) = (self.0, Manager::open()) else { return }
+            screen = crate::tray::primary_bounds().unwrap_or((0, 0, 0, 0))
+            if r - l >= screen.2 - screen.0 && b - t >= (screen.3 - screen.1) * 9 / 10 {
+                manager.full(hwnd, true);
+            } else {
+                manager.place(hwnd, l, t, r - l, b - t);
             }
-            full = |on: c_long| tell("_NET_WM_STATE", [on, atom("_NET_WM_STATE_MAXIMIZED_VERT") as c_long, atom("_NET_WM_STATE_MAXIMIZED_HORZ") as c_long, 2, 0])
-            done = match place {
-                Place::Full => full(1),
-                Place::Down => XIconifyWindow(display, hwnd as c_ulong, XDefaultScreen(display)) != 0,
-                Place::Close => tell("_NET_CLOSE_WINDOW", [0, 2, 0, 0, 0]),
-                Place::Left | Place::Right => {
-                    full(0)
-                    half = (r - l) / 2
-                    x = if place == Place::Left { l } else { l + half }
-                    // North-west gravity, all four numbers, from a tool.
-                    tell("_NET_MOVERESIZE_WINDOW", [(1 | 0xf << 8 | 2 << 12) as c_long, x as c_long, t as c_long, half as c_long, (b - t - 28) as c_long])
-                }
-            }
-            XSync(display, 0)
-            XCloseDisplay(display)
-            return done
         }
     }
 
@@ -422,6 +493,25 @@ mod sys {
 
     pub func Option<String> paste_text() {
         return Command::new("pbpaste").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    }
+
+    /// How a window sits now, to put it back later.
+    pub struct Kept(String)
+
+    impl Kept {
+        pub func Self of(pid: isize) {
+            window = format!("front window of (first process whose unix id is {pid})")
+            out = Command::new("osascript").args(["-e", &format!("tell application \"System Events\" to get {{position, size}} of {window}")]).output().ok()
+            return Kept(out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default())
+        }
+
+        pub func void back(&self, pid: isize) {
+            n: Vec<i32> = self.0.split(',').filter_map(|p| p.trim().parse().ok()).collect()
+            if n.len() == 4 {
+                window = format!("front window of (first process whose unix id is {pid})")
+                script(&format!("tell application \"System Events\"\nset position of {window} to {{{}, {}}}\nset size of {window} to {{{}, {}}}\nend tell", n[0], n[1], n[2], n[3]));
+            }
+        }
     }
 
     /// A window is known by the process id of its app.
