@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./brand-ref/moonfall-logo.png" alt="MoonFall logo" width="128" />
+<img src="./brand-ref/moonfall-logo-clean.png" alt="MoonFall logo" width="170" />
 
 # MoonFall
 
@@ -16,7 +16,7 @@ A voice and desktop AI assistant in a floating liquid-glass bar.
   <img src="https://img.shields.io/badge/License-MIT%20%2B%20No%20Claude-16a34a?style=for-the-badge" alt="License" />
 </p>
 
-<img src="./media/pill-listening.gif" alt="The MoonFall bar listening, with Luna" width="560" />
+<img src="./media/bar.webp" alt="Illustration of the MoonFall bar listening, thinking, acting and finishing a request" width="560" />
 
 [Features](#-features) · [Meet Luna](#-meet-luna) · [Screens](#-screens) · [Build](#-build) · [Privacy](#-privacy-and-safety)
 
@@ -74,9 +74,15 @@ A floating bar with live desktop refraction, sound waves, activity log and text 
 ## 🌙 Meet Luna
 
 <div align="center">
-  <img src="./media/luna.gif" alt="Luna cycling through her moods" width="180" />
-  <img src="./media/luna-gaze.gif" alt="Luna following the mouse pointer" width="180" />
-  <p>She shows when she is listening, thinking and acting. While idle, she follows your mouse with her eyes.</p>
+
+| Idle | Listening | Thinking | Acting | Done |
+| :---: | :---: | :---: | :---: | :---: |
+| <img src="./media/luna-idle.webp" alt="Luna idle" width="110" /> | <img src="./media/luna-listening.webp" alt="Luna listening" width="110" /> | <img src="./media/luna-thinking.webp" alt="Luna thinking" width="110" /> | <img src="./media/luna-acting.webp" alt="Luna acting" width="110" /> | <img src="./media/luna-done.webp" alt="Luna done" width="110" /> |
+
+<img src="./media/luna-gaze.webp" alt="Luna looking around, following the mouse pointer" width="150" />
+
+She shows what she is doing, and while idle she follows your mouse with her eyes.
+
 </div>
 
 ## 🖼️ Screens
