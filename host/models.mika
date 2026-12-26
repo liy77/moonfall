@@ -298,9 +298,10 @@ impl ModelHost {
         } else {
             "Este modelo não tem nível de esforço."
         }
-        b.set("modelName", if model.is_empty() { "Escolher modelo".to_owned() } else { model.clone() })
+        b.set("modelName", if model.is_empty() { crate::i18n::tr("Escolher modelo") } else { model.clone() })
         b.set("modelIcon", icon_path(Self::icon_for(&self.name, &model)))
-        b.set("effortName", label)
+        b.set("editTitle", crate::i18n::tr(&self.name))
+        b.set("effortName", crate::i18n::tr(label))
         b.set("effortNote", note)
         b.set_i32("effortMax", max)
         b.set_i32("effortIdx", self.effort_idx)
@@ -407,7 +408,7 @@ func &'static str icon_for(provider: &str, model: &str) {
         b.set_i32("optSel", selected.filter(|i| i / SLOTS == self.page).map_or(0, |i| (i % SLOTS + 1) as i32))
         b.set_i32("optPages", pages as i32)
         b.set("optPageText", format!("{} / {}", self.page + 1, pages))
-        b.set("optTitle", if self.open == 1 { "Modelo" } else { "Esforço de raciocínio" })
+        b.set("optTitle", crate::i18n::tr(if self.open == 1 { "Modelo" } else { "Esforço de raciocínio" }))
         b.set("optNote", self.note.clone())
         // The menu opens just above its combo, as tall as its rows.
         rows = options.len().saturating_sub(start).min(SLOTS) as i32
