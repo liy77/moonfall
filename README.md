@@ -16,7 +16,9 @@ A voice and desktop AI assistant in a floating liquid-glass bar.
   <img src="https://img.shields.io/badge/License-MIT%20%2B%20No%20Claude-16a34a?style=for-the-badge" alt="License" />
 </p>
 
-<img src="./media/bar.webp" alt="Illustration of the MoonFall bar listening, thinking, acting and finishing a request" width="560" />
+<a href="./media/demo.mp4"><img src="./media/demo.webp" alt="MoonFall on Windows: opening NASA's YouTube channel, opening a video, scrolling X until told to stop and saving a note to memory" width="900" /></a>
+
+<sub>▶ <a href="./media/demo.mp4">Watch with sound (1080p)</a> · The bar is the app's own interface; requests are scripted and the desktop is composed from real screenshots.</sub>
 
 [Features](#-features) · [Meet Luna](#-meet-luna) · [Screens](#-screens) · [Build](#-build) · [Privacy](#-privacy-and-safety)
 
