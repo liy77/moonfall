@@ -1,5 +1,5 @@
 param(
-    [string]$Mui = "ui\versailles.mui",
+    [string]$Mui = "ui\moonfall.mui",
     # "x,y;x,y" pairs in client coordinates (DIPs at 100% scale)
     [string]$Clicks = "742,501",
     [string]$OutDir = "$env:TEMP\versailles-clicks"

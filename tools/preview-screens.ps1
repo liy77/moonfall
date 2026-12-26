@@ -1,8 +1,8 @@
 param([string]$OutDir = "$env:TEMP\versailles-preview")
-# Renders every onboarding page and settings tab of windows/ui/versailles.mui to PNG, one window at a time.
+# Renders every onboarding page and settings tab of windows/ui/moonfall.mui to PNG, one window at a time.
 $ui = Join-Path $PSScriptRoot "..\ui" | Resolve-Path
 $exe = Join-Path $PSScriptRoot "..\bin\mui-native.exe" | Resolve-Path
-$source = Get-Content -Raw -Encoding UTF8 (Join-Path $ui "versailles.mui")
+$source = Get-Content -Raw -Encoding UTF8 (Join-Path $ui "moonfall.mui")
 New-Item -ItemType Directory $OutDir -Force | Out-Null
 $shots = @()
 0..6 | ForEach-Object { $shots += @{ name = "onboarding-$_"; screen = 0; page = $_; tab = 0 } }
