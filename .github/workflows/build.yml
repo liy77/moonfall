@@ -1,0 +1,116 @@
+name: Build
+
+# Every push builds the real program for Windows and Linux. A tag vX.Y.Z also publishes it.
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CFORGE_ONLINE: "1"
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      # properties.kson finds Mocida and Mikasa at ../../Documents, as on the dev machine.
+      - uses: actions/checkout@v4
+        with: { path: Projects/moonfall }
+      - uses: actions/checkout@v4
+        with: { repository: liy77/mocida, path: Documents/mocida }
+      - uses: actions/checkout@v4
+        with: { repository: liy77/mikasa, path: Documents/mikasa, submodules: true }
+
+      - name: Build Mikasa
+        working-directory: Documents/mikasa
+        run: cargo build --release --bin mikasa
+
+      - name: Build MocidaUI
+        working-directory: Documents
+        run: |
+          $ErrorActionPreference = "Stop"
+          Invoke-WebRequest https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.2792.45 -OutFile webview2.zip
+          Expand-Archive webview2.zip mocida.webview2
+          $sdk = "$env:GITHUB_WORKSPACE/Documents/mocida.webview2".Replace("\", "/")
+          cmake -S mocida/mocida/src/native -B mocida/build/native-webview -G "Visual Studio 17 2022" -DMOCIDA_BUILD_TESTS=OFF -DMOCIDA_NATIVE_UI=ON -DMOCIDA_NATIVE_WEBVIEW=ON "-DMOCIDA_WEBVIEW2_NUGET_DIR=$sdk"
+          cmake --build mocida/build/native-webview --config Release --target mocida_native --parallel
+          if ($LASTEXITCODE) { throw "mocida_native failed" }
+          cmake -S mocida/mocida/src/native/scene3d -B mocida/build/scene3d -G "Visual Studio 17 2022" -DMOCIDA_BUILD_TESTS=OFF -DMOCIDA_NATIVE_D3D12=ON
+          cmake --build mocida/build/scene3d --config Release --parallel
+          if ($LASTEXITCODE) { throw "scene3d failed" }
+
+      - name: Build MoonFall
+        working-directory: Projects/moonfall
+        run: ./tools/build-app.ps1 -SkipIcon -Mikasa "$env:GITHUB_WORKSPACE/Documents/mikasa/target/release/mikasa.exe"
+
+      - name: Pack
+        working-directory: Projects/moonfall
+        run: |
+          $version = (Select-String -Path properties.kson -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $name = "MoonFall-$version-windows-x64"
+          New-Item -ItemType Directory out, $name | Out-Null
+          Copy-Item dist/MoonFall.exe, LICENSE, THIRD_PARTY_LICENSES.txt $name
+          Compress-Archive $name "out/$name.zip"
+          Copy-Item dist/MoonFall.exe "out/$name.exe"
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: Projects/moonfall/out/*, if-no-files-found: error }
+
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: Projects/moonfall }
+      - uses: actions/checkout@v4
+        with: { repository: liy77/mocida, path: Documents/mocida }
+      - uses: actions/checkout@v4
+        with: { repository: liy77/mikasa, path: Documents/mikasa, submodules: true }
+
+      - name: Install the libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build pkg-config glslc \
+            libvulkan-dev libgtk-3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libssl-dev dpkg-dev
+      - name: Build MoonFall
+        working-directory: Projects/moonfall
+        run: tools/build-linux.sh
+      - name: Pack
+        working-directory: Projects/moonfall
+        run: tools/package-linux.sh "$(sed -n 's/^version = "\(.*\)"/\1/p' properties.kson)" out
+      - name: Install the package and see that nothing is missing
+        working-directory: Projects/moonfall
+        run: |
+          sudo apt-get install -y --no-install-recommends ./out/moonfall_*_amd64.deb
+          ! ldd /usr/bin/moonfall | grep "not found"
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: Projects/moonfall/out/*, if-no-files-found: error }
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: files, merge-multiple: true }
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd files && sha256sum * > SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" files/* --title "MoonFall ${GITHUB_REF_NAME#v}" --notes-file ".github/releases/$GITHUB_REF_NAME.md"

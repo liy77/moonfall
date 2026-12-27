@@ -1,8 +1,8 @@
 // App update check (parity with macOS Updates/AppVersionNumber.swift & UpdateFeed.swift).
-// Checks GitHub's latest release on demand using curl; sends no telemetry or personal data.
+// Checks GitHub's latest release on demand; sends no telemetry or personal data.
 
 
-pub const CURRENT_VERSION: &str = "0.2.0"
+pub const CURRENT_VERSION: &str = "0.3.0"
 const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/liy77/moonfall/releases/latest"
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -71,13 +71,21 @@ mod tests {
         assert_eq!(Version::parse("v1.2.3"), Some(Version { major: 1, minor: 2, patch: 3 }))
         assert_eq!(Version::parse("0.2.0-beta.1"), Some(Version { major: 0, minor: 2, patch: 0 }))
         assert!(Version::parse("0.3.0").unwrap() > Version::parse("0.2.9").unwrap())
-        assert!(is_newer(Version { major: 0, minor: 3, patch: 0 }))
+        assert!(is_newer(Version { major: 99, minor: 0, patch: 0 }))
         assert!(!is_newer(Version { major: 0, minor: 2, patch: 0 }));
+    }
+
+    /// The places that show the version say the same one.
+    #[test]
+    func void one_version_everywhere() {
+        for file in [include_str!("../properties.kson"), include_str!("../app/moonfall.rc"), include_str!("../ui/tabs/tab_07_connections.mui")] {
+            assert!(file.contains(super::CURRENT_VERSION));
+        }
     }
 
     #[test]
     func void release_json_parsing() {
-        json = r#"{"tag_name":"v0.4.1","html_url":"https://github.com/graseeel/Versailles/releases/tag/v0.4.1"}"#
+        json = r#"{"tag_name":"v0.4.1","html_url":"https://github.com/liy77/moonfall/releases/tag/v0.4.1"}"#
         rel = parse_release_json(json).expect("release")
         assert_eq!(rel.version, Version { major: 0, minor: 4, patch: 1 })
         assert_eq!(rel.tag, "v0.4.1")
