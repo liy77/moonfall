@@ -1,161 +1,111 @@
 const hero = document.querySelector("#hero-luna");
-const stage = document.querySelector(".stage");
-const heroNote = document.querySelector("#hero-note");
-const follower = document.querySelector("#follower");
-const face = document.querySelector("#follower-face");
 const notebook = document.querySelector("#notebook");
 const scaleBox = document.querySelector("#notebook-scale");
 const status = document.querySelector("#notebook-status");
-const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const demo = document.querySelector("#demo-video");
 
 const copy = {
   en: {
-    meta: "Luna is the MoonFall moon. Talk to the PC: she listens, looks at the screen, and does the request.",
-    introHint: "click for the meteor to fall with sound",
-    noteLanded: "landed here",
-    noteOrbit: "low orbit",
-    noteLog: "ship's log",
-    noteSky: "sky",
-    navDoes: "what she does",
-    navDownload: "download",
-    navNotebook: "notebook",
-    themeLight: "light theme",
-    themeDark: "dark theme",
-    kicker: "logbook · drawn by hand",
-    heroTitle: "Hi. I'm Luna.",
-    heroLead: "Tell me what you need. I can find a page you visited, fill out a form or drag a file into a chat. Move your mouse and watch my eyes.",
-    heroHint: "default shortcut: <b>Alt</b> + <b>Space</b>",
-    downloadWin: "download for Windows",
-    watch: "Watch Luna in action",
-    release: "What's new in 0.3.0",
-    tryNotebook: "Try the two buttons to hear Luna speak in your browser.",
-    heroAlt: "Luna looking at the mouse",
-    looking: "she is looking at you",
-    scribble: "landing spot · full phase",
-    missionNote: "mission constellation",
-    doesTitle: "What she does on the PC",
-    tagMission: "note 01 · mission",
-    listenTitle: "Listens and answers.",
-    listenBody: "Wake word, continuous conversation, and interruption: if you talk over her, she stops and listens. Local transcription with Parakeet, or your own cloud key.",
-    deskTitle: "Works on the desktop.",
-    deskBody: "Opens apps and sites, clicks buttons by name, fills forms, scrolls until you say stop, and reads whole pages.",
-    dragTitle: "Moves things between apps.",
-    dragBody: "Finds the file you name and drags it into a chat or an upload page. Sends a message after checking the conversation and asking you.",
-    playTitle: "Plays rhythm games.",
-    playBody: "Watches the screen and plays circles, sliders, and falling lanes in time, on Windows and Linux.",
-    memoryTitle: "Remembers what matters.",
-    memoryBody: "Takes notes on her own, shows them under the bar, and finds “that site about…” in the history.",
-    riskTitle: "Asks before anything risky.",
-    riskBody: "Payment, purchase, and permanent deletion always need a click. Passwords and cards never enter memory.",
-    trySaying: "Try saying:",
-    quoteYoutube: "“Open YouTube in my browser”",
-    quoteScroll: "“Open the last site about Rust I visited”",
-    quoteMemory: "“Drag the contract PDF into WhatsApp”",
-    quotePlay: "“Tell João on Discord I'll be 10 minutes late”",
-    orbitNote: "orbit log",
-    demoTitle: "Luna at work",
-    tagLog: "note 02 · log",
-    demoLead: "She opens NASA on X, drags a report into a chat, fills in a form, and plays a rhythm game. Everything on the screens is MoonFall acting. The pages and the game are a stage made for the film.",
-    demoAria: "MoonFall film",
-    saveFilm: "Download the film · MP4",
+    introHint: "click to skip",
+    look: "What she does",
+    book: "Notebook",
+    download: "Download",
+    theme: "Switch theme",
+    greet: "Hi. I'm Luna.",
+    lead: "Talk to your PC. I listen, look at the screen and do it. I open things, click, type, drag files and even play for you.",
+    windows: "Download for Windows",
+    shortcut: "Free and open source. Talk with <kbd>Alt</kbd> + <kbd>Space</kbd>.",
+    eyes: "she's looking at you",
+    sound: "▶  Watch with sound",
+    client: "Three fields and Save in about 2 seconds. Real speed.",
+    report: "She finds the report, attaches it and asks before sending.",
+    osu: "60 notes out of 60, just by watching the screen.",
+    setup: "Set her up your way",
+    voiceShot: "Voice on this PC, or in the cloud with your key",
+    notesShot: "Her notes stay on this PC",
+    audioFail: "Could not play the recording. Try again.",
+    meta: "Say it, and Luna does it. She listens, looks at the screen, and works on your PC.",
+    heroTitle: "Say it, and she does it",
+    promptClient: "“Add Emma Stone as a client.”",
+    promptReport: "“Send the Q3 report to Emma.”",
+    promptOsu: "“Play this osu! map for me.”",
+    speakTitle: "Stops when you talk",
+    speakBody: "Speak over her and she goes quiet and listens. Transcription can run on your own PC, with NVIDIA Parakeet.",
+    appsTitle: "Knows your apps",
+    appsBody: "She finds buttons and fields by name, drags files between windows and sends messages after asking you.",
+    remembersTitle: "Remembers",
+    remembersBody: "She writes notes on her own, which you can edit, and finds a page you already visited.",
+    asksTitle: "Asks first",
+    asksBody: "Paying, buying and deleting for good always need your click.",
+    filmAria: "MoonFall film. Click to play with sound.",
+    takeTitle: "Take her home",
+    winBody: "Windows 10 and 11. One file, nothing to install.",
+    debName: "Ubuntu, Debian",
+    debBody: "Ubuntu 24.04, Debian 13 and newer.",
+    tarName: "Other Linux",
+    tarBody: "Unpack it and run ./install.sh. No root needed.",
+    smartscreen: "Windows may show SmartScreen, because the program is not signed yet: choose “More info”, then “Run anyway”. macOS is still experimental.",
+    fromCode: "Install from the code",
     notebookTitle: "Luna's notebook",
-    tagNotebook: "note 03 · logbook",
-    notebookIdle: "Move the mouse. I follow you.",
+    notebookLead: "This page of hers is drawn by MocidaUI, the same library that draws the app.",
+    notebookIdle: "What are we doing today?",
     notebookOpen: "opening the notebook…",
     notebookFail: "The notebook did not open in this browser.",
-    screensTitle: "The app screens",
-    tagScreens: "note 04 · screen map",
-    voiceAlt: "MoonFall voice settings",
-    voiceCaption: "voice: local Parakeet, or the cloud with your own key",
-    memoryAlt: "MoonFall memory settings",
-    memoryCaption: "memory: notes stay on this PC",
-    downloadTitle: "Download",
-    tagLand: "note 05 · landing",
-    downloadLead: "Run the .exe on Windows. On Linux, choose the .deb for Ubuntu or Debian, or the .tar.gz for other distributions.",
-    sourceZip: "source code · .zip",
-    howBuild: "how to build",
-    experimental: "macOS is still experimental: use the code and the build notes.",
-    footer: "Luna is MoonFall's mascot, made by <a href=\"https://github.com/liy77\">liy77</a>. Interface in MocidaUI. Code in Mikasa.",
-    following: "following you",
-    yay: "yay!",
-    yayDownload: "yay, let's download!",
-    leftToFollow: "she left to follow you",
+    notebookReady: "Made with MocidaUI and Mikasa",
+    footer: "MoonFall is made by <a href=\"https://github.com/liy77\">Liy77</a>, with MocidaUI and Mikasa",
     sayHi: "Say hi",
-    ask: "Ask",
+    ask: "Ask me",
     hi: "Hi!",
     question: "What do you want to know?",
   },
   pt: {
-    meta: "Luna é a lua do MoonFall. Fale com o PC: ela escuta, olha a tela e faz o pedido.",
-    introHint: "clique para o meteoro cair com som",
-    noteLanded: "caiu aqui",
-    noteOrbit: "órbita baixa",
-    noteLog: "diário de bordo",
-    noteSky: "céu",
-    navDoes: "o que ela faz",
-    navDownload: "baixar",
-    navNotebook: "caderno",
-    themeLight: "tema claro",
-    themeDark: "tema escuro",
-    kicker: "caderno de bordo · desenhado à mão",
-    heroTitle: "Oi. Eu sou a Luna.",
-    heroLead: "Me diz o que você precisa. Posso encontrar uma página que você visitou, preencher um formulário ou arrastar um arquivo para o chat. Mexe o mouse e olha nos meus olhos.",
-    heroHint: "atalho padrão: <b>Alt</b> + <b>Espaço</b>",
-    downloadWin: "baixar para Windows",
-    watch: "Veja a Luna em ação",
-    release: "Novidades da versão 0.3.0",
-    tryNotebook: "Use os dois botões para ouvir a Luna falar no navegador.",
-    heroAlt: "Luna olhando para o mouse",
-    looking: "ela está te olhando",
-    scribble: "ponto de queda · fase cheia",
-    missionNote: "constelação da missão",
-    doesTitle: "O que ela faz no PC",
-    tagMission: "anotação 01 · missão",
-    listenTitle: "Escuta e responde.",
-    listenBody: "Palavra de ativação, conversa contínua e interrupção: se você falar por cima, ela para e escuta. Transcrição local com Parakeet, ou a sua chave na nuvem.",
-    deskTitle: "Mexe na área de trabalho.",
-    deskBody: "Abre apps e sites, clica em botões pelo nome, preenche formulários, rola até você mandar parar e lê páginas inteiras.",
-    dragTitle: "Leva coisas de um app para outro.",
-    dragBody: "Acha o arquivo que você pediu e arrasta para um chat ou uma página de envio. Manda mensagem depois de conferir a conversa e te perguntar.",
-    playTitle: "Joga jogos de ritmo.",
-    playBody: "Olha a tela e joga círculos, sliders e pistas que caem no tempo, no Windows e no Linux.",
-    memoryTitle: "Lembra do que importa.",
-    memoryBody: "Anota sozinha, mostra as notas sob a barra e acha “aquele site sobre…” no histórico.",
-    riskTitle: "Pede antes do que é arriscado.",
-    riskBody: "Pagamento, compra e exclusão permanente sempre precisam de um clique. Senha e cartão não entram na memória.",
-    trySaying: "Experimenta dizer:",
-    quoteYoutube: "“Abre o YouTube no meu navegador”",
-    quoteScroll: "“Abre o último site sobre Rust que eu visitei”",
-    quoteMemory: "“Arrasta o PDF do contrato para o WhatsApp”",
-    quotePlay: "“Diz pro João no Discord que eu atraso 10 minutos”",
-    orbitNote: "registro da órbita",
-    demoTitle: "A Luna trabalhando",
-    tagLog: "anotação 02 · registro",
-    demoLead: "Ela abre a NASA no X, arrasta um relatório para um chat, preenche um formulário e joga um jogo de ritmo. O que aparece na tela é o MoonFall agindo. As páginas e o jogo são um palco feito para o filme.",
-    demoAria: "Filme do MoonFall",
-    saveFilm: "Baixar o filme · MP4",
-    notebookTitle: "O caderno da Luna",
-    tagNotebook: "anotação 03 · caderno de bordo",
-    notebookIdle: "Mexe o mouse. Eu te acompanho.",
+    introHint: "clique para pular",
+    look: "O que ela faz",
+    book: "Caderno",
+    download: "Baixar",
+    theme: "Trocar tema",
+    greet: "Oi. Sou a Luna.",
+    lead: "Fale com seu PC. Eu escuto, olho a tela e faço o que você pede. Abro programas, clico, digito, arrasto arquivos e até jogo por você.",
+    windows: "Baixar para Windows",
+    shortcut: "Grátis e de código aberto. Fale com <kbd>Alt</kbd> + <kbd>Espaço</kbd>.",
+    eyes: "ela está de olho em você",
+    sound: "▶  Assistir com som",
+    client: "Três campos e um clique em Salvar em cerca de 2 segundos. Velocidade real.",
+    report: "Ela encontra o relatório, anexa e pergunta antes de enviar.",
+    osu: "60 notas de 60, só de olhar para a tela.",
+    setup: "Deixe a Luna do seu jeito",
+    voiceShot: "Voz neste PC ou na nuvem com a sua chave",
+    notesShot: "As anotações ficam neste PC",
+    audioFail: "Não foi possível tocar a gravação. Tente de novo.",
+    meta: "Diga, e a Luna faz. Ela escuta, olha a tela e trabalha no seu PC.",
+    heroTitle: "Diga, e ela faz",
+    promptClient: "“Adiciona a Emma Stone como cliente.”",
+    promptReport: "“Manda o relatório do terceiro trimestre pra Emma.”",
+    promptOsu: "“Joga este mapa de osu! pra mim.”",
+    speakTitle: "Para quando você fala",
+    speakBody: "Fale por cima e ela fica quieta e escuta. A transcrição pode rodar no seu PC, com o NVIDIA Parakeet.",
+    appsTitle: "Conhece seus apps",
+    appsBody: "Acha botões e campos pelo nome, arrasta arquivos entre janelas e manda mensagem depois de te perguntar.",
+    remembersTitle: "Lembra",
+    remembersBody: "Anota sozinha, você pode editar, e acha uma página que você já visitou.",
+    asksTitle: "Pergunta antes",
+    asksBody: "Pagar, comprar e apagar de vez sempre precisam do seu clique.",
+    filmAria: "Filme do MoonFall. Clique para tocar com som.",
+    takeTitle: "Leve ela pra casa",
+    winBody: "Windows 10 e 11. Um arquivo, nada para instalar.",
+    debName: "Ubuntu, Debian",
+    debBody: "Ubuntu 24.04, Debian 13 e mais novos.",
+    tarName: "Outro Linux",
+    tarBody: "Descompacte e rode ./install.sh. Sem root.",
+    smartscreen: "O Windows pode mostrar o SmartScreen, porque o programa ainda não está assinado: escolha “Mais informações” e depois “Executar assim mesmo”. O macOS ainda é experimental.",
+    fromCode: "Instalar pelo código",
+    notebookTitle: "Caderno da Luna",
+    notebookLead: "Esta página dela é desenhada pelo MocidaUI, a mesma biblioteca que desenha o app.",
+    notebookIdle: "O que vamos fazer hoje?",
     notebookOpen: "abrindo o caderno…",
     notebookFail: "O caderno não abriu neste navegador.",
-    screensTitle: "As telas do app",
-    tagScreens: "anotação 04 · mapa das telas",
-    voiceAlt: "Ajustes de voz do MoonFall",
-    voiceCaption: "voz: Parakeet local, ou a nuvem com a sua chave",
-    memoryAlt: "Ajustes de memória do MoonFall",
-    memoryCaption: "memória: notas ficam neste PC",
-    downloadTitle: "Baixar",
-    tagLand: "anotação 05 · pouso",
-    downloadLead: "No Windows, abra o .exe. No Linux, use o .deb no Ubuntu ou Debian e o .tar.gz nas demais distribuições.",
-    sourceZip: "código-fonte · .zip",
-    howBuild: "como compilar",
-    experimental: "macOS ainda é experimental: use o código e as instruções de build.",
-    footer: "Luna é a mascote do MoonFall, feito por <a href=\"https://github.com/liy77\">liy77</a>. Interface em MocidaUI. Código em Mikasa.",
-    following: "te seguindo",
-    yay: "eba!",
-    yayDownload: "eba, vamos baixar!",
-    leftToFollow: "ela saiu pra te seguir",
+    notebookReady: "Feito com MocidaUI e Mikasa",
+    footer: "O MoonFall é feito por <a href=\"https://github.com/liy77\">Liy77</a>, com MocidaUI e Mikasa",
     sayHi: "Diz oi",
     ask: "Pergunta",
     hi: "Oi!",
@@ -167,24 +117,16 @@ let lang = document.documentElement.dataset.lang === "pt" ? "pt" : "en";
 let notebookReady = false;
 let notebookView;
 let mounting;
-function refreshNotebook() {
-  if (mounting) return mounting;
-  const requested = lang;
-  mounting = mountNotebook().catch(error => {
-    console.error(error);
-    status.textContent = t("notebookFail");
-  }).finally(() => {
-    mounting = null;
-    if (requested !== lang) refreshNotebook();
-  });
-  return mounting;
-}
+let pointerX = innerWidth * 0.7;
+let pointerY = innerHeight * 0.3;
+let heroCell = 12;
 
 function t(key) {
   return copy[lang][key];
 }
 
 function applyLang(next) {
+  silence();
   lang = next === "pt" ? "pt" : "en";
   localStorage.setItem("luna-lang", lang);
   document.documentElement.lang = lang === "pt" ? "pt-BR" : "en";
@@ -195,61 +137,43 @@ function applyLang(next) {
   document.querySelectorAll("[data-i18n-html]").forEach((el) => {
     el.innerHTML = t(el.dataset.i18nHtml);
   });
-  document.querySelectorAll("[data-i18n-alt]").forEach((el) => {
-    el.alt = t(el.dataset.i18nAlt);
-  });
   document.querySelectorAll("[data-i18n-aria]").forEach((el) => {
     el.setAttribute("aria-label", t(el.dataset.i18nAria));
   });
   document.querySelectorAll("[data-i18n-content]").forEach((el) => {
     el.setAttribute("content", t(el.dataset.i18nContent));
   });
-  document.querySelector("#lang-label").textContent = lang === "pt" ? "English" : "PT-BR";
+  document.querySelector("#lang-label").textContent = lang === "pt" ? "English" : "Português";
   const line = document.querySelector("#notebook-line");
-  if (line && (line.textContent === copy.en.notebookIdle || line.textContent === copy.pt.notebookIdle || line.textContent === copy.en.hi || line.textContent === copy.pt.hi || line.textContent === copy.en.question || line.textContent === copy.pt.question)) {
+  if (line) {
     if (line.textContent === copy.en.hi || line.textContent === copy.pt.hi) line.textContent = t("hi");
     else if (line.textContent === copy.en.question || line.textContent === copy.pt.question) line.textContent = t("question");
     else line.textContent = t("notebookIdle");
   }
-  if (status) status.textContent = notebookReady ? "Powered by MocidaUI and Mikasa" : t("notebookOpen");
-  if (heroNote && mode === "hero") heroNote.textContent = t("looking");
-  else if (heroNote && mode !== "hero") heroNote.textContent = t("leftToFollow");
-  const tag = follower.querySelector("span");
-  if (tag) tag.textContent = t("following");
-  applyTheme(document.documentElement.dataset.theme === "light" ? "light" : "dark");
+  if (status) status.textContent = notebookReady ? t("notebookReady") : t("notebookOpen");
   if (notebookReady) refreshNotebook();
 }
 
-const frames = Array.from({ length: 25 }, (_, i) => {
-  const src = `assets/luna/gaze-${String(i).padStart(2, "0")}.png`;
-  const img = new Image();
-  img.src = src;
-  return src;
-});
+function refreshNotebook() {
+  if (mounting) return mounting;
+  const requested = lang;
+  mounting = mountNotebook().catch((error) => {
+    console.error(error);
+    status.textContent = t("notebookFail");
+  }).finally(() => {
+    mounting = null;
+    if (requested !== lang) refreshNotebook();
+  });
+  return mounting;
+}
 
-const LEAVE_AT = 72;
-let pointerX = innerWidth * 0.72;
-let pointerY = innerHeight * 0.28;
-let followX = 0;
-let followY = 0;
-let heroCell = 12;
-let followCell = 12;
-let mode = "hero";
-let flight = 0;
+const frames = Array.from({ length: 25 }, (_, i) => `assets/luna/gaze-${String(i).padStart(2, "0")}.png`);
+frames.forEach((src) => { const img = new Image(); img.src = src; });
 
 function clamp(n, a, b) {
   return Math.max(a, Math.min(b, n));
 }
 
-function followerSize() {
-  return matchMedia("(max-width: 820px)").matches ? 72 : 108;
-}
-
-function setFollowerSize(size) {
-  follower.style.setProperty("--luna-size", `${size}px`);
-}
-
-// Same 5x5 gaze the app uses: gx/gy in -2..2, cell = (gy + 2) * 5 + (gx + 2).
 function gazeCell(el, x, y) {
   const rect = el.getBoundingClientRect();
   if (!rect.width) return 12;
@@ -262,203 +186,41 @@ function gazeCell(el, x, y) {
 }
 
 function paintGaze() {
-  if (mode === "hero") {
-    const nextHero = gazeCell(hero, pointerX, pointerY);
-    if (nextHero !== heroCell) {
-      heroCell = nextHero;
-      hero.src = frames[heroCell];
-    }
-    return;
+  const next = gazeCell(hero, pointerX, pointerY);
+  if (next !== heroCell) {
+    heroCell = next;
+    hero.src = frames[heroCell];
   }
-  const nextFollow = gazeCell(face, pointerX, pointerY);
-  if (nextFollow !== followCell) {
-    followCell = nextFollow;
-    face.src = frames[followCell];
-    hero.src = frames[followCell];
+  const faceArt = document.querySelector("#notebook-face");
+  if (faceArt && !notebook.classList.contains("is-talking")) {
+    const cell = gazeCell(faceArt, pointerX, pointerY);
+    const src = frames[cell];
+    if (faceArt.getAttribute("src") !== src) faceArt.src = src;
   }
 }
-
-function followTarget(size) {
-  return {
-    x: clamp(pointerX + 58, 8, innerWidth - size - 8),
-    y: clamp(pointerY + 52, 8, innerHeight - size - 28),
-  };
-}
-
-function hitElement() {
-  return document.elementsFromPoint(pointerX, pointerY).find((node) => node.closest?.(".sheet, .follower")) || null;
-}
-
-function pointerOnDownload() {
-  const el = hitElement();
-  return Boolean(el && el.closest(".downloads a, #baixar a"));
-}
-
-function pointerOnControl() {
-  if (pointerOnDownload()) return false;
-  const el = hitElement();
-  return Boolean(el && el.closest("a, button, video, #notebook"));
-}
-
-function placeFollower(x, y) {
-  followX = x;
-  followY = y;
-  follower.style.transform = `translate(${x}px, ${y}px)`;
-}
-
-function setHeroAway(away) {
-  stage.classList.toggle("is-empty", away);
-  heroNote.textContent = away ? t("leftToFollow") : t("looking");
-}
-
-function easeOut(t) {
-  return 1 - (1 - t) ** 3;
-}
-
-function fly(from, toSize, done) {
-  const start = performance.now();
-  const duration = reduceMotion ? 1 : 720;
-  const token = ++flight;
-  follower.classList.add("is-on");
-  follower.classList.remove("is-following");
-
-  function step(now) {
-    if (token !== flight) return;
-    const t = clamp((now - start) / duration, 0, 1);
-    const e = easeOut(t);
-    const size = from.width + (toSize - from.width) * e;
-    const target = mode === "returning"
-      ? { x: hero.getBoundingClientRect().left, y: hero.getBoundingClientRect().top }
-      : followTarget(size);
-    const end = mode === "returning"
-      ? { x: target.x, y: target.y }
-      : target;
-    setFollowerSize(size);
-    placeFollower(
-      from.left + (end.x - from.left) * e,
-      from.top + (end.y - from.top) * e,
-    );
-    paintGaze();
-    if (t < 1) requestAnimationFrame(step);
-    else done();
-  }
-  requestAnimationFrame(step);
-}
-
-function leaveHero() {
-  if (mode !== "hero") return;
-  const rect = hero.getBoundingClientRect();
-  mode = "leaving";
-  setHeroAway(true);
-  face.src = hero.src;
-  followCell = heroCell;
-  fly({ left: rect.left, top: rect.top, width: rect.width }, followerSize(), () => {
-    mode = "follow";
-    follower.classList.add("is-following");
-    setFollowerSize(followerSize());
-    syncScroll();
-  });
-}
-
-function returnHome() {
-  if (mode !== "follow") return;
-  mode = "returning";
-  const size = follower.offsetWidth || followerSize();
-  fly({ left: followX, top: followY, width: size }, hero.getBoundingClientRect().width, () => {
-    mode = "hero";
-    follower.classList.remove("is-on", "is-following");
-    setHeroAway(false);
-    setFollowerSize(followerSize());
-    syncScroll();
-  });
-}
-
-function snapFollow() {
-  mode = "follow";
-  setHeroAway(true);
-  const size = followerSize();
-  const target = followTarget(size);
-  setFollowerSize(size);
-  placeFollower(target.x, target.y);
-  follower.classList.add("is-on", "is-following");
-  face.src = hero.src;
-}
-
-function syncScroll() {
-  if (document.body.classList.contains("intro-lock")) {
-    if (scrollY) scrollTo(0, 0);
-    return;
-  }
-  if (mode === "leaving" || mode === "returning") return;
-  if (scrollY > LEAVE_AT && mode === "hero") leaveHero();
-  else if (scrollY <= LEAVE_AT && mode === "follow") returnHome();
-}
-
-function tick() {
-  const happy = pointerOnDownload() && !document.body.classList.contains("intro-lock");
-  follower.classList.toggle("is-happy", happy && mode === "follow");
-  stage.classList.toggle("is-happy", happy && mode === "hero");
-  const tag = follower.querySelector("span");
-  const caption = happy ? t("yay") : t("following");
-  if (tag && tag.textContent !== caption) tag.textContent = caption;
-  const note = happy ? t("yayDownload") : t("looking");
-  if (mode === "hero" && heroNote.textContent !== note) heroNote.textContent = note;
-  if (mode === "follow") {
-    follower.classList.toggle("is-clear", !happy && pointerOnControl());
-    const size = followerSize();
-    setFollowerSize(size);
-    if (reduceMotion) {
-      const parked = { x: innerWidth - size - 18, y: innerHeight - size - 36 };
-      placeFollower(parked.x, parked.y);
-    } else {
-      const target = followTarget(size);
-      placeFollower(
-        followX + (target.x - followX) * 0.14,
-        followY + (target.y - followY) * 0.14,
-      );
-    }
-  }
-  if (happy) {
-    if (face.getAttribute("src") !== frames[12]) face.src = frames[12];
-    if (hero.getAttribute("src") !== frames[12]) hero.src = frames[12];
-  } else {
-    paintGaze();
-  }
-  requestAnimationFrame(tick);
-}
-
-addEventListener("pointermove", (event) => {
-  pointerX = event.clientX;
-  pointerY = event.clientY;
-}, { passive: true });
-
-addEventListener("pointerdown", (event) => {
-  pointerX = event.clientX;
-  pointerY = event.clientY;
-}, { passive: true });
-
-addEventListener("scroll", syncScroll, { passive: true });
-addEventListener("resize", () => {
-  if (mode === "follow") setFollowerSize(followerSize());
-});
 
 function fitNotebook() {
   const width = notebook.clientWidth;
   const scale = Math.min(1, width / 560);
   scaleBox.style.transform = `scale(${scale})`;
-  notebook.style.setProperty("--scale", scale);
   notebook.style.height = `${280 * scale}px`;
   const faceArt = document.querySelector("#notebook-face");
   if (faceArt) {
-    faceArt.style.left = `${32 * scale}px`;
-    faceArt.style.top = `${58 * scale}px`;
-    faceArt.style.width = `${150 * scale}px`;
-    faceArt.style.height = `${150 * scale}px`;
+    faceArt.style.left = `${28 * scale}px`;
+    faceArt.style.top = `${72 * scale}px`;
+    faceArt.style.width = `${128 * scale}px`;
+    faceArt.style.height = `${128 * scale}px`;
+  }
+  const line = document.querySelector("#notebook-line");
+  if (line) {
+    line.style.fontSize = Math.max(15, 24 * scale) + "px";
+    line.style.left = `${176 * scale}px`;
+    line.style.top = `${108 * scale}px`;
   }
 }
 
 async function mountNotebook() {
-  const file = lang === "pt" ? "luna.mui?v=9" : "luna-en.mui?v=9";
+  const file = lang === "pt" ? "luna.mui?v=21" : "luna-en.mui?v=21";
   const [{ mount }, source] = await Promise.all([
     import("./play/host.js"),
     fetch(file).then((res) => {
@@ -469,7 +231,7 @@ async function mountNotebook() {
   notebookView?.destroy();
   notebookView = await mount(scaleBox, source);
   notebookReady = true;
-  status.textContent = "Powered by MocidaUI and Mikasa";
+  status.textContent = t("notebookReady");
   fitNotebook();
 }
 
@@ -483,10 +245,10 @@ async function openNotebook() {
     const line = document.querySelector("#notebook-line");
     if (label === t("sayHi") || label === "Say hi" || label === "Diz oi") {
       line.textContent = t("hi");
-      speakLuna(t("hi"));
-    } else if (label === t("ask") || label === "Ask" || label === "Pergunta") {
+      speakLuna("hi");
+    } else if (label === t("ask") || label === "Ask me" || label === "Ask" || label === "Pergunta") {
       line.textContent = t("question");
-      speakLuna(t("question"));
+      speakLuna("ask");
     }
   });
   await refreshNotebook();
@@ -499,24 +261,19 @@ const talkFrames = [
   "assets/luna/talk-half.png",
 ];
 let talkTimer = 0;
-let talkToken = 0;
 
-function notebookFace() {
-  return document.querySelector("#notebook-face");
-}
 
 function stopTalking() {
   clearInterval(talkTimer);
   talkTimer = 0;
-  const faceArt = notebookFace();
-  if (faceArt) faceArt.src = "assets/luna/gaze-12.png";
   notebook.classList.remove("is-talking");
+  paintGaze();
 }
 
 function startTalking() {
   stopTalking();
   notebook.classList.add("is-talking");
-  const faceArt = notebookFace();
+  const faceArt = document.querySelector("#notebook-face");
   let step = 0;
   talkTimer = setInterval(() => {
     step = (step + 1) % talkFrames.length;
@@ -524,63 +281,91 @@ function startTalking() {
   }, 120);
 }
 
-function femaleVoice() {
-  const prefix = lang === "pt" ? "pt" : "en";
-  const voices = speechSynthesis.getVoices().filter((item) => item.lang.toLowerCase().startsWith(prefix));
-  const female = lang === "pt"
-    ? /maria|francisca|luciana|helena|female/i
-    : /zira|aria|jenny|susan|samantha|hazel|female/i;
-  const local = voices.find((item) => female.test(item.name))
-    || voices.find((item) => !/daniel|david|mark|male/i.test(item.name))
-    || voices[0];
-  if (local) return local;
-  const anyFemale = speechSynthesis.getVoices().find((item) => /maria|zira|aria|jenny|susan|samantha|hazel|francisca|luciana|helena|female/i.test(item.name));
-  return anyFemale || null;
-}
 
-function speakLuna(line) {
-  if (!window.speechSynthesis) return;
-  const speak = () => {
-    const token = ++talkToken;
-    speechSynthesis.cancel();
-    stopTalking();
-    const utter = new SpeechSynthesisUtterance(line);
-    utter.lang = lang === "pt" ? "pt-BR" : "en-US";
-    utter.rate = 0.94;
-    utter.pitch = 1;
-    const chosen = femaleVoice();
-    if (chosen) utter.voice = chosen;
-    notebook.dataset.voice = chosen ? chosen.name : "";
-    utter.onstart = () => { if (token === talkToken) startTalking(); };
-    utter.onend = () => { if (token === talkToken) stopTalking(); };
-    utter.onerror = () => { if (token === talkToken) stopTalking(); };
-    speechSynthesis.speak(utter);
+// Rendered once with Kokoro af_heart at the film's 1.1x speed.
+const lines = new Map(["en-hi", "en-ask", "pt-hi", "pt-ask"].map(key =>
+  [key, new Audio("assets/audio/" + key + ".mp3")]));
+let playing = null;
+function silence() {
+  if (!playing) return;
+  playing.onplaying = playing.onended = playing.onerror = null;
+  playing.pause();
+  playing.currentTime = 0;
+  playing = null;
+  stopTalking();
+}
+function speakLuna(key) {
+  silence();
+  demo.pause();
+  status.textContent = t("notebookReady");
+  const sample = lines.get(lang + "-" + key);
+  playing = sample;
+  const fail = () => {
+    if (playing !== sample || sample.onerror !== fail) return;
+    silence();
+    status.textContent = t("audioFail");
   };
-  if (speechSynthesis.getVoices().length) speak();
-  else speechSynthesis.addEventListener("voiceschanged", speak, { once: true });
+  sample.onplaying = startTalking;
+  sample.onended = silence;
+  sample.onerror = fail;
+  sample.play().catch(fail);
 }
-
-const demo = document.querySelector("#demo-video");
-new IntersectionObserver(([entry]) => {
-  if (!entry.isIntersecting) demo.pause();
-}).observe(demo);
-
-const themeBtn = document.querySelector("#theme-btn");
-
-function applyTheme(theme) {
-  document.documentElement.dataset.theme = theme;
-  localStorage.setItem("luna-theme", theme);
-  document.querySelector("#theme-label").textContent = theme === "dark" ? t("themeLight") : t("themeDark");
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const clip = document.querySelector("#clip");
+const prompts = document.querySelectorAll("[data-example]");
+for (const button of prompts) {
+  button.onclick = () => {
+    for (const item of prompts) item.setAttribute("aria-pressed", String(item === button));
+    const key = button.dataset.example;
+    const caption = document.querySelector("#clip-note");
+    caption.dataset.i18n = key;
+    caption.textContent = t(key);
+    clip.src = "media/" + key + ".mp4";
+    clip.play().catch(() => { clip.controls = true; });
+  };
 }
+clip.controls = reduceMotion;
+const sound = document.querySelector("#sound");
+demo.onplay = () => { if (!demo.muted) silence(); };
+demo.onvolumechange = () => {
+  sound.hidden = !demo.muted;
+  if (!demo.muted && !demo.paused) silence();
+};
+sound.onclick = () => {
+  silence();
+  demo.muted = false;
+  demo.currentTime = 0;
+  demo.play().catch(() => { demo.controls = true; });
+};
+const observer = new IntersectionObserver(entries => {
+  for (const {target, isIntersecting} of entries) {
+    if (!isIntersecting) target.pause();
+    else if (!reduceMotion && target.muted && !playing) target.play().catch(() => {});
+  }
+}, {threshold: 0.32});
+observer.observe(demo);
+observer.observe(clip);
+const theme = document.querySelector("#theme-btn");
+function applyTheme(value) {
+  document.documentElement.dataset.theme = value;
+  theme.firstElementChild.textContent = value === "dark" ? "☼" : "☾";
+  localStorage.setItem("luna-theme", value);
+}
+theme.onclick = () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+applyTheme(document.documentElement.dataset.theme);
 
-applyLang(lang);
-themeBtn.addEventListener("click", () => {
-  applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
-});
+addEventListener("pointermove", (event) => {
+  pointerX = event.clientX;
+  pointerY = event.clientY;
+  paintGaze();
+}, { passive: true });
+
 document.querySelector("#lang-btn").addEventListener("click", () => {
   applyLang(lang === "pt" ? "en" : "pt");
 });
 
+applyLang(lang);
+openNotebook();
 const intro = document.querySelector("#intro");
 const introHint = document.querySelector("#intro-hint");
 const meteorSound = new Audio("assets/meteor.wav");
@@ -595,7 +380,7 @@ meteorSound.addEventListener("playing", () => {
 
 let meteorRun = 0;
 let introTimer = 0;
-let waitingForSound = false;
+
 let leavingSpace = false;
 
 function fadeMeteorSound() {
@@ -819,16 +604,6 @@ function flyMeteor() {
   requestAnimationFrame(frame);
 }
 
-function beginMeteor() {
-  waitingForSound = false;
-  if (introHint) introHint.hidden = true;
-  meteorSound.currentTime = 0;
-  meteorSound.play().catch(() => {});
-  flyMeteor();
-  clearTimeout(introTimer);
-  introTimer = setTimeout(finishIntro, 3400);
-}
-
 function leaveSpace() {
   const canvas = document.querySelector("#intro-sky");
   if (!canvas) return;
@@ -864,7 +639,7 @@ addEventListener("keydown", (event) => {
   if (event.key === "Escape") return finishIntro();
   if (["Enter", " "].includes(event.key)) {
     event.preventDefault();
-    if (waitingForSound) beginMeteor(); else finishIntro();
+    finishIntro();
     return;
   }
   if (["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " ", "Spacebar"].includes(event.key)) {
@@ -872,39 +647,14 @@ addEventListener("keydown", (event) => {
   }
 });
 
-if (!reduceMotion && intro && !location.hash) {
-  intro.hidden = false;
-  introTimer = setTimeout(finishIntro, 4500);
-  lockIntroScroll();
-  document.body.classList.add("is-intro");
-  meteorSound.play().then(() => {
-    if (leavingSpace) return;
-    clearTimeout(introTimer);
-    flyMeteor();
-    introTimer = setTimeout(finishIntro, 3400);
-  }).catch(() => {
-    if (leavingSpace) return;
-    waitingForSound = true;
-    if (introHint) introHint.hidden = false;
-    drawSky(document.querySelector("#intro-sky"), [], []);
-    clearTimeout(introTimer);
-    introTimer = setTimeout(() => {
-      waitingForSound = false;
-      if (introHint) introHint.hidden = true;
-      flyMeteor();
-      introTimer = setTimeout(finishIntro, 2550);
-    }, 1150);
-  });
-  intro.addEventListener("click", () => {
-    if (waitingForSound) beginMeteor();
-    else finishIntro();
-  });
-} else {
-  intro?.remove();
-  unlockIntroScroll();
-}
 
-setFollowerSize(followerSize());
-if (scrollY > LEAVE_AT) snapFollow();
-tick();
-openNotebook();
+if (!reduceMotion && !location.hash && !sessionStorage.getItem("landed")) {
+  sessionStorage.setItem("landed", "1");
+  intro.hidden = false;
+  document.body.classList.add("is-intro");
+  lockIntroScroll();
+  intro.addEventListener("click", finishIntro);
+  introTimer = setTimeout(finishIntro, 3100);
+  meteorSound.play().catch(() => {});
+  flyMeteor();
+} else intro.remove();
