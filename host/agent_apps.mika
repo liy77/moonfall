@@ -586,7 +586,7 @@ impl Turn<'_> {
                 return false
             }
             if let Some(after) = looker.as_mut().and_then(|l| l.look(window)) {
-                if after.len() != before.len() || after.iter().zip(&before).filter(|(a, b)| a != b).count() > 12 {
+                if capture::changed(&before, &after) > 12 {
                     return true
                 }
             }

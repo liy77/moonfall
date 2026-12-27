@@ -702,12 +702,13 @@ pub mod grip {
 
     impl Turn {
         pub func Self at(pill: isize, (x, y): (i32, i32)) {
+            crate::cursor::glide(x, y)
             return Self { _back: GiveBack(crate::cursor::pointer()), _uncover: Uncover::at(pill, x, y) }
         }
     }
 
     pub func bool go(x: i32, y: i32) {
-        crate::cursor::glide(x, y)
+        crate::cursor::follow(x, y)
         unsafe { SetCursorPos(x, y) };
         return send(&[mouse_at(0, x, y)])
     }
@@ -1068,6 +1069,8 @@ mod non_win {
 
     pub func Result<(), String> click_at(x: i32, y: i32, button: &str, count: u32, _pill: isize) {
         crate::cursor::glide(x, y)
+        _back = GiveBack::new()
+        crate::cursor::tap()
         return sys::click(x, y, button, count.clamp(1, 3))
     }
 
@@ -1076,16 +1079,40 @@ mod non_win {
         return sys::move_to(x, y)
     }
 
+    /// Where Luna has a pointer of her own, the person's goes back to where it was.
+    pub(crate) struct GiveBack(Option<(i32, i32)>);
+
+    impl GiveBack {
+        func Self new() {
+            return Self(cfg!(target_os = "linux").then(crate::cursor::pointer))
+        }
+    }
+
+    impl Drop for GiveBack {
+        func void drop(&mut self) {
+            if let Some((x, y)) = self.0 {
+                std::thread::sleep(Duration::from_millis(60))
+                let _ = sys::move_to(x, y)
+            }
+        }
+    }
+
     /// What `drag` and `hold` below move, press and let go with.
     pub mod grip {
-        pub import {go, button, keys} from super::sys
+        import {GiveBack, sys} from super
+        pub import {button, keys} from super::sys
 
-        pub struct Turn;
+        pub struct Turn { _back: GiveBack }
+
+        pub func bool go(x: i32, y: i32) {
+            crate::cursor::follow(x, y)
+            return sys::go(x, y)
+        }
 
         impl Turn {
             pub func Self at(_pill: isize, (x, y): (i32, i32)) {
                 crate::cursor::glide(x, y)
-                return Turn
+                return Turn { _back: GiveBack::new() }
             }
         }
     }
@@ -1093,6 +1120,7 @@ mod non_win {
     /// Turns the wheel over a point, or wherever the pointer is; about 100 pixels a notch,
     /// positive DY scrolls down.
     pub func Result<(), String> scroll_at(point: Option<(i32, i32)>, dx: i32, dy: i32, _pill: isize) {
+        _back = point.map(|_| GiveBack::new())
         if let Some((x, y)) = point {
             crate::cursor::glide(x, y)
             sys::move_to(x, y)?

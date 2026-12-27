@@ -2,15 +2,10 @@
 // acts there and ripples on a click, so the person sees where it works while their own pointer
 // stays theirs. Next to it the agent leaves short comment balloons that stay pinned where it
 // acted and fade on their own. All of it exists only during an agent turn; its thread ends
-// with the turn.
+// with the turn. `live` moves and draws it on Windows and Linux; `sys` puts pixels on the screen.
 
 #[cfg(target_os = "windows")]
-mod win {
-import { channel, Receiver, RecvTimeoutError, Sender } from @mpsc
-import { Mutex } from @sync
-import { JoinHandle } from @thread
-import { Duration, Instant } from @time
-
+mod sys {
 type Hwnd = isize
 
 #[repr(C)]
@@ -180,185 +175,6 @@ const PM_REMOVE: u32 = 0x1
 const MONITOR_DEFAULTTONEAREST: u32 = 2
 pub const PER_MONITOR_AWARE_V2: isize = -4
 
-/// The arrow, tip at the origin, in 96-dpi pixels.
-const ARROW: [(f32, f32); 7] = [(0., 0.), (0., 17.), (4.3, 13.1), (7.2, 19.6), (10., 18.4), (7.1, 12.), (12.3, 12.)]
-/// Window side and the tip's place in it, in 96-dpi pixels; the margin holds the click ripple.
-const SIDE: f32 = 64.
-const TIP: f32 = 22.
-const RIPPLE_MAX: f32 = 20.
-const FRAME: Duration = Duration::from_millis(8)
-
-enum Cmd {
-    Glide(i32, i32, Sender<()>),
-    Tap,
-    Note(String),
-}
-
-/// How long a balloon stays, how many stay at once, and how long a note waits for the pointer
-/// to reach the step it belongs to before it appears where the pointer is.
-const BALLOON_LIFE: Duration = Duration::from_millis(6500)
-const MAX_BALLOONS: usize = 4
-const NOTE_WAIT: Duration = Duration::from_millis(700)
-
-static CHANNEL: Mutex<Option<Sender<Cmd>>> = Mutex::new(None)
-
-/// Shows the pointer for one agent turn; dropping it fades the pointer out and ends its thread.
-pub struct Session {
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Session {
-    pub func Self start() {
-        let (tx, rx) = channel()
-        mut start = Point::default()
-        unsafe { GetCursorPos(&mut start) };
-        thread = std::thread::Builder::new().name("moonfall-cursor".into()).spawn(move || run(rx, start)).ok()
-        if thread.is_some() {
-            if let Ok(mut slot) = CHANNEL.lock() {
-                *slot = Some(tx)
-            }
-        }
-        return Self { thread }
-    }
-}
-
-impl Drop for Session {
-    func void drop(&mut self) {
-        if let Ok(mut slot) = CHANNEL.lock() {
-            slot.take();
-        }
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join()
-        }
-    }
-}
-
-/// Where the person's pointer is, on screen.
-pub func (i32, i32) pointer() {
-    mut p = Point::default()
-    unsafe { GetCursorPos(&mut p) };
-    return (p.x, p.y)
-}
-
-/// Moves the agent's pointer to a screen point and waits until it arrives.
-pub func void glide(x: i32, y: i32) {
-    let Some(tx) = CHANNEL.lock().ok().and_then(|s| s.clone()) else { return }
-    let (done, arrived) = channel()
-    if tx.send(Cmd::Glide(x, y, done)).is_ok() {
-        let _ = arrived.recv_timeout(Duration::from_millis(1500))
-    }
-}
-
-/// A click ripple where the pointer is; does not wait for the animation.
-pub func void tap() {
-    if let Some(tx) = CHANNEL.lock().ok().and_then(|s| s.clone()) {
-        let _ = tx.send(Cmd::Tap)
-    }
-}
-
-/// A comment balloon beside the step the agent is about to take; it appears when the pointer
-/// arrives there (or where the pointer is, for steps without a place).
-pub func void note(text: &str) {
-    text: String = text.split_whitespace().collect::<Vec<_>>().join(" ")
-    if text.is_empty() {
-        return
-    }
-    if let Some(tx) = CHANNEL.lock().ok().and_then(|s| s.clone()) {
-        let _ = tx.send(Cmd::Note(text))
-        return
-    }
-    // Standalone Liquid Glass balloon with arrow when no cursor session is active.
-    let _ = std::thread::Builder::new().name("moonfall-balloon".into()).spawn(move || {
-        unsafe { SetThreadDpiAwarenessContext(PER_MONITOR_AWARE_V2) };
-        mut pt = Point { x: 0, y: 0 }
-        unsafe { GetCursorPos(&mut pt) };
-        let Some(mut b) = Balloon::create((pt.x, pt.y), &text) else { return }
-        while b.update(Instant::now()) {
-            mut msg = Msg::default()
-            while unsafe { PeekMessageW(&mut msg, 0, 0, 0, PM_REMOVE) } != 0 {
-                unsafe {
-                    TranslateMessage(&msg)
-                    DispatchMessageW(&msg);
-                }
-            }
-            std::thread::sleep(FRAME);
-        }
-    })
-}
-
-func void run(rx: Receiver<Cmd>, start: Point) {
-    unsafe { SetThreadDpiAwarenessContext(PER_MONITOR_AWARE_V2) };
-    let Some(mut layer) = Layer::create(start) else { return }
-    layer.fade(0., 1., 140)
-    mut balloons: Vec<Balloon> = Vec::new()
-    mut pending: Option<(String, Instant)> = None
-    loop {
-        layer.pump()
-        wait = if balloons.is_empty() && pending.is_none() { 100 } else { 16 }
-        match rx.recv_timeout(Duration::from_millis(wait)) {
-            Ok(Cmd::Glide(x, y, done)) => {
-                layer.glide(x, y)
-                let _ = done.send(())
-                if let Some((text, _)) = pending.take() {
-                    place(&mut balloons, &layer, &text);
-                }
-            }
-            Ok(Cmd::Tap) => layer.tap(),
-            Ok(Cmd::Note(text)) => {
-                if let Some((earlier, _)) = pending.replace((text, Instant::now())) {
-                    place(&mut balloons, &layer, &earlier);
-                }
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
-        }
-        if pending.as_ref().is_some_and(|(_, at)| at.elapsed() >= NOTE_WAIT) {
-            let (text, _) = pending.take().expect("pending note")
-            place(&mut balloons, &layer, &text);
-        }
-        now = Instant::now()
-        balloons.retain_mut(|b| b.update(now));
-    }
-    // The pointer and the balloons leave together.
-    started = Instant::now()
-    fading: Vec<f32> = balloons.iter().map(|b| b.alpha).collect()
-    loop {
-        t = (started.elapsed().as_secs_f32() * 1000. / 220.).min(1.)
-        layer.alpha = 1. - t
-        layer.present(false)
-        for (b, from) in balloons.iter_mut().zip(&fading) {
-            b.alpha = from * (1. - t)
-            b.present();
-        }
-        layer.pump()
-        if t >= 1. {
-            break
-        }
-        std::thread::sleep(FRAME);
-    }
-}
-
-func void place(balloons: &mut Vec<Balloon>, layer: &Layer, text: &str) {
-    anchor = (layer.pos.0.round() as i32, layer.pos.1.round() as i32)
-    // A new balloon on the same spot replaces the one there.
-    for b in balloons.iter_mut() {
-        if (b.anchor.0 - anchor.0).abs() < 24 && (b.anchor.1 - anchor.1).abs() < 24 {
-            b.leave();
-        }
-    }
-    staying = balloons.iter().filter(|b| !b.leaving()).count()
-    if staying >= MAX_BALLOONS {
-        if let Some(oldest) = balloons.iter_mut().find(|b| !b.leaving()) {
-            oldest.leave();
-        }
-    }
-    if let Some(b) = Balloon::create(anchor, text) {
-        balloons.push(b);
-    }
-    // The pointer stays above its balloons.
-    unsafe { SetWindowPos(layer.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
-}
-
 func Hwnd create_layer_window() {
     class: Vec<u16> = "MoonFallAgentCursor".encode_utf16().chain(Some(0)).collect()
     instance = unsafe { GetModuleHandleW(std::ptr::null()) }
@@ -444,6 +260,775 @@ const DT_END_ELLIPSIS: u32 = 0x8000
 const ANTIALIASED_QUALITY: u32 = 4
 const TRANSPARENT_BK: i32 = 1
 
+unsafe extern "system" func isize layer_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) {
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// How many pixels a point has there, 1 for 96 dpi.
+pub func f32 scale_at(x: i32, y: i32) {
+    let (mut dx, mut dy) = (96u32, 96u32)
+    monitor = unsafe { MonitorFromPoint(Point { x, y }, MONITOR_DEFAULTTONEAREST) }
+    if unsafe { GetDpiForMonitor(monitor, 0, &mut dx, &mut dy) } != 0 {
+        dx = 96
+    }
+    return dx.max(96) as f32 / 96.
+}
+
+/// Where windows may go on the monitor of this point: left, top, right, bottom.
+pub func (i32, i32, i32, i32) work_at(x: i32, y: i32) {
+    monitor = unsafe { MonitorFromPoint(Point { x, y }, MONITOR_DEFAULTTONEAREST) }
+    mut info = MonitorInfo { size: std::mem::size_of::<MonitorInfo>() as u32, ..Default::default() }
+    if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+        return (i32::MIN / 2, i32::MIN / 2, i32::MAX / 2, i32::MAX / 2)
+    }
+    return (info.work.left, info.work.top, info.work.right, info.work.bottom)
+}
+
+/// The thread that draws uses real pixels.
+pub func void begin() {
+    unsafe { SetThreadDpiAwarenessContext(PER_MONITOR_AWARE_V2) };
+}
+
+/// Where the person's pointer is, on screen.
+pub func (i32, i32) pointer() {
+    mut p = Point::default()
+    unsafe { GetCursorPos(&mut p) };
+    return (p.x, p.y)
+}
+
+/// A comment ready to be drawn: its size once wrapped, and how much of each pixel it covers.
+pub struct Text {
+    font: isize,
+    wide: Vec<u16>,
+    pub size: (i32, i32),
+}
+
+impl Text {
+    pub func Option<Self> new(text: &str, scale: f32, widest: i32) {
+        px = |v: f32| (v * scale).round() as i32
+        wide: Vec<u16> = text.encode_utf16().collect()
+        face: Vec<u16> = "Segoe UI".encode_utf16().chain(Some(0)).collect()
+        font = unsafe { CreateFontW(-px(13.), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY, 0, face.as_ptr()) }
+        if font == 0 {
+            return None
+        }
+        mut text = Self { font, wide, size: (0, 0) }
+        measure = Canvas::new(1, 1)?
+        old = unsafe { SelectObject(measure.dc, font) }
+        mut r = Rect { left: 0, top: 0, right: widest, bottom: 0 }
+        unsafe { DrawTextW(measure.dc, text.wide.as_ptr(), text.wide.len() as i32, &mut r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX) };
+        unsafe { SelectObject(measure.dc, old) };
+        text.size = (r.right, r.bottom.min(px(13.) * 4))
+        return Some(text)
+    }
+
+    /// Drawn at `x`, `y` with the size `tw`, `th` on a sheet of `w` by `h`.
+    pub func Option<Vec<f32>> coverage(&self, w: i32, h: i32, (x, y, tw, th): (i32, i32, i32, i32)) {
+        mut sheet = Canvas::new(w, h)?
+        mut r = Rect { left: x, top: y, right: x + tw, bottom: y + th }
+        unsafe {
+            old = SelectObject(sheet.dc, self.font)
+            SetBkMode(sheet.dc, TRANSPARENT_BK)
+            SetTextColor(sheet.dc, 0x00ff_ffff)
+            DrawTextW(sheet.dc, self.wide.as_ptr(), self.wide.len() as i32, &mut r, DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS)
+            SelectObject(sheet.dc, old);
+        }
+        return Some(sheet.pixels().iter().map(|p| ((p >> 8) & 0xff) as f32 / 255.).collect())
+    }
+}
+
+impl Drop for Text {
+    func void drop(&mut self) {
+        unsafe { DeleteObject(self.font) };
+    }
+}
+
+/// A window that takes no clicks and shows premultiplied 0xAARRGGBB pixels.
+pub struct Surface {
+    hwnd: Hwnd,
+    canvas: Canvas,
+}
+
+impl Surface {
+    pub func Option<Self> new(w: i32, h: i32) {
+        canvas = Canvas::new(w, h)?
+        hwnd = create_layer_window()
+        return (hwnd != 0).then_some(Self { hwnd, canvas })
+    }
+
+    pub func &mut [u32] pixels(&mut self) {
+        return self.canvas.pixels()
+    }
+
+    /// Shows it at a place; `drawn` when its pixels changed.
+    pub func void present(&mut self, (x, y): (i32, i32), alpha: f32, drawn: bool) {
+        place = Point { x, y }
+        size = Size { cx: self.canvas.w, cy: self.canvas.h }
+        src = Point::default()
+        blend = Blend { op: 0, flags: 0, alpha: (alpha.clamp(0., 1.) * 255.).round() as u8, format: AC_SRC_ALPHA }
+        unsafe {
+            if drawn {
+                UpdateLayeredWindow(self.hwnd, 0, &place, &size, self.canvas.dc, &src, 0, &blend, ULW_ALPHA);
+            } else {
+                UpdateLayeredWindow(self.hwnd, 0, &place, std::ptr::null(), 0, std::ptr::null(), 0, &blend, ULW_ALPHA);
+            }
+        }
+    }
+
+    pub func void show(&mut self) {
+        unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
+    }
+
+    /// Over every other window.
+    pub func void raise(&self) {
+        unsafe { SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+    }
+}
+
+impl Drop for Surface {
+    func void drop(&mut self) {
+        unsafe { DestroyWindow(self.hwnd) };
+    }
+}
+
+/// Answers what the system asked the windows of this thread.
+pub func void pump() {
+    mut msg = Msg::default()
+    while unsafe { PeekMessageW(&mut msg, 0, 0, 0, PM_REMOVE) } != 0 {
+        unsafe {
+            TranslateMessage(&msg)
+            DispatchMessageW(&msg);
+        }
+    }
+}
+}
+
+#[cfg(target_os = "linux")]
+mod sys {
+import { c_char, c_int, c_long, c_uint, c_ulong, c_void } from @c
+
+#[repr(C)]
+struct VisualInfo {
+    visual: *mut c_void,
+    visual_id: c_ulong,
+    screen: c_int,
+    depth: c_int,
+    class: c_int,
+    masks: [c_ulong; 3],
+    colormap_size: c_int,
+    bits_per_rgb: c_int,
+}
+
+#[repr(C)]
+struct WindowAttributes {
+    background_pixmap: c_ulong,
+    background_pixel: c_ulong,
+    border_pixmap: c_ulong,
+    border_pixel: c_ulong,
+    bit_gravity: c_int,
+    win_gravity: c_int,
+    backing_store: c_int,
+    backing_planes: c_ulong,
+    backing_pixel: c_ulong,
+    save_under: c_int,
+    event_mask: c_long,
+    do_not_propagate_mask: c_long,
+    override_redirect: c_int,
+    colormap: c_ulong,
+    cursor: c_ulong,
+}
+
+#[repr(C)]
+struct Strip {
+    x: i16,
+    y: i16,
+    width: u16,
+    height: u16,
+}
+
+#[link(name = "X11")]
+extern "C" {
+    fn XOpenDisplay(name: *const c_char) -> *mut c_void;
+    fn XCloseDisplay(display: *mut c_void) -> c_int;
+    fn XDefaultScreen(display: *mut c_void) -> c_int;
+    fn XRootWindow(display: *mut c_void, screen: c_int) -> c_ulong;
+    fn XDefaultVisual(display: *mut c_void, screen: c_int) -> *mut c_void;
+    fn XDefaultDepth(display: *mut c_void, screen: c_int) -> c_int;
+    fn XMatchVisualInfo(display: *mut c_void, screen: c_int, depth: c_int, class: c_int, info: *mut VisualInfo) -> c_int;
+    fn XCreateColormap(display: *mut c_void, window: c_ulong, visual: *mut c_void, alloc: c_int) -> c_ulong;
+    fn XCreateWindow(
+        display: *mut c_void, parent: c_ulong, x: c_int, y: c_int, width: c_uint, height: c_uint, border: c_uint,
+        depth: c_int, class: c_uint, visual: *mut c_void, mask: c_ulong, attributes: *mut WindowAttributes,
+    ) -> c_ulong;
+    fn XCreatePixmap(display: *mut c_void, window: c_ulong, width: c_uint, height: c_uint, depth: c_uint) -> c_ulong;
+    fn XSetWindowBackgroundPixmap(display: *mut c_void, window: c_ulong, pixmap: c_ulong) -> c_int;
+    fn XClearWindow(display: *mut c_void, window: c_ulong) -> c_int;
+    fn XMapRaised(display: *mut c_void, window: c_ulong) -> c_int;
+    fn XRaiseWindow(display: *mut c_void, window: c_ulong) -> c_int;
+    fn XMoveWindow(display: *mut c_void, window: c_ulong, x: c_int, y: c_int) -> c_int;
+    fn XInternAtom(display: *mut c_void, name: *const c_char, only_if_exists: c_int) -> c_ulong;
+    fn XGetSelectionOwner(display: *mut c_void, selection: c_ulong) -> c_ulong;
+    fn XChangeProperty(display: *mut c_void, window: c_ulong, property: c_ulong, kind: c_ulong, format: c_int, mode: c_int, data: *const u8, count: c_int) -> c_int;
+    fn XResourceManagerString(display: *mut c_void) -> *const c_char;
+    fn XFlush(display: *mut c_void) -> c_int;
+}
+
+#[link(name = "Xext")]
+extern "C" {
+    fn XShapeCombineRectangles(display: *mut c_void, window: c_ulong, kind: c_int, x: c_int, y: c_int, rects: *const Strip, count: c_int, op: c_int, ordering: c_int);
+}
+
+#[link(name = "cairo")]
+extern "C" {
+    fn cairo_image_surface_create(format: c_int, width: c_int, height: c_int) -> *mut c_void;
+    fn cairo_image_surface_create_for_data(data: *mut u8, format: c_int, width: c_int, height: c_int, stride: c_int) -> *mut c_void;
+    fn cairo_image_surface_get_data(surface: *mut c_void) -> *mut u8;
+    fn cairo_image_surface_get_stride(surface: *mut c_void) -> c_int;
+    fn cairo_xlib_surface_create(display: *mut c_void, drawable: c_ulong, visual: *mut c_void, width: c_int, height: c_int) -> *mut c_void;
+    fn cairo_surface_flush(surface: *mut c_void);
+    fn cairo_surface_destroy(surface: *mut c_void);
+    fn cairo_create(surface: *mut c_void) -> *mut c_void;
+    fn cairo_destroy(cr: *mut c_void);
+    fn cairo_set_operator(cr: *mut c_void, operator: c_int);
+    fn cairo_set_source_rgba(cr: *mut c_void, r: f64, g: f64, b: f64, a: f64);
+    fn cairo_set_source_surface(cr: *mut c_void, surface: *mut c_void, x: f64, y: f64);
+    fn cairo_paint(cr: *mut c_void);
+    fn cairo_paint_with_alpha(cr: *mut c_void, alpha: f64);
+    fn cairo_move_to(cr: *mut c_void, x: f64, y: f64);
+}
+
+#[link(name = "pangocairo-1.0")]
+extern "C" {
+    fn pango_cairo_create_layout(cr: *mut c_void) -> *mut c_void;
+    fn pango_cairo_show_layout(cr: *mut c_void, layout: *mut c_void);
+}
+
+#[link(name = "pango-1.0")]
+extern "C" {
+    fn pango_font_description_from_string(text: *const c_char) -> *mut c_void;
+    fn pango_font_description_free(font: *mut c_void);
+    fn pango_layout_set_font_description(layout: *mut c_void, font: *const c_void);
+    fn pango_layout_set_text(layout: *mut c_void, text: *const c_char, length: c_int);
+    fn pango_layout_set_width(layout: *mut c_void, width: c_int);
+    fn pango_layout_set_height(layout: *mut c_void, height: c_int);
+    fn pango_layout_set_wrap(layout: *mut c_void, wrap: c_int);
+    fn pango_layout_set_ellipsize(layout: *mut c_void, ellipsize: c_int);
+    fn pango_layout_get_pixel_size(layout: *mut c_void, width: *mut c_int, height: *mut c_int);
+}
+
+#[link(name = "gobject-2.0")]
+extern "C" {
+    fn g_object_unref(object: *mut c_void);
+}
+
+const TRUE_COLOR: c_int = 4
+const INPUT_OUTPUT: c_uint = 1
+const CW_BACK_PIXEL: c_ulong = 1 << 1
+const CW_BORDER_PIXEL: c_ulong = 1 << 3
+const CW_OVERRIDE_REDIRECT: c_ulong = 1 << 9
+const CW_COLORMAP: c_ulong = 1 << 13
+const SHAPE_BOUNDING: c_int = 0
+const SHAPE_INPUT: c_int = 2
+const XA_ATOM: c_ulong = 4
+const FORMAT_ARGB32: c_int = 0
+const OPERATOR_SOURCE: c_int = 1
+const OPERATOR_OVER: c_int = 2
+const PANGO_SCALE: i32 = 1024
+const WRAP_WORD_CHAR: c_int = 2
+const ELLIPSIZE_END: c_int = 3
+
+func std::ffi::CString cstr(text: &str) {
+    return std::ffi::CString::new(text).unwrap_or_default()
+}
+
+pub func void begin() {}
+
+pub func void pump() {}
+
+/// Where the person's pointer is, on screen.
+pub func (i32, i32) pointer() {
+    return crate::uia::pointer()
+}
+
+/// How many pixels a point has: what the desktop was scaled to.
+pub func f32 scale_at(_x: i32, _y: i32) {
+    static SCALE: std::sync::OnceLock<f32> = std::sync::OnceLock::new()
+    return *SCALE.get_or_init(|| {
+        if let Some(scale) = std::env::var("GDK_SCALE").ok().and_then(|s| s.parse::<f32>().ok()).filter(|s| *s >= 1.) {
+            return scale
+        }
+        unsafe {
+            display = XOpenDisplay(std::ptr::null())
+            if display.is_null() {
+                return 1.
+            }
+            resources = XResourceManagerString(display)
+            text = if resources.is_null() { String::new() } else { std::ffi::CStr::from_ptr(resources).to_string_lossy().into_owned() }
+            XCloseDisplay(display)
+            dpi = text.lines().find_map(|l| l.strip_prefix("Xft.dpi:")).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(96.)
+            (dpi / 96.).clamp(1., 4.)
+        }
+    })
+}
+
+/// Where windows may go on the monitor of this point: left, top, right, bottom.
+pub func (i32, i32, i32, i32) work_at(x: i32, y: i32) {
+    list = crate::tray::displays()
+    found = list.iter().find(|d| x >= d.bounds.0 && x < d.bounds.2 && y >= d.bounds.1 && y < d.bounds.3)
+    return found.map_or((i32::MIN / 2, i32::MIN / 2, i32::MAX / 2, i32::MAX / 2), |d| d.work)
+}
+
+/// A comment ready to be drawn: its size once wrapped, and how much of each pixel it covers.
+pub struct Text {
+    text: std::ffi::CString,
+    font: String,
+    widest: i32,
+    pub size: (i32, i32),
+}
+
+impl Text {
+    pub func Option<Self> new(text: &str, scale: f32, widest: i32) {
+        mut text = Self { text: cstr(text), font: format!("Sans 600 {}px", (13. * scale).round()), widest, size: (0, 0) }
+        text.size = text.draw(1, 1, 0, 0)?.1
+        return Some(text)
+    }
+
+    func Option<(Vec<f32>, (i32, i32))> draw(&self, w: i32, h: i32, x: i32, y: i32) {
+        unsafe {
+            sheet = cairo_image_surface_create(FORMAT_ARGB32, w, h)
+            cr = cairo_create(sheet)
+            layout = pango_cairo_create_layout(cr)
+            font = pango_font_description_from_string(cstr(&self.font).as_ptr())
+            pango_layout_set_font_description(layout, font)
+            pango_font_description_free(font)
+            pango_layout_set_text(layout, self.text.as_ptr(), -1)
+            pango_layout_set_width(layout, self.widest * PANGO_SCALE)
+            pango_layout_set_wrap(layout, WRAP_WORD_CHAR)
+            // Three lines at most; the rest becomes "…".
+            pango_layout_set_height(layout, -3)
+            pango_layout_set_ellipsize(layout, ELLIPSIZE_END)
+            let (mut tw, mut th) = (0, 0)
+            pango_layout_get_pixel_size(layout, &mut tw, &mut th)
+            cairo_set_source_rgba(cr, 1., 1., 1., 1.)
+            cairo_move_to(cr, x as f64, y as f64)
+            pango_cairo_show_layout(cr, layout)
+            cairo_surface_flush(sheet)
+            data = cairo_image_surface_get_data(sheet)
+            stride = cairo_image_surface_get_stride(sheet) as usize
+            mut covered = None
+            if !data.is_null() {
+                mut out = Vec::with_capacity((w * h) as usize)
+                for row in 0..h as usize {
+                    line = std::slice::from_raw_parts(data.add(row * stride) as *const u32, w as usize)
+                    out.extend(line.iter().map(|p| (p >> 24) as f32 / 255.));
+                }
+                covered = Some(out)
+            }
+            g_object_unref(layout)
+            cairo_destroy(cr)
+            cairo_surface_destroy(sheet)
+            return covered.map(|c| (c, (tw, th)))
+        }
+    }
+
+    /// Drawn at `x`, `y` on a sheet of `w` by `h`.
+    pub func Option<Vec<f32>> coverage(&self, w: i32, h: i32, (x, y, _, _): (i32, i32, i32, i32)) {
+        return self.draw(w, h, x, y).map(|d| d.0)
+    }
+}
+
+static SHOWN: std::sync::Mutex<Vec<(c_ulong, i32, i32, i32, i32)>> = std::sync::Mutex::new(Vec::new())
+
+/// The parts of the screen (left, top, right, bottom) under Luna's pointer and balloons.
+pub func Vec<(i32, i32, i32, i32)> covered() {
+    return SHOWN.lock().map(|s| s.iter().map(|r| (r.1, r.2, r.3, r.4)).collect()).unwrap_or_default()
+}
+
+/// A window that takes no clicks and shows premultiplied 0xAARRGGBB pixels. What it shows is its
+/// background, so the server repaints it by itself.
+pub struct Surface {
+    display: *mut c_void,
+    window: c_ulong,
+    pixmap: c_ulong,
+    visual: *mut c_void,
+    pixels: Vec<u32>,
+    w: i32,
+    h: i32,
+    at: (i32, i32),
+    alpha: f32,
+    /// Clear pixels need a compositor; without one the window is cut to what is not clear.
+    composited: bool,
+}
+
+impl Surface {
+    pub func Option<Self> new(w: i32, h: i32) {
+        unsafe {
+            display = XOpenDisplay(std::ptr::null())
+            if display.is_null() {
+                return None
+            }
+            screen = XDefaultScreen(display)
+            root = XRootWindow(display, screen)
+            composited = XGetSelectionOwner(display, XInternAtom(display, cstr(&format!("_NET_WM_CM_S{screen}")).as_ptr(), 0)) != 0
+            mut info: VisualInfo = std::mem::zeroed()
+            mut attributes: WindowAttributes = std::mem::zeroed()
+            attributes.override_redirect = 1
+            let (depth, visual) = if composited && XMatchVisualInfo(display, screen, 32, TRUE_COLOR, &mut info) != 0 {
+                (32, info.visual)
+            } else {
+                (XDefaultDepth(display, screen), XDefaultVisual(display, screen))
+            }
+            attributes.colormap = XCreateColormap(display, root, visual, 0)
+            mask = CW_OVERRIDE_REDIRECT | CW_BACK_PIXEL | CW_BORDER_PIXEL | CW_COLORMAP
+            window = XCreateWindow(display, root, 0, 0, w as c_uint, h as c_uint, 0, depth, INPUT_OUTPUT, visual, mask, &mut attributes)
+            pixmap = XCreatePixmap(display, window, w as c_uint, h as c_uint, depth as c_uint)
+            XShapeCombineRectangles(display, window, SHAPE_INPUT, 0, 0, std::ptr::null(), 0, 0, 0)
+            if !composited || depth != 32 {
+                XShapeCombineRectangles(display, window, SHAPE_BOUNDING, 0, 0, std::ptr::null(), 0, 0, 0);
+            }
+            kind = XInternAtom(display, cstr("_NET_WM_WINDOW_TYPE").as_ptr(), 0)
+            tooltip = XInternAtom(display, cstr("_NET_WM_WINDOW_TYPE_TOOLTIP").as_ptr(), 0)
+            XChangeProperty(display, window, kind, XA_ATOM, 32, 0, &tooltip as *const c_ulong as *const u8, 1)
+            return Some(Self { display, window, pixmap, visual, pixels: vec![0; (w * h) as usize], w, h, at: (0, 0), alpha: -1., composited: composited && depth == 32 })
+        }
+    }
+
+    pub func &mut [u32] pixels(&mut self) {
+        return &mut self.pixels
+    }
+
+    /// Shows it at a place; `drawn` when its pixels changed.
+    pub func void present(&mut self, at: (i32, i32), alpha: f32, drawn: bool) {
+        unsafe {
+            if at != self.at {
+                self.at = at
+                self.note_place()
+                XMoveWindow(self.display, self.window, at.0, at.1);
+            }
+            if drawn || (alpha - self.alpha).abs() > 0.003 {
+                self.alpha = alpha
+                self.paint(alpha.clamp(0., 1.));
+            }
+            XFlush(self.display);
+        }
+    }
+
+    /// Remembers where it is, so that whoever watches the screen for changes leaves it out.
+    func void note_place(&self) {
+        if let Ok(mut shown) = SHOWN.lock() {
+            shown.retain(|s| s.0 != self.window)
+            shown.push((self.window, self.at.0, self.at.1, self.at.0 + self.w, self.at.1 + self.h));
+        }
+    }
+
+    unsafe func void paint(&mut self, alpha: f32) {
+        unsafe {
+            sheet = cairo_image_surface_create_for_data(self.pixels.as_mut_ptr() as *mut u8, FORMAT_ARGB32, self.w, self.h, self.w * 4)
+            screen = cairo_xlib_surface_create(self.display, self.pixmap, self.visual, self.w, self.h)
+            cr = cairo_create(screen)
+            cairo_set_operator(cr, OPERATOR_SOURCE)
+            cairo_set_source_rgba(cr, 0., 0., 0., if self.composited { 0. } else { 1. })
+            cairo_paint(cr)
+            cairo_set_operator(cr, OPERATOR_OVER)
+            cairo_set_source_surface(cr, sheet, 0., 0.)
+            cairo_paint_with_alpha(cr, if self.composited { alpha as f64 } else { 1. })
+            cairo_destroy(cr)
+            cairo_surface_destroy(screen)
+            cairo_surface_destroy(sheet)
+            if !self.composited {
+                mut strips: Vec<Strip> = Vec::new()
+                for y in 0..self.h {
+                    row = &self.pixels[(y * self.w) as usize..((y + 1) * self.w) as usize]
+                    mut x = 0
+                    while x < self.w {
+                        if ((row[x as usize] >> 24) as f32) * alpha < 128. {
+                            x += 1
+                            continue
+                        }
+                        from = x
+                        while x < self.w && ((row[x as usize] >> 24) as f32) * alpha >= 128. {
+                            x += 1;
+                        }
+                        strips.push(Strip { x: from as i16, y: y as i16, width: (x - from) as u16, height: 1 });
+                    }
+                }
+                XShapeCombineRectangles(self.display, self.window, SHAPE_BOUNDING, 0, 0, strips.as_ptr(), strips.len() as c_int, 0, 0);
+            }
+            XSetWindowBackgroundPixmap(self.display, self.window, self.pixmap)
+            XClearWindow(self.display, self.window);
+        }
+    }
+
+    pub func void show(&mut self) {
+        unsafe {
+            XMapRaised(self.display, self.window)
+            XFlush(self.display);
+        }
+    }
+
+    /// Over every other window.
+    pub func void raise(&self) {
+        unsafe {
+            XRaiseWindow(self.display, self.window)
+            XFlush(self.display);
+        }
+    }
+}
+
+impl Drop for Surface {
+    func void drop(&mut self) {
+        if let Ok(mut shown) = SHOWN.lock() {
+            shown.retain(|s| s.0 != self.window);
+        }
+        // The window and all of its things go with the connection.
+        unsafe { XCloseDisplay(self.display) };
+    }
+}
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod live {
+import { AtomicBool, Ordering } from @atomic
+import { channel, Receiver, RecvTimeoutError, Sender } from @mpsc
+import { Mutex } from @sync
+import { JoinHandle } from @thread
+import { Duration, Instant } from @time
+import {sys, sys::{Surface, Text}} from super
+
+/// The arrow, tip at the origin, in 96-dpi pixels.
+const ARROW: [(f32, f32); 7] = [(0., 0.), (0., 17.), (4.3, 13.1), (7.2, 19.6), (10., 18.4), (7.1, 12.), (12.3, 12.)]
+/// Window side and the tip's place in it, in 96-dpi pixels; the margin holds the click ripple.
+const SIDE: f32 = 64.
+const TIP: f32 = 22.
+const RIPPLE_MAX: f32 = 20.
+const FRAME: Duration = Duration::from_millis(8)
+
+enum Cmd {
+    Glide(i32, i32, Sender<()>),
+    /// Already there: the pointer follows something the agent drags.
+    Follow(i32, i32),
+    Tap,
+    Note(String),
+    /// Off the screen while a picture of it is taken, and back.
+    Hide(Sender<()>),
+    Show,
+}
+
+/// A picture is about to be taken: a ripple under way ends at once.
+static HIDING: AtomicBool = AtomicBool::new(false)
+
+/// How long a balloon stays, how many stay at once, and how long a note waits for the pointer
+/// to reach the step it belongs to before it appears where the pointer is.
+const BALLOON_LIFE: Duration = Duration::from_millis(6500)
+const MAX_BALLOONS: usize = 4
+const NOTE_WAIT: Duration = Duration::from_millis(700)
+
+static CHANNEL: Mutex<Option<Sender<Cmd>>> = Mutex::new(None)
+
+/// Shows the pointer for one agent turn; dropping it fades the pointer out and ends its thread.
+pub struct Session {
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Session {
+    pub func Self start() {
+        let (tx, rx) = channel()
+        let start = sys::pointer()
+        thread = std::thread::Builder::new().name("moonfall-cursor".into()).spawn(move || run(rx, start)).ok()
+        if thread.is_some() {
+            if let Ok(mut slot) = CHANNEL.lock() {
+                *slot = Some(tx)
+            }
+        }
+        return Self { thread }
+    }
+}
+
+impl Drop for Session {
+    func void drop(&mut self) {
+        if let Ok(mut slot) = CHANNEL.lock() {
+            slot.take();
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join()
+        }
+    }
+}
+
+func Option<Sender<Cmd>> open() {
+    return CHANNEL.lock().ok().and_then(|s| s.clone())
+}
+
+/// Moves the agent's pointer to a screen point and waits until it arrives.
+pub func void glide(x: i32, y: i32) {
+    let Some(tx) = open() else { return }
+    let (done, arrived) = channel()
+    if tx.send(Cmd::Glide(x, y, done)).is_ok() {
+        let _ = arrived.recv_timeout(Duration::from_millis(1500))
+    }
+}
+
+/// Puts the agent's pointer on a point at once, for what it drags along.
+pub func void follow(x: i32, y: i32) {
+    if let Some(tx) = open() {
+        let _ = tx.send(Cmd::Follow(x, y))
+    }
+}
+
+/// A click ripple where the pointer is; does not wait for the animation.
+pub func void tap() {
+    if let Some(tx) = open() {
+        let _ = tx.send(Cmd::Tap)
+    }
+}
+
+/// Runs `take` with the pointer and the balloons off the screen.
+pub func T while_hidden<T>(take: impl FnOnce() -> T) {
+    let Some(tx) = open() else { return take() }
+    HIDING.store(true, Ordering::SeqCst)
+    let (done, gone) = channel()
+    if tx.send(Cmd::Hide(done)).is_ok() {
+        let _ = gone.recv_timeout(Duration::from_millis(250))
+    }
+    result = take()
+    HIDING.store(false, Ordering::SeqCst)
+    let _ = tx.send(Cmd::Show)
+    return result
+}
+
+/// A comment balloon beside the step the agent is about to take; it appears when the pointer
+/// arrives there (or where the pointer is, for steps without a place).
+pub func void note(text: &str) {
+    text: String = text.split_whitespace().collect::<Vec<_>>().join(" ")
+    if text.is_empty() {
+        return
+    }
+    if let Some(tx) = open() {
+        let _ = tx.send(Cmd::Note(text))
+        return
+    }
+    // A balloon alone, when no turn is under way.
+    let _ = std::thread::Builder::new().name("moonfall-balloon".into()).spawn(move || {
+        sys::begin()
+        let Some(mut b) = Balloon::create(sys::pointer(), &text) else { return }
+        while b.update(Instant::now()) {
+            sys::pump()
+            std::thread::sleep(FRAME);
+        }
+    })
+}
+
+func void run(rx: Receiver<Cmd>, start: (i32, i32)) {
+    sys::begin()
+    let Some(mut layer) = Layer::create(start) else { return }
+    layer.fade(0., 1., 140)
+    mut balloons: Vec<Balloon> = Vec::new()
+    mut pending: Option<(String, Instant)> = None
+    mut next: Option<Cmd> = None
+    loop {
+        sys::pump()
+        wait = if balloons.is_empty() && pending.is_none() { 100 } else { 16 }
+        got = match next.take() {
+            Some(cmd) => Ok(cmd),
+            None => rx.recv_timeout(Duration::from_millis(wait)),
+        }
+        match got {
+            Ok(Cmd::Glide(x, y, done)) => {
+                layer.glide(x, y)
+                let _ = done.send(())
+                if let Some((text, _)) = pending.take() {
+                    place(&mut balloons, &layer, &text);
+                }
+            }
+            Ok(Cmd::Follow(x, y)) => {
+                // Only the last of those that wait.
+                mut at = (x, y)
+                loop {
+                    match rx.try_recv() {
+                        Ok(Cmd::Follow(x, y)) => at = (x, y),
+                        Ok(other) => {
+                            next = Some(other)
+                            break
+                        }
+                        Err(_) => break,
+                    }
+                }
+                layer.pos = (at.0 as f32, at.1 as f32)
+                layer.present(false);
+            }
+            Ok(Cmd::Tap) => layer.tap(),
+            Ok(Cmd::Hide(done)) => {
+                layer.surface.present(AWAY, 0., false)
+                for b in &mut balloons {
+                    b.surface.present(AWAY, 0., false);
+                }
+                let _ = done.send(())
+                // Until the picture is taken, or whoever takes it is gone.
+                since = Instant::now()
+                while HIDING.load(Ordering::SeqCst) && since.elapsed() < Duration::from_secs(4) {
+                    std::thread::sleep(Duration::from_millis(4));
+                }
+                layer.present(false)
+                for b in &mut balloons {
+                    b.surface.present(b.origin, b.alpha, false);
+                }
+            }
+            Ok(Cmd::Show) => {}
+            Ok(Cmd::Note(text)) => {
+                if let Some((earlier, _)) = pending.replace((text, Instant::now())) {
+                    place(&mut balloons, &layer, &earlier);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        if pending.as_ref().is_some_and(|(_, at)| at.elapsed() >= NOTE_WAIT) {
+            let (text, _) = pending.take().expect("pending note")
+            place(&mut balloons, &layer, &text);
+        }
+        now = Instant::now()
+        balloons.retain_mut(|b| b.update(now));
+    }
+    // The pointer and the balloons leave together.
+    started = Instant::now()
+    fading: Vec<f32> = balloons.iter().map(|b| b.alpha).collect()
+    loop {
+        t = (started.elapsed().as_secs_f32() * 1000. / 220.).min(1.)
+        layer.alpha = 1. - t
+        layer.present(false)
+        for (b, from) in balloons.iter_mut().zip(&fading) {
+            b.alpha = from * (1. - t)
+            b.surface.present(b.origin, b.alpha, false);
+        }
+        sys::pump()
+        if t >= 1. {
+            break
+        }
+        std::thread::sleep(FRAME);
+    }
+}
+
+func void place(balloons: &mut Vec<Balloon>, layer: &Layer, text: &str) {
+    anchor = (layer.pos.0.round() as i32, layer.pos.1.round() as i32)
+    // A new balloon on the same spot replaces the one there.
+    for b in balloons.iter_mut() {
+        if (b.anchor.0 - anchor.0).abs() < 24 && (b.anchor.1 - anchor.1).abs() < 24 {
+            b.leave();
+        }
+    }
+    staying = balloons.iter().filter(|b| !b.leaving()).count()
+    if staying >= MAX_BALLOONS {
+        if let Some(oldest) = balloons.iter_mut().find(|b| !b.leaving()) {
+            oldest.leave();
+        }
+    }
+    if let Some(b) = Balloon::create(anchor, text) {
+        balloons.push(b);
+    }
+    // The pointer stays above its balloons.
+    layer.surface.raise();
+}
+
 /// Balloon metrics in 96-dpi pixels.
 const BALLOON_TEXT_MAX: f32 = 250.
 const BALLOON_PAD_X: f32 = 12.
@@ -453,10 +1038,12 @@ const BALLOON_TAIL: f32 = 10.
 /// Room for the soft shadow around the body.
 const BALLOON_MARGIN: f32 = 6.
 
+/// Out of every monitor: where a layer waits while a picture is taken.
+const AWAY: (i32, i32) = (-32000, -32000)
+
 struct Balloon {
-    hwnd: Hwnd,
-    canvas: Canvas,
-    origin: Point,
+    surface: Surface,
+    origin: (i32, i32),
     anchor: (i32, i32),
     born: Instant,
     /// When it started to leave early (replaced, or too many on screen).
@@ -466,22 +1053,11 @@ struct Balloon {
 
 impl Balloon {
     func Option<Self> create(anchor: (i32, i32), text: &str) {
-        s = dpi_scale_at(anchor.0, anchor.1)
+        s = sys::scale_at(anchor.0, anchor.1)
         px = |v: f32| (v * s).round() as i32
-        wide: Vec<u16> = text.chars().take(140).collect::<String>().encode_utf16().collect()
-        face: Vec<u16> = "Segoe UI".encode_utf16().chain(Some(0)).collect()
-        font = unsafe { CreateFontW(-px(13.), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY, 0, face.as_ptr()) }
-        if font == 0 {
-            return None
-        }
-        // Measure, wrapping at the balloon's width (at most about three lines).
-        measure = Canvas::new(1, 1)?
-        old_font = unsafe { SelectObject(measure.dc, font) }
-        mut r = Rect { left: 0, top: 0, right: px(BALLOON_TEXT_MAX), bottom: 0 }
-        unsafe { DrawTextW(measure.dc, wide.as_ptr(), wide.len() as i32, &mut r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX) };
-        unsafe { SelectObject(measure.dc, old_font) };
-        drop(measure)
-        let (tw, th) = (r.right.max(px(20.)), r.bottom.min(px(13.) * 4).max(px(14.)))
+        // Wrapped at the balloon's width, at most about three lines.
+        let text = Text::new(&text.chars().take(140).collect::<String>(), s, px(BALLOON_TEXT_MAX))?
+        let (tw, th) = (text.size.0.max(px(20.)), text.size.1.max(px(14.)))
 
         let (m, tail) = (px(BALLOON_MARGIN), px(BALLOON_TAIL))
         body_w = tw + 2 * px(BALLOON_PAD_X)
@@ -489,42 +1065,19 @@ impl Balloon {
         let (w, h) = (body_w + tail + 2 * m, body_h + 2 * m)
 
         // Right of the pointer, its tail at the arrow; flipped to the left near the screen edge.
-        monitor = unsafe { MonitorFromPoint(Point { x: anchor.0, y: anchor.1 }, MONITOR_DEFAULTTONEAREST) }
-        mut info = MonitorInfo { size: std::mem::size_of::<MonitorInfo>() as u32, ..Default::default() }
-        work = if unsafe { GetMonitorInfoW(monitor, &mut info) } != 0 {
-            info.work
-        } else {
-            Rect { left: i32::MIN / 2, top: i32::MIN / 2, right: i32::MAX / 2, bottom: i32::MAX / 2 }
-        }
+        work = sys::work_at(anchor.0, anchor.1)
         apex_y = m + px(14.).min(body_h / 2)
         mut flip = false
         mut x = anchor.0 + px(20.) - m
-        if x + w > work.right {
+        if x + w > work.2 {
             flip = true
             x = anchor.0 - px(8.) - w + m
         }
-        let y = (anchor.1 + px(6.) - apex_y).clamp(work.top, (work.bottom - h).max(work.top))
+        let y = (anchor.1 + px(6.) - apex_y).clamp(work.1, (work.3 - h).max(work.1))
         let apex_y = anchor.1 + px(6.) - y
 
-        mut canvas = Canvas::new(w, h)?
-        mut text_layer = Canvas::new(w, h)?
         body_left = if flip { m } else { m + tail }
-        mut text_rect = Rect {
-            left: body_left + px(BALLOON_PAD_X),
-            top: m + px(BALLOON_PAD_Y),
-            right: body_left + px(BALLOON_PAD_X) + tw,
-            bottom: m + px(BALLOON_PAD_Y) + th,
-        }
-        unsafe {
-            old = SelectObject(text_layer.dc, font)
-            SetBkMode(text_layer.dc, TRANSPARENT_BK)
-            SetTextColor(text_layer.dc, 0x00ff_ffff)
-            DrawTextW(text_layer.dc, wide.as_ptr(), wide.len() as i32, &mut text_rect, DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS)
-            SelectObject(text_layer.dc, old)
-            DeleteObject(font);
-        }
-        coverage: Vec<f32> = text_layer.pixels().iter().map(|p| ((p >> 8) & 0xff) as f32 / 255.).collect()
-        drop(text_layer)
+        coverage = text.coverage(w, h, (body_left + px(BALLOON_PAD_X), m + px(BALLOON_PAD_Y), tw, th))?
 
         radius = BALLOON_RADIUS * s
         let (bl, bt, br, bb) = (body_left as f32, m as f32, (body_left + body_w) as f32, (m + body_h) as f32)
@@ -536,24 +1089,9 @@ impl Balloon {
             tip = triangle(fx, fy, apex, (base_x, apex.1 - half), (base_x, apex.1 + half))
             body.min(tip)
         }
-        pixels = canvas.pixels()
-        if let Some(back) = mui_runtime::native::desktop_glass::capture_rect(x, y, w, h) {
-            // Dark text over a light desktop, white text over a dark one.
-            light = back.pixels.iter().map(|p| {
-                let [_, r, g, b] = p.to_be_bytes().map(|v| v as u64)
-                (299 * r + 587 * g + 114 * b) / 1000
-            }).sum::<u64>() / (back.pixels.len().max(1) as u64) > 140
-            let (tr, tg, tb): (u32, u32, u32) = if light { (0x15, 0x17, 0x1b) } else { (255, 255, 255) }
-            // Text layer (premultiplied white) goes on top of the Liquid Glass balloon + arrow.
-            for py in 0..h {
-                for qx in 0..w {
-                    i = (py * w + qx) as usize
-                    c = (coverage[i].clamp(0., 1.) * 255.).round() as u32
-                    pixels[i] = (c << 24) | ((tr * c / 255) << 16) | ((tg * c / 255) << 8) | (tb * c / 255)
-                }
-            }
-            mui_runtime::native::desktop_glass::paint_shape(pixels, &back, s, radius * 0.85, sdf);
-        } else {
+        mut surface = Surface::new(w, h)?
+        pixels = surface.pixels()
+        if !glass(pixels, (x, y, w, h), s, radius * 0.85, &coverage, &sdf) {
             for py in 0..h {
                 for qx in 0..w {
                     let (fx, fy) = (qx as f32 + 0.5, py as f32 + 0.5)
@@ -573,14 +1111,9 @@ impl Balloon {
             }
         }
 
-        hwnd = create_layer_window()
-        if hwnd == 0 {
-            return None
-        }
-        balloon = Self { hwnd, canvas, origin: Point { x, y }, anchor, born: Instant::now(), leave_at: None, alpha: 0. }
-        balloon.present()
-        unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
-        return Some(balloon)
+        surface.present((x, y), 0., true)
+        surface.show()
+        return Some(Self { surface, origin: (x, y), anchor, born: Instant::now(), leave_at: None, alpha: 0. })
     }
 
     func void leave(&mut self) {
@@ -602,23 +1135,39 @@ impl Balloon {
         alpha = fade_in.min(fade_out)
         if (alpha - self.alpha).abs() > 0.004 {
             self.alpha = alpha
-            self.present();
+            self.surface.present(self.origin, alpha, false);
         }
         return fade_out > 0.
     }
-
-    func void present(&self) {
-        size = Size { cx: self.canvas.w, cy: self.canvas.h }
-        src = Point::default()
-        blend = Blend { op: 0, flags: 0, alpha: (self.alpha.clamp(0., 1.) * 255.).round() as u8, format: AC_SRC_ALPHA }
-        unsafe { UpdateLayeredWindow(self.hwnd, 0, &self.origin, &size, self.canvas.dc, &src, 0, &blend, ULW_ALPHA) };
-    }
 }
 
-impl Drop for Balloon {
-    func void drop(&mut self) {
-        unsafe { DestroyWindow(self.hwnd) };
+/// The balloon as glass over the desktop, where the system lets its picture be taken.
+#[cfg(target_os = "windows")]
+func bool glass(pixels: &mut [u32], (x, y, w, h): (i32, i32, i32, i32), s: f32, depth: f32, coverage: &[f32], sdf: &impl Fn(f32, f32) -> f32) {
+    if let Some(back) = mui_runtime::native::desktop_glass::capture_rect(x, y, w, h) {
+        // Dark text over a light desktop, white text over a dark one.
+        light = back.pixels.iter().map(|p| {
+            let [_, r, g, b] = p.to_be_bytes().map(|v| v as u64)
+            (299 * r + 587 * g + 114 * b) / 1000
+        }).sum::<u64>() / (back.pixels.len().max(1) as u64) > 140
+        let (tr, tg, tb): (u32, u32, u32) = if light { (0x15, 0x17, 0x1b) } else { (255, 255, 255) }
+        // Text layer (premultiplied white) goes on top of the Liquid Glass balloon + arrow.
+        for py in 0..h {
+            for qx in 0..w {
+                i = (py * w + qx) as usize
+                c = (coverage[i].clamp(0., 1.) * 255.).round() as u32
+                pixels[i] = (c << 24) | ((tr * c / 255) << 16) | ((tg * c / 255) << 8) | (tb * c / 255)
+            }
+        }
+        mui_runtime::native::desktop_glass::paint_shape(pixels, &back, s, depth, sdf)
+        return true
     }
+    return false
+}
+
+#[cfg(not(target_os = "windows"))]
+func bool glass(_: &mut [u32], _: (i32, i32, i32, i32), _: f32, _: f32, _: &[f32], _: &impl Fn(f32, f32) -> f32) {
+    return false
 }
 
 /// Signed distance to a rounded rectangle; negative inside.
@@ -641,25 +1190,8 @@ func f32 triangle(x: f32, y: f32, a: (f32, f32), b: (f32, f32), c: (f32, f32)) {
     return edge(a, b).max(edge(b, c)).max(edge(c, a)) * winding
 }
 
-unsafe extern "system" func isize layer_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) {
-    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-}
-
-func f32 dpi_scale_at(x: i32, y: i32) {
-    let (mut dx, mut dy) = (96u32, 96u32)
-    monitor = unsafe { MonitorFromPoint(Point { x, y }, MONITOR_DEFAULTTONEAREST) }
-    if unsafe { GetDpiForMonitor(monitor, 0, &mut dx, &mut dy) } != 0 {
-        dx = 96
-    }
-    return dx.max(96) as f32 / 96.
-}
-
 struct Layer {
-    hwnd: Hwnd,
-    dc: isize,
-    bitmap: isize,
-    previous: isize,
-    bits: *mut u32,
+    surface: Surface,
     scale: f32,
     side: i32,
     /// Where the tip is, on screen.
@@ -668,93 +1200,41 @@ struct Layer {
 }
 
 impl Layer {
-    func Option<Self> create(start: Point) {
-        hwnd = create_layer_window()
-        if hwnd == 0 {
-            return None
-        }
-        mut layer = Self {
-            hwnd,
-            dc: 0,
-            bitmap: 0,
-            previous: 0,
-            bits: std::ptr::null_mut(),
-            scale: 0.,
-            side: 0,
-            pos: (start.x as f32, start.y as f32),
-            alpha: 0.,
-        }
-        layer.resize(dpi_scale_at(start.x, start.y))
-        if layer.bits.is_null() {
-            return None
-        }
+    func Option<Self> create(start: (i32, i32)) {
+        scale = sys::scale_at(start.0, start.1)
+        side = (SIDE * scale).round() as i32
+        mut layer = Self { surface: Surface::new(side, side)?, scale, side, pos: (start.0 as f32, start.1 as f32), alpha: 0. }
         layer.draw(1., None)
-        unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        layer.surface.show()
         return Some(layer)
     }
 
-    func void release_bitmap(&mut self) {
-        unsafe {
-            if self.dc != 0 {
-                SelectObject(self.dc, self.previous)
-                DeleteDC(self.dc);
-            }
-            if self.bitmap != 0 {
-                DeleteObject(self.bitmap);
-            }
-        }
-        self.dc = 0
-        self.bitmap = 0
-        self.bits = std::ptr::null_mut()
-    }
-
+    /// Another monitor may need more pixels.
     func void resize(&mut self, scale: f32) {
-        if (scale - self.scale).abs() < 0.01 && !self.bits.is_null() {
-            return
-        }
-        self.release_bitmap()
-        self.scale = scale
-        self.side = (SIDE * scale).round() as i32
-        info = BitmapInfo {
-            size: std::mem::size_of::<BitmapInfo>() as u32,
-            width: self.side,
-            height: -self.side,
-            planes: 1,
-            bit_count: 32,
-            ..Default::default()
-        }
-        unsafe {
-            screen = GetDC(0)
-            self.dc = CreateCompatibleDC(screen)
-            mut bits: *mut u8 = std::ptr::null_mut()
-            self.bitmap = CreateDIBSection(screen, &info, 0, &mut bits, 0, 0)
-            ReleaseDC(0, screen)
-            if self.dc == 0 || self.bitmap == 0 || bits.is_null() {
-                self.release_bitmap()
-                return
-            }
-            self.previous = SelectObject(self.dc, self.bitmap)
-            self.bits = bits as *mut u32
+        side = (SIDE * scale).round() as i32
+        if let Some(surface) = Surface::new(side, side) {
+            self.surface = surface
+            self.scale = scale
+            self.side = side
+            self.draw(1., None)
+            self.surface.show();
         }
     }
 
-    func Point origin(&self) {
+    func (i32, i32) origin(&self) {
         tip = TIP * self.scale
-        return Point { x: (self.pos.0 - tip).round() as i32, y: (self.pos.1 - tip).round() as i32 }
+        return ((self.pos.0 - tip).round() as i32, (self.pos.1 - tip).round() as i32)
     }
 
     /// Renders the arrow (pressed in by `press`, 1 = at rest) and an optional ripple
     /// (radius in 96-dpi pixels, opacity), then puts the layer on screen.
     func void draw(&mut self, press: f32, ripple: Option<(f32, f32)>) {
-        if self.bits.is_null() {
-            return
-        }
         side = self.side
         s = self.scale
         tip = TIP * s
         // A little larger than the system pointer, so the two are never confused.
         unit = s * 1.35 * press
-        pixels = unsafe { std::slice::from_raw_parts_mut(self.bits, (side * side) as usize) }
+        pixels = self.surface.pixels()
         for py in 0..side {
             for px in 0..side {
                 let (fx, fy) = (px as f32 + 0.5 - tip, py as f32 + 0.5 - tip)
@@ -783,28 +1263,9 @@ impl Layer {
         self.present(true);
     }
 
-    func void present(&self, with_bitmap: bool) {
-        dst = self.origin()
-        size = Size { cx: self.side, cy: self.side }
-        src = Point::default()
-        blend = Blend { op: 0, flags: 0, alpha: (self.alpha.clamp(0., 1.) * 255.).round() as u8, format: AC_SRC_ALPHA }
-        unsafe {
-            if with_bitmap {
-                UpdateLayeredWindow(self.hwnd, 0, &dst, &size, self.dc, &src, 0, &blend, ULW_ALPHA);
-            } else {
-                UpdateLayeredWindow(self.hwnd, 0, &dst, std::ptr::null(), 0, std::ptr::null(), 0, &blend, ULW_ALPHA);
-            }
-        }
-    }
-
-    func void pump(&self) {
-        mut msg = Msg::default()
-        while unsafe { PeekMessageW(&mut msg, 0, 0, 0, PM_REMOVE) } != 0 {
-            unsafe {
-                TranslateMessage(&msg)
-                DispatchMessageW(&msg);
-            }
-        }
+    func void present(&mut self, drawn: bool) {
+        origin = self.origin()
+        self.surface.present(origin, self.alpha, drawn);
     }
 
     func void fade(&mut self, from: f32, to: f32, ms: u64) {
@@ -813,7 +1274,7 @@ impl Layer {
             t = (started.elapsed().as_secs_f32() * 1000. / ms as f32).min(1.)
             self.alpha = from + (to - from) * t
             self.present(false)
-            self.pump()
+            sys::pump()
             if t >= 1. {
                 break
             }
@@ -823,7 +1284,7 @@ impl Layer {
 
     /// An eased glide along a slight arc, quicker for short hops.
     func void glide(&mut self, x: i32, y: i32) {
-        unsafe { SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+        self.surface.raise()
         from = self.pos
         to = (x as f32, y as f32)
         let (dx, dy) = (to.0 - from.0, to.1 - from.1)
@@ -842,7 +1303,7 @@ impl Layer {
                     u * u * from.1 + 2. * u * e * control.1 + e * e * to.1,
                 )
                 self.present(false)
-                self.pump()
+                sys::pump()
                 if t >= 1. {
                     break
                 }
@@ -850,10 +1311,9 @@ impl Layer {
             }
         }
         self.pos = to
-        scale = dpi_scale_at(x, y)
+        scale = sys::scale_at(x, y)
         if (scale - self.scale).abs() >= 0.01 {
-            self.resize(scale)
-            self.draw(1., None);
+            self.resize(scale);
         } else {
             self.present(false);
         }
@@ -867,57 +1327,13 @@ impl Layer {
             press = if t < 0.35 { 1. - 0.12 * (t / 0.35) } else { 0.88 + 0.12 * ((t - 0.35) / 0.65) }
             grow = 1. - (1. - t).powi(3)
             self.draw(press, Some((4. + (RIPPLE_MAX - 4.) * grow, 0.9 * (1. - t))))
-            self.pump()
-            if t >= 1. {
+            sys::pump()
+            if t >= 1. || HIDING.load(Ordering::SeqCst) {
                 break
             }
             std::thread::sleep(FRAME);
         }
         self.draw(1., None);
-    }
-}
-
-impl Drop for Layer {
-    func void drop(&mut self) {
-        self.release_bitmap()
-        unsafe { DestroyWindow(self.hwnd) };
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    /// Shows the pointer gliding and tapping on screen; sends no input.
-    #[test]
-    #[ignore]
-    func void shows_the_pointer() {
-        unsafe { super::SetThreadDpiAwarenessContext(super::PER_MONITOR_AWARE_V2) };
-        session = super::Session::start()
-        std::thread::sleep(std::time::Duration::from_millis(300))
-        notes = ["Vou abrir a conversa da Ana", "Digitando a mensagem", "Agora é só enviar", "Pronto, mensagem enviada"]
-        for ((x, y), note) in [(700, 300), (1100, 520), (820, 640), (1000, 340)].into_iter().zip(notes) {
-            super::note(note)
-            super::glide(x, y)
-            super::tap()
-            std::thread::sleep(std::time::Duration::from_millis(900));
-        }
-        drop(session);
-    }
-
-    #[test]
-    func void balloon_shapes() {
-        assert!(super::rounded_box(50., 20., 0., 0., 100., 40., 10.) < 0.)
-        assert!(super::rounded_box(1., 1., 0., 0., 100., 40., 10.) > 0.)
-        let (a, b, c) = ((0., 10.), (8., 4.), (8., 16.))
-        assert!(super::triangle(6., 10., a, b, c) < 0.)
-        assert!(super::triangle(-2., 10., a, b, c) > 0.)
-        assert!(super::triangle(6., 10., a, c, b) < 0.);
-    }
-
-    #[test]
-    func void arrow_inside_and_outside() {
-        assert!(super::signed_distance(2., 8., 1.) < 0.)
-        assert!(super::signed_distance(-3., 5., 1.) > 0.)
-        assert!(super::signed_distance(20., 20., 1.) > 0.);
     }
 }
 
@@ -955,29 +1371,85 @@ func f32 signed_distance(x: f32, y: f32, unit: f32) {
     d = best.sqrt() * unit
     if inside { -d } else { d }
 }
+
+#[cfg(test)]
+mod tests {
+    /// Shows the pointer gliding and tapping on screen; sends no input.
+    #[test]
+    #[ignore]
+    func void shows_the_pointer() {
+        session = super::Session::start()
+        std::thread::sleep(std::time::Duration::from_millis(300))
+        notes = ["Vou abrir a conversa da Ana", "Digitando a mensagem", "Agora é só enviar", "Pronto, mensagem enviada"]
+        for ((x, y), note) in [(700, 300), (1100, 520), (820, 640), (1000, 340)].into_iter().zip(notes) {
+            super::note(note)
+            super::glide(x, y)
+            super::tap()
+            std::thread::sleep(std::time::Duration::from_millis(900));
+        }
+        drop(session);
+    }
+
+    #[test]
+    func void balloon_shapes() {
+        assert!(super::rounded_box(50., 20., 0., 0., 100., 40., 10.) < 0.)
+        assert!(super::rounded_box(1., 1., 0., 0., 100., 40., 10.) > 0.)
+        let (a, b, c) = ((0., 10.), (8., 4.), (8., 16.))
+        assert!(super::triangle(6., 10., a, b, c) < 0.)
+        assert!(super::triangle(-2., 10., a, b, c) > 0.)
+        assert!(super::triangle(6., 10., a, c, b) < 0.);
+    }
+
+    #[test]
+    func void arrow_inside_and_outside() {
+        assert!(super::signed_distance(2., 8., 1.) < 0.)
+        assert!(super::signed_distance(-3., 5., 1.) > 0.)
+        assert!(super::signed_distance(20., 20., 1.) > 0.);
+    }
+}
 }
 
 #[cfg(target_os = "windows")]
-pub import {glide, note, pointer, tap, Session, PER_MONITOR_AWARE_V2} from win
+pub import {pointer, PER_MONITOR_AWARE_V2} from sys
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+pub import {follow, glide, note, tap, Session} from live
+#[cfg(target_os = "linux")]
+pub import {while_hidden} from live
+#[cfg(target_os = "linux")]
+pub import {covered} from sys
 
 #[cfg(not(target_os = "windows"))]
 pub const PER_MONITOR_AWARE_V2: isize = -4
 
 #[cfg(not(target_os = "windows"))]
+pub func (i32, i32) pointer() {
+    return crate::uia::pointer()
+}
+
+/// The last comment, while it is fresh (4 s), for the pill where there is no balloon.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+pub func Option<String> recent_note() {
+    return None
+}
+
+#[cfg(target_os = "macos")]
+pub import {follow, glide, note, recent_note, tap, while_hidden, Session} from pill
+
+/// On macOS the agent acts with the person's own pointer, which glides in view, and the step's
+/// comment shows in the pill.
+#[cfg(target_os = "macos")]
+mod pill {
+import {pointer} from super
+
 pub struct Session;
-#[cfg(not(target_os = "windows"))]
+
 impl Session {
     pub func Self start() {
         return Self
     }
 }
-#[cfg(not(target_os = "windows"))]
-pub func (i32, i32) pointer() {
-    return crate::uia::pointer()
-}
 
-/// Off Windows the agent acts with the person's own pointer: it glides there in view.
-#[cfg(not(target_os = "windows"))]
 pub func void glide(x: i32, y: i32) {
     let (fx, fy) = pointer()
     if (fx - x).abs() + (fy - y).abs() < 4 {
@@ -991,15 +1463,16 @@ pub func void glide(x: i32, y: i32) {
     }
 }
 
-/// The click itself is what the person sees off Windows.
-#[cfg(not(target_os = "windows"))]
+pub func void follow(_x: i32, _y: i32) {}
+
 pub func void tap() {}
 
-#[cfg(not(target_os = "windows"))]
+pub func T while_hidden<T>(take: impl FnOnce() -> T) {
+    return take()
+}
+
 static NOTE: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None)
 
-/// The step's comment shows in the pill off Windows, where there is no balloon window.
-#[cfg(not(target_os = "windows"))]
 pub func void note(text: &str) {
     text: String = text.split_whitespace().collect::<Vec<_>>().join(" ")
     if text.is_empty() {
@@ -1010,13 +1483,7 @@ pub func void note(text: &str) {
     }
 }
 
-/// The last comment, while it is fresh (4 s), for the pill.
-#[cfg(not(target_os = "windows"))]
 pub func Option<String> recent_note() {
     return NOTE.lock().ok().and_then(|s| s.as_ref().filter(|(_, t)| t.elapsed().as_secs() < 4).map(|(n, _)| n.clone()))
 }
-
-#[cfg(target_os = "windows")]
-pub func Option<String> recent_note() {
-    return None
 }

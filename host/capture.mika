@@ -8,6 +8,14 @@
 // drawn by the GPU are not black; the part under the window is kept. GDI is the fallback
 // where that is not available.
 
+/// How many points of two looks at a window differ; 0 stands for one that says nothing.
+pub func usize changed(before: &[u32], after: &[u32]) {
+    if before.len() != after.len() {
+        return usize::MAX
+    }
+    return before.iter().zip(after).filter(|(a, b)| a != b && **a != 0 && **b != 0).count()
+}
+
 #[cfg(target_os = "windows")]
 mod win {
 import { c_void } from @c
@@ -876,7 +884,7 @@ pub func Option<Picture> window(hwnd: isize, masks: &[(i32, i32, i32, i32)]) {
         return None
     }
     let (pw, ph) = fit(w, h)
-    picture = crate::border::while_hidden(|| sys::grab(l, t, w, h, pw, ph, masks))?
+    picture = crate::cursor::while_hidden(|| crate::border::while_hidden(|| sys::grab(l, t, w, h, pw, ph, masks)))?
     let (jw, jh) = jpeg_size(&picture.0).unwrap_or((pw as u32, ph as u32))
     LAST_SOURCE.store(picture.1, std::sync::atomic::Ordering::Relaxed)
     return Some(Picture { base64: base64(&picture.0), width: jw, height: jh, origin: (l, t), scale: w as f64 / jw.max(1) as f64 })
@@ -1041,17 +1049,24 @@ mod sys {
             if w < 16 || h < LINES {
                 return None
             }
+            // 0 where Luna's own pointer or a balloon is: no news from the window.
+            own = crate::cursor::covered()
+            step = (w as usize / 200).max(1)
             mut out = Vec::with_capacity(LINES as usize * 200)
             for n in 0..LINES {
+                y = t + (2 * n + 1) * h / (2 * LINES)
                 unsafe {
-                    image = XGetImage(self.display, XDefaultRootWindow(self.display), l, t + (2 * n + 1) * h / (2 * LINES), w as c_uint, 1, !0, 2)
+                    image = XGetImage(self.display, XDefaultRootWindow(self.display), l, y, w as c_uint, 1, !0, 2)
                     if image.is_null() {
                         return None
                     }
                     img = &*image
                     if img.bits_per_pixel == 32 && !img.data.is_null() {
                         row = std::slice::from_raw_parts(img.data as *const u32, w as usize)
-                        out.extend(row.iter().step_by((w as usize / 200).max(1)));
+                        out.extend(row.iter().enumerate().step_by(step).map(|(i, p)| {
+                            x = l + i as i32
+                            if own.iter().any(|o| x >= o.0 && x < o.2 && y >= o.1 && y < o.3) { 0 } else { p | 0xFF00_0000 }
+                        }));
                     }
                     if let Some(destroy) = img.f.destroy_image {
                         destroy(image);

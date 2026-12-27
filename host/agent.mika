@@ -488,7 +488,11 @@ impl Still {
             front = uia::root(uia::foreground())
             moved = front != self.front
             now = self.looker.as_mut().and_then(|l| l.look(front))
-            if moved || now != self.last && (!opens || since.is_some()) {
+            other = match (&self.last, &now) {
+                (Some(a), Some(b)) => capture::changed(a, b) > 0,
+                (a, b) => a.is_some() != b.is_some(),
+            }
+            if moved || other && (!opens || since.is_some()) {
                 since = Some(Instant::now());
             }
             self.front = front
