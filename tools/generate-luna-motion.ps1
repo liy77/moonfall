@@ -12,14 +12,25 @@ $white = [Drawing.Brushes]::White
 $pen = [Drawing.Pen]::new($ink, 5)
 $pen.StartCap = $pen.EndCap = [Drawing.Drawing2D.LineCap]::Round
 try {
+    # Per mood: the 32 frames of the loop, then 25 still ones looking around (moods 1 to 5; the
+    # calm face has its own set). A gaze moves the whole eye, 4 px across and 3 px down a step.
     foreach ($mood in 0..5) {
-        foreach ($frame in 0..31) {
+        $last = if ($mood) { 56 } else { 31 }
+        foreach ($index in 0..$last) {
+            $cell = $index - 32
+            $frame = if ($cell -lt 0) { $index } else { 0 }
             $phase = $frame / 32.0
             $wave = [Math]::Sin(2 * [Math]::PI * $phase)
             $blink = [Math]::Max(0, 1 - [Math]::Abs($frame - 25) / 2.5)
             $eyeHeight = @(26, 34, 26, 24, 20, 25)[$mood] * (1 - 0.88 * $blink)
             $dx = @(5, 2, 4, 7, 2, 2)[$mood] * $wave
             $dy = @(0, -2, -8, 0, 0, -3)[$mood]
+            $name = 'motion-{0:D3}.png' -f ($mood * 32 + $frame)
+            if ($cell -ge 0) {
+                $dx += ($cell % 5 - 2) * 4 / 1.34
+                $dy += ([Math]::Floor($cell / 5) - 2) * 3 / 1.34
+                $name = 'gaze-m{0}-{1:D2}.png' -f $mood, $cell
+            }
             $bmp = [Drawing.Bitmap]::new(192, 192, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
             $g = [Drawing.Graphics]::FromImage($bmp)
             $g.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
@@ -49,7 +60,7 @@ try {
             } else {
                 $g.DrawArc($pen, 56, 70, 16, 13, 15, 150)
             }
-            $bmp.Save((Join-Path $dir ("motion-{0:D3}.png" -f ($mood * 32 + $frame))), [Drawing.Imaging.ImageFormat]::Png)
+            $bmp.Save((Join-Path $dir $name), [Drawing.Imaging.ImageFormat]::Png)
             $g.Dispose()
             $bmp.Dispose()
         }
