@@ -17,9 +17,11 @@ A voice and desktop AI assistant in a floating liquid-glass bar.
   <img src="https://img.shields.io/badge/License-MIT%20%2B%20No%20Claude-16a34a?style=for-the-badge" alt="License" />
 </p>
 
-<a href="./media/demo.mp4"><img src="./media/demo.webp" alt="MoonFall on Windows: opening NASA's YouTube channel, opening a video, scrolling X until told to stop and saving a note to memory" width="900" /></a>
+<a href="./media/moonfall.mp4"><img src="./media/moonfall.webp" alt="MoonFall ad: Luna scrolls NASA on X, drags a report into a chat, fills in a form in two seconds and plays a rhythm game" width="900" /></a>
 
-<sub>▶ <a href="./media/demo.mp4">Watch with sound (1080p)</a> · The bar is the app's own interface; requests are scripted and the desktop is composed from real screenshots.</sub>
+<sub>▶ <a href="./media/moonfall.mp4">Watch the film with sound</a> · Everything on the screens is MoonFall acting for real. The pages and the osu!-style game are a stage made for the film.</sub>
+
+### [🌙 Website](https://liy77.github.io/moonfall/) · [⬇️ Download](https://github.com/liy77/moonfall/releases/latest)
 
 [Features](#-features) · [Meet Luna](#-meet-luna) · [Screens](#-screens) · [Build](#-build) · [Privacy](#-privacy-and-safety)
 
@@ -99,6 +101,16 @@ Circles, sliders and spinners, or falling lanes: she watches the screen and play
 <img src="./media/luna-gaze.webp" alt="Luna looking around, following the mouse pointer" width="150" />
 
 She shows what she is doing, and while idle she follows your mouse with her eyes.
+
+</div>
+
+## 🎬 On a Windows desktop
+
+<div align="center">
+
+<a href="./media/demo.mp4"><img src="./media/demo.webp" alt="MoonFall on Windows: opening NASA's YouTube channel, opening a video, scrolling X until told to stop and saving a note to memory" width="760" /></a>
+
+<sub>▶ <a href="./media/demo.mp4">Watch with sound (1080p)</a> · The bar is the app's own interface; requests are scripted and the desktop is composed from real screenshots.</sub>
 
 </div>
 

@@ -142,4 +142,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           (cd files && sha256sum * > SHA256SUMS.txt)
+          cp media/moonfall.mp4 files/MoonFall-film.mp4
           gh release create "$GITHUB_REF_NAME" files/* --title "MoonFall ${GITHUB_REF_NAME#v}" --notes-file ".github/releases/$GITHUB_REF_NAME.md"
