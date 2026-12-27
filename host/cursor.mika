@@ -795,8 +795,17 @@ import { JoinHandle } from @thread
 import { Duration, Instant } from @time
 import {sys, sys::{Surface, Text}} from super
 
-/// The arrow, tip at the origin, in 96-dpi pixels.
-const ARROW: [(f32, f32); 7] = [(0., 0.), (0., 17.), (4.3, 13.1), (7.2, 19.6), (10., 18.4), (7.1, 12.), (12.3, 12.)]
+/// The core of the dart in 96-dpi pixels: the tip is at the origin and it points against x. Swelled
+/// by `ROUND` it gets its round corners; the middle points soften the notch of the tail.
+const DART: [(f32, f32); 6] = [(4.3, 0.), (19.2, -7.8), (17., -2.9), (16.35, 0.), (17., 2.9), (19.2, 7.8)]
+const ROUND: f32 = 4.3
+/// The white outline, the rest of `ROUND` belongs to the dark inside.
+const OUTLINE: f32 = 2.65
+const INK: [f32; 3] = [0.149, 0.149, 0.149]
+/// Where the body lies seen from the tip: down and to the right, as people know pointers.
+const REST: f32 = 0.87
+/// How far it leans into the way it goes, at most.
+const LEAN: f32 = 1.1
 /// Window side and the tip's place in it, in 96-dpi pixels; the margin holds the click ripple.
 const SIDE: f32 = 64.
 const TIP: f32 = 22.
@@ -1202,6 +1211,8 @@ struct Layer {
     side: i32,
     /// Where the tip is, on screen.
     pos: (f32, f32),
+    /// Radians it is turned around the tip.
+    lean: f32,
     alpha: f32,
 }
 
@@ -1209,7 +1220,7 @@ impl Layer {
     func Option<Self> create(start: (i32, i32)) {
         scale = sys::scale_at(start.0, start.1)
         side = (SIDE * scale).round() as i32
-        mut layer = Self { surface: Surface::new(side, side)?, scale, side, pos: (start.0 as f32, start.1 as f32), alpha: 0. }
+        mut layer = Self { surface: Surface::new(side, side)?, scale, side, pos: (start.0 as f32, start.1 as f32), lean: 0., alpha: 0. }
         layer.draw(1., None)
         layer.surface.show()
         return Some(layer)
@@ -1238,8 +1249,8 @@ impl Layer {
         side = self.side
         s = self.scale
         tip = TIP * s
-        // A little larger than the system pointer, so the two are never confused.
-        unit = s * 1.35 * press
+        unit = s * press
+        turn = REST + self.lean
         pixels = self.surface.pixels()
         for py in 0..side {
             for px in 0..side {
@@ -1251,17 +1262,11 @@ impl Layer {
                     fill = if r < radius * s { 0.14 * opacity } else { 0. }
                     over(&mut out, [0.40, 0.95, 1.0], ring.max(fill));
                 }
-                // A soft cyan glow around the arrow, so the agent's pointer reads clearly on any background.
-                halo_r = (fx * fx + fy * fy).sqrt() / s
-                halo = (1. - (halo_r - 6.) / 12.).clamp(0., 1.)
-                over(&mut out, [0.40, 0.95, 1.0], halo * halo * 0.42 * press)
-                shadow = signed_distance(fx - 0.9 * s, fy - 1.7 * s, unit)
-                over(&mut out, [0., 0., 0.], 0.32 * (1. - (shadow / (3.2 * s)).clamp(0., 1.)))
-                d = signed_distance(fx, fy, unit)
-                over(&mut out, [1., 1., 1.], (0.5 + 1.5 * s - d).clamp(0., 1.))
-                t = (fy / (19. * unit)).clamp(0., 1.)
-                let fill = [0.50 - 0.34 * t, 0.97 - 0.31 * t, 1.0 - 0.12 * t]
-                over(&mut out, fill, (0.5 - d).clamp(0., 1.))
+                shadow = signed_distance(fx, fy - 1.6 * s, unit, turn)
+                over(&mut out, [0., 0., 0.], 0.34 * (1. - (shadow / (3.4 * s)).clamp(0., 1.)))
+                d = signed_distance(fx, fy, unit, turn)
+                over(&mut out, [1., 1., 1.], (0.5 - d).clamp(0., 1.))
+                over(&mut out, INK, (0.5 - d - OUTLINE * unit).clamp(0., 1.))
                 byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u32
                 pixels[(py * side + px) as usize] = (byte(out[3]) << 24) | (byte(out[0]) << 16) | (byte(out[1]) << 8) | byte(out[2])
             }
@@ -1299,6 +1304,8 @@ impl Layer {
             bend = (distance * 0.12).min(70.)
             control = ((from.0 + to.0) / 2. - dy / distance * bend, (from.1 + to.1) / 2. + dx / distance * bend)
             ms = (70. + distance * 0.12).clamp(90., 220.)
+            // The tip leads: the body swings behind it, more on long ways, and is at rest again on arrival.
+            behind = wrap((-dy).atan2(-dx) - REST).clamp(-LEAN, LEAN) * (distance / 240.).min(1.)
             started = Instant::now()
             loop {
                 t = (started.elapsed().as_secs_f32() * 1000. / ms).min(1.)
@@ -1308,7 +1315,8 @@ impl Layer {
                     u * u * from.0 + 2. * u * e * control.0 + e * e * to.0,
                     u * u * from.1 + 2. * u * e * control.1 + e * e * to.1,
                 )
-                self.present(false)
+                self.lean = if t >= 1. { 0. } else { behind * (std::f32::consts::PI * t).sin() }
+                self.draw(1., None)
                 sys::pump()
                 if t >= 1. {
                     break
@@ -1355,15 +1363,23 @@ func void over(out: &mut [f32; 4], color: [f32; 3], coverage: f32) {
     out[3] = coverage + out[3] * keep
 }
 
-/// Distance in pixels from a point (relative to the tip) to the arrow's edge; negative inside.
-func f32 signed_distance(x: f32, y: f32, unit: f32) {
-    p = (x / unit, y / unit)
-    n = ARROW.len()
+/// An angle between -π and π.
+func f32 wrap(angle: f32) {
+    import {PI} from std::f32::consts
+    return (angle + PI).rem_euclid(2. * PI) - PI
+}
+
+/// Distance in pixels from a point (relative to the tip) to the edge of the dart turned by `turn`;
+/// negative inside.
+func f32 signed_distance(x: f32, y: f32, unit: f32, turn: f32) {
+    let (sin, cos) = turn.sin_cos()
+    p = ((x * cos + y * sin) / unit, (y * cos - x * sin) / unit)
+    n = DART.len()
     mut best = f32::MAX
     mut inside = false
     mut j = n - 1
     for i in 0..n {
-        let (a, b) = (ARROW[i], ARROW[j])
+        let (a, b) = (DART[i], DART[j])
         e = (b.0 - a.0, b.1 - a.1)
         w = (p.0 - a.0, p.1 - a.1)
         h = ((w.0 * e.0 + w.1 * e.1) / (e.0 * e.0 + e.1 * e.1)).clamp(0., 1.)
@@ -1374,8 +1390,8 @@ func f32 signed_distance(x: f32, y: f32, unit: f32) {
         }
         j = i
     }
-    d = best.sqrt() * unit
-    if inside { -d } else { d }
+    d = best.sqrt()
+    return (if inside { -d } else { d } - ROUND) * unit
 }
 
 #[cfg(test)]
@@ -1408,9 +1424,15 @@ mod tests {
 
     #[test]
     func void arrow_inside_and_outside() {
-        assert!(super::signed_distance(2., 8., 1.) < 0.)
-        assert!(super::signed_distance(-3., 5., 1.) > 0.)
-        assert!(super::signed_distance(20., 20., 1.) > 0.);
+        at = |x: f32, y: f32, turn: f32| super::signed_distance(x, y, 1., turn)
+        // The very tip is where it clicks, whichever way it leans.
+        for turn in [super::REST, super::REST - super::LEAN, super::REST + super::LEAN] {
+            assert!(at(0., 0., turn).abs() < 0.01)
+            assert!(at(10. * turn.cos(), 10. * turn.sin(), turn) < -super::ROUND);
+        }
+        assert!(at(-2., -2., super::REST) > 0. && at(30., 30., super::REST) > 0.)
+        // The notch of the tail is open.
+        assert!(at(22., 0., 0.) > 0. && at(22., 8., 0.) < 0.);
     }
 }
 }

@@ -811,7 +811,7 @@ func (bool, String) jev_test(key: &str) {
         "questions": { "ping": { "type": "noul", "instructions": "Is `text` the word ping? 1 means yes." } },
     })
     reply = about("https://api.typesafe.ai/v1", key, 15).call("systemone", &body.to_string())
-    said = server_message(reply.rawJson()).map(|m| format!(" O servidor disse: \u{201c}{m}\u{201d}")).unwrap_or_default()
+    said = server_message(reply.raw_json()).map(|m| format!(" O servidor disse: \u{201c}{m}\u{201d}")).unwrap_or_default()
     match reply.status() {
         200 | 201 => (true, "Conectado com sucesso.".into()),
         code @ (401 | 403) => (false, format!("A TypeSafe recusou esta chave (HTTP {code}).{said} Gere ou copie de novo em typesafe.ai e cole aqui.")),
@@ -828,7 +828,7 @@ pub func Option<bool> gemini_thinks(model: &str) {
     if reply.status() != 200 {
         return None
     }
-    json: serde_json::Value = serde_json::from_str(reply.rawJson()).ok()?
+    json: serde_json::Value = serde_json::from_str(reply.raw_json()).ok()?
     return Some(json.get("thinking").and_then(|v| v.as_bool()).unwrap_or(false))
 }
 
@@ -879,7 +879,7 @@ pub func Result<Vec<String>, String> list_models(host: &str) {
         ..=0 => return Err("Sem resposta do provedor. Verifique sua internet.".into()),
         other => return Err(format!("O provedor respondeu HTTP {other}.")),
     }
-    names = reply.modelNames()
+    names = reply.model_names()
     if names.is_empty() {
         return Err("O provedor não listou nenhum modelo para esta chave.".into())
     }

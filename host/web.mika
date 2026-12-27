@@ -11,7 +11,7 @@ const BROWSER: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537
 /// The certificates and the proxy of the system count too: company networks and antivirus
 /// programs rely on them.
 func HttpRequest prepare(mut request: HttpRequest, headers: &[String], seconds: u64) {
-    request.systemRoots();
+    request.system_roots();
     request.proxy("");
     request.compressed();
     request.timeout(seconds as i64 * 1000);
@@ -31,7 +31,7 @@ pub func HttpRequest get(url: &str, headers: &[String], seconds: u64) {
 pub func HttpRequest post(url: &str, headers: &[String], kind: &str, body: String, seconds: u64) {
     mut request = prepare(HttpRequest::post(url), headers, seconds)
     request.header("Content-Type", kind);
-    request.bodyBytes(body);
+    request.body_bytes(body);
     return request
 }
 
@@ -43,7 +43,7 @@ pub func HttpRequest post_json(url: &str, headers: &[String], body: String, seco
 pub func HttpResponse page(url: &str, seconds: u64) {
     mut request = get(url, &[format!("User-Agent: {BROWSER}")], seconds)
     request.redirects(10);
-    request.crossOrigin();
+    request.cross_origin();
     request.limit(4_000_000);
     return request.send()
 }
@@ -51,11 +51,11 @@ pub func HttpResponse page(url: &str, seconds: u64) {
 /// A client for the API at `base`. It asks once: who calls knows whether another provider follows.
 pub func AiClient model(base: &str, name: &str, key: &str, seconds: i64) {
     mut ai = AiClient::create(base, name)
-    ai.systemRoots();
+    ai.system_roots();
     ai.proxy("");
-    ai.apiKey(key);
+    ai.api_key(key);
     ai.timeout(seconds * 1000);
-    ai.idleTimeout(0);
+    ai.idle_timeout(0);
     ai.retries(0);
     return ai
 }
@@ -64,11 +64,11 @@ pub func AiClient model(base: &str, name: &str, key: &str, seconds: i64) {
 /// cancelled; then no file is left.
 pub func bool download(url: &str, to: &Path, cancelled: &AtomicBool, mut progress: impl FnMut(u64)) {
     mut request = HttpRequest::get(url)
-    request.systemRoots();
+    request.system_roots();
     request.proxy("");
     request.timeout(0);
     request.redirects(10);
-    request.crossOrigin();
+    request.cross_origin();
     return request
         .download(to, |done, _| {
             progress(done);

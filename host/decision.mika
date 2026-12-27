@@ -148,7 +148,7 @@ pub func Result<Found, String> locate(d: &Decider, picture: &Picture, what: &str
         ..=0 => return Err(format!("Sem resposta de {}.", d.label)),
         other => return Err(format!("{} respondeu HTTP {other}.", d.label)),
     }
-    json: serde_json::Value = serde_json::from_str(reply.rawJson()).map_err(|_| format!("Resposta inesperada de {}.", d.label))?
+    json: serde_json::Value = serde_json::from_str(reply.raw_json()).map_err(|_| format!("Resposta inesperada de {}.", d.label))?
     return read_answers(&json, d.boxes())
 }
 

@@ -211,7 +211,7 @@ func AiClient client(kind: Kind, key: &str, model: &str, effort: &str) {
     mut ai = web::model(&base, model.trim_start_matches("models/"), key, 75)
     // Reasoning tokens count against it too. The ChatGPT plan has its own limit.
     if kind != Kind::ChatGPT {
-        ai.maxTokens(MAX_TOKENS);
+        ai.max_tokens(MAX_TOKENS);
     }
     match service {
         Some(s) => s.tune(&mut ai, effort),
@@ -221,14 +221,14 @@ func AiClient client(kind: Kind, key: &str, model: &str, effort: &str) {
     }
     match kind {
         Kind::Grok | Kind::Gemini => {
-            ai.temperatureMilli(0);
+            ai.temperature_milli(0);
         }
         Kind::ChatGPT => {
             ai.wire("responses");
         }
         Kind::Anthropic => {
             // The system prompt is the same bytes on every call.
-            ai.cacheSystem(true);
+            ai.cache_system(true);
             if model.trim().to_ascii_lowercase().starts_with("claude-haiku-5") {
                 ai.extra(r#"{"thinking":{"type":"disabled"}}"#);
             }
@@ -247,7 +247,7 @@ func Option<String> model_for(kind: Kind, key: &str, chosen: &str) {
     const NO_TALK: &[&str] = &["embed", "minilm", "bge-", "rerank", "whisper", "tts"]
     let Kind::Service(id) = kind else { return None }
     service = services::by_id(id).filter(|s| s.local || s.host == services::CUSTOM_HOST)?
-    names = web::model(&service.base(), "-", key, 10).models().modelNames()
+    names = web::model(&service.base(), "-", key, 10).models().model_names()
     return names.into_iter().find(|n| !NO_TALK.iter().any(|w| n.to_lowercase().contains(w)))
 }
 
@@ -344,7 +344,7 @@ func Result<Kind, Failure> http(ask: &Ask<'_>, effort: &str, tokens: Option<i64>
         ai.retries(2);
     }
     if let Some(n) = tokens {
-        ai.maxTokens(n);
+        ai.max_tokens(n);
     }
     mut request = question(&ai, ask.system, ask.user, ask.picture)
     proof = proof(ask, effort)
@@ -389,7 +389,7 @@ func Failure failure(kind: Kind, answer: &AiResult, model: &str, had_image: bool
             format!("{label} recusou: {}", said.chars().take(120).collect::<String>())
         })
     }
-    return http_failure(kind, u16::try_from(answer.status()).unwrap_or(0), answer.rawJson(), model, had_image, had_effort)
+    return http_failure(kind, u16::try_from(answer.status()).unwrap_or(0), answer.raw_json(), model, had_image, had_effort)
 }
 
 func Failure http_failure(kind: Kind, status: u16, body: &str, model: &str, had_image: bool, had_effort: bool) {
@@ -700,7 +700,7 @@ mod tests {
     func serde_json::Value body(kind: Kind, key: &str, model: &str, effort: &str, picture: Option<&Picture>) {
         ai = client(kind, key, model, effort)
         assert!(ai.valid(), "{kind:?}")
-        return serde_json::from_str(&question(&ai, "S", "U", picture).bodyJson(true)).unwrap()
+        return serde_json::from_str(&question(&ai, "S", "U", picture).body_json(true)).unwrap()
     }
 
     #[test]

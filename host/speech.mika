@@ -138,7 +138,7 @@ func Result<Vec<u8>, String> synthesize(key: &str, voice: &str, text: &str) {
     })
     reply = crate::web::post_json(TTS_URL, &[format!("Authorization: Bearer {key}")], body.to_string(), 30).send()
     status = reply.status()
-    mut audio = reply.intoBytes()
+    mut audio = reply.into_bytes()
     match status {
         ..=0 => Err("Sem resposta da xAI.".into()),
         200 if fix_wav(&mut audio) => Ok(audio),
