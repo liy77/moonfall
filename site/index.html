@@ -5,34 +5,53 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Luna — MoonFall</title>
 <meta name="description" content="Luna is the MoonFall moon. Talk to the PC: she listens, looks at the screen, and does the request." data-i18n-content="meta">
+<link rel="canonical" href="https://liy77.github.io/moonfall/">
+<meta name="theme-color" content="#19162f">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="MoonFall">
+<meta property="og:locale" content="pt_BR">
+<meta property="og:url" content="https://liy77.github.io/moonfall/">
+<meta property="og:title" content="MoonFall — Conheça a Luna">
+<meta property="og:description" content="Fale com seu PC. A Luna ouve, entende o que está na tela e ajuda você a abrir programas, escrever e organizar arquivos. Grátis para Windows e Linux.">
+<meta property="og:image" content="https://liy77.github.io/moonfall/assets/share/moonfall.png">
+<meta property="og:image:secure_url" content="https://liy77.github.io/moonfall/assets/share/moonfall.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Luna sorrindo entre estrelas e nuvens lilás. MoonFall — Fale com seu PC. A Luna faz o resto.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="MoonFall — Conheça a Luna">
+<meta name="twitter:description" content="Fale com seu PC. A Luna faz o resto. Grátis e de código aberto para Windows e Linux.">
+<meta name="twitter:image" content="https://liy77.github.io/moonfall/assets/share/moonfall.png">
+<meta name="twitter:image:alt" content="Luna, a lua sorridente do MoonFall, em um céu estrelado.">
+<link rel="preload" href="assets/share/night.svg" as="image" media="(prefers-reduced-motion: no-preference)">
 <link rel="icon" href="assets/logo.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;700&family=Patrick+Hand&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="play/mui.css">
-<link rel="stylesheet" href="site.css?v=25">
+<link rel="stylesheet" href="site.css?v=26">
+<link rel="stylesheet" href="arrival.css?v=26">
 <script>
-  const savedTheme = localStorage.getItem("luna-theme");
+  function preference(key) {
+    try { return localStorage.getItem(key); } catch { return null; }
+  }
+  const savedTheme = preference("luna-theme");
   document.documentElement.dataset.theme = savedTheme === "light" ? "light" : "dark";
-  const savedLang = localStorage.getItem("luna-lang");
+  const savedLang = preference("luna-lang");
   document.documentElement.lang = savedLang === "pt" ? "pt-BR" : "en";
   document.documentElement.dataset.lang = savedLang === "pt" ? "pt" : "en";
 </script>
 </head>
 <body id="top">
-  <div class="intro" id="intro" hidden aria-hidden="true">
-    <div class="intro-space">
-      <canvas id="intro-sky"></canvas>
-      <div class="meteor" id="meteor">
-        <img class="intro-logo" src="assets/logo.png" alt="">
-      </div>
-      <div class="intro-flash" id="intro-flash"></div>
-      <p class="intro-hint" id="intro-hint" data-i18n="introHint">click to skip</p>
-    </div>
-    <img class="intro-luna" id="intro-luna" src="assets/luna/gaze-12.png" alt="">
+  <div id="intro" hidden>
+    <div class="intro-space"></div>
+    <canvas id="intro-sky" aria-hidden="true"></canvas>
+    <img class="intro-title" src="assets/share/title.svg" alt="MoonFall">
+    <button type="button" class="intro-hint" data-i18n="introHint">Skip intro</button>
   </div>
 
-<div class="sheet">
+<div class="sheet" data-content>
   <header class="top">
     <a href="#top" class="brand"><img src="assets/logo.png" width="40" height="40" alt="">MoonFall</a>
     <nav>
@@ -56,7 +75,7 @@
         <small data-i18n-html="shortcut">Free and open source. Talk with <kbd>Alt</kbd> + <kbd>Space</kbd>.</small>
       </div>
       <figure class="stage">
-        <img id="hero-luna" src="assets/luna/gaze-12.png" width="310" height="310" alt="Luna">
+        <img data-arrival-target id="hero-luna" src="assets/luna/gaze-12.png" width="310" height="310" alt="Luna">
         <figcaption id="hero-note" data-i18n="eyes">she's looking at you</figcaption>
       </figure>
     </section>
@@ -143,6 +162,7 @@
   <footer>
     <img src="assets/luna/gaze-12.png" alt="" width="28" height="28">
     <p data-i18n-html="footer">MoonFall is made by <a href="https://github.com/liy77">Liy77</a>, with MocidaUI and Mikasa</p>
+    <button type="button" class="replay" data-replay data-i18n="replayIntro">Replay intro</button>
   </footer>
 
   </div>
@@ -150,6 +170,7 @@
     <img id="follower-face" src="assets/luna/gaze-12.png" alt="" width="108" height="108">
     <span>following you</span>
   </div>
-  <script type="module" src="site.js?v=25"></script>
+  <script type="module" src="arrival.js?v=26"></script>
+  <script type="module" src="site.js?v=26"></script>
 </body>
 </html>

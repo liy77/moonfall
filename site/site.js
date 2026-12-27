@@ -6,7 +6,8 @@ const demo = document.querySelector("#demo-video");
 
 const copy = {
   en: {
-    introHint: "click to skip",
+    introHint: "Skip intro",
+    replayIntro: "Replay intro",
     look: "What she does",
     book: "Notebook",
     download: "Download",
@@ -63,7 +64,8 @@ const copy = {
     question: "What do you want to know?",
   },
   pt: {
-    introHint: "clique para pular",
+    introHint: "Pular abertura",
+    replayIntro: "Rever abertura",
     look: "O que ela faz",
     book: "Caderno",
     download: "Baixar",
@@ -144,7 +146,7 @@ function t(key) {
 function applyLang(next) {
   silence();
   lang = next === "pt" ? "pt" : "en";
-  localStorage.setItem("luna-lang", lang);
+  try { localStorage.setItem("luna-lang", lang); } catch { /* Private mode */ }
   document.documentElement.lang = lang === "pt" ? "pt-BR" : "en";
   document.documentElement.dataset.lang = lang;
   document.querySelectorAll("[data-i18n]").forEach((el) => {
@@ -398,7 +400,7 @@ const theme = document.querySelector("#theme-btn");
 function applyTheme(value) {
   document.documentElement.dataset.theme = value;
   theme.firstElementChild.textContent = value === "dark" ? "☼" : "☾";
-  localStorage.setItem("luna-theme", value);
+  try { localStorage.setItem("luna-theme", value); } catch { /* Private mode */ }
 }
 theme.onclick = () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
 applyTheme(document.documentElement.dataset.theme);
@@ -496,7 +498,6 @@ function snapFollow() {
 function syncScroll() {
   if (!mouseMotion.matches) return;
   if (document.body.classList.contains("intro-lock")) {
-    if (scrollY) scrollTo(0, 0);
     return;
   }
   if (mode === "leaving" || mode === "returning") return;
@@ -646,7 +647,12 @@ function blinkOnce() {
 }
 setTimeout(blinkOnce, 4800);
 setFollowerSize(followerSize());
-if (scrollY > LEAVE_AT && mouseMotion.matches) snapFollow();
+if (scrollY > LEAVE_AT && mouseMotion.matches && !document.body.classList.contains("intro-lock")) snapFollow();
+addEventListener("moonfall:landed", () => {
+  if (scrollY > LEAVE_AT && mouseMotion.matches && mode === "hero") snapFollow();
+  syncScroll();
+  scheduleFollow();
+});
 
 document.querySelector("#lang-btn").addEventListener("click", () => {
   applyLang(lang === "pt" ? "en" : "pt");
@@ -654,295 +660,3 @@ document.querySelector("#lang-btn").addEventListener("click", () => {
 
 applyLang(lang);
 openNotebook();
-const intro = document.querySelector("#intro");
-const introHint = document.querySelector("#intro-hint");
-const meteorSound = new Audio("assets/meteor.wav");
-const boomSound = new Audio("assets/explosion.wav");
-meteorSound.preload = "auto";
-boomSound.preload = "auto";
-meteorSound.volume = 0.82;
-boomSound.volume = 0.95;
-meteorSound.addEventListener("playing", () => {
-  if (intro) intro.dataset.sound = "on";
-});
-
-let meteorRun = 0;
-let introTimer = 0;
-
-let leavingSpace = false;
-
-function fadeMeteorSound() {
-  const startVolume = meteorSound.volume;
-  const started = performance.now();
-  function step(now) {
-    const t = Math.min(1, (now - started) / 700);
-    meteorSound.volume = startVolume * (1 - t);
-    if (t < 1 && !meteorSound.paused) requestAnimationFrame(step);
-    else meteorSound.pause();
-  }
-  requestAnimationFrame(step);
-}
-
-function heroSpot() {
-  const rect = hero.getBoundingClientRect();
-  if (!rect.width) {
-    return { x: innerWidth * 0.5, y: innerHeight * 0.46, left: innerWidth * 0.5 - 110, top: innerHeight * 0.46 - 110, width: 220 };
-  }
-  return {
-    x: rect.left + rect.width / 2,
-    y: rect.top + rect.height / 2,
-    left: rect.left,
-    top: rect.top,
-    width: rect.width,
-  };
-}
-
-function placeIntroLuna() {
-  const luna = document.querySelector("#intro-luna");
-  const spot = heroSpot();
-  luna.style.left = `${spot.left}px`;
-  luna.style.top = `${spot.top}px`;
-  luna.style.width = `${spot.width}px`;
-  const flash = document.querySelector("#intro-flash");
-  if (flash) {
-    flash.style.background = `radial-gradient(circle at ${spot.x}px ${spot.y}px, #fff6d8 0, #f0b15a55 18%, transparent 42%)`;
-  }
-}
-
-function playBoom() {
-  boomSound.currentTime = 0;
-  boomSound.play().then(() => {
-    if (intro) intro.dataset.boom = "on";
-  }).catch(() => {});
-}
-
-function lockIntroScroll() {
-  scrollTo(0, 0);
-  document.documentElement.classList.add("intro-lock");
-  document.body.classList.add("intro-lock");
-}
-
-function unlockIntroScroll() {
-  document.documentElement.classList.remove("intro-lock");
-  document.body.classList.remove("intro-lock");
-}
-
-function blockIntroScroll(event) {
-  if (document.body.classList.contains("intro-lock")) event.preventDefault();
-}
-
-function finishIntro() {
-  if (!intro || leavingSpace) return;
-  leavingSpace = true;
-  meteorRun += 1;
-  clearTimeout(introTimer);
-  placeIntroLuna();
-  const landed = document.querySelector("#intro-luna");
-  landed.classList.add("is-in");
-  document.querySelector("#meteor").style.opacity = "0";
-  document.body.classList.add("is-leaving");
-  document.body.classList.remove("is-intro");
-  intro.classList.add("is-leaving");
-  fadeMeteorSound();
-  leaveSpace();
-  setTimeout(() => {
-    intro.remove();
-    document.body.classList.remove("is-leaving");
-    unlockIntroScroll();
-  }, 1250);
-}
-
-function logoPoint(cx, cy, size, scale, rot, nx, ny) {
-  const rad = (rot * Math.PI) / 180;
-  const lx = (nx - 0.5) * size * scale;
-  const ly = (ny - 0.5) * size * scale;
-  return {
-    x: cx + lx * Math.cos(rad) - ly * Math.sin(rad),
-    y: cy + lx * Math.sin(rad) + ly * Math.cos(rad),
-  };
-}
-
-function drawSky(canvas, trail, sparks) {
-  const ctx = canvas.getContext("2d");
-  const dpr = devicePixelRatio || 1;
-  if (canvas.width !== Math.floor(innerWidth * dpr) || canvas.height !== Math.floor(innerHeight * dpr)) {
-    canvas.width = Math.floor(innerWidth * dpr);
-    canvas.height = Math.floor(innerHeight * dpr);
-  }
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, innerWidth, innerHeight);
-  ctx.fillStyle = "#f7edd8";
-  for (let i = 0; i < 90; i++) {
-    const x = (i * 89) % innerWidth;
-    const y = (i * 47) % innerHeight;
-    ctx.globalAlpha = 0.22 + (i % 6) * 0.08;
-    ctx.fillRect(x, y, i % 7 === 0 ? 2 : 1.2, i % 7 === 0 ? 2 : 1.2);
-  }
-  ctx.globalAlpha = 1;
-  if (trail.length) {
-    const tip = trail[trail.length - 1];
-    const pulse = 0.55 + 0.45 * Math.sin(performance.now() / 90);
-    ctx.lineCap = "round";
-    for (let i = 0; i < 5; i++) {
-      const along = 0.15 + i * 0.18;
-      const gx = tip.moonX + (tip.x - tip.moonX) * along;
-      const gy = tip.moonY + (tip.y - tip.moonY) * along;
-      const radius = (16 + i * 5) * pulse;
-      const glow = ctx.createRadialGradient(gx, gy, 0, gx, gy, radius);
-      glow.addColorStop(0, `rgba(236, 242, 255, ${0.28 + i * 0.08})`);
-      glow.addColorStop(0.55, `rgba(168, 190, 255, ${0.16 + i * 0.04})`);
-      glow.addColorStop(1, "rgba(150, 176, 255, 0)");
-      ctx.fillStyle = glow;
-      ctx.beginPath();
-      ctx.arc(gx, gy, radius, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-  for (const spark of sparks) {
-    ctx.strokeStyle = `rgba(220, 230, 255, ${spark.a})`;
-    ctx.lineWidth = spark.w;
-    ctx.beginPath();
-    ctx.moveTo(spark.x, spark.y);
-    ctx.lineTo(spark.x - spark.dx, spark.y - spark.dy);
-    ctx.stroke();
-  }
-}
-
-function flyMeteor() {
-  const run = ++meteorRun;
-  const meteor = document.querySelector("#meteor");
-  const luna = document.querySelector("#intro-luna");
-  const flash = document.querySelector("#intro-flash");
-  const canvas = document.querySelector("#intro-sky");
-  const start = performance.now();
-  const fallMs = 2000;
-  const trail = [];
-  const sparks = [];
-  flash.classList.remove("is-on");
-  intro.classList.remove("is-hit");
-  luna.classList.remove("is-in");
-  meteor.style.opacity = "1";
-  meteor.style.transition = "none";
-
-  function frame(now) {
-    if (run !== meteorRun || !intro || leavingSpace) return;
-    const t = Math.min(1, (now - start) / fallMs);
-    const ease = t * t * (3 - 2 * t);
-    const size = meteor.offsetWidth || 220;
-    const land = heroSpot();
-    const x = innerWidth * 0.1 + (land.x - innerWidth * 0.1) * ease;
-    const y = innerHeight * 0.08 + (land.y - innerHeight * 0.08) * ease + Math.sin(ease * Math.PI) * 18;
-    const scale = 0.55 + 0.5 * ease;
-    const rot = -22 + 16 * ease;
-    meteor.style.left = `${x}px`;
-    meteor.style.top = `${y}px`;
-    meteor.style.transform = `translate(-50%, -50%) rotate(${rot}deg) scale(${scale})`;
-
-    const tip = logoPoint(x, y, size, scale, rot, 0.077, 0.086);
-    const moon = logoPoint(x, y, size, scale, rot, 0.6, 0.609);
-    const axisX = tip.x - moon.x;
-    const axisY = tip.y - moon.y;
-    const axisLen = Math.hypot(axisX, axisY) || 1;
-    trail.push({
-      x: tip.x,
-      y: tip.y,
-      moonX: moon.x,
-      moonY: moon.y,
-    });
-    if (trail.length > 2) trail.shift();
-    drawSky(canvas, trail, sparks);
-
-    if (t < 1) {
-      requestAnimationFrame(frame);
-      return;
-    }
-
-    meteor.style.transition = "opacity 0.35s ease, transform 0.35s ease";
-    meteor.style.opacity = "0";
-    flash.classList.add("is-on");
-    intro.classList.add("is-hit");
-    placeIntroLuna();
-    luna.classList.add("is-in");
-    playBoom();
-    const burst = performance.now();
-    const debris = Array.from({ length: 18 }, () => ({
-      x: land.x,
-      y: land.y,
-      vx: (Math.random() - 0.5) * 9,
-      vy: (Math.random() - 0.7) * 8,
-      a: 1,
-    }));
-    function impact(nowImpact) {
-      if (run !== meteorRun || !intro || leavingSpace) return;
-      const age = (nowImpact - burst) / 700;
-      for (const bit of debris) {
-        bit.x += bit.vx;
-        bit.y += bit.vy;
-        bit.vy += 0.18;
-        bit.a = Math.max(0, 1 - age);
-      }
-      drawSky(canvas, [], debris.map((bit) => ({
-        x: bit.x, y: bit.y, dx: bit.vx * 3.2, dy: bit.vy * 3.2, w: 2.6, a: bit.a,
-      })));
-      if (age < 1) requestAnimationFrame(impact);
-      else drawSky(canvas, [], []);
-    }
-    requestAnimationFrame(impact);
-  }
-  requestAnimationFrame(frame);
-}
-
-function leaveSpace() {
-  const canvas = document.querySelector("#intro-sky");
-  if (!canvas) return;
-  const started = performance.now();
-  const stars = Array.from({ length: 70 }, (_, i) => ({
-    x: (i * 89) % innerWidth,
-    y: (i * 47) % innerHeight,
-    s: i % 7 === 0 ? 2 : 1.2,
-  }));
-  function frame(now) {
-    if (!intro || !intro.isConnected) return;
-    const t = Math.min(1, (now - started) / 1000);
-    const ctx = canvas.getContext("2d");
-    const dpr = devicePixelRatio || 1;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, innerWidth, innerHeight);
-    ctx.fillStyle = "#f7edd8";
-    for (const star of stars) {
-      star.y -= 2.4 + t * 10;
-      ctx.globalAlpha = (1 - t) * 0.8;
-      ctx.fillRect(star.x, star.y, star.s, star.s + t * 16);
-    }
-    ctx.globalAlpha = 1;
-    if (t < 1) requestAnimationFrame(frame);
-  }
-  requestAnimationFrame(frame);
-}
-
-addEventListener("wheel", blockIntroScroll, { passive: false });
-addEventListener("touchmove", blockIntroScroll, { passive: false });
-addEventListener("keydown", (event) => {
-  if (!document.body.classList.contains("intro-lock")) return;
-  if (event.key === "Escape") return finishIntro();
-  if (["Enter", " "].includes(event.key)) {
-    event.preventDefault();
-    finishIntro();
-    return;
-  }
-  if (["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " ", "Spacebar"].includes(event.key)) {
-    event.preventDefault();
-  }
-});
-
-
-if (!reduceMotion && !location.hash && !sessionStorage.getItem("landed")) {
-  sessionStorage.setItem("landed", "1");
-  intro.hidden = false;
-  document.body.classList.add("is-intro");
-  lockIntroScroll();
-  intro.addEventListener("click", finishIntro);
-  introTimer = setTimeout(finishIntro, 3100);
-  meteorSound.play().catch(() => {});
-  flyMeteor();
-} else intro.remove();
