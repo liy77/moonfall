@@ -1,0 +1,40 @@
+name: MoonFall site
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "site/**"
+      - "media/moonfall.mp4"
+      - "media/settings-*.png"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - name: Prepare the site with the same film and screenshots as the README
+        run: |
+          cp media/moonfall.mp4 media/settings-{voice,memory}.png site/media/
+          node --check site/site.js
+          test -s site/play/mui_web.wasm
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4

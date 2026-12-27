@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Luna — MoonFall</title>
+<meta name="description" content="Luna is the MoonFall moon. Talk to the PC: she listens, looks at the screen, and does the request." data-i18n-content="meta">
+<link rel="icon" href="assets/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;700&family=Patrick+Hand&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="play/mui.css">
+<link rel="stylesheet" href="site.css?v=16">
+<script>
+  const savedTheme = localStorage.getItem("luna-theme");
+  document.documentElement.dataset.theme = savedTheme === "light" ? "light" : "dark";
+  const savedLang = localStorage.getItem("luna-lang");
+  document.documentElement.lang = savedLang === "pt" ? "pt-BR" : "en";
+  document.documentElement.dataset.lang = savedLang === "pt" ? "pt" : "en";
+</script>
+</head>
+<body>
+  <div class="intro" id="intro" hidden aria-hidden="true">
+    <div class="intro-space">
+      <canvas id="intro-sky"></canvas>
+      <div class="meteor" id="meteor">
+        <img class="intro-logo" src="assets/logo.png" alt="">
+      </div>
+      <div class="intro-flash" id="intro-flash"></div>
+      <p class="intro-hint" id="intro-hint" hidden data-i18n="introHint">click for the meteor to fall with sound</p>
+    </div>
+    <img class="intro-luna" id="intro-luna" src="assets/luna/gaze-12.png" alt="">
+  </div>
+  <div class="sheet">
+    <div class="space-notes" aria-hidden="true">
+      <svg class="doodle doodle-orbit" viewBox="0 0 120 120" width="92" height="92"><ellipse cx="60" cy="62" rx="46" ry="18" fill="none" stroke="currentColor" stroke-width="1.6" transform="rotate(-18 60 62)"/><circle cx="60" cy="62" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="98" cy="48" r="2.2" fill="currentColor"/></svg>
+      <svg class="doodle doodle-star" viewBox="0 0 40 40" width="28" height="28"><path d="M20 3l3.2 11.2L35 16l-9.4 6.2L28 34 20 27.4 12 34l2.4-11.8L5 16l11.8-1.8z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="doodle doodle-phases" viewBox="0 0 168 28" width="132" height="22"><circle cx="14" cy="14" r="9" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M42 5a9 9 0 1 0 0 18 6 6 0 0 1 0-18z" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="70" cy="14" r="9" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M70 5a9 9 0 0 1 0 18" fill="currentColor" opacity="0.35"/><path d="M98 5a9 9 0 1 1 0 18 6 6 0 0 0 0-18z" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="126" cy="14" r="9" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M154 8l3 6 6 .6-4.6 4 1.4 6-5.8-3.2-5.8 3.2 1.4-6-4.6-4 6-.6z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+      <p class="margin-note note-a" data-i18n="noteLanded">landed here</p>
+      <p class="margin-note note-b" data-i18n="noteOrbit">low orbit</p>
+      <p class="margin-note note-c" data-i18n="noteLog">ship's log</p>
+      <p class="margin-note note-d" data-i18n="noteSky">sky</p>
+    </div>
+    <header class="top">
+      <a class="brand" href="#topo">
+        <img src="assets/logo.png" alt="" width="54" height="54">
+        <span>MoonFall</span>
+      </a>
+      <nav>
+        <a href="#faz"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.6" y="5.2" width="16.8" height="11.2" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8.2 19.2h7.6M12 16.4v2.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span data-i18n="navDoes">what she does</span></a>
+        <a href="#baixar"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4.5v10.2M8.2 11.4L12 15.2l3.8-3.8M6 18.6h12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="navDownload">download</span></a>
+        <a href="#caderno"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.2 5.2h9.4c.8 0 1.4.6 1.4 1.4v11.2H7.4c-.8 0-1.4-.6-1.4-1.4V5.2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M8.4 9h6.2M8.4 12.2h6.2M8.4 15.3h4.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span data-i18n="navNotebook">notebook</span></a>
+        <a href="https://github.com/liy77/moonfall"><svg class="ico ico-github" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.8 16.8c-2.5.8-2.5-1.2-3.5-1.5M13.4 20.2v-2.4c0-.7.2-1.2.7-1.5-2.2-.2-4.3-1.1-4.3-4.7 0-1 .4-1.9 1-2.6-.1-.4-.4-1.2.1-2.4 0 0 .9-.3 2.6 1a8.8 8.8 0 0 1 4.6 0c1.7-1.3 2.6-1 2.6-1 .5 1.2.2 2 .1 2.4.6.7 1 1.6 1 2.6 0 3.6-2.1 4.5-4.3 4.7.5.4.7 1 .7 1.7v2.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>GitHub</a>
+        <button class="theme-btn" id="lang-btn" type="button">
+          <span id="lang-label">PT-BR</span>
+        </button>
+        <button class="theme-btn" id="theme-btn" type="button">
+          <svg class="ico ico-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 3.6v2.1M12 18.3v2.1M3.6 12h2.1M18.3 12h2.1M6.1 6.1l1.5 1.5M16.4 16.4l1.5 1.5M17.9 6.1l-1.5 1.5M7.6 16.4l-1.5 1.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          <svg class="ico ico-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15.6 4.8a7.4 7.4 0 1 0 3.6 12.8 6.2 6.2 0 0 1-3.6-12.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+          <span id="theme-label">light theme</span>
+        </button>
+      </nav>
+    </header>
+
+    <main id="topo" class="hero">
+      <div class="hero-copy">
+        <p class="kicker" data-i18n="kicker">logbook · drawn by hand</p>
+        <h1 data-i18n="heroTitle">Hi. I'm Luna.</h1>
+        <p class="lead" data-i18n="heroLead">Tell me what you need. I can find a page you visited, fill out a form or drag a file into a chat. Move your mouse and watch my eyes.</p>
+        <p class="hint" data-i18n-html="heroHint">default shortcut: <b>Alt</b> + <b>Space</b></p>
+        <div class="downloads">
+          <a class="ink-btn" href="https://github.com/liy77/moonfall/releases/download/v0.3.0/MoonFall-0.3.0-windows-x64.exe"><svg class="ico win-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="1.6" y="1.6" width="9.6" height="9.6" rx="1.7" fill="currentColor"/><rect x="12.8" y="1.6" width="9.6" height="9.6" rx="1.7" fill="currentColor"/><rect x="1.6" y="12.8" width="9.6" height="9.6" rx="1.7" fill="currentColor"/><rect x="12.8" y="12.8" width="9.6" height="9.6" rx="1.7" fill="currentColor"/></svg><span data-i18n="downloadWin">download for Windows</span></a>
+          <a class="ink-btn" href="#baixar">Linux</a>
+          <a class="film-link" href="#film"><span aria-hidden="true">▷</span> <span data-i18n="watch">Watch Luna in action</span></a>
+        </div>
+      </div>
+      <figure class="stage">
+        <img id="hero-luna" src="assets/luna/gaze-12.png" alt="Luna looking at the mouse" width="280" height="280" data-i18n-alt="heroAlt">
+        <figcaption id="hero-note">she is looking at you</figcaption>
+        <p class="space-scribble" data-i18n="scribble">landing spot · full phase</p>
+      </figure>
+    </main>
+
+    <section id="faz" class="block">
+      <svg class="section-doodle" viewBox="0 0 90 70" width="74" height="58" aria-hidden="true"><path d="M12 48L28 22 46 34 62 14 78 40" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="12" cy="48" r="2" fill="currentColor"/><circle cx="28" cy="22" r="2.2" fill="currentColor"/><circle cx="46" cy="34" r="1.8" fill="currentColor"/><circle cx="62" cy="14" r="2.1" fill="currentColor"/><circle cx="78" cy="40" r="2" fill="currentColor"/></svg>
+      <p class="section-note" data-i18n="missionNote">mission constellation</p>
+      <h2 data-i18n="doesTitle">What she does on the PC</h2>
+      <p class="space-tag" data-i18n="tagMission">note 01 · mission</p>
+      <ul class="notes">
+        <li>
+          <strong data-i18n="listenTitle">Listens and answers.</strong>
+          <span data-i18n="listenBody">Wake word, continuous conversation, and interruption: if you talk over her, she stops and listens. Local transcription with Parakeet, or your own cloud key.</span>
+        </li>
+        <li>
+          <strong data-i18n="deskTitle">Works on the desktop.</strong>
+          <span data-i18n="deskBody">Opens apps and sites, clicks buttons by name, fills forms, scrolls until you say stop, and reads whole pages.</span>
+        </li>
+        <li>
+          <strong data-i18n="dragTitle">Moves things between apps.</strong>
+          <span data-i18n="dragBody">Finds the file you name and drags it into a chat or an upload page. Sends a message after checking the conversation and asking you.</span>
+        </li>
+        <li>
+          <strong data-i18n="playTitle">Plays rhythm games.</strong>
+          <span data-i18n="playBody">Watches the screen and plays circles, sliders, and falling lanes in time, on Windows and Linux.</span>
+        </li>
+        <li>
+          <strong data-i18n="memoryTitle">Remembers what matters.</strong>
+          <span data-i18n="memoryBody">Takes notes on her own, shows them under the bar, and finds “that site about…” in the history.</span>
+        </li>
+        <li>
+          <strong data-i18n="riskTitle">Asks before anything risky.</strong>
+          <span data-i18n="riskBody">Payment, purchase, and permanent deletion always need a click. Passwords and cards never enter memory.</span>
+        </li>
+      </ul>
+      <div class="say">
+        <p data-i18n="trySaying">Try saying:</p>
+        <p class="quote" data-i18n="quoteYoutube">“Open YouTube in my browser”</p>
+        <p class="quote" data-i18n="quoteScroll">“Open the last site about Rust I visited”</p>
+        <p class="quote" data-i18n="quoteMemory">“Drag the contract PDF into WhatsApp”</p>
+        <p class="quote" data-i18n="quotePlay">“Tell João on Discord I'll be 10 minutes late”</p>
+      </div>
+    </section>
+
+    <section id="film" class="block demo">
+      <svg class="section-doodle section-moon" viewBox="0 0 48 48" width="42" height="42" aria-hidden="true"><circle cx="24" cy="24" r="14" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="20" cy="20" r="2.2" fill="currentColor"/><circle cx="29" cy="26" r="3" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M34 12c6 2 8 8 6 13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+      <p class="section-note" data-i18n="orbitNote">orbit log</p>
+      <h2 data-i18n="demoTitle">Luna at work</h2>
+      <p class="space-tag" data-i18n="tagLog">note 02 · log</p>
+      <p class="section-lead" data-i18n="demoLead">She opens NASA on X, drags a report into a chat, fills in a form, and plays a rhythm game. Everything on the screens is MoonFall acting. The pages and the game are a stage made for the film.</p>
+      <figure class="sketch-frame demo-frame">
+        <video id="demo-video" src="media/moonfall.mp4" poster="media/moonfall.webp" width="1920" height="1080" controls playsinline preload="metadata" aria-label="MoonFall film" data-i18n-aria="demoAria"></video>
+      </figure>
+      <p class="caption" id="demo-note"><a href="media/moonfall.mp4" download data-i18n="saveFilm">Download the film · MP4</a></p>
+    </section>
+
+    <section id="caderno" class="block">
+      <div class="notebook-copy">
+      <h2 data-i18n="notebookTitle">Luna's notebook</h2>
+      <p class="space-tag" data-i18n="tagNotebook">note 03 · logbook</p>
+      <p class="section-lead" data-i18n="tryNotebook">Try the two buttons to hear Luna speak in your browser.</p>
+      </div>
+      <div id="notebook" class="notebook">
+        <div id="notebook-scale"></div>
+        <img id="notebook-face" src="assets/luna/gaze-12.png" alt="" width="150" height="150">
+        <p id="notebook-line" aria-live="polite">Move the mouse. I follow you.</p>
+      </div>
+      <p id="notebook-status" class="caption powered">opening the notebook…</p>
+    </section>
+
+    <section class="block screens">
+      <h2 data-i18n="screensTitle">The app screens</h2>
+      <p class="space-tag" data-i18n="tagScreens">note 04 · screen map</p>
+      <div class="shots">
+        <figure class="sketch-frame">
+          <img src="media/settings-voice.png" alt="MoonFall voice settings" width="640" height="360" data-i18n-alt="voiceAlt">
+          <figcaption data-i18n="voiceCaption">voice: local Parakeet, or the cloud with your own key</figcaption>
+        </figure>
+        <figure class="sketch-frame">
+          <img src="media/settings-memory.png" alt="MoonFall memory settings" width="640" height="360" data-i18n-alt="memoryAlt">
+          <figcaption data-i18n="memoryCaption">memory: notes stay on this PC</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section id="baixar" class="block">
+      <h2 data-i18n="downloadTitle">Download</h2>
+      <p class="space-tag" data-i18n="tagLand">note 05 · landing</p>
+      <p class="section-lead" data-i18n="downloadLead">Run the .exe on Windows. On Linux, choose the .deb for Ubuntu or Debian, or the .tar.gz for other distributions.</p>
+      <div class="downloads">
+        <a class="ink-btn" href="https://github.com/liy77/moonfall/releases/download/v0.3.0/MoonFall-0.3.0-windows-x64.exe"><svg class="ico win-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="1.6" y="1.6" width="9.6" height="9.6" rx="1.7" fill="currentColor"/><rect x="12.8" y="1.6" width="9.6" height="9.6" rx="1.7" fill="currentColor"/><rect x="1.6" y="12.8" width="9.6" height="9.6" rx="1.7" fill="currentColor"/><rect x="12.8" y="12.8" width="9.6" height="9.6" rx="1.7" fill="currentColor"/></svg>Windows · MoonFall.exe</a>
+        <a class="ink-btn" href="https://github.com/liy77/moonfall/releases/download/v0.3.0/moonfall_0.3.0_amd64.deb">Linux · .deb</a>
+        <a class="ink-btn" href="https://github.com/liy77/moonfall/releases/download/v0.3.0/MoonFall-0.3.0-linux-x64.tar.gz">Linux · .tar.gz</a>
+      </div>
+      <p class="release-links"><a href="https://github.com/liy77/moonfall/releases/tag/v0.3.0" data-i18n="release">What's new in 0.3.0</a> · <a href="https://github.com/liy77/moonfall/releases/download/v0.3.0/SHA256SUMS.txt">SHA256</a></p>
+      <div class="downloads">
+        <a class="ink-btn" href="https://github.com/liy77/moonfall/archive/refs/heads/master.zip"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.8h7.2L18.8 9v10.2H7V4.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M14.2 4.8V9h4.6M9.4 13.2h6.2M9.4 16.2h4.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span data-i18n="sourceZip">source code · .zip</span></a>
+        <a class="ink-btn" href="https://github.com/liy77/moonfall#-build"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.2 8.2L4.8 12l3.4 3.8M15.8 8.2L19.2 12l-3.4 3.8M13.2 6.4l-2.4 11.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="howBuild">how to build</span></a>
+      </div>
+      <p class="caption" data-i18n="experimental">macOS is still experimental: use the code and the build notes.</p>
+    </section>
+
+    <footer>
+      <img src="assets/logo.png" alt="" width="42" height="42">
+      <p data-i18n-html="footer">Luna is MoonFall's mascot, made by <a href="https://github.com/liy77">liy77</a>. Interface in MocidaUI. Code in Mikasa.</p>
+    </footer>
+  </div>
+
+  <div class="follower" id="follower" aria-hidden="true">
+    <img id="follower-face" src="assets/luna/gaze-12.png" alt="" width="108" height="108">
+    <span>following you</span>
+  </div>
+
+  <script type="module" src="site.js?v=16"></script>
+</body>
+</html>

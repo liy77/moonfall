@@ -17,9 +17,9 @@ A voice and desktop AI assistant in a floating liquid-glass bar.
   <img src="https://img.shields.io/badge/License-MIT%20%2B%20No%20Claude-16a34a?style=for-the-badge" alt="License" />
 </p>
 
-<a href="./media/moonfall.mp4"><img src="./media/moonfall.webp" alt="MoonFall ad: Luna scrolls NASA on X, drags a report into a chat, fills in a form in two seconds and plays a rhythm game" width="900" /></a>
+<a href="https://liy77.github.io/moonfall/#film"><img src="./media/moonfall.webp" alt="MoonFall ad: Luna scrolls NASA on X, drags a report into a chat, fills in a form in two seconds and plays a rhythm game" width="900" /></a>
 
-<sub>▶ <a href="./media/moonfall.mp4">Watch the film with sound</a> · Everything on the screens is MoonFall acting for real. The pages and the osu!-style game are a stage made for the film.</sub>
+<sub>▶ <a href="https://liy77.github.io/moonfall/#film">Watch the film with sound</a> · Everything on the screens is MoonFall acting for real. The pages and the osu!-style game are a stage made for the film.</sub>
 
 ### [🌙 Website](https://liy77.github.io/moonfall/) · [⬇️ Download](https://github.com/liy77/moonfall/releases/latest)
 
