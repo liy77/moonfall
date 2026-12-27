@@ -1,12 +1,17 @@
 // Shared by the Precise host and Astra AOT. tick is nonnegative; gaze is
 // sampled by the caller whenever Luna is not speaking. Gaze frames: 192..216
 // for the calm face, then 256 + 25 * (mood - 1) for moods 1..=5 (pill only).
-pub func i64 mascot_frame(pill: bool, speaking: bool, mood: i64, tick: i64, has_gaze: bool, gx: i64, gy: i64) {
+pub func i64 mascot_frame(pill: bool, speaking: bool, mood: i64, tick: i64, has_gaze: bool, gx: i64, gy: i64)
+    requires { tick >= 0 }
+    ghost { talking = pill && speaking }
+    ensures { result >= 0 && result <= 380 && (result <= 224 || result >= 256) }
+    ensures { !talking || (result >= 217 && result <= 224) }
+{
     if pill && speaking {
         return 217 + tick % 8
     }
     if has_gaze {
-        cell = (gy.clamp(-2, 2) + 2) * 5 + (gx.clamp(-2, 2) + 2)
+        cell = (gaze_axis(gy) + 2) * 5 + (gaze_axis(gx) + 2)
         if mood == 0 {
             return 192 + cell
         }
@@ -21,4 +26,12 @@ pub func i64 mascot_frame(pill: bool, speaking: bool, mood: i64, tick: i64, has_
         return 160 + tick % 32
     }
     return mood * 32 + tick % 32
+}
+
+func i64 gaze_axis(value: i64)
+    ensures { result >= -2 && result <= 2 }
+{
+    if value < -2 { return -2 }
+    if value > 2 { return 2 }
+    return value
 }

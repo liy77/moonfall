@@ -514,6 +514,13 @@ pub(crate) func Result<String, String> transcribe_now(samples: &[i16]) {
     return transcribe(samples, &parakeet_dir())
 }
 
+pub(crate) func Result<String, String> transcribe_turn(samples: &[i16]) {
+    #[cfg(feature = "versailles-asr")]
+    return crate::asr::interrupt(samples, &parakeet_dir())
+    #[cfg(not(feature = "versailles-asr"))]
+    return transcribe_now(samples)
+}
+
 /// Starts loading Parakeet now, for an answer about to be heard.
 pub(crate) func void warm_parakeet() {
     #[cfg(feature = "versailles-asr")]
@@ -1076,7 +1083,7 @@ struct Dictation {
 /// Through the voice DSP a quiet microphone speaks at 30–42, so talking starts at 32.
 const SPEECH_LEVEL: i32 = 32
 const QUIET_LEVEL: i32 = 18
-const END_PAUSE: Duration = Duration::from_millis(1000)
+const END_PAUSE: Duration = Duration::from_millis(720)
 /// A sentence that stops on "no", "o", "de", "pra"… is still going: the pause may be longer.
 const UNFINISHED_PAUSE: Duration = Duration::from_millis(2200)
 /// While the person speaks, the recording is transcribed again this often, so the text shows
@@ -1277,7 +1284,9 @@ impl VoiceHost {
                     d.last_pass = now
                 }
 
-                pause = if d.done.as_ref().is_some_and(|(_, text)| sounds_unfinished(text)) { UNFINISHED_PAUSE } else { END_PAUSE }
+                pause = if d.done.as_ref().is_some_and(|(len, text)| *len >= d.speech_until.saturating_sub(SPEECH_SLACK) && crate::wake::called::stop_command(text)) {
+                    Duration::from_millis(260)
+                } else if d.done.as_ref().is_some_and(|(_, text)| sounds_unfinished(text)) { UNFINISHED_PAUSE } else { END_PAUSE }
                 paused = d.quiet_since.is_some_and(|q| now - q >= pause)
                 too_long = now - d.started >= MAX_DICTATION
                 if !d.heard_speech && now - d.started >= NO_SPEECH_TIMEOUT {
@@ -1294,7 +1303,7 @@ impl VoiceHost {
                     drop(d.mic)
                     let audio = samples.lock().map(|mut s| std::mem::take(&mut *s)).unwrap_or_default()
                     b.set_i32("pillMic", 0)
-                    if audio.len() < 16_000 / 2 || !d.heard_speech {
+                    if audio.len() < 16_000 * 3 / 10 || !d.heard_speech {
                         crate::tray::notice(b, "Não ouvi nada. Tente de novo.");
                     } else if let Some((_, text)) = d.done.filter(|(len, text)| *len >= needed && !text.is_empty()) {
                         // The live pass already heard everything that was said.

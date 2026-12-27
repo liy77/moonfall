@@ -16,23 +16,23 @@ pub struct Quick {
 
 const OPENING: [&str; 13] = ["luna", "por", "favor", "pode", "agora", "please", "can", "you", "could", "vai", "ai", "entao", "ok"]
 const CLOSING: [&str; 10] = ["por", "favor", "please", "ai", "agora", "aqui", "now", "luna", "la", "ok"]
-const VERBS: [&str; 24] = [
+const VERBS: [&str; 34] = [
     "clica", "clique", "clicar", "clicando", "aperta", "aperte", "apertar", "toca", "toque", "pressiona", "pressione", "seleciona", "selecione",
-    "selecionar", "marca", "marque", "marcar", "desmarca", "desmarque", "click", "press", "tap", "select", "check",
+    "selecionar", "marca", "marque", "marcar", "desmarca", "desmarque", "click", "press", "tap", "select", "check", "clic", "pulsa", "selecciona", "cliquez", "appuie", "klick", "klicke", "clicca", "premi", "pressionar",
 ]
-const JOINING: [&str; 19] = ["em", "no", "na", "nos", "nas", "o", "a", "os", "as", "on", "the", "in", "de", "do", "da", "com", "nome", "chamado", "chamada"]
+const JOINING: [&str; 28] = ["em", "no", "na", "nos", "nas", "o", "a", "os", "as", "on", "the", "in", "de", "do", "da", "com", "nome", "chamado", "chamada", "sur", "le", "la", "el", "en", "auf", "den", "die", "il"]
 /// These ask for a second step, or for eyes: which one, what colour, where.
-const MORE: [&str; 49] = [
+const MORE: [&str; 57] = [
     "e", "and", "depois", "then", "se", "if", "ate", "until", "quando", "when", "vezes", "times", "primeiro", "primeira", "segundo", "segunda",
     "terceiro", "terceira", "ultimo", "ultima", "first", "second", "third", "last", "proximo", "proxima", "next", "direita", "esquerda", "cima", "baixo",
-    "right", "left", "above", "below", "isso", "isto", "esse", "essa", "this", "that", "nele", "nela", "nisso", "nesse", "nessa", "aqui", "here", "it",
+    "right", "left", "above", "below", "isso", "isto", "esse", "essa", "this", "that", "nele", "nela", "nisso", "nesse", "nessa", "aqui", "here", "it", "et", "puis", "und", "dann", "y", "luego", "poi", "despues",
 ]
 const KEYS: [&str; 14] = ["enter", "esc", "escape", "tab", "espaco", "space", "tecla", "teclas", "key", "ctrl", "alt", "shift", "delete", "backspace"]
 
 const KINDS: [(&[&str], &[&str]); 7] = [
-    (&["botao", "button"], &["button", "link", "popUpButton"]),
+    (&["botao", "button", "boton", "bouton", "schaltflache", "pulsante"], &["button", "link", "popUpButton"]),
     (&["link"], &["link", "button"]),
-    (&["aba", "guia", "tab"], &["tab"]),
+    (&["aba", "guia", "tab", "pestana", "onglet", "registerkarte", "scheda"], &["tab"]),
     (&["menu"], &["menuItem", "button", "popUpButton", "comboBox"]),
     (&["opcao", "option", "item"], &["menuItem", "listItem", "radio", "checkbox", "treeItem", "tab", "button", "link"]),
     (&["caixa", "checkbox"], &["checkbox", "radio"]),
@@ -54,6 +54,9 @@ pub func Option<Quick> parse(request: &str) {
     all = words(request)
     mut left: &[String] = &all
     while left.first().is_some_and(|w| OPENING.contains(&w.as_str())) {
+        left = &left[1..];
+    }
+    if left.len() >= 2 && left[0] == "haz" && left[1] == "clic" {
         left = &left[1..];
     }
     if !VERBS.contains(&left.first()?.as_str()) {
@@ -116,8 +119,9 @@ const DRAG_VERBS: [&str; 10] = ["arrasta", "arraste", "arrastar", "arrastando", 
 const PLACES: [&str; 9] = ["para", "pra", "pro", "pros", "pras", "ate", "to", "into", "onto"]
 const SOFT_PLACES: [&str; 7] = ["no", "na", "em", "nos", "nas", "on", "in"]
 const ARTICLES: [&str; 14] = ["o", "a", "os", "as", "um", "uma", "meu", "minha", "the", "my", "de", "do", "da", "dentro"]
-const FILES: [(&[&str], &[&str]); 6] = [
-    (&["arquivo", "documento", "file", "document"], &[]),
+const FILES: [(&[&str], &[&str]); 7] = [
+    (&["arquivo", "file"], &[]),
+    (&["documento", "document", "texto"], &["doc", "docx", "docm", "odt", "rtf", "txt", "pdf"]),
     (&["pdf"], &["pdf"]),
     (&["foto", "imagem", "print", "picture", "photo", "image", "screenshot"], &["png", "jpg", "jpeg", "webp", "gif", "heic", "bmp", "svg"]),
     (&["planilha", "spreadsheet"], &["xlsx", "xls", "ods", "csv"]),
@@ -222,10 +226,12 @@ pub func Option<usize> find(quick: &Quick, elements: &[Element]) {
         if e.offscreen || !e.enabled || e.password || !USABLE.contains(&e.role.as_str()) || (!quick.roles.is_empty() && !quick.roles.contains(&e.role.as_str())) {
             continue
         }
+        // Desktop ribbons and menus can include an accelerator after a tab.
+        label = e.name.split('\t').next().unwrap_or_default().trim_end()
         // "Tela cheia (f)": what is in parentheses names the key.
-        plain = match (e.name.trim_end().ends_with(')'), e.name.rfind('(')) {
-            (true, Some(at)) if at > 0 => &e.name[..at],
-            _ => e.name.as_str(),
+        plain = match (label.ends_with(')'), label.rfind('(')) {
+            (true, Some(at)) if at > 0 => &label[..at],
+            _ => label,
         }
         name = words(plain)
         if name.is_empty() {
@@ -265,6 +271,14 @@ mod tests {
 
     func Element element(role: &str, name: &str, rect: (i32, i32, i32, i32)) {
         return Element { role: role.into(), name: name.into(), value: None, enabled: true, focused: false, selected: false, offscreen: false, password: false, actions: vec![], rect }
+    }
+
+    #[test]
+    func void ribbon_commands() {
+        for (line, expected) in [("Haz clic en el botón Guardar", "guardar"), ("Cliquez sur le bouton Enregistrer", "enregistrer"), ("Klicke auf die Registerkarte Start", "start"), ("Clique na guia Inserir", "inserir")] {
+            assert_eq!(parse(line).unwrap().words.join(" "), expected, "{line}");
+        }
+        assert!(parse("haz clic en guardar y enviar").is_none());
     }
 
     #[test]
@@ -318,5 +332,8 @@ mod tests {
         assert_eq!(at("clica em tela cheia"), Some(7));
         assert_eq!(at("clica em ajuda"), Some(8));
         assert_eq!(at("clica em enviar"), None);
+        let save = parse("clique em salvar").unwrap();
+        let toolbar = [element("button", "Salvar como", (0, 0, 40, 30)), element("button", "&Salvar\tCtrl+S", (50, 0, 90, 30))];
+        assert_eq!(find(&save, &toolbar), Some(1));
     }
 }

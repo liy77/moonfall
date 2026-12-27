@@ -2,9 +2,20 @@
 // the resulting executable. This imports the same source as the Precise host.
 import("../host/mascot_frame.mika")
 
-// Original host branch structure, kept as a test oracle.
+// Independent oracle. Bound coordinates on both construction and later writes.
+struct Gaze {
+    @Clamped(-2, 2)
+    x: int
+    @Clamped(-2, 2)
+    y: int
+}
+
+#[needs()]
 func i64 original_frame(pill: bool, speaking: bool, mood: i64, tick: i64, has_gaze: bool, gx: i64, gy: i64) {
     if pill && speaking { return 217 + tick % 8 }
+    if pill && has_gaze && mood >= 1 && mood <= 5 {
+        return 256 + (mood - 1) * 25 + (gy + 2) * 5 + gx + 2
+    }
     if mood == 0 {
         if has_gaze { return 192 + (gy + 2) * 5 + (gx + 2) }
         return tick % 32
@@ -17,6 +28,12 @@ func i64 original_frame(pill: bool, speaking: bool, mood: i64, tick: i64, has_ga
 
 func main() {
     mut failures = 0
+    mut point = Gaze { x: -70, y: 70 }
+    if point.x != -2 || point.y != 2 { failures = failures + 1 }
+    point.x = 80
+    point.y = -80
+    if point.x != 2 || point.y != -2 { failures = failures + 1 }
+    if mascot_frame(true, false, 5, 0, true, 80, -80) != 360 { failures = failures + 1 }
     // Speaking overrides mood and gaze only while the pill is displayed.
     if mascot_frame(true, true, 4, 7, true, 2, 2) != 224 { failures = failures + 1 }
     if mascot_frame(true, true, 0, 8, false, 0, 0) != 217 { failures = failures + 1 }
@@ -63,6 +80,11 @@ func main() {
         }
         p = p + 1
     }
+    report(failures)
+}
+
+#[needs(io)]
+func void report(failures: int) {
     if failures == 0 {
         println("astra-mascot-frame: ok")
     } else {

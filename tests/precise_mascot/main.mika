@@ -4,17 +4,22 @@ extern crate self as mui_runtime;
 pub mod native {
     pub struct SignalBridge<'a> {
         pub values: std::collections::HashMap<String, i32>,
+        pub strings: std::collections::HashMap<String, String>,
         pub marker: std::marker::PhantomData<&'a ()>,
     }
     impl SignalBridge<'_> {
         pub fn set_i32(&mut self, key: &str, value: i32) { self.values.insert(key.to_owned(), value); }
         pub fn get_i32(&self, key: &str) -> i32 { *self.values.get(key).unwrap_or(&0) }
-        pub fn get(&self, _: &str) -> Option<&str> { None }
+        pub fn get(&self, key: &str) -> Option<&str> { self.strings.get(key).map(String::as_str) }
+        pub fn set(&mut self, key: &str, value: String) { self.strings.insert(key.to_owned(), value); }
         pub fn keep_animating(&mut self) {}
     }
 }
 
+mod platform { pub use crate::tray::data_dir; }
 mod tray {
+    pub fn displays() -> Vec<()> { vec![()] }
+    pub fn pointer_moving() -> bool { true }
     pub static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     pub fn data_dir() -> std::path::PathBuf { std::path::PathBuf::from(std::env::var_os("MOONFALL_TEST_DATA").unwrap()) }
     pub fn luna_gaze(_: bool) -> Option<(i32, i32)> {
@@ -39,21 +44,28 @@ mod prefs
 mod mascot_frame
 
 func void main() {
-    let mut bridge = native::SignalBridge { values: std::collections::HashMap::new(), marker: std::marker::PhantomData };
+    let mut bridge = native::SignalBridge { values: Default::default(), strings: Default::default(), marker: std::marker::PhantomData };
     let mut host = prefs::PrefsHost::default();
     bridge.set_i32("screen", 1);
     bridge.set_i32("tab", 14);
     host.tick(&mut bridge);
-    assert_eq!(bridge.get_i32("lunaFrame"), 204);
-    assert_eq!(tray::CALLS.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(speech::CALLS.load(std::sync::atomic::Ordering::SeqCst), 0);
-    bridge.set_i32("demoFace", -1);
+    assert!(bridge.get("lunaImage").unwrap().ends_with("/luna/gaze-12.png"));
+    bridge.set_i32("demoFace", 5);
     host.tick(&mut bridge);
-    assert!(bridge.get_i32("lunaFrame") < 32);
-    assert_eq!(tray::CALLS.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(bridge.get("lunaImage").unwrap().ends_with("/luna/gaze-m5-12.png"));
+    for face in 0..10 {
+        bridge.set_i32("demoFace", 7 + face);
+        host.tick(&mut bridge);
+        assert!(bridge.get("lunaImage").unwrap().ends_with(&format!("/luna/{face}.png")));
+    }
+    bridge.set_i32("demoFace", 6);
+    host.tick(&mut bridge);
+    assert!(bridge.get("lunaImage").unwrap().contains("/luna/talk-"));
+    assert_eq!(speech::CALLS.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let samples = tray::CALLS.load(std::sync::atomic::Ordering::SeqCst);
     bridge.set_i32("screen", 2);
     host.tick(&mut bridge);
-    assert!((217..=224).contains(&bridge.get_i32("lunaFrame")));
-    assert_eq!(tray::CALLS.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(bridge.get("lunaImage").unwrap().contains("/luna/talk-"));
+    assert_eq!(tray::CALLS.load(std::sync::atomic::Ordering::SeqCst), samples);
     assert_eq!(speech::CALLS.load(std::sync::atomic::Ordering::SeqCst), 1);
 }

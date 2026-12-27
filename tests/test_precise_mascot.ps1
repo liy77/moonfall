@@ -1,4 +1,6 @@
-param([string]$Mikasa = "C:\Users\hcsbr\Projects\mikasa-moonfall\target\release\mikasa.exe")
+param([string]$Mikasa = $env:MIKASA)
+if (-not $Mikasa) { $Mikasa = "mikasa" }
+
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent

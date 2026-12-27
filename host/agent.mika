@@ -42,7 +42,9 @@ static HEARD: Mutex<Option<crate::wake::called::Spoken>> = Mutex::new(None)
 /// What the person said while a turn runs (from the listener's thread).
 pub func void heard_during_turn(spoken: crate::wake::called::Spoken) {
     if let Ok(mut slot) = HEARD.lock() {
-        *slot = Some(spoken)
+        if !matches!(*slot, Some(crate::wake::called::Spoken::Stop)) {
+            *slot = Some(spoken)
+        }
     }
 }
 
@@ -198,6 +200,8 @@ impl AgentHost {
             return
         }
         if b.get_i32("pillStop") == 1 {
+            fastpath::stop_scrolling()
+            speech::stop()
             b.set_i32("pillStop", 0)
             worker.cancel.store(true, Ordering::SeqCst);
         }
@@ -352,18 +356,7 @@ impl AgentHost {
             return
         }
         speech::stop()
-        chain = roster::text_chain()
-        // A request for one control needs no provider.
-        if chain.is_empty() && quick::parse(&text).is_none() {
-            self.shown = None
-            self.show(
-                b,
-                "Nenhum provedor pronto",
-                &i18n::tr(NO_PROVIDER),
-                3,
-            )
-            return
-        }
+        // Provider discovery may check local servers. Never block the UI thread on it.
         // A reply to a question continues the same request.
         request = match self.asked.take() {
             Some((original, question)) => format!("{original}\n(Você perguntou: {question} — resposta: {text})"),
@@ -382,7 +375,7 @@ impl AgentHost {
                 .spawn(move || {
                     // The app the request or the conversation is about, else the window in use.
                     target = crate::context::target_window(&request)
-                    outcome = run(request, target, &state, &cancel, chain, pill)
+                    outcome = run(request, target, &state, &cancel, pill)
                     if let Ok(mut s) = state.lock() {
                         s.outcome = Some(outcome)
                     }
@@ -702,7 +695,7 @@ impl Turn<'_> {
             return Some(Outcome::Done)
         }
         // Done means that something came of it: a slow page gets a second look.
-        for pause in [0, 400] {
+        for pause in [0, 100, 300] {
             if !uia::settle(pause, || self.cancelled()) {
                 return Some(Outcome::Cancelled)
             }
@@ -1654,7 +1647,17 @@ func usize first_provider(chain: &[(llm::Kind, &'static str)], last: Option<(llm
         .unwrap_or(0)
 }
 
-func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, cancel: &Arc<AtomicBool>, chain: Vec<(llm::Kind, &'static str)>, pill: isize) {
+func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, cancel: &Arc<AtomicBool>, pill: isize) {
+    if cancel.load(Ordering::SeqCst) {
+        return Outcome::Cancelled
+    }
+    // Keep local commands independent of network discovery. For other requests,
+    // fail before activating the target window when no provider is configured.
+    local = quick::parse(&request).is_some() || quick::parse_drag(&request).is_some()
+    discovered = if local { None } else { Some(roster::text_chain()) }
+    if discovered.as_ref().is_some_and(|c| c.is_empty()) {
+        return Outcome::Message(NO_PROVIDER.into())
+    }
     uia::init_thread()
     observer = match uia::Observer::new() {
         Ok(o) => o,
@@ -1662,22 +1665,6 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
     }
     _pointer = cursor::Session::start()
     _border = prefs::screen_border().then(border::Session::start)
-    decider = roster::decider()
-    extras = planner::Extras {
-        reactions: prefs::reactions(),
-        remember: prefs::memory_auto(),
-        connections: connections::connected().into_iter().map(|s| s.id()).collect(),
-        email: connections::email_from().is_some(),
-        whatsapp: connections::contacts().into_iter().map(|c| c.name).collect(),
-        locator: decider.is_some(),
-        mcp_tools: crate::mcp::prompt_list(),
-    }
-    let (facts, skills) = notes::for_request(&request)
-    saved_notes = planner::Notes { facts, skills }
-    // macOS takes a while to list its windows, and every request would wait for it.
-    open: Vec<(String, String)> = if cfg!(target_os = "macos") { Vec::new() } else { crate::context::windows().into_iter().map(|w| (w.program, w.title)).collect() }
-    conversation = planner::conversation_block(&crate::context::block()) + &planner::windows_block(&open)
-    crate::tools::warm()
     blind = !planner::needs_screen(&request)
     own = uia::own_process()
     hwnd = if target != 0 && uia::is_window(target) && uia::window_process(target) != own { uia::root(target) } else { 0 }
@@ -1695,7 +1682,7 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
         live: None,
         picture: None,
         sight: Sight::default(),
-        decider,
+        decider: None,
         lines: 0,
         history: Vec::new(),
         tool_results: Vec::new(),
@@ -1721,9 +1708,29 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
     if let Some(outcome) = turn.quick().or_else(|| turn.quick_drag()) {
         return outcome
     }
+    if turn.cancelled() {
+        return Outcome::Cancelled
+    }
+    chain = discovered.unwrap_or_else(roster::text_chain)
     if chain.is_empty() {
         return Outcome::Message(NO_PROVIDER.into())
     }
+    turn.decider = roster::decider()
+    extras = planner::Extras {
+        reactions: prefs::reactions(),
+        remember: prefs::memory_auto(),
+        connections: connections::connected().into_iter().map(|s| s.id()).collect(),
+        email: connections::email_from().is_some(),
+        whatsapp: connections::contacts().into_iter().map(|c| c.name).collect(),
+        locator: turn.decider.is_some(),
+        mcp_tools: crate::mcp::prompt_list(),
+    }
+    let (facts, skills) = notes::for_request(&turn.request)
+    saved_notes = planner::Notes { facts, skills }
+    // macOS takes a while to list its windows, and every request would wait for it.
+    open: Vec<(String, String)> = if cfg!(target_os = "macos") { Vec::new() } else { crate::context::windows().into_iter().map(|w| (w.program, w.title)).collect() }
+    conversation = planner::conversation_block(&crate::context::block()) + &planner::windows_block(&open)
+    crate::tools::warm()
     system = planner::system_prompt(&extras)
     // The provider that answered last keeps the turn; a failure before any line moves on.
     mut current = first_provider(&chain, *LAST_GOOD.lock().unwrap_or_else(|e| e.into_inner()))

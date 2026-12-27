@@ -151,9 +151,12 @@ MoonFall is written in [Mikasa](https://github.com/liy77/mikasa) and drawn with 
 With `mikasa` on your `PATH` (or in `$env:MIKASA`):
 
 ```powershell
-powershell tools/build-app.ps1      # creates dist\MoonFall.exe (closes a running MoonFall)
+powershell tools/build-app.ps1 -Check   # type-check the app and tests without linking
+powershell tools/build-app.ps1 -Release # build dist\MoonFall.exe with native LTO
 cd dist/rust; cargo test --profile native
 ```
+
+Close MoonFall before replacing a changed Windows executable. An unchanged build can run while the app stays open. The standalone renderer needs whole-program optimization to discard references to unused backends.
 
 ### Linux
 

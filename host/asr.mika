@@ -215,12 +215,22 @@ func (usize, usize) speech_span(samples: &[i16]) {
 
 /// Transcribes 16 kHz mono PCM. Returns the recognised text (may be empty).
 pub func Result<String, String> transcribe(samples: &[i16], dir: &Path) {
+    return recognize(samples, dir, false)
+}
+
+/// A short interruption has little linguistic context. Only the active-turn listener
+/// may check alternate stop hypotheses. Dictation and approvals always use transcribe.
+pub func Result<String, String> interrupt(samples: &[i16], dir: &Path) {
+    return recognize(samples, dir, true)
+}
+
+func Result<String, String> recognize(samples: &[i16], dir: &Path, interrupting: bool) {
     let (start, end) = speech_span(samples)
     let samples = &samples[start..end]
     if samples.len() < 1_600 {
         return Ok(String::new())
     }
-    return with_models(dir, |m| run(m, samples))
+    return with_models(dir, |m| run(m, samples, interrupting))
 }
 
 /// What the prediction network has read: its LSTM states and the last piece it was given.
@@ -286,7 +296,7 @@ struct Step {
     log: f32,
 }
 
-func Result<String, String> run(m: &mut Models, samples: &[i16]) {
+func Result<String, String> run(m: &mut Models, samples: &[i16], interrupting: bool) {
     wave: Vec<f32> = samples.iter().map(|&s| s as f32 / 32_768.0).collect()
     n = wave.len()
 
@@ -343,6 +353,19 @@ func Result<String, String> run(m: &mut Models, samples: &[i16]) {
         } else if token == blank || emitted >= MAX_TOKENS_PER_STEP {
             t += 1
             emitted = 0
+        }
+    }
+    if interrupting && n <= 24_000 && !tokens.is_empty() && tokens.len() <= 7 {
+        first: String = tokens.iter().map(|t| m.vocab[t.id].as_str()).collect()
+        if crate::wake::called::stop_command(&first) {
+            return Ok(first.trim().to_owned())
+        }
+        // Do not turn a sentence or a negation into a command. Reuse the encoded
+        // frames, never transcribe a second time or send any audio elsewhere.
+        if first.split_whitespace().count() <= 2 && !crate::words::plain_words(&first).iter().any(|w| matches!(w.as_str(), "nao" | "no" | "not" | "dont" | "non" | "nein")) {
+            if fixer::stop_likely(m, &enc, frames, &tokens, &steps).unwrap_or(false) {
+                return Ok("Pare".to_owned())
+            }
         }
     }
     words = crate::words::list()
@@ -508,6 +531,25 @@ mod fixer {
             end = best[span..].iter().map(|row| row[ids.len()]).fold(f32::NEG_INFINITY, f32::max)
             return Ok(if end > floor { end } else { f32::NEG_INFINITY })
         }
+    }
+
+    // Conservative bounds for an isolated, ambiguous word. A stop can only
+    // pause existing work, never approve an action or supply dictation text.
+    pub(super) func Result<bool, String> stop_likely(m: &mut Models, enc: &Encoded, frames: usize, tokens: &[Timed], steps: &[Step]) {
+        was: f32 = steps.iter().map(|s| s.log).sum()
+        if was > -1.0 || was < -8.0 {
+            return Ok(false)
+        }
+        floor = (was - 8.0).max(-10.6)
+        pieces: HashMap<&str, usize> = m.vocab.iter().enumerate().map(|(i, p)| (p.as_str(), i)).collect()
+        options: Vec<_> = ["Para.", "Pare.", "PARE", "Stop."].iter().filter_map(|word| spell(word, &pieces, 12)).collect()
+        mut scorer = Scorer { m, enc, tokens, answers: HashMap::new(), states: HashMap::new(), asks: 0 }
+        for ids in options {
+            if scorer.score(&ids, 0, tokens[0].frame..frames, floor)? > floor {
+                return Ok(true)
+            }
+        }
+        return Ok(false)
     }
 
     struct Question {
@@ -681,6 +723,11 @@ mod tests {
             wav[start..].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect()
         words: Vec<String> =
             std::env::var("VERSAILLES_WORDS").unwrap_or_default().split(',').filter(|w| !w.is_empty()).map(str::to_owned).collect()
+        if let Ok(expected) = std::env::var("MOONFALL_EXPECT_STOP") {
+            said = super::interrupt(&samples, &dir).unwrap()
+            assert_eq!(crate::wake::called::stop_command(&said), expected == "1", "{said}");
+            return
+        }
         for round in 0..2 {
             crate::words::use_for_test(if round == 0 { Vec::new() } else { words.clone() })
             t = std::time::Instant::now()

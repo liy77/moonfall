@@ -87,7 +87,7 @@ say "Building MoonFall"
 [ -z "${ORT_LIB_LOCATION:-}" ] || export ORT_PREFER_DYNAMIC_LINK=1 ORT_SKIP_DOWNLOAD=1
 # Online, so that Cargo can fetch what is not on this PC yet.
 export CFORGE_ONLINE=1 MOCIDA_NATIVE_WEBVIEW=0 MOCIDA_LIB_DIR="$native" MOCIDA_NATIVE_SCENE3D_LIB_DIR="$scene"
-(cd "$root" && "$MIKASA" build .)
+(cd "$root" && CFORGE_RELEASE=1 "$MIKASA" build .)
 [ -x "$root/dist/MoonFall" ] || fail "the build left no dist/MoonFall"
 say "Ready: $root/dist/MoonFall"
 missing=$(ldd "$root/dist/MoonFall" | awk '/not found/ { print $1 }' | sort -u | tr '\n' ' ')

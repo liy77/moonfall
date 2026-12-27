@@ -117,13 +117,15 @@ func std::path::PathBuf path() {
 func (bool, String, bool) load() {
     json: serde_json::Value = std::fs::read_to_string(path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
     voice = json["voice"].as_str().filter(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+    speaker = json["kokoro_voice"].as_str().unwrap_or("pf_dora")
+    crate::kokoro::choose(crate::kokoro::VOICES.iter().position(|v| *v == speaker).unwrap_or(0))
     local = json["backend"].as_str() == Some("kokoro")
     return (json["speak"].as_bool().unwrap_or(false), voice.unwrap_or("eve").to_owned(), local)
 }
 
 func void save(speak: bool, voice: &str, local: bool) {
     backend = if local { "kokoro" } else { "xai" }
-    text = serde_json::json!({ "speak": speak, "voice": voice, "backend": backend }).to_string()
+    text = serde_json::json!({ "speak": speak, "voice": voice, "backend": backend, "kokoro_voice": crate::kokoro::voice_id() }).to_string()
     let _ = std::fs::create_dir_all(crate::tray::data_dir())
     let _ = std::fs::write(path(), text + "\n")
 }
@@ -275,7 +277,7 @@ func void say_local(text: &str, on_error: Option<Arc<Mutex<Option<String>>>>) {
                 Err(message) => {
                     if !spoke {
                         drop(tx)
-                        if crate::providers::xai_key().is_some() {
+                        if on_error.is_none() && crate::providers::xai_key().is_some() {
                             voice = VOICE.lock().map(|v| v.clone()).unwrap_or_default()
                             say(&text, voice, on_error);
                         } else if let Some(slot) = on_error {
@@ -322,7 +324,7 @@ pub func void acknowledge(text: &str) {
     }
     local = local_ready()
     voice = VOICE.lock().map(|v| v.clone()).unwrap_or_default()
-    key = format!("{local}|{voice}|{text}")
+    key = format!("{local}|{voice}|{}|{text}", crate::kokoro::voice_id())
     stop()
     generation = GENERATION.load(Ordering::SeqCst)
     cached = CACHE.lock().ok().and_then(|c| c.as_ref().filter(|(k, _)| *k == key).map(|(_, a)| a.clone()))
@@ -409,6 +411,7 @@ impl SpeechHost {
             self.voice = voice
             b.set_i32("speakReplies", self.speak)
             b.set_i32("ttsBackend", self.backend)
+            b.set_i32("kokoroVoice", crate::kokoro::selected() as i32)
             b.set("ttsVoice", label(&self.voice))
             self.publish(b)
             if speak && local {
@@ -430,6 +433,8 @@ impl SpeechHost {
 
         backend = b.get_i32("ttsBackend")
         if backend != self.backend {
+            self.error = None
+            b.set("ttsNote", "")
             self.backend = backend
             LOCAL_KOKORO.store(backend == 1, Ordering::SeqCst)
             stop()
@@ -439,8 +444,17 @@ impl SpeechHost {
             save(self.speak == 1, &self.voice, backend == 1);
         }
 
+        speaker = b.get_i32("kokoroVoice")
+        if (0..crate::kokoro::VOICES.len() as i32).contains(&speaker) && speaker as usize != crate::kokoro::selected() {
+            stop()
+            self.error = None
+            b.set("ttsNote", "")
+            crate::kokoro::choose(speaker as usize)
+            save(self.speak == 1, &self.voice, self.backend == 1);
+        }
+
         // The live voice list, once per run, when the voice settings are on screen.
-        if !self.fetched && b.get_i32("screen") == 1 && b.get_i32("tab") == 1 && crate::providers::xai_key().is_some() {
+        if self.backend == 0 && !self.fetched && b.get_i32("screen") == 1 && b.get_i32("tab") == 1 && crate::providers::xai_key().is_some() {
             self.fetched = true
             slot = Arc::new(Mutex::new(None))
             out = slot.clone()
@@ -514,11 +528,9 @@ impl SpeechHost {
             if self.backend == 1 {
                 if !crate::local_ai::is_kokoro_ready() {
                     b.set("ttsNote", "Baixe o Kokoro em Ajustes › Voz.");
-                } else if !crate::kokoro::speaks_language() {
-                    b.set("ttsNote", "O Kokoro fala português. Neste idioma, as respostas usam a voz da xAI.");
                 } else {
-                    b.set("ttsNote", "Kokoro falando neste PC, sem internet.")
-                    say_local("Oi! Eu sou a voz local do MoonFall. É assim que vou te responder, direto deste computador.", Some(slot));
+                    b.set("ttsNote", "")
+                    say_local("Oi! Eu sou a Luna. O que vamos fazer hoje?", Some(slot));
                 }
                 return
             }

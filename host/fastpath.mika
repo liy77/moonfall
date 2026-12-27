@@ -117,6 +117,52 @@ func &str without_possessive(name: &str) {
     }
 }
 
+/// Fixed app names only. Never treat user text as a path or as program arguments.
+func Option<(&'static str, &'static str)> office(name: &str) {
+    return Some(match crate::safety::fold(name).as_str() {
+        "word" | "microsoft word" | "ms word" | "winword" | "office word" => ("Word", "WINWORD.EXE"),
+        "excel" | "microsoft excel" | "ms excel" | "office excel" | "excell" => ("Excel", "EXCEL.EXE"),
+        "powerpoint" | "power point" | "microsoft powerpoint" | "microsoft power point" | "ms powerpoint" => ("PowerPoint", "POWERPNT.EXE"),
+        "outlook" | "microsoft outlook" | "outlook classico" => ("Outlook", "OUTLOOK.EXE"),
+        "onenote" | "one note" | "microsoft onenote" => ("OneNote", "ONENOTE.EXE"),
+        "access" | "microsoft access" => ("Access", "MSACCESS.EXE"),
+        "visio" | "microsoft visio" => ("Visio", "VISIO.EXE"),
+        "project" | "microsoft project" => ("Project", "WINPROJ.EXE"),
+        "publisher" | "microsoft publisher" => ("Publisher", "MSPUB.EXE"),
+        "libreoffice" | "libre office" => ("LibreOffice", "soffice.exe"),
+        "writer" | "libreoffice writer" | "libre office writer" => ("LibreOffice Writer", "swriter.exe"),
+        "libreoffice calc" | "libre office calc" | "calc do libreoffice" => ("LibreOffice Calc", "scalc.exe"),
+        "impress" | "libreoffice impress" | "libre office impress" => ("LibreOffice Impress", "simpress.exe"),
+        "libreoffice draw" | "libre office draw" => ("LibreOffice Draw", "sdraw.exe"),
+        "libreoffice base" | "libre office base" => ("LibreOffice Base", "sbase.exe"),
+        "libreoffice math" | "libre office math" => ("LibreOffice Math", "smath.exe"),
+        "onlyoffice" | "only office" | "onlyoffice desktop editors" => ("ONLYOFFICE Desktop Editors", "DesktopEditors.exe"),
+        _ => return None,
+    })
+}
+
+#[cfg(target_os = "windows")]
+func Option<PathBuf> office_path(display: &str, exe: &str) {
+    folders: &[&str] = if display.starts_with("LibreOffice") {
+        &["LibreOffice/program"]
+    } else if display.starts_with("ONLYOFFICE") {
+        &["ONLYOFFICE/DesktopEditors"]
+    } else {
+        &["Microsoft Office/root/Office16", "Microsoft Office/Office16", "Microsoft Office/Office15"]
+    }
+    for variable in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(root) = std::env::var_os(variable) {
+            for dir in folders {
+                path = PathBuf::from(&root).join(dir).join(exe)
+                if path.is_file() {
+                    return Some(path)
+                }
+            }
+        }
+    }
+    return None
+}
+
 /// The program to start for a name, with what to show: the default browser, a Windows app, or
 /// a Start menu shortcut. `None` when nothing matches.
 func Option<(String, String)> resolve(name: &str) {
@@ -125,6 +171,15 @@ func Option<(String, String)> resolve(name: &str) {
             return Some(found)
         }
         return Some(("Microsoft Edge".into(), "microsoft-edge:".into()))
+    }
+    if let Some((display, exe)) = office(name) {
+        #[cfg(target_os = "windows")]
+        if let Some(path) = office_path(display, exe) {
+            return Some((display.to_owned(), path.to_string_lossy().into_owned()))
+        }
+        if let Some((label, path)) = find_installed(&display.to_lowercase()) {
+            return Some((label, path.to_string_lossy().into_owned()))
+        }
     }
     if let Some((display, target)) = builtin(name) {
         return Some((display.into(), target.into()))
@@ -202,13 +257,23 @@ func void shortcuts(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
 /// words ("code" finds "Visual Studio Code", "dia" never finds "Windows Media Player").
 func Option<(String, PathBuf)> find_installed(name: &str) {
     #[cfg(target_os = "windows")]
-    let all: Vec<(String, PathBuf)> = {
+    let all = {
+        // Reuse a scan across aliases, follow-ups and planner steps.
+        type Links = std::sync::Arc<Vec<(String, PathBuf)>>
+        static INDEX: std::sync::Mutex<Option<(std::time::Instant, Links)>> = std::sync::Mutex::new(None)
+        mut cached = INDEX.lock().ok()?
+        if let Some((_, links)) = cached.as_ref().filter(|(when, _)| when.elapsed() < std::time::Duration::from_secs(20)) {
+            links.clone()
+        } else {
         stem = |p: &PathBuf| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
         mut links = Vec::new()
         for dir in start_menu_dirs() {
             shortcuts(&dir, 3, &mut links);
         }
-        links.into_iter().map(|p| (stem(&p), p)).collect()
+        let found: Links = std::sync::Arc::new(links.into_iter().map(|p| (stem(&p), p)).collect())
+        *cached = Some((std::time::Instant::now(), found.clone()))
+        found
+        }
     }
     #[cfg(not(target_os = "windows"))]
     let all: Vec<(String, PathBuf)> = crate::apps::installed()
@@ -226,8 +291,7 @@ func Option<(String, PathBuf)> find_installed(name: &str) {
         return None
     }
     for rank in 0..3 {
-        for (display, p) in &all {
-            let display = display.clone()
+        for (display, p) in all.iter() {
             let lower = display.to_lowercase()
             if skip(&lower) {
                 continue
@@ -239,7 +303,7 @@ func Option<(String, PathBuf)> find_installed(name: &str) {
                 _ => wanted.chars().count() >= 4 && format!(" {spoken} ").contains(&format!(" {wanted} ")),
             }
             if hit {
-                return Some((display, p.clone()))
+                return Some((display.clone(), p.clone()))
             }
         }
     }
@@ -257,10 +321,10 @@ func Option<String> app_name(text: &str) {
         }
     }
     let t = t.replace(',', "")
-    rest = ["abre pra mim ", "abra pra mim ", "abre ", "abrir ", "abra ", "inicia ", "iniciar ", "open ", "launch ", "start "]
+    rest = ["abre pra mim ", "abra pra mim ", "abre ", "abrir ", "abra ", "inicia ", "iniciar ", "open ", "launch ", "start ", "inicie ", "abra o aplicativo ", "execute ", "abrir la ", "abrir el ", "abre el ", "abre la ", "ouvre ", "ouvrir ", "öffne ", "offne ", "apri ", "открой "]
         .iter()
         .find_map(|p| t.strip_prefix(p))?
-    let rest = ["o ", "a ", "os ", "as ", "the ", "app ", "o app ", "aplicativo "]
+    let rest = ["o app ", "o aplicativo ", "the app ", "app ", "aplicativo ", "o ", "a ", "os ", "as ", "the ", "el ", "la ", "le ", "il "]
         .iter()
         .find_map(|p| rest.strip_prefix(p))
         .unwrap_or(rest)
@@ -370,6 +434,11 @@ pub func Outcome run(text: &str) {
     if touches_secrets(&lower) {
         return Outcome::Refused("Senhas, cartões e CPF eu não toco.")
     }
+    if scrolling() && crate::wake::called::stop_command(text) {
+        stop_scrolling()
+        crate::speech::stop()
+        return Outcome::Done(crate::i18n::tr("Cancelado."))
+    }
     if let Some(done) = actions::run(text) {
         return done
     }
@@ -398,7 +467,7 @@ pub func Outcome run(text: &str) {
     compound = [" e ", " and ", " então ", " depois ", " no ", " na ", " com ", " para ", " pra "]
         .iter()
         .any(|w| format!(" {name} ").contains(w))
-    if compound || name.split_whitespace().count() > 4 {
+    if (compound && office(&name).is_none()) || name.split_whitespace().count() > 4 {
         return Outcome::Unsupported
     }
     if let Some((display, target)) = resolve_spoken(&name) {
@@ -880,7 +949,7 @@ mod actions {
         if let Some(q) = last_site(&joined) {
             return Some(Action::LastSite(q))
         }
-        if crate::play::active() && words.iter().any(|w| matches!(*w, "para" | "pare" | "parar" | "chega" | "stop")) {
+        if crate::play::active() && crate::wake::called::stop_command(text) {
             return Some(Action::StopPlaying)
         }
         if let Some(game) = crate::play::asked(&words) {
@@ -1406,6 +1475,17 @@ mod tests {
                 let name = name.to_lowercase()
                 assert!(!name.contains("media player") && !name.contains("command prompt"), "{spoken}: {name}");
             }
+        }
+    }
+
+    #[test]
+    func void office_names_are_exact_and_local() {
+        for (request, expected) in [("Abre o Word", "WINWORD.EXE"), ("open Microsoft Excel", "EXCEL.EXE"), ("Abra o app Power Point", "POWERPNT.EXE"), ("ouvre LibreOffice Writer", "swriter.exe"), ("abre el Libre Office Calc", "scalc.exe"), ("Öffne OnlyOffice", "DesktopEditors.exe")] {
+            name = app_name(request).unwrap()
+            assert_eq!(super::office(&name).unwrap().1, expected, "{request}");
+        }
+        for other in ["word e envie o arquivo", "excel /x", "calc", "planilha", "writer.exe", "../word"] {
+            assert!(super::office(other).is_none());
         }
     }
 

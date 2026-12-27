@@ -10,7 +10,23 @@ pub const SAMPLE_RATE: u32 = 24_000
 /// The model reads at most 510 tokens; sentences are cut well before that.
 const CHUNK_TOKENS: usize = 400
 const STYLE: usize = 256
-const VOICE: &str = "pf_dora"
+// Three Portuguese voices plus the voice used by Luna in the film.
+pub const VOICES: [&str; 4] = ["pf_dora", "pm_alex", "pm_santa", "af_heart"]
+static SELECTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0)
+
+pub func usize selected() {
+    return SELECTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub func void choose(index: usize) {
+    if index < VOICES.len() {
+        SELECTED.store(index, std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+pub func &'static str voice_id() {
+    return VOICES[selected()]
+}
 
 // ------------------------------------------------------------------------------------ phonemes
 
@@ -471,6 +487,7 @@ func Result<Vec<f32>, String> read_voice(path: &Path, name: &str) {
 struct Model {
     session: Session,
     voice: Vec<f32>,
+    voice_id: &'static str,
     token_name: String,
     speed_int: bool,
 }
@@ -484,11 +501,12 @@ func Result<Model, String> load(dir: &Path) {
     session = crate::asr::session_for(&dir.join("kokoro-v1.0.int8.onnx"), 4)?
     token_name = session.inputs().iter().map(|i| i.name().to_owned()).find(|n| n == "tokens" || n == "input_ids").unwrap_or_else(|| "tokens".into())
     speed_int = session.inputs().iter().any(|i| i.name() == "speed" && format!("{:?}", i.dtype()).contains("Int32"))
-    voice = read_voice(&dir.join("voices-v1.0.bin"), VOICE)?
+    voice_id = voice_id()
+    voice = read_voice(&dir.join("voices-v1.0.bin"), voice_id)?
     if voice.len() < STYLE * 2 {
         return Err("Voz do Kokoro incompleta.".into())
     }
-    return Ok(Model { session, voice, token_name, speed_int })
+    return Ok(Model { session, voice, voice_id, token_name, speed_int })
 }
 
 /// Loads the model once, ahead of the first reply.
@@ -498,7 +516,7 @@ pub func void warm() {
 
 func Result<T, String> with_model<T>(f: impl FnOnce(&mut Model) -> Result<T, String>) {
     mut guard = model().lock().unwrap_or_else(|e| e.into_inner())
-    if guard.is_none() {
+    if guard.is_none() || guard.as_ref().is_some_and(|v| v.is_err()) {
         *guard = Some(load(&crate::local_ai::kokoro_dir()))
     }
     match guard.as_mut() {
@@ -512,6 +530,16 @@ func Result<T, String> with_model<T>(f: impl FnOnce(&mut Model) -> Result<T, Str
 pub func Result<Vec<f32>, String> synthesize(ids: &[i64]) {
     err = |e: ort::Error| e.to_string()
     return with_model(|m| {
+        // The ONNX session is independent of the speaker. Only replace the style table.
+        wanted = voice_id()
+        if wanted != m.voice_id {
+            next = read_voice(&crate::local_ai::kokoro_dir().join("voices-v1.0.bin"), wanted)?
+            if next.len() < STYLE * 2 || next.len() % STYLE != 0 {
+                return Err("Voz do Kokoro incompleta.".into())
+            }
+            m.voice = next
+            m.voice_id = wanted
+        }
         rows = m.voice.len() / STYLE
         row = ids.len().min(rows - 1)
         style = m.voice[row * STYLE..(row + 1) * STYLE].to_vec()
@@ -525,7 +553,7 @@ pub func Result<Vec<f32>, String> synthesize(ids: &[i64]) {
             speed = Tensor::from_array(([1usize], vec![1i32])).map_err(err)?
             m.session.run(ort::inputs![m.token_name.as_str() => tokens, "style" => style, "speed" => speed]).map_err(err)?
         } else {
-            let speed = Tensor::from_array(([1usize], vec![1.0f32])).map_err(err)?
+            let speed = Tensor::from_array(([1usize], vec![if wanted == "af_heart" { 1.1f32 } else { 1.0f32 }])).map_err(err)?
             m.session.run(ort::inputs![m.token_name.as_str() => tokens, "style" => style, "speed" => speed]).map_err(err)?
         }
         let (_, audio) = outputs[0].try_extract_tensor::<f32>().map_err(err)?
@@ -563,6 +591,24 @@ pub func bool speaks_language() {
 #[cfg(test)]
 mod tests {
     import {*} from super
+
+    #[test]
+    #[ignore]
+    func void installed_voice_previews() {
+        start = selected()
+        mut seen = Vec::new()
+        for i in 0..VOICES.len() {
+            choose(i)
+            assert_eq!(voice_id(), VOICES[i])
+            ids = chunks("Oi! Eu sou a Luna.")[0].clone()
+            audio = synthesize(&ids).unwrap()
+            assert!(audio.len() > 4800 && audio.iter().all(|v| v.is_finite()) && audio.iter().any(|v| v.abs() > 0.01))
+            bytes = wav(&audio)
+            assert!(!seen.contains(&bytes))
+            seen.push(bytes);
+        }
+        choose(start);
+    }
 
     #[test]
     func void brazilian_portuguese_by_rule() {

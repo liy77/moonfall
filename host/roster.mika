@@ -92,6 +92,8 @@ struct Saved {
     text: Vec<String>,
     /// "decision:id" / "text:id" turned off with the Ativo switch.
     off: Vec<String>,
+    // Built-ins stay hidden across restarts, independently in each category.
+    removed: Vec<String>,
     claude_consent: bool,
 }
 
@@ -120,16 +122,19 @@ func Vec<String> order(saved: &[String], group: Group) {
 func Saved load() {
     v: serde_json::Value = std::fs::read_to_string(path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
     list = |k: &str| -> Vec<String> { v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default() }
-    return Saved {
+    mut saved = Saved {
+        removed: list("removed"),
         decision: order(&list("decision"), Group::Decision),
         text: order(&list("text"), Group::Text),
         off: list("off"),
         claude_consent: v["claudeConsent"].as_bool().unwrap_or(false),
     }
+    saved.apply_removals()
+    return saved
 }
 
 func void save(s: &Saved) {
-    v = serde_json::json!({ "decision": s.decision, "text": s.text, "off": s.off, "claudeConsent": s.claude_consent })
+    v = serde_json::json!({ "decision": s.decision, "text": s.text, "off": s.off, "removed": s.removed, "claudeConsent": s.claude_consent })
     let _ = std::fs::create_dir_all(crate::tray::data_dir())
     if let Ok(text) = serde_json::to_string_pretty(&v) {
         let _ = std::fs::write(path(), text + "\n")
@@ -137,6 +142,34 @@ func void save(s: &Saved) {
 }
 
 impl Saved {
+    func void apply_removals(&mut self) {
+        for g in [Group::Decision, Group::Text] {
+            for id in g.defaults() {
+                if self.removed.contains(&format!("{}:{id}", g.key())) {
+                    self.list_mut(g).retain(|item| item != id);
+                }
+            }
+        }
+    }
+
+    func bool remove_entry(&mut self, g: Group, id: &str) {
+        let Some(index) = self.list(g).iter().position(|v| v == id) else { return false }
+        self.list_mut(g).remove(index)
+        tag = format!("{}:{id}", g.key())
+        self.off.retain(|key| key != &tag)
+        if g.defaults().contains(&id) && !self.removed.contains(&tag) {
+            self.removed.push(tag)
+        }
+        return true
+    }
+
+    func void restore_defaults(&mut self, g: Group) {
+        prefix = format!("{}:", g.key())
+        self.removed.retain(|key| !key.starts_with(&prefix))
+        restored = order(self.list(g), g)
+        *self.list_mut(g) = restored
+    }
+
     func &Vec<String> list(&self, g: Group) {
         match g {
             Group::Decision => &self.decision,
@@ -308,6 +341,7 @@ impl RosterHost {
         for g in [Group::Decision, Group::Text] {
             p = g.prefix()
             list = s.list(g)
+            b.set_i32(&format!("{p}Removed"), i32::from(g.defaults().iter().any(|id| !list.iter().any(|v| v == id))))
             mut first = true
             for (k, id) in list.iter().take(ROWS).enumerate() {
                 let Some(e) = entry(id) else { continue }
@@ -477,11 +511,25 @@ impl RosterHost {
         }
         if b.get_i32("serviceRemove") == 1 {
             b.set_i32("serviceRemove", 0)
-            if let Some(service) = services::by_host(b.get("editHost").unwrap_or("")) {
+            if let (Some(e), Some(g)) = (entry_by_name(b.get("editName").unwrap_or("")), Self::group_of(b)) {
                 mut s = load()
-                s.text.retain(|id| id != service.id)
+                if b.get_i32("editing") == 1 && s.remove_entry(g, e.id) {
+                    save(&s)
+                    b.set_i32("editing", 0)
+                    b.set("apiKey", "")
+                    dirty = true
+                }
+            }
+        }
+        restore = b.get_i32("restoreProviders")
+        if restore != 0 {
+            b.set_i32("restoreProviders", 0)
+            if restore == 1 || restore == 2 {
+                mut s = load()
+                s.restore_defaults(if restore == 1 { Group::Decision } else { Group::Text })
                 save(&s)
-                b.set_i32("editing", 0)
+                b.set_i32("provGroup", restore - 1)
+                b.set_i32("serviceMenu", 0)
                 dirty = true
             }
         }
@@ -591,6 +639,24 @@ impl RosterHost {
 #[cfg(test)]
 mod tests {
     import {*} from super
+
+    #[test]
+    func void removal_survives_reloading_without_changing_another_category() {
+        mut s = Saved::default()
+        s.text = order(&["ollama".to_owned()], Group::Text)
+        s.decision = order(&[], Group::Decision)
+        assert!(s.remove_entry(Group::Text, "grok"))
+        assert!(!s.remove_entry(Group::Text, "grok"))
+        s.text = order(&s.text, Group::Text)
+        s.apply_removals()
+        assert!(!s.text.iter().any(|id| id == "grok"))
+        assert!(s.decision.iter().any(|id| id == "grok"))
+        s.restore_defaults(Group::Text)
+        assert_eq!(s.text[0], "ollama")
+        assert_eq!(s.text.iter().filter(|id| *id == "grok").count(), 1)
+        assert!(s.remove_entry(Group::Text, "ollama"))
+        assert!(s.removed.is_empty())
+    }
 
     #[test]
     func void saved_orders_keep_every_provider_once() {

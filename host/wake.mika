@@ -20,7 +20,8 @@ const FOLLOW_UP_RANGE: (i32, i32) = (10, 300)
 /// How many filler words may come before the phrase.
 const MAXIMUM_LEAD_INS: usize = 2
 /// The pause that ends what was said, and the longest stretch heard at once.
-const END_PAUSE: Duration = Duration::from_millis(1000)
+const END_PAUSE: Duration = Duration::from_millis(720)
+const TURN_PAUSE: Duration = Duration::from_millis(280)
 const LONGEST: Duration = Duration::from_secs(10)
 /// Through the voice DSP a quiet microphone speaks at 30–37 on the meter, under the request
 /// threshold, so the name listener counts speech from just above the room's own noise.
@@ -662,14 +663,40 @@ pub mod called {
     }
 
     const STOP_WORDS: &[&str] =
-        &["para", "pare", "parar", "paralisa", "cancela", "cancele", "cancelar", "stop", "espera", "espere", "chega", "aborta", "cancel", "wait"]
+        &["para", "pare", "parar", "paralisa", "cancela", "cancele", "cancelar", "stop", "espera", "espere", "chega", "aborta", "cancel", "wait",
+          "parou", "interrompa", "interromper", "basta", "detente", "deten", "alto", "corta",
+          "arrete", "arretez", "stoppe", "annule", "stopp", "halt", "abbrechen", "aufhoren", "ferma", "fermati", "annulla",
+          "停止", "停", "停下", "别动", "ストップ", "止めて", "やめて", "멈춰", "그만", "توقف", "dur", "durdur"]
     /// Words that may go with a stop word without making it a correction ("não, para agora").
-    const STOP_COMPANY: &[&str] = &["agora", "ai", "isso", "tudo", "por", "favor", "pode", "ja", "nao", "no", "please", "now", "it", "that", "ei", "oi", "hey"]
+    const STOP_COMPANY: &[&str] = &["agora", "ai", "isso", "tudo", "por", "favor", "pode", "ja", "nao", "no", "please", "now", "it", "that", "ei", "oi", "hey",
+        "luna", "moonfall", "ahora", "bitte", "jetzt", "maintenant", "adesso", "everything", "immediately"]
     const FILLERS: &[&str] = &[
         "mm", "mmm", "hmm", "hm", "mhm", "mm-hmm", "uh", "um", "ah", "oh", "eh", "ahn", "hum", "yeah", "yes", "yep", "well", "okay", "ok", "so", "ta", "uhum",
     ]
     /// What the recognizer writes for a cough, a click or a noise in a quiet room.
     const NOISE: &[&str] = &["i don't know", "thank you", "thanks for watching", "you", "bye", "the end", "obrigado por assistir"]
+
+    /// A complete command only. "para" is also a preposition in Portuguese.
+    pub func bool stop_command(text: &str) {
+        raw = text.trim().trim_end_matches(['.', '!', '?', '。', '！', '？']).trim().to_lowercase()
+        // Keep Cyrillic intact before the security normalizer folds look-alikes.
+        if matches!(raw.as_str(), "стоп" | "остановись" | "хватит" | "отмена" | "зупинись" | "останови" | "остановить") {
+            return true
+        }
+        if (raw.starts_with("não ") || raw.starts_with("nao ") || raw.starts_with("no ")) && !raw.contains(',') {
+            return false
+        }
+        tokens = words(&raw)
+        content: Vec<&str> = tokens.iter().map(String::as_str).filter(|w| !FILLERS.contains(w)).collect()
+        if content.is_empty() || content.len() > 6 {
+            return false
+        }
+        if matches!(content.join(" ").as_str(), "para de rolar" | "pare de rolar" | "para de falar" | "pare de falar" | "pare de jogar" | "para de jogar" | "stop scrolling" | "stop talking" | "stop playing" | "arrete de defiler" | "deja de hablar" | "s il te plait arrete") {
+            return true
+        }
+        return content.iter().any(|w| STOP_WORDS.contains(w))
+            && content.iter().all(|w| STOP_WORDS.contains(w) || STOP_COMPANY.contains(w))
+    }
 
     /// None for fillers and noise, so a cough does not stop the agent.
     pub func Option<Spoken> during_turn(text: &str) {
@@ -681,10 +708,7 @@ pub mod called {
         if content.is_empty() {
             return None
         }
-        if content.len() <= 4
-            && content.iter().any(|w| STOP_WORDS.contains(w))
-            && content.iter().all(|w| STOP_WORDS.contains(w) || STOP_COMPANY.contains(w))
-        {
+        if stop_command(text) {
             return Some(Spoken::Stop)
         }
         if content.len() < 2 || !content.iter().any(|w| w.chars().count() >= 3) {
@@ -893,6 +917,7 @@ impl Drop for Listener {
     /// Not joined: a transcription in flight would hold the UI thread when a request ends.
     func void drop(&mut self) {
         self.running.store(false, Ordering::SeqCst);
+        crate::agent::HOLD.store(false, Ordering::SeqCst);
     }
 }
 
@@ -908,7 +933,7 @@ enum Mode {
 /// When the person last talked over a spoken reply: what they are saying is still wanted.
 static BARGED: Mutex<Option<Instant>> = Mutex::new(None)
 /// Loud frames in a row (40 ms each) that count as the person and not leftover echo.
-const BARGE_FRAMES: u32 = 7
+const BARGE_FRAMES: u32 = 4
 
 func bool barged() {
     return BARGED.lock().is_ok_and(|b| b.is_some_and(|t| t.elapsed() < Duration::from_secs(10)))
@@ -957,6 +982,7 @@ func void listen(running: &AtomicBool, settings: &Mutex<Settings>) {
             if let Ok(mut b) = buffer.lock() {
                 b.clear();
             }
+            loud = 0
             was = now
         }
         if now == Mode::Off {
@@ -977,6 +1003,9 @@ func void listen(running: &AtomicBool, settings: &Mutex<Settings>) {
             continue
         }
         if let Some(error) = m.error.lock().ok().and_then(|mut e| e.take()) {
+            crate::agent::HOLD.store(false, Ordering::SeqCst)
+            utterances.reset()
+            loud = 0
             trace(&format!("mic error: {error}"))
             mic = None
             std::thread::sleep(Duration::from_secs(3))
@@ -986,7 +1015,8 @@ func void listen(running: &AtomicBool, settings: &Mutex<Settings>) {
         level = m.level.load(Ordering::Relaxed)
         floor = if (level as f32) < floor { floor * 0.8 + level as f32 * 0.2 } else { floor + (level as f32 - floor) * 0.004 }
         speech = (floor.round() as i32 + SPEECH_ABOVE_FLOOR).clamp(SPEECH_RANGE.0, SPEECH_RANGE.1)
-        ready = utterances.feed_at(level, &buffer, END_PAUSE, LONGEST, speech, (speech - 10).max(6))
+        pause = if now == Mode::Turn { TURN_PAUSE } else { END_PAUSE }
+        ready = utterances.feed_at(level, &buffer, pause, LONGEST, speech, (speech - 10).max(6))
         // Talking over a running request pauses it at once, before the words are recognized.
         crate::agent::HOLD.store(now == Mode::Turn && (utterances.hearing() || ready.is_some()), Ordering::SeqCst)
         // Don't wait for the sentence to end: the reply goes quiet as soon as they talk over it.
@@ -1001,8 +1031,15 @@ func void listen(running: &AtomicBool, settings: &Mutex<Settings>) {
             crate::voice::BARGE.store(true, Ordering::SeqCst)
         }
         let Some(utterance) = ready else { continue }
-        let Ok(heard) = crate::voice::transcribe_now(&utterance) else { continue }
+        result = if now == Mode::Turn { crate::voice::transcribe_turn(&utterance) } else { crate::voice::transcribe_now(&utterance) }
+        let Ok(heard) = result else {
+            crate::agent::HOLD.store(false, Ordering::SeqCst)
+            continue
+        }
         drop(utterance)
+        if !running.load(Ordering::SeqCst) {
+            break
+        }
         trace(&format!("{now:?} heard: {heard:?}"))
         if let Ok(mut b) = BARGED.lock() {
             *b = None
@@ -1023,11 +1060,11 @@ func void listen(running: &AtomicBool, settings: &Mutex<Settings>) {
                 Some(None) => continue,
                 None => heard,
             }
-            // Continuous scrolling stops on any stop word, with no turn running.
-            if crate::fastpath::scrolling() && crate::safety::fold(&said).split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "para" | "pare" | "parar" | "parou" | "chega" | "stop")) {
-                crate::fastpath::stop_scrolling()
-            }
             if let Some(spoken) = called::during_turn(&said) {
+                if spoken == called::Spoken::Stop {
+                    crate::fastpath::stop_scrolling()
+                    crate::speech::stop()
+                }
                 trace(&format!("turn: {spoken:?}"))
                 crate::agent::heard_during_turn(spoken);
             }
@@ -1216,6 +1253,16 @@ mod tests {
         assert_eq!(during_turn("I don't know."), None)
         assert_eq!(during_turn("Yeah."), None)
         assert_eq!(during_turn("ok"), None);
+    }
+
+    #[test]
+    func void multilingual_stop_is_a_complete_command() {
+        for phrase in ["Luna, pare!", "Para agora!", "Pare de rolar", "Stop please", "Stop scrolling", "¡Detente!", "Arrête", "Stopp bitte", "Fermati", "Стоп!", "停止。", "止めて！", "멈춰"] {
+            assert_eq!(called::during_turn(phrase), Some(called::Spoken::Stop), "{phrase}");
+        }
+        for phrase in ["role para baixo", "manda para o João", "prepare o arquivo", "scroll until I say stop", "não pare de rolar", "não pare", "no pares", "busque stop motion", "stopwatch"] {
+            assert!(!called::stop_command(phrase), "{phrase}");
+        }
     }
 
     #[test]

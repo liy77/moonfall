@@ -10,10 +10,17 @@
           Button("×", material: "liquid-glass", tint: #060b1c, tintOpacity: 0.9, size: 17, x: Window.width - 260, y: 79, width: 36, height: 36, radius: 18,
                  onClick: { serviceMenu = 0 })
         } else {
-          Button("+", material: "liquid-glass", tint: #060b1c, tintOpacity: 0.9, size: 17, x: Window.width - 260, y: 79, width: 36, height: 36, radius: 18,
+          Button("Adicionar provedor", material: "liquid-glass", tint: #142449, tintOpacity: 0.95, size: 13, x: Window.width - 442, y: 79, width: 218, height: 36, radius: 18,
                  onClick: { editing = 0; serviceMenu = 1 })
+          Text("+", x: Window.width - 427, y: 84, width: 18, size: 19, weight: bold, color: #ffffff, align: center)
         }
         if serviceMenu == 1 {
+          if dRemoved == 1 {
+            Button("Restaurar decisão", material: "liquid-glass", x: 440, y: 127, width: 196, height: 32, size: 12, onClick: { restoreProviders = 1 })
+          }
+          if tRemoved == 1 {
+            Button("Restaurar texto", material: "liquid-glass", x: 648, y: 127, width: 196, height: 32, size: 12, onClick: { restoreProviders = 2 })
+          }
           Text("Adicionar provedor", x: 24, y: 136, size: 18, weight: bold, color: #ffffff)
           Text("Serviços com a API da OpenAI, na nuvem ou no seu PC. Depois arraste para escolher a ordem.", x: 24, y: 164, width: Window.width - 248, size: 12, color: #ffffffcc, wrap: word)
           Button("", material: "liquid-glass", x: 24, y: 202, width: 196, height: 92, radius: 16, onClick: { serviceAdd = 1 })
@@ -67,7 +74,7 @@
                       } else {
                         Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
                       }
-                      Text("${dR1}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                      Text("${dR1}", x: 300, y: 14, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
                     }
                     if dK1 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
@@ -101,7 +108,7 @@
                       } else {
                         Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
                       }
-                      Text("${dR2}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                      Text("${dR2}", x: 300, y: 14, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
                     }
                     if dK2 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
@@ -135,7 +142,7 @@
                       } else {
                         Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
                       }
-                      Text("${dR3}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                      Text("${dR3}", x: 300, y: 14, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
                     }
                     if dK3 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
@@ -169,7 +176,7 @@
                       } else {
                         Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
                       }
-                      Text("${dR4}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                      Text("${dR4}", x: 300, y: 14, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
                     }
                     if dK4 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
@@ -203,7 +210,7 @@
                       } else {
                         Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
                       }
-                      Text("${dR5}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                      Text("${dR5}", x: 300, y: 14, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
                     }
                     if dK5 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
@@ -248,7 +255,7 @@
                       } else {
                         Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
                       }
-                      Text("${tR1}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                      Text("${tR1}", x: 300, y: 14, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
                     }
                     if tK1 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
@@ -282,7 +289,7 @@
                       } else {
                         Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
                       }
-                      Text("${tR2}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                      Text("${tR2}", x: 300, y: 14, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
                     }
                     if tK2 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
@@ -316,7 +323,7 @@
                       } else {
                         Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
                       }
-                      Text("${tR3}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                      Text("${tR3}", x: 300, y: 14, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
                     }
                     if tK3 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
@@ -350,7 +357,7 @@
                       } else {
                         Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
                       }
-                      Text("${tR4}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                      Text("${tR4}", x: 300, y: 14, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
                     }
                     if tK4 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
@@ -384,7 +391,7 @@
                       } else {
                         Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
                       }
-                      Text("${tR5}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                      Text("${tR5}", x: 300, y: 14, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
                     }
                     if tK5 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
@@ -418,7 +425,7 @@
                       } else {
                         Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
                       }
-                      Text("${tR6}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                      Text("${tR6}", x: 300, y: 14, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
                     }
                     if tK6 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
@@ -452,7 +459,7 @@
                       } else {
                         Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
                       }
-                      Text("${tR7}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                      Text("${tR7}", x: 300, y: 14, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
                     }
                     if tK7 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
@@ -486,7 +493,7 @@
                       } else {
                         Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
                       }
-                      Text("${tR8}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                      Text("${tR8}", x: 300, y: 14, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
                     }
                     if tK8 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
@@ -520,7 +527,7 @@
                       } else {
                         Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
                       }
-                      Text("${tR9}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                      Text("${tR9}", x: 300, y: 14, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
                     }
                     if tK9 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
@@ -554,7 +561,7 @@
                       } else {
                         Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
                       }
-                      Text("${tR10}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                      Text("${tR10}", x: 300, y: 14, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
                     }
                     if tK10 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
@@ -588,7 +595,7 @@
                       } else {
                         Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
                       }
-                      Text("${tR11}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                      Text("${tR11}", x: 300, y: 14, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
                     }
                     if tK11 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
@@ -622,7 +629,7 @@
                       } else {
                         Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
                       }
-                      Text("${tR12}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                      Text("${tR12}", x: 300, y: 14, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
                     }
                     if tK12 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
@@ -656,7 +663,7 @@
                       } else {
                         Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
                       }
-                      Text("${tR13}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                      Text("${tR13}", x: 300, y: 14, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
                     }
                     if tK13 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
@@ -690,7 +697,7 @@
                       } else {
                         Rectangle(x: 300, y: 10, width: 84, height: 20, radius: 10, background: #ffffff17)
                       }
-                      Text("${tR14}", x: 300, y: 12, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
+                      Text("${tR14}", x: 300, y: 14, width: 84, size: 11, weight: bold, color: #ffffff, align: center)
                     }
                     if tK14 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
@@ -793,6 +800,7 @@
           }
         } else {
           Button("←  Lista", material: "liquid-glass", size: 13, x: 24, y: 130, width: 96, height: 32, onClick: { editing = 0 })
+          Button("Remover da lista", material: "liquid-glass", tint: #5a1a1a, tintOpacity: 0.55, size: 13, x: 526, y: 130, width: 190, height: 32, onClick: { serviceRemove = 1 })
           Switch(value: editActive, material: "liquid-glass", x: 740, y: 135, width: 38, height: 23)
           Text("Ativo", x: 787, y: 137, size: 13, color: #ffffff)
           Text("${editTitle}", x: 24, y: 178, size: 22, weight: bold, color: #ffffff)
@@ -888,10 +896,6 @@
                 }
                 Button("Testar conexão", material: "liquid-glass", size: 13, x: 118, y: 322, width: 132, height: 32,
                        onClick: { providerAction = 2 })
-                if editService == 1 {
-                  Button("Remover da lista", material: "liquid-glass", tint: #5a1a1a, tintOpacity: 0.55, size: 13, x: 260, y: 322, width: 142, height: 32,
-                         onClick: { serviceRemove = 1 })
-                }
               }
             }
           }
