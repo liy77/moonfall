@@ -293,6 +293,7 @@ pub mod icons {
     #[link(name = "gtk-3")]
     extern "C" {
         fn gtk_icon_theme_get_default() -> *mut c_void;
+        fn gtk_window_set_default_icon_from_file(path: *const c_char, error: *mut *mut c_void) -> c_int;
         fn gtk_icon_theme_load_icon(theme: *mut c_void, name: *const c_char, size: c_int, flags: c_int, error: *mut *mut c_void) -> *mut c_void;
     }
 
@@ -314,8 +315,24 @@ pub mod icons {
 
     #[link(name = "glib-2.0")]
     extern "C" {
+        fn g_set_prgname(name: *const c_char);
+        fn g_set_application_name(name: *const c_char);
         fn g_idle_add(run: unsafe extern "C" fn(*mut c_void) -> c_int, data: *mut c_void) -> u32;
         fn g_error_free(error: *mut c_void);
+    }
+
+    /// The name docks and task bars know the app by: the one of its .desktop entry.
+    pub func void name_app() {
+        unsafe {
+            g_set_prgname(cstr("moonfall").as_ptr())
+            g_set_application_name(cstr("MoonFall").as_ptr());
+        }
+    }
+
+    /// The app's icon on its windows, also when it was not installed.
+    pub func void own() {
+        path = crate::platform::data_dir().join("app").join("assets").join("appicon.png")
+        unsafe { gtk_window_set_default_icon_from_file(cstr(&path.to_string_lossy()).as_ptr(), std::ptr::null_mut()) };
     }
 
     const FORCE_SIZE: c_int = 1 << 2

@@ -2606,6 +2606,7 @@ mod imp {
     pub func void install() {
         #[cfg(target_os = "linux")]
         {
+            crate::linux::icons::own()
             crate::linux::vault::warm()
             crate::linux::status_icon::install();
         }
@@ -2686,7 +2687,7 @@ mod imp {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let body = format!("[Desktop Entry]\nType=Application\nName=MoonFall\nExec=\"{}\" --background\nX-GNOME-Autostart-enabled=true\n", exe.replace('"', "\\\""))
+            let body = format!("[Desktop Entry]\nType=Application\nName=MoonFall\nExec=\"{}\" --background\nIcon=moonfall\nX-GNOME-Autostart-enabled=true\n", exe.replace('"', "\\\""))
             let _ = std::fs::write(&path, body)
         }
     }

@@ -142,6 +142,8 @@ func Result<(), String> run() {
     let Some(_instance) = tray::SingleInstance::acquire() else {
         return Ok(())
     }
+    #[cfg(target_os = "linux")]
+    linux::icons::name_app()
     tray::migrate_from_versailles()
     dir = unpack()?
     onboarded = tray::onboarded()
@@ -166,7 +168,7 @@ func Result<(), String> run() {
     mui_runtime::validate_source(&source)?
     doc = mui_syntax::parse(&source)
     entry = mui_runtime::entry_view(&doc).ok_or("missing entry view")?
-    cfg = mui_runtime::window_config(&doc, &entry.name)
+    let cfg = mui_runtime::window_config(&doc, &entry.name)
 
     mut voice_host = voice::VoiceHost::default()
     mut provider_host = providers::ProviderHost::default()
