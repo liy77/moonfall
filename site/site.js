@@ -15,6 +15,10 @@ const copy = {
     lead: "Talk to your PC. I listen, look at the screen and do it. I open things, click, type, drag files and even play for you.",
     windows: "Download for Windows",
     shortcut: "Free and open source. Talk with <kbd>Alt</kbd> + <kbd>Space</kbd>.",
+    leftToFollow: "she left to follow you",
+    following: "following you",
+    yay: "yay!",
+    yayDownload: "yay, let's download!",
     eyes: "she's looking at you",
     sound: "▶  Watch with sound",
     client: "Three fields and Save in about 2 seconds. Real speed.",
@@ -68,6 +72,10 @@ const copy = {
     lead: "Fale com seu PC. Eu escuto, olho a tela e faço o que você pede. Abro programas, clico, digito, arrasto arquivos e até jogo por você.",
     windows: "Baixar para Windows",
     shortcut: "Grátis e de código aberto. Fale com <kbd>Alt</kbd> + <kbd>Espaço</kbd>.",
+    leftToFollow: "ela saiu pra te seguir",
+    following: "te seguindo",
+    yay: "eba!",
+    yayDownload: "eba, vamos baixar!",
     eyes: "ela está de olho em você",
     sound: "▶  Assistir com som",
     client: "Três campos e um clique em Salvar em cerca de 2 segundos. Velocidade real.",
@@ -119,7 +127,15 @@ let notebookView;
 let mounting;
 let pointerX = innerWidth * 0.7;
 let pointerY = innerHeight * 0.3;
-let heroCell = 12;
+const stage = document.querySelector(".stage");
+const heroNote = document.querySelector("#hero-note");
+const follower = document.querySelector("#follower");
+const face = document.querySelector("#follower-face");
+const mouseMotion = matchMedia("(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)");
+const LEAVE_AT = 72;
+let followX = 0, followY = 0, flight = 0;
+let mode = "hero", scheduled = false, happy = false, blink = false;
+let pointerInside = false;
 
 function t(key) {
   return copy[lang][key];
@@ -152,6 +168,7 @@ function applyLang(next) {
   }
   if (status) status.textContent = notebookReady ? t("notebookReady") : t("notebookOpen");
   if (notebookReady) refreshNotebook();
+  scheduleFollow();
 }
 
 function refreshNotebook() {
@@ -185,16 +202,20 @@ function gazeCell(el, x, y) {
   return (gy + 2) * 5 + (gx + 2);
 }
 
+
+for (const name of ["happy", "blink"]) {
+  const img = new Image();
+  img.src = "assets/luna/" + name + ".png";
+}
+
 function paintGaze() {
-  const next = gazeCell(hero, pointerX, pointerY);
-  if (next !== heroCell) {
-    heroCell = next;
-    hero.src = frames[heroCell];
-  }
+  const target = mode === "hero" ? hero : face;
+  const image = happy ? "assets/luna/happy.png" : blink ? "assets/luna/blink.png" :
+    frames[gazeCell(target, pointerX, pointerY)];
+  if (target.getAttribute("src") !== image) target.src = image;
   const faceArt = document.querySelector("#notebook-face");
   if (faceArt && !notebook.classList.contains("is-talking")) {
-    const cell = gazeCell(faceArt, pointerX, pointerY);
-    const src = frames[cell];
+    const src = frames[gazeCell(faceArt, pointerX, pointerY)];
     if (faceArt.getAttribute("src") !== src) faceArt.src = src;
   }
 }
@@ -354,11 +375,185 @@ function applyTheme(value) {
 theme.onclick = () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
 applyTheme(document.documentElement.dataset.theme);
 
-addEventListener("pointermove", (event) => {
+function setFollowerSize(size) {
+  follower.style.setProperty("--luna-size", `${size}px`);
+}
+
+function placeFollower(x, y) {
+  followX = x;
+  followY = y;
+  follower.style.transform = `translate(${x}px, ${y}px)`;
+}
+
+function setHeroAway(away) {
+  stage.classList.toggle("is-empty", away);
+  heroNote.textContent = away ? t("leftToFollow") : t("eyes");
+}
+
+function easeOut(t) {
+  return 1 - (1 - t) ** 3;
+}
+
+function fly(from, toSize, done) {
+  const start = performance.now();
+  const duration = reduceMotion ? 1 : 720;
+  const token = ++flight;
+  follower.classList.add("is-on");
+  follower.classList.remove("is-following");
+
+  function step(now) {
+    if (token !== flight) return;
+    const t = clamp((now - start) / duration, 0, 1);
+    const e = easeOut(t);
+    const size = from.width + (toSize - from.width) * e;
+    const target = mode === "returning"
+      ? { x: hero.getBoundingClientRect().left, y: hero.getBoundingClientRect().top }
+      : followTarget(size);
+    const end = mode === "returning"
+      ? { x: target.x, y: target.y }
+      : target;
+    setFollowerSize(size);
+    placeFollower(
+      from.left + (end.x - from.left) * e,
+      from.top + (end.y - from.top) * e,
+    );
+    paintGaze();
+    if (t < 1) requestAnimationFrame(step);
+    else done();
+  }
+  requestAnimationFrame(step);
+}
+
+function leaveHero() {
+  if (mode !== "hero") return;
+  const rect = hero.getBoundingClientRect();
+  mode = "leaving";
+  setHeroAway(true);
+  face.src = hero.src;
+
+  fly({ left: rect.left, top: rect.top, width: rect.width }, followerSize(), () => {
+    mode = "follow";
+    follower.classList.add("is-following");
+    setFollowerSize(followerSize());
+    syncScroll();
+    scheduleFollow();
+  });
+}
+
+function returnHome() {
+  if (mode !== "follow") return;
+  mode = "returning";
+  const size = follower.offsetWidth || followerSize();
+  fly({ left: followX, top: followY, width: size }, hero.getBoundingClientRect().width, () => {
+    mode = "hero";
+    follower.classList.remove("is-on", "is-following");
+    setHeroAway(false);
+    setFollowerSize(followerSize());
+    syncScroll();
+    scheduleFollow();
+  });
+}
+
+function snapFollow() {
+  mode = "follow";
+  setHeroAway(true);
+  const size = followerSize();
+  const target = followTarget(size);
+  setFollowerSize(size);
+  placeFollower(target.x, target.y);
+  follower.classList.add("is-on", "is-following");
+  face.src = hero.src;
+}
+
+function syncScroll() {
+  if (!mouseMotion.matches) return;
+  if (document.body.classList.contains("intro-lock")) {
+    if (scrollY) scrollTo(0, 0);
+    return;
+  }
+  if (mode === "leaving" || mode === "returning") return;
+  if (scrollY > LEAVE_AT && mode === "hero") leaveHero();
+  else if (scrollY <= LEAVE_AT && mode === "follow") returnHome();
+}
+
+
+function followerSize() {
+  return innerWidth <= 820 ? 72 : 108;
+}
+function followTarget(size) {
+  const left = pointerX + size + 60 > innerWidth ? pointerX - size - 42 : pointerX + 48;
+  const top = pointerY + size + 86 > innerHeight ? pointerY - size - 56 : pointerY + 44;
+  return {x:clamp(left, 8, innerWidth-size-8), y:clamp(top, 8, innerHeight-size-32)};
+}
+function scheduleFollow() {
+  if (scheduled) return;
+  scheduled = true;
+  requestAnimationFrame(updateFollower);
+}
+function updateFollower() {
+  scheduled = false;
+  const el = pointerInside ? document.elementFromPoint(pointerX,pointerY) : null;
+  happy = Boolean(el?.closest(".actions a, #baixar a")) && !document.body.classList.contains("intro-lock");
+  stage.classList.toggle("is-happy", happy && mode === "hero");
+  follower.classList.toggle("is-happy", happy && mode === "follow");
+  follower.classList.toggle("is-clear", !happy && Boolean(el?.closest("video, #notebook")));
+  const tag = follower.querySelector("span");
+  const caption = t(happy ? "yay" : "following");
+  if (tag.textContent !== caption) tag.textContent = caption;
+  const note = t(mode !== "hero" ? "leftToFollow" : happy ? "yayDownload" : "eyes");
+  if (heroNote.textContent !== note) heroNote.textContent = note;
+  if (mode === "follow") {
+    const {x,y} = followTarget(followerSize());
+    const dx = x-followX, dy = y-followY;
+    if (Math.abs(dx)+Math.abs(dy) > 0.7) {
+      placeFollower(followX+dx*.14, followY+dy*.14);
+      scheduleFollow();
+    } else placeFollower(x,y);
+  }
+  paintGaze();
+}
+function track(event) {
   pointerX = event.clientX;
   pointerY = event.clientY;
-  paintGaze();
-}, { passive: true });
+  pointerInside = true;
+  scheduleFollow();
+}
+addEventListener("pointermove", track, {passive:true});
+addEventListener("pointerdown", event => {
+  track(event);
+  if (!mouseMotion.matches || event.button !== 0) return;
+  const tap = document.createElement("i");
+  tap.className = "dart-tap";
+  tap.style.left = event.clientX + "px";
+  tap.style.top = event.clientY + "px";
+  tap.addEventListener("animationend", () => tap.remove(), {once:true});
+  document.body.append(tap);
+}, {passive:true});
+document.documentElement.addEventListener("pointerleave", () => { pointerInside = false; scheduleFollow(); });
+addEventListener("scroll", () => { syncScroll(); scheduleFollow(); }, {passive:true});
+addEventListener("resize", () => {
+  if (mode === "follow") setFollowerSize(followerSize());
+  scheduleFollow();
+});
+mouseMotion.addEventListener("change", () => {
+  ++flight;
+  mode = "hero";
+  follower.classList.remove("is-on", "is-following", "is-happy");
+  setHeroAway(false);
+  syncScroll();
+  scheduleFollow();
+});
+function blinkOnce() {
+  if (!document.hidden && mouseMotion.matches && !happy) {
+    blink = true;
+    scheduleFollow();
+    setTimeout(() => { blink = false; scheduleFollow(); }, 140);
+  }
+  setTimeout(blinkOnce, 3700 + Math.random()*2600);
+}
+setTimeout(blinkOnce, 4800);
+setFollowerSize(followerSize());
+if (scrollY > LEAVE_AT && mouseMotion.matches) snapFollow();
 
 document.querySelector("#lang-btn").addEventListener("click", () => {
   applyLang(lang === "pt" ? "en" : "pt");
