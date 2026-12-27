@@ -794,6 +794,15 @@ func Result<(Target, &'a str), String> take_target<'a>(s: &'a str, count: usize,
     return Ok((parse_target(&s[..end], count, sight)?, &s[end..]))
 }
 
+/// The line's rest with the reference of the control whose name comes first.
+func Option<String> named(rest: &str, snapshot: &Snapshot) {
+    let (name, after) = take_quoted(rest)?
+    let name = name.trim().to_lowercase()
+    called = |e: &Element| !name.is_empty() && e.name.trim().to_lowercase() == name
+    let at = snapshot.elements.iter().position(|e| called(e) && !e.actions.is_empty()).or_else(|| snapshot.elements.iter().position(called))?
+    return Some(format!("@e{} {}", at + 1, after.trim_start()))
+}
+
 /// Whether the text starts with two texts in quotes.
 func bool quoted_pair(s: &str) {
     return take_quoted(s.trim_start()).is_some_and(|(_, rest)| rest.trim_start().starts_with('"'))
@@ -880,6 +889,12 @@ pub func Result<Option<Line>, String> parse_line(raw: &str, snapshot: &Snapshot,
         None => (line, ""),
     }
     let command = command.to_ascii_lowercase()
+    // A control called by its name where a reference goes.
+    renamed = match command.as_str() {
+        "click" | "move" | "hold" | "scroll" | "drag" if !sight.locator && !quoted_pair(rest) => named(rest, snapshot),
+        _ => None,
+    }
+    let rest = renamed.as_deref().unwrap_or(rest)
     control = |rest: &str| -> Result<String, String> {
         let (text, after) = take_quoted(rest).ok_or("expected quoted text")?
         if !after.trim().is_empty() || text.trim().is_empty() {
@@ -1299,6 +1314,10 @@ mod tests {
         assert_eq!(parse_line("click 120,340 x2", &s, &seen).unwrap(), Some(Line::Click { target: Target::Point(120.0, 340.0), button: "left".into(), count: 2 }))
         assert!(parse_line("click 900,10", &s, &seen).is_err())
         assert!(parse_line("click \"sino azul\"", &s, &seen).is_err())
+        mut called = snap(3)
+        called.elements[1].name = "Volume".into()
+        assert_eq!(parse_line("hold \"volume\" 1.2", &called, &seen).unwrap(), Some(Line::Hold { target: Some(Target::Element(1)), button: "left".into(), keys: String::new(), ms: 1200 }))
+        assert_eq!(parse_line("drag \"Volume\" 300,200", &called, &seen).unwrap(), Some(Line::Drag { from: Target::Element(1), via: vec![], to: Target::Point(300.0, 200.0), button: "left".into(), keys: String::new(), rest: 0 }))
         assert_eq!(
             parse_line("click \"botão \\\"Inscrever\\\" vermelho\" right", &s, &located).unwrap(),
             Some(Line::Click { target: Target::Described("botão \"Inscrever\" vermelho".into()), button: "right".into(), count: 1 })

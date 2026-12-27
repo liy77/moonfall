@@ -1,0 +1,199 @@
+//! Where a window is on the screen, for desktops that do not say (Wayland): the controls a window
+//! tells about, counted from its corner, are laid over the picture of the screen until the words
+//! and icons there fall into them.
+
+/// Left, top, right, bottom.
+type Rect = (i32, i32, i32, i32)
+
+/// How much is drawn in any part of a picture, from its light and dark edges.
+pub struct Ink {
+    w: i32,
+    h: i32,
+    sums: Vec<u32>,
+}
+
+impl Ink {
+    /// `pixels` are 0xRRGGBB rows.
+    pub func Option<Self> new(pixels: &[u32], w: i32, h: i32) {
+        if w < 2 || h < 2 || pixels.len() != (w as usize) * (h as usize) {
+            return None
+        }
+        light = |p: u32| ((p >> 16 & 255) * 2 + (p >> 8 & 255) * 5 + (p & 255)) as i32 / 8
+        wide = w as usize + 1
+        mut sums = vec![0u32; wide * (h as usize + 1)]
+        for y in 0..h as usize {
+            mut line = 0u32
+            for x in 0..w as usize {
+                at = y * w as usize + x
+                here = light(pixels[at])
+                right = if x + 1 < w as usize { (light(pixels[at + 1]) - here).abs() } else { 0 }
+                below = if y + 1 < h as usize { (light(pixels[at + w as usize]) - here).abs() } else { 0 }
+                line += u32::from(right.max(below) > 24)
+                sums[(y + 1) * wide + x + 1] = sums[y * wide + x + 1] + line;
+            }
+        }
+        return Some(Self { w, h, sums })
+    }
+
+    /// The drawn points in a part of the picture, and how many points the part has.
+    func (i32, i32) within(&self, r: Rect) {
+        let (l, t, r, b) = (r.0.clamp(0, self.w), r.1.clamp(0, self.h), r.2.clamp(0, self.w), r.3.clamp(0, self.h))
+        if r <= l || b <= t {
+            return (0, 0)
+        }
+        at = |x: i32, y: i32| self.sums[y as usize * (self.w as usize + 1) + x as usize]
+        return ((at(r, b) + at(l, t) - at(l, b) - at(r, t)) as i32, (r - l) * (b - t))
+    }
+
+    /// How well the controls fit with the window's corner at (`x`, `y`): something drawn in each,
+    /// nothing right around it.
+    func f32 fit(&self, controls: &[Rect], x: i32, y: i32) {
+        mut all = 0f32
+        for c in controls {
+            r = (c.0 + x, c.1 + y, c.2 + x, c.3 + y)
+            let (drawn, points) = self.within(r)
+            if points == 0 {
+                continue
+            }
+            let (more, wider) = self.within((r.0 - 4, r.1 - 4, r.2 + 4, r.3 + 4))
+            let (skin, reach) = self.within((r.0 - 1, r.1 - 1, r.2 + 1, r.3 + 1))
+            around = (more - skin) as f32 / (wider - reach).max(1) as f32
+            inside = drawn as f32 / points as f32
+            all += (inside * 6.).min(1.) - (around * 6.).min(1.);
+        }
+        return all / controls.len().max(1) as f32
+    }
+}
+
+/// The controls worth comparing: those with none inside, neither tiny nor as big as a page.
+pub func Vec<Rect> telling(controls: &[Rect], window: (i32, i32)) {
+    big = |r: &Rect| (r.2 - r.0) * 10 > window.0 * 8 || (r.3 - r.1) * 4 > window.1
+    small = |r: &Rect| r.2 - r.0 < 6 || r.3 - r.1 < 6
+    holds = |a: &Rect, b: &Rect| a != b && a.0 <= b.0 && a.1 <= b.1 && a.2 >= b.2 && a.3 >= b.3
+    outside = |r: &Rect| r.0 < 0 || r.1 < 0 || r.2 > window.0 || r.3 > window.1
+    mut out: Vec<Rect> = Vec::new()
+    for r in controls {
+        if !big(r) && !small(r) && !outside(r) && !out.contains(r) && !controls.iter().any(|o| !small(o) && holds(r, o)) {
+            out.push(*r);
+        }
+    }
+    // Spread over the window rather than its first ones.
+    step = out.len().div_ceil(90).max(1)
+    return out.into_iter().step_by(step).collect()
+}
+
+/// The corner of a window of size `window` in the picture; None when nothing fits clearly.
+/// `before` is where it was, looked at first.
+pub func Option<(i32, i32)> find(ink: &Ink, controls: &[Rect], window: (i32, i32), before: Option<(i32, i32)>) {
+    if controls.len() < 3 {
+        return None
+    }
+    if let Some((x, y)) = before {
+        // Still there, unless a place next to it is better.
+        here = ink.fit(controls, x, y)
+        if here > 0.45 && [(-12, 0), (12, 0), (0, -12), (0, 12)].iter().all(|d| ink.fit(controls, x + d.0, y + d.1) < here) {
+            return Some((x, y))
+        }
+    }
+    // A part of the window may be off the screen, a bigger part of it never is.
+    let (x0, x1) = (-window.0 / 3, (ink.w - window.0 * 2 / 3).max(0))
+    let (y0, y1) = (-60, (ink.h - window.1 / 3).max(0))
+    mut good: Vec<(f32, i32, i32)> = Vec::new()
+    mut y = y0
+    while y <= y1 {
+        mut x = x0
+        while x <= x1 {
+            fit = ink.fit(controls, x, y)
+            if fit > 0.15 {
+                good.push((fit, x, y));
+            }
+            x += 3;
+        }
+        y += 3;
+    }
+    good.sort_by(|a, b| b.0.total_cmp(&a.0))
+    mut best = (f32::MIN, 0, 0)
+    for g in good.iter().take(24) {
+        for dy in -3..=3 {
+            for dx in -3..=3 {
+                let fit = ink.fit(controls, g.1 + dx, g.2 + dy)
+                if fit > best.0 {
+                    best = (fit, g.1 + dx, g.2 + dy)
+                }
+            }
+        }
+    }
+    // Several places next to each other can fit as well: the one in their middle.
+    mut even = (0, 0, 0)
+    for dy in -8..=8 {
+        for dx in -8..=8 {
+            if ink.fit(controls, best.1 + dx, best.2 + dy) > best.0 - 0.01 {
+                even = (even.0 + dx, even.1 + dy, even.2 + 1);
+            }
+        }
+    }
+    let best = (best.0, best.1 + (even.0 as f32 / even.2.max(1) as f32).round() as i32, best.2 + (even.1 as f32 / even.2.max(1) as f32).round() as i32)
+    // Anything else as good, somewhere else, means that this proves nothing.
+    rival = good.iter().filter(|g| (g.1 - best.1).abs() > 14 || (g.2 - best.2).abs() > 14).map(|g| g.0).fold(0f32, f32::max)
+    return (best.0 > 0.3 && best.0 > rival + 0.06).then_some((best.1, best.2))
+}
+
+#[cfg(test)]
+mod tests {
+    import {*} from super
+
+    /// A screen with a window drawn at a corner: words as short strokes, icons as squares.
+    func (Vec<u32>, Vec<Rect>) screen(at: (i32, i32)) {
+        let (w, h) = (1280, 720)
+        mut p: Vec<u32> = (0..w * h).map(|i| if (i / w / 9 + i % w / 13) % 7 == 0 { 0x203040 } else { 0x182838 }).collect()
+        mut fill = |r: Rect, c: u32| {
+            for y in r.1.max(0)..r.3.min(h) {
+                for x in r.0.max(0)..r.2.min(w) {
+                    p[(y * w + x) as usize] = c;
+                }
+            }
+        }
+        fill((at.0, at.1, at.0 + 700, at.1 + 500), 0xffffff)
+        mut controls = Vec::new()
+        for i in 0..14 {
+            let r = (20 + i % 4 * 170, 12 + i * 34, 20 + i % 4 * 170 + 40 + i * 5, 12 + i * 34 + 16)
+            controls.push(r)
+            mut x = r.0
+            while x < r.2 - 2 {
+                fill((at.0 + x, at.1 + r.1 + 2, at.0 + x + 2, at.1 + r.3 - 2), 0x222222)
+                x += 5;
+            }
+        }
+        return (p, controls)
+    }
+
+    #[test]
+    func void finds_a_window_where_it_is() {
+        for at in [(0, 32), (290, 92), (577, 210), (-150, 100)] {
+            let (p, controls) = screen(at)
+            ink = Ink::new(&p, 1280, 720).unwrap()
+            told = telling(&controls, (700, 500))
+            let (x, y) = find(&ink, &told, (700, 500), None).unwrap()
+            assert!((x - at.0).abs() <= 2 && (y - at.1).abs() <= 2, "{at:?} was found at {x}, {y}")
+            assert_eq!(find(&ink, &told, (700, 500), Some((x, y))), Some((x, y)));
+            // It was somewhere else before.
+            let (a, b) = find(&ink, &told, (700, 500), Some((x + 60, y + 40))).unwrap()
+            assert!((a - at.0).abs() <= 2 && (b - at.1).abs() <= 2);
+        }
+    }
+
+    #[test]
+    func void does_not_guess() {
+        let (p, _) = screen((290, 92))
+        ink = Ink::new(&p, 1280, 720).unwrap()
+        assert_eq!(find(&ink, &[(5, 5, 60, 20), (90, 300, 140, 316), (300, 7, 420, 23), (8, 200, 30, 222)], (700, 500), None), None)
+        plain = Ink::new(&vec![0x336699; 1280 * 720], 1280, 720).unwrap()
+        assert_eq!(find(&plain, &[(5, 5, 60, 20), (90, 40, 140, 56), (300, 7, 420, 23)], (700, 500), None), None);
+    }
+
+    #[test]
+    func void compares_only_controls_that_say_something() {
+        all = [(0, 0, 700, 500), (10, 10, 200, 40), (14, 14, 60, 30), (14, 14, 60, 30), (300, 10, 302, 12), (650, 10, 760, 30), (90, 14, 120, 30)]
+        assert_eq!(telling(&all, (700, 500)), [(14, 14, 60, 30), (90, 14, 120, 30)]);
+    }
+}

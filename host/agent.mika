@@ -426,6 +426,8 @@ struct Turn<'a> {
     tainted: bool,
     round_actions: usize,
     invalid: usize,
+    /// Rounds that ended in a step that could not be read.
+    misread: usize,
     end_round: bool,
     outcome: Option<Outcome>,
     /// This round went without reading the screen; `look` or any screen step ends that.
@@ -1266,6 +1268,15 @@ impl Turn<'_> {
             Ok(None) => return true,
             Err(e) => {
                 self.invalid += 1
+                // What comes after counts on this step: the model hears of it and writes it again,
+                // and a "done" further down does not stand for something that was never done.
+                if e != "unrecognized line" && self.misread < 3 {
+                    self.misread += 1
+                    word = raw.split_whitespace().next().unwrap_or_default().to_ascii_lowercase()
+                    self.history.push(format!("{word} (failed: not a valid step, {e})"))
+                    self.end_round = true
+                    return false
+                }
                 if e.contains("unknown element") || self.invalid >= 3 {
                     self.end_round = true
                     return false
@@ -1663,6 +1674,7 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
         tainted: false,
         round_actions: 0,
         invalid: 0,
+        misread: 0,
         end_round: false,
         outcome: None,
         blind,

@@ -1251,7 +1251,7 @@ func void present_pill_frame(hwnd: Hwnd) {
     }
     t0 = std::time::Instant::now()
     desktop_glass::follow(hwnd, request_present)
-    backdrop = desktop_glass::backdrop()
+    mut backdrop = desktop_glass::backdrop()
     plog("pill-backdrop", t0)
 
     unsafe {
@@ -1278,8 +1278,9 @@ func void present_pill_frame(hwnd: Hwnd) {
                     pixels.copy_from_slice(&kept.2);
                 }
             }
-            if let Some(back) = backdrop.as_ref() {
+            if let Some(back) = backdrop.as_mut() {
                 let t0 = std::time::Instant::now()
+                desktop_glass::make_legible(&mut back.pixels, PILL_LIGHT.load(Ordering::Relaxed))
                 desktop_glass::paint(pixels, back, &desktop_glass::regions(), scale)
                 plog("pill-liquid", t0);
             }

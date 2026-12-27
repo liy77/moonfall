@@ -1162,12 +1162,13 @@ mod non_win {
             pub elements: Vec<crate::planner::Element>,
             pub nodes: Vec<Node>,
             pub truncated: bool,
+            pub placed: bool,
         }
         pub struct Reader;
         impl Reader {
             pub func Option<Self> new() { return None }
             pub func bool alive(&self) { return false }
-            pub func Option<Read> read(&self, _pid: u32, _title: &str, _bounds: (i32, i32, i32, i32)) { return None }
+            pub func Option<Read> read(&self, _pid: u32, _title: &str, _bounds: (i32, i32, i32, i32), _in_window: bool) { return None }
             pub func Option<String> page(&self, _pid: u32, _title: &str, _most: usize) { return None }
         }
     }
@@ -1182,12 +1183,19 @@ mod non_win {
         pub snapshot: Snapshot,
         pub hwnd: isize,
         nodes: Vec<tree::Node>,
+        /// Whether the rectangles are places on the screen.
+        placed: bool,
         pub texts: Vec<(String, bool)>,
     }
 
     /// Under Wayland no program knows where its windows are on the screen.
     func bool places_unknown() {
         return cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+    }
+
+    /// A window of Wayland's own, as Mocida numbers it: only its picture tells where it is.
+    func bool hides_place(hwnd: isize) {
+        return cfg!(target_os = "linux") && hwnd >= 1 << 40
     }
 
     pub struct UnderPoint {
@@ -1211,13 +1219,14 @@ mod non_win {
             window = if hwnd == -1 { String::new() } else { window_title(hwnd) }
             mut snapshot = Snapshot { app, window, elements: Vec::new(), truncated: false }
             mut nodes = Vec::new()
+            mut placed = true
             mut texts = vec![(snapshot.window.clone(), false)]
             if let Some(area) = (hwnd != -1).then(|| bounds(hwnd)).flatten() {
                 mut reader = self.reader.borrow_mut()
                 if !reader.as_ref().is_some_and(|r| r.alive()) {
                     *reader = tree::Reader::new();
                 }
-                if let Some(read) = reader.as_ref().and_then(|r| r.read(window_process(hwnd), &snapshot.window, area)) {
+                if let Some(read) = reader.as_ref().and_then(|r| r.read(window_process(hwnd), &snapshot.window, area, hides_place(hwnd))) {
                     for e in &read.elements {
                         texts.push((e.name.clone(), e.offscreen))
                         if let Some(v) = &e.value {
@@ -1228,11 +1237,12 @@ mod non_win {
                     }
                     snapshot.elements = read.elements
                     snapshot.truncated = read.truncated
+                    placed = read.placed
                     nodes = read.nodes;
                 }
             }
             *self.last.borrow_mut() = (hwnd, snapshot.elements.clone())
-            return Ok(Live { snapshot, hwnd, nodes, texts })
+            return Ok(Live { snapshot, hwnd, nodes, texts, placed })
         }
 
         /// The text of the page or document in a window.
@@ -1268,6 +1278,9 @@ mod non_win {
         pub func Option<(i32, i32)> screen_point(&self, target: &Target) {
             middle = |r: (i32, i32, i32, i32)| ((r.0 + r.2) / 2, (r.1 + r.3) / 2)
             return match target {
+                // Nobody knows where the window is.
+                Target::Element(_) if !self.placed => None,
+                Target::Focused if !self.placed => window_center(self.hwnd),
                 Target::Focused => self.snapshot.focused().map(|i| middle(self.snapshot.elements[i].rect)).or_else(|| window_center(self.hwnd)),
                 Target::Element(i) => {
                     e = self.snapshot.elements.get(*i)?
@@ -1283,7 +1296,7 @@ mod non_win {
 
         pub func Result<(), String> click(&self, target: &Target, button: &str, count: u32, pill: isize) {
             if let Target::Element(i) = target {
-                if button == "left" && count == 1 && places_unknown() && self.nodes.get(*i).is_some_and(|n| n.press()) {
+                if button == "left" && count == 1 && !self.placed && self.nodes.get(*i).is_some_and(|n| n.press()) {
                     return Ok(())
                 }
             }

@@ -865,7 +865,7 @@ pub func Option<(Vec<u32>, usize, usize)> raw(_hwnd: isize) {
 }
 
 #[cfg(target_os = "linux")]
-pub import {Looker} from sys
+pub import {Looker, whole_screen} from sys
 
 /// macOS has no quick look at another program's window: steps keep their fixed waits.
 #[cfg(target_os = "macos")]
@@ -1007,6 +1007,12 @@ mod sys {
             }));
         }
         return Some(out)
+    }
+
+    /// The whole screen as it is now, where the desktop shares it.
+    pub func Option<(Vec<u32>, i32, i32)> whole_screen() {
+        let (l, t, r, b) = crate::tray::primary_bounds()?
+        return Some((shared(l, t, r - l, b - t, true)?, r - l, b - t))
     }
 
     func Option<Vec<u8>> from_shared(l: i32, t: i32, w: i32, h: i32, pw: i32, ph: i32, masks: &[(i32, i32, i32, i32)]) {

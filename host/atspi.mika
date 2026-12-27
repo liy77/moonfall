@@ -328,8 +328,9 @@ impl Place {
         return self.ask(PROPERTIES, "Get", vec![Arg::Text(ACCESSIBLE), Arg::Text("Name")])
     }
 
-    func Ask<'_> extents(&self) {
-        return self.ask(COMPONENT, "GetExtents", vec![Arg::Unsigned(0)])
+    /// From the corner of the screen, or of its window.
+    func Ask<'_> extents(&self, in_window: bool) {
+        return self.ask(COMPONENT, "GetExtents", vec![Arg::Unsigned(u32::from(in_window))])
     }
 }
 
@@ -339,6 +340,7 @@ pub struct Node {
     bus: Rc<Bus>,
     place: Place,
     shift: (i32, i32),
+    in_window: bool,
 }
 
 impl Node {
@@ -360,11 +362,11 @@ impl Node {
         // 6: anywhere in the window.
         self.bus.one(self.place.ask(COMPONENT, "ScrollTo", vec![Arg::Unsigned(6)]));
         std::thread::sleep(Duration::from_millis(120));
-        return rect_of(self.bus.one(self.place.extents()).as_ref(), self.shift)
+        return self.rect()
     }
 
     pub func Option<(i32, i32, i32, i32)> rect(&self) {
-        return rect_of(self.bus.one(self.place.extents()).as_ref(), self.shift)
+        return rect_of(self.bus.one(self.place.extents(self.in_window)).as_ref(), self.shift)
     }
 }
 
@@ -407,6 +409,8 @@ pub struct Read {
     pub elements: Vec<Element>,
     pub nodes: Vec<Node>,
     pub truncated: bool,
+    /// The places are on the screen; else counted from the corner of the window.
+    pub placed: bool,
 }
 
 /// The connection, kept while the agent works.
@@ -504,7 +508,9 @@ impl Reader {
         return (!out.is_empty()).then_some(out)
     }
 
-    pub func Option<Read> read(&self, pid: u32, title: &str, bounds: (i32, i32, i32, i32)) {
+    /// `in_window`: the desktop does not say where the window is (Wayland), so the controls are
+    /// counted from its corner and that is looked for in the picture of the screen.
+    pub func Option<Read> read(&self, pid: u32, title: &str, bounds: (i32, i32, i32, i32), in_window: bool) {
         let end = Instant::now() + Duration::from_millis(900);
         let window = self.window(pid, title)?;
         let roles: Vec<u32> = ROLES.iter().chain(&LATER_ROLES).copied().collect();
@@ -516,16 +522,18 @@ impl Reader {
         let truncated = found.len() > 2 * MOST;
         found.truncate(2 * MOST);
         // Some programs count from the corner of their window, not of the screen.
-        let own = rect_of(self.bus.one(window.extents()).as_ref(), (0, 0));
+        let own = rect_of(self.bus.one(window.extents(in_window)).as_ref(), (0, 0));
         let shift = match own {
+            _ if in_window => (0, 0),
             Some((0, 0, _, _)) if bounds.0.abs() > 8 || bounds.1.abs() > 8 => (bounds.0, bounds.1),
             _ => (0, 0),
         };
         let details = self.bus.all(found
             .iter()
-            .flat_map(|p| [p.ask(ACCESSIBLE, "GetRole", vec![]), p.ask(ACCESSIBLE, "GetState", vec![]), p.title(), p.extents()])
+            .flat_map(|p| [p.ask(ACCESSIBLE, "GetRole", vec![]), p.ask(ACCESSIBLE, "GetState", vec![]), p.title(), p.extents(in_window)])
             .collect());
-        let mut read = Read { elements: Vec::new(), nodes: Vec::new(), truncated };
+        let mut read = Read { elements: Vec::new(), nodes: Vec::new(), truncated, placed: !in_window };
+        let bounds = if in_window { own.unwrap_or(bounds) } else { bounds };
         for (place, d) in found.into_iter().zip(details.chunks(4)) {
             let first = |k: usize| d[k].as_ref().and_then(|v| v.first());
             let Some(number) = first(0).map(|v| v.whole()) else { continue };
@@ -561,7 +569,19 @@ impl Reader {
                 },
                 rect,
             });
-            read.nodes.push(Node { bus: self.bus.clone(), place, shift });
+            read.nodes.push(Node { bus: self.bus.clone(), place, shift, in_window });
+        }
+        if in_window {
+            let rects: Vec<_> = read.elements.iter().filter(|e| !e.offscreen).map(|e| e.rect).collect();
+            if let Some((x, y)) = corner(pid, title, (bounds.2 - bounds.0, bounds.3 - bounds.1), &rects) {
+                for e in &mut read.elements {
+                    e.rect = (e.rect.0 + x, e.rect.1 + y, e.rect.2 + x, e.rect.3 + y);
+                }
+                for n in &mut read.nodes {
+                    n.shift = (x, y);
+                }
+                read.placed = true;
+            }
         }
         // What the fields hold; never of a password.
         let fields: Vec<usize> = (0..read.elements.len()).filter(|i| read.elements[*i].role == "textField" && !read.elements[*i].password).take(60).collect();
@@ -571,6 +591,21 @@ impl Reader {
         }
         return Some(read)
     }
+}
+
+/// Where the corner of a window is on the screen, as the picture shows it.
+func Option<(i32, i32)> corner(pid: u32, title: &str, size: (i32, i32), controls: &[(i32, i32, i32, i32)]) {
+    static BEFORE: std::sync::Mutex<Vec<(u32, String, (i32, i32), (i32, i32))>> = std::sync::Mutex::new(Vec::new());
+    let (pixels, w, h) = crate::capture::whole_screen()?;
+    let ink = crate::place::Ink::new(&pixels, w, h)?;
+    let known = |b: &(u32, String, (i32, i32), (i32, i32))| b.0 == pid && b.1 == title && b.2 == size;
+    let before = BEFORE.lock().ok()?.iter().find(|b| known(b)).map(|b| b.3);
+    let at = crate::place::find(&ink, &crate::place::telling(controls, size), size, before)?;
+    let mut all = BEFORE.lock().ok()?;
+    all.retain(|b| !known(b));
+    all.insert(0, (pid, title.to_owned(), size, at));
+    all.truncate(16);
+    return Some(at)
 }
 
 func u64 states(answer: Option<&Vec<Value>>) {
@@ -617,10 +652,10 @@ mod tests {
         let reader = Reader::new().unwrap();
         for _ in 0..5 {
             let begin = Instant::now();
-            let read = reader.read(pid, "", (0, 0, 1280, 720)).unwrap();
+            let read = reader.read(pid, "", (0, 0, 1280, 720), false).unwrap();
             println!("read {} in {:.1} ms", read.elements.len(), begin.elapsed().as_secs_f64() * 1000.0);
         }
-        for e in reader.read(pid, "", (0, 0, 1280, 720)).unwrap().elements.iter().take(25) {
+        for e in reader.read(pid, "", (0, 0, 1280, 720), false).unwrap().elements.iter().take(25) {
             println!("  {} {:?} value {:?} pw {} sel {} act {:?} {:?}", e.role, e.name, e.value, e.password, e.selected, e.actions, e.rect);
         }
     }
