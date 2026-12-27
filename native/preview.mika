@@ -1,0 +1,36 @@
+// Playback of a fixed local sample. Never send the text to a network TTS service.
+import("signals.mika")
+import { CMemory } from @c
+import { env_get_into } from @io
+
+#[link(name = "winmm")]
+extern "system" {
+    func i32 PlaySoundW(path: *const u16, module: isize, flags: u32);
+}
+
+func int selection(key: &str) {
+    raw = Buffer::alloc(8)
+    size = env_get_into(key, raw)
+    bytes = raw.to_bytes()
+    raw.free()
+    if size != 1 || bytes[0] < 48 || bytes[0] > 57 { return -1 }
+    return bytes[0] - 48
+}
+
+func void main() {
+    if selection("MUI_TTSTEST") != 1 { return }
+    index = selection("MUI_KOKOROVOICE")
+    if selection("MUI_TTSBACKEND") == 1 && index >= 0 && index < 4 {
+        path = CMemory::alloc(256)
+        written = path.set_utf16(0, "assets/voice-examples/" + decimal(index) + ".wav")
+        // SND_FILENAME | SND_NODEFAULT. Synchronous on this dedicated worker.
+        played = PlaySoundW(path.address(), 0, 131074)
+        path.free()
+        if played == 0 {
+            signal_text("ttsNote", "Exemplo indisponível.")
+        } else {
+            signal_text("ttsNote", "")
+        }
+    }
+    signal_number("ttsTest", 0)
+}

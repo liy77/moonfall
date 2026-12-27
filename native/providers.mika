@@ -1,0 +1,176 @@
+import("signals.mika")
+import("inputs.mika")
+import("catalog.mika")
+import { stdin_read_into } from @io
+
+#[needs()]
+func int last_slot(first: int)
+    requires { first == 1 || first == 6 }
+    ensures { result == 5 || result == 19 }
+{
+    if first == 1 { return 5 }
+    return 19
+}
+
+func void render(order: &Vec<int>, first: int) {
+    mut key = "d"
+    if first == 6 { key = "t" }
+    mut pos = first
+    mut count = 0
+    mut defaults = 0
+    while pos <= last_slot(first) {
+        id = order[pos]
+        if id > 0 {
+            count = count + 1
+            num = decimal(count)
+            signal_text(key + "N" + num, label(id))
+            signal_text(key + "I" + num, "assets/providers/" + icon(id) + ".png")
+            signal_number(key + "Y" + num, 8 + 46 * (count - 1))
+            signal_number(key + "P" + num, 0)
+            signal_text(key + "S" + num, "Configurar")
+            if id < 12 { defaults = defaults + 1 }
+        }
+        pos = pos + 1
+    }
+    signal_number(key + "Removed", 0)
+    if (first == 1 && defaults < 5) || (first == 6 && defaults < 6) {
+        signal_number(key + "Removed", 1)
+    }
+    signal_number(key + "Count", count)
+}
+
+func void edit(id: int) {
+    signal_text("editHost", endpoint(id))
+    signal_text("editName", label(id))
+    signal_text("editTitle", label(id))
+    signal_number("editGrok", 0)
+    signal_number("editChatGPT", 0)
+    signal_number("editClaude", 0)
+    signal_number("editService", 0)
+    signal_number("editLocal", 0)
+    signal_number("editCustom", 0)
+    if id == 1 || id == 6 { signal_number("editGrok", 1) }
+    if id == 7 { signal_number("editChatGPT", 1) }
+    if id == 8 { signal_number("editClaude", 1) }
+    if id >= 12 { signal_number("editService", 1) }
+    if id == 17 || id == 18 { signal_number("editLocal", 1) }
+    if id == 19 { signal_number("editCustom", 1) }
+    signal_text("apiKey", "")
+    signal_text("providerNote", "")
+    signal_number("editing", 1)
+}
+
+func int available(order: &Vec<int>, first: int, id: int) {
+    mut i = first
+    while i <= last_slot(first) {
+        if order[i] == id { return i }
+        if order[i] == 0 {
+            return i
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+func void drop_at(order: &mut Vec<int>, first: int, slot: int) {
+    mut i = slot
+    while i < last_slot(first) {
+        order[i] = order[i + 1]
+        i = i + 1
+    }
+    order[last_slot(first)] = 0
+}
+
+func void publish(order: &Vec<int>) {
+    mut i = 1
+    while i <= 19 {
+        signal_number("nativeSlot" + decimal(i), order[i])
+        i = i + 1
+    }
+    render(order, 1)
+    render(order, 6)
+}
+
+func void main() {
+    chunk = Buffer::alloc(4096)
+    mut order = [0,1,2,3,4,5,6,7,8,9,10,11,0,0,0,0,0,0,0,0]
+    mut loaded = false
+    mut selected = 0
+    mut inbox = []
+    mut length = stdin_read_into(chunk)
+    while length > 0 {
+        data = chunk.to_bytes()
+        mut cursor = 0
+        while cursor < length {
+            push_byte(&mut inbox, data[cursor])
+            cursor = cursor + 1
+            if !at_boundary(&inbox) { continue }
+            mut values = []
+            if inbox.len() < 4096 { append_frame(&mut values, &inbox) }
+            inbox.clear()
+            if values.len() != 25 { continue }
+            println("BEGIN")
+            if !loaded {
+                mut pos = 1
+                while pos <= 19 {
+                    id = values[pos + 5]
+                    if id == 0 || (pos < 6 && id >= 1 && id <= 5) || (pos >= 6 && id >= 6 && id <= 19) {
+                        order[pos] = id
+                    }
+                    pos = pos + 1
+                }
+                publish(&order)
+                loaded = true
+            }
+            open = values[0]
+            service = values[1]
+            remove = values[2]
+            restore = values[3]
+            if open != 0 {
+                signal_number("rowOpen", 0)
+                selected = 0
+                if open >= 101 && open <= 105 { selected = open - 100 }
+                if open >= 201 && open <= 214 { selected = open - 195 }
+                if selected > 0 && order[selected] > 0 { edit(order[selected]) }
+            } else if service > 0 && service <= 8 {
+                signal_number("serviceAdd", 0)
+                signal_number("serviceMenu", 0)
+                signal_number("provGroup", 1)
+                selected = available(&order, 6, 11 + service)
+                if selected > 0 { order[selected] = 11 + service }
+                publish(&order)
+                if selected > 0 { edit(order[selected]) }
+            } else if remove == 1 {
+                signal_number("serviceRemove", 0)
+                if selected > 0 && values[5] == 1 {
+                    if selected <= 5 && values[4] == 0 { drop_at(&mut order, 1, selected) }
+                    if selected >= 6 && values[4] == 1 { drop_at(&mut order, 6, selected) }
+                    selected = 0
+                    signal_number("editing", 0)
+                    signal_text("apiKey", "")
+                    publish(&order)
+                }
+            } else if restore == 1 || restore == 2 {
+                signal_number("restoreProviders", 0)
+                mut first = 1
+                mut end = 5
+                if restore == 2 {
+                    first = 6
+                    end = 11
+                }
+                mut id = first
+                while id <= end {
+                    slot = available(&order, first, id)
+                    if slot > 0 { order[slot] = id }
+                    id = id + 1
+                }
+                publish(&order)
+                signal_number("serviceMenu", 0)
+                signal_number("provGroup", restore - 1)
+            }
+            println("COMMIT")
+        }
+        length = stdin_read_into(chunk)
+    }
+    chunk.free()
+}

@@ -1,0 +1,29 @@
+import { Buffer } from @buffer
+
+func void decimal_digits(out: &mut Vec<int>, value: int)
+    requires { value >= 0 }
+{
+    if value > 9 { decimal_digits(out, value / 10) }
+    out.push(value % 10 + 48)
+}
+
+pub func str decimal(value: int)
+    requires { value >= 0 }
+{
+    mut digits = []
+    decimal_digits(&mut digits, value)
+    bytes = Buffer::from_bytes(digits)
+    text = bytes.to_string()
+    bytes.free()
+    return text
+}
+
+pub func void signal_text(key: &str, value: &str) {
+    println("SET " + key + " " + value)
+}
+
+pub func void signal_number(key: &str, value: int)
+    requires { value >= 0 }
+{
+    signal_text(key, decimal(value))
+}
