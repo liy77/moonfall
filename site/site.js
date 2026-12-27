@@ -175,8 +175,26 @@ function refreshNotebook() {
   if (mounting) return mounting;
   const requested = lang;
   mounting = mountNotebook().catch((error) => {
-    console.error(error);
-    status.textContent = t("notebookFail");
+    // Static controls keep the local recordings accessible on a failed module
+    // fetch or in browsers that disable WebAssembly.
+    console.warn("Notebook renderer unavailable", error);
+    notebookView?.destroy();
+    notebookView = null;
+    const panel = document.createElement("div");
+    panel.className = "notebook-basic";
+    const heading = document.createElement("strong");
+    heading.textContent = t("notebookTitle");
+    panel.append(heading);
+    for (const name of ["sayHi", "ask"]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = t(name);
+      panel.append(button);
+    }
+    scaleBox.replaceChildren(panel);
+    notebookReady = true;
+    fitNotebook();
+    status.textContent = lang === "pt" ? "Ouça a Luna" : "Hear Luna";
   }).finally(() => {
     mounting = null;
     if (requested !== lang) refreshNotebook();
@@ -243,13 +261,14 @@ function fitNotebook() {
 async function mountNotebook() {
   const file = lang === "pt" ? "luna.mui?v=21" : "luna-en.mui?v=21";
   const [{ mount }, source] = await Promise.all([
-    import("./play/host.js"),
+    import("./play/host.js?v=24"),
     fetch(file).then((res) => {
       if (!res.ok) throw Error(file + " HTTP " + res.status);
       return res.text();
     }),
   ]);
   notebookView?.destroy();
+  scaleBox.replaceChildren();
   notebookView = await mount(scaleBox, source);
   notebookReady = true;
   status.textContent = t("notebookReady");
