@@ -133,6 +133,13 @@ pub func Result<(), &'static str> start(hwnd: isize, game: Game) {
 
 /// Presses this much before the note is due: the way of a press into the game.
 const EARLY: f64 = 0.006
+/// The same under Wayland, where a press goes through the desktop and reaches the game with its
+/// next frame.
+const EARLY_SHARED: f64 = 0.014
+
+func f64 early() {
+    return if cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) { EARLY_SHARED } else { EARLY }
+}
 /// A song may have a long beginning, and the person may still be choosing it.
 const INTRO: f64 = 60.0
 /// Quiet for so long after the last note: the song is over. Breaks are shorter.
@@ -256,9 +263,40 @@ impl Drop for Hands {
     }
 }
 
+/// The window in front and the title of the game's, asked on a thread of their own: some desktops
+/// take their time to answer, and the notes do not wait.
+struct Front(std::sync::Arc<Mutex<(isize, String)>>)
+
+impl Front {
+    func Self of(hwnd: isize) {
+        kept = std::sync::Arc::new(Mutex::new((hwnd, uia::window_title(hwnd))))
+        watched = std::sync::Arc::downgrade(&kept)
+        let _ = std::thread::Builder::new().name("moonfall-play-front".into()).spawn(move || {
+            while let Some(kept) = watched.upgrade() {
+                now = (uia::root(uia::foreground()), uia::window_title(hwnd))
+                if let Ok(mut k) = kept.lock() {
+                    *k = now
+                }
+                drop(kept)
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        })
+        return Front(kept)
+    }
+
+    func isize window(&self) {
+        return self.0.lock().map(|k| k.0).unwrap_or(0)
+    }
+
+    func String title(&self) {
+        return self.0.lock().map(|k| k.1.clone()).unwrap_or_default()
+    }
+}
+
 /// Looks now and then whether to go on.
 struct Watch {
     hwnd: isize,
+    front: Front,
     checked: f64,
     until: f64,
 }
@@ -275,7 +313,7 @@ impl Watch {
         if uia::escape_pressed() || now > self.until {
             return Some(Ended::Stopped)
         }
-        return (uia::root(uia::foreground()) != self.hwnd).then_some(Ended::OtherWindow)
+        return (self.front.window() != self.hwnd).then_some(Ended::OtherWindow)
     }
 }
 
@@ -288,7 +326,7 @@ func (usize, Ended) play(hwnd: isize, game: &Game) {
         nap(0.03);
     }
     let Some(eyes) = fast::Eyes::open(hwnd) else { return (0, Ended::Blind) }
-    watch = Watch { hwnd, checked: 0.0, until: clock() + LONGEST }
+    watch = Watch { hwnd, front: Front::of(hwnd), checked: 0.0, until: clock() + LONGEST }
     return match game {
         Game::Rings(keys) => play_rings(eyes, Hands::new(keys), watch),
         Game::Lanes(keys) => play_lanes(eyes, Hands::new(keys), watch, keys.len()),
@@ -345,7 +383,7 @@ impl RingPlayer {
         loop {
             now = clock()
             next = self.rings.next()
-            wait = next.map_or(9.0, |n| n.due - EARLY - now)
+            wait = next.map_or(9.0, |n| n.due - early() - now)
             if let Some(n) = next {
                 if wait < -0.09 {
                     trace(|| format!("{now:.3} late {} due {:.3} at {:.0},{:.0}", n.id, n.due, n.x, n.y))
@@ -377,7 +415,7 @@ impl RingPlayer {
             }
             let Some(n) = next.filter(|_| wait <= 0.016) else { return }
             if wait > 0.0 {
-                wait_until(n.due - EARLY)
+                wait_until(n.due - early())
                 continue
             }
             before = self.key
@@ -417,7 +455,7 @@ impl RingPlayer {
 
 func (usize, Ended) play_rings(mut eyes: fast::Eyes, hands: Hands, mut watch: Watch) {
     mut songs = learned()
-    mut title = uia::window_title(watch.hwnd)
+    mut title = watch.front.title()
     mut p = RingPlayer {
         rings: Rings::new(songs.get(&title).copied()),
         hands,
@@ -471,7 +509,7 @@ func (usize, Ended) play_rings(mut eyes: fast::Eyes, hands: Hands, mut watch: Wa
         } else if t - asked > 0.5 {
             // The title names the song once it has loaded; a new song has its own size and speed.
             asked = t
-            shown = uia::window_title(watch.hwnd)
+            shown = watch.front.title()
             if shown != title {
                 learn(&mut songs, &title, &p.rings)
                 title = shown
@@ -496,14 +534,14 @@ func (usize, Ended) play_lanes(mut eyes: fast::Eyes, mut hands: Hands, mut watch
             coming = lanes.coming()
             for lane in 0..count {
                 let Some((id, short)) = until[lane] else { continue }
-                next = coming.iter().find(|n| n.lane == lane).map_or(f64::MAX, |n| n.due - EARLY - 0.03)
-                if now >= lanes.end_of(id).map_or(short, |end| end - EARLY).min(next) {
+                next = coming.iter().find(|n| n.lane == lane).map_or(f64::MAX, |n| n.due - early() - 0.03)
+                if now >= lanes.end_of(id).map_or(short, |end| end - early()).min(next) {
                     hands.set(lane, false)
                     until[lane] = None;
                 }
             }
             let Some(n) = coming.first() else { break }
-            wait = n.due - EARLY - now
+            wait = n.due - early() - now
             if wait < -0.09 {
                 lanes.pressed(n.id)
                 continue
@@ -512,7 +550,7 @@ func (usize, Ended) play_lanes(mut eyes: fast::Eyes, mut hands: Hands, mut watch
                 break
             }
             if wait > 0.0 {
-                wait_until(n.due - EARLY)
+                wait_until(n.due - early())
                 continue
             }
             hands.set(n.lane, false)
@@ -701,6 +739,19 @@ mod fast {
         fn shmat(id: c_int, address: *const c_void, flags: c_int) -> *mut c_void;
         fn shmdt(address: *const c_void) -> c_int;
         fn shmctl(id: c_int, command: c_int, data: *mut c_void) -> c_int;
+        fn UINative_ScreenQuick(on: i32);
+        fn UINative_ScreenFollow();
+        fn UINative_ScreenCount() -> u64;
+        fn UINative_ScreenCopy(x: i32, y: i32, w: i32, h: i32, pixels: *mut u32) -> i32;
+        fn mocida_portal_press(button: i32, down: i32) -> c_int;
+        fn mocida_portal_keycode(code: i32, down: i32) -> c_int;
+        fn mocida_portal_motion(x: i32, y: i32) -> c_int;
+        fn mocida_portal_pointer(x: *mut i32, y: *mut i32) -> c_int;
+    }
+
+    /// Under Wayland the screen and the input go through what the person shared with Luna.
+    func bool wayland() {
+        return crate::linux::shortcut::wayland()
     }
 
     type CreateImage = unsafe extern "C" fn(*mut c_void, *mut c_void, c_uint, c_int, *mut c_char, *mut Segment, c_uint, c_uint) -> *mut XImage
@@ -767,6 +818,16 @@ mod fast {
     }
 
     pub func void press(key: Key, down: bool) {
+        if wayland() {
+            unsafe {
+                if key.0 == 0 {
+                    mocida_portal_press(1, down as i32);
+                } else {
+                    mocida_portal_keycode(key.0 as i32, down as i32);
+                }
+            }
+            return
+        }
         let Some(x) = input() else { return }
         unsafe {
             if key.0 == 0 {
@@ -779,6 +840,10 @@ mod fast {
     }
 
     pub func void aim(x: i32, y: i32) {
+        if wayland() {
+            unsafe { mocida_portal_motion(x, y) };
+            return
+        }
         let Some(input) = input() else { return }
         unsafe {
             (input.motion)(input.display, -1, x, y, 0)
@@ -788,6 +853,10 @@ mod fast {
 
     /// Asked on the connection the moves go through, so that it comes after them.
     pub func (i32, i32) pointer() {
+        if wayland() {
+            let (mut x, mut y) = (0, 0)
+            return if unsafe { mocida_portal_pointer(&mut x, &mut y) } != 0 { (x, y) } else { crate::cursor::pointer() }
+        }
         let Some(input) = input() else { return crate::cursor::pointer() }
         let (mut root, mut child, mut x, mut y, mut wx, mut wy, mut mask) = (0, 0, 0, 0, 0, 0, 0);
         unsafe { XQueryPointer(input.display, XDefaultRootWindow(input.display), &mut root, &mut child, &mut x, &mut y, &mut wx, &mut wy, &mut mask) };
@@ -832,10 +901,16 @@ mod fast {
         looked: f64,
         shared: Option<Shared>,
         last: Vec<u8>,
+        /// Under Wayland: the picture last taken from the shared screen, and its number.
+        picture: Vec<u32>,
+        count: u64,
     }
 
     impl Drop for Eyes {
         func void drop(&mut self) {
+            if wayland() {
+                unsafe { UINative_ScreenQuick(0) };
+            }
             self.shared = None
             unsafe { XCloseDisplay(self.display) };
         }
@@ -863,6 +938,11 @@ mod fast {
                     looked: 0.0,
                     shared: None,
                     last: Vec::new(),
+                    picture: Vec::new(),
+                    count: 0,
+                }
+                if wayland() {
+                    UINative_ScreenQuick(1);
                 }
                 eyes.find_area()
                 return eyes.make().then_some(eyes)
@@ -873,7 +953,9 @@ mod fast {
         /// server. A spinner is in the middle of the inside, not of the window with its title bar.
         func void find_area(&mut self) {
             self.checked = clock()
-            let Some((mut l, mut t, mut r, mut b)) = crate::uia::bounds(self.hwnd) else { return }
+            // A window of Wayland's own does not say where it is; a game mostly has the screen.
+            seen = if crate::uia::hides_place(self.hwnd) { crate::tray::primary_bounds() } else { crate::uia::bounds(self.hwnd) }
+            let Some((mut l, mut t, mut r, mut b)) = seen else { return }
             unsafe {
                 let (mut root, mut child, mut x, mut y, mut w, mut h, mut border, mut depth) = (0, 0, 0, 0, 0, 0, 0, 0);
                 before = XSetErrorHandler(Some(refused))
@@ -894,6 +976,9 @@ mod fast {
 
         func bool make(&mut self) {
             let (w, h) = (self.area.2 - self.area.0, self.area.3 - self.area.1);
+            if wayland() {
+                return w >= 64 && h >= 64
+            }
             if self.shared.as_ref().is_some_and(|s| s.w == w && s.h == h) {
                 return true
             }
@@ -933,9 +1018,33 @@ mod fast {
             }
         }
 
+        func Option<(f64, (i32, i32, i32, i32))> from_shared(&mut self, now: f64, out: &mut Grey) {
+            let (l, t, r, b) = self.area
+            let (w, h) = ((r - l) as usize, (b - t) as usize)
+            unsafe {
+                UINative_ScreenFollow()
+                count = UINative_ScreenCount()
+                if count == self.count {
+                    return None
+                }
+                self.picture.resize(w * h, 0)
+                if UINative_ScreenCopy(l, t, w as i32, h as i32, self.picture.as_mut_ptr()) == 0 {
+                    return None
+                }
+                self.count = count
+                out.fill(std::slice::from_raw_parts(self.picture.as_ptr() as *const u8, w * h * 4), w * 4, w, h);
+            }
+            if out.px == self.last {
+                return None
+            }
+            self.last.clone_from(&out.px)
+            // The game drew it, the desktop put it on the screen a frame later, and then it came here.
+            return Some((now - 0.022, self.area))
+        }
+
         pub func Option<(f64, (i32, i32, i32, i32))> next(&mut self, out: &mut Grey) {
             now = clock()
-            if now - self.looked < 0.004 {
+            if now - self.looked < if wayland() { 0.0 } else { 0.004 } {
                 return None
             }
             if now - self.checked > 0.25 {
@@ -943,6 +1052,9 @@ mod fast {
                 if !self.make() {
                     return None
                 }
+            }
+            if wayland() {
+                return self.from_shared(now, out)
             }
             shared = self.shared.as_ref()?
             before = self.looked

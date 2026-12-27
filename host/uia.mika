@@ -966,6 +966,8 @@ pub import {
     move_to, own_process, pointer, press, process_name, root, scroll_at, scroll_tick, type_text, window_center,
     window_process, window_title, Live, Observer, UnderPoint,
 } from non_win
+#[cfg(target_os = "linux")]
+pub import {hides_place} from non_win
 
 // Linux and macOS: windows are known by the id Mocida lists (Linux) or their app's process id
 // (macOS). Linux input goes through Mocida; macOS uses Quartz events. No accessibility tree is
@@ -1194,7 +1196,7 @@ mod non_win {
     }
 
     /// A window of Wayland's own, as Mocida numbers it: only its picture tells where it is.
-    func bool hides_place(hwnd: isize) {
+    pub func bool hides_place(hwnd: isize) {
         return cfg!(target_os = "linux") && hwnd >= 1 << 40
     }
 
