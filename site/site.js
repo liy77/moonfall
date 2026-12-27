@@ -512,7 +512,65 @@ function updateFollower() {
   }
   paintGaze();
 }
+// Rotate around the actual click point. Only animate the tail, so the
+// pointer tip stays at the exact event coordinates even during a fast drag.
+const dart = new Image(64, 64);
+dart.className = "moon-dart";
+dart.alt = "";
+dart.draggable = false;
+dart.setAttribute("aria-hidden", "true");
+dart.src = new URL("assets/cursor/dart.png", import.meta.url).href;
+const finePointer = matchMedia("(any-pointer:fine) and (forced-colors:none)");
+const reduceDart = matchMedia("(prefers-reduced-motion:reduce)");
+let dartReady = false, dartFrame = 0, lastMove = 0, lean = 0, pressedAt = -Infinity;
+function hideDart() {
+  document.documentElement.classList.remove("dart-on");
+  cancelAnimationFrame(dartFrame);
+  dartFrame = lastMove = lean = 0;
+  pressedAt = -Infinity;
+}
+function paintDart(now) {
+  dartFrame = 0;
+  const age = Math.max(0, now - lastMove);
+  const swing = lean * Math.max(0, 1 - age / 150) ** 2;
+  const t = Math.min(1, Math.max(0, (now - pressedAt) / 300));
+  const scale = t < .35 ? 1 - .12 * t / .35 : .88 + .12 * (t - .35) / .65;
+  dart.style.transform = `translate3d(${pointerX - 22}px,${pointerY - 22}px,0) rotate(${swing}rad) scale(${scale})`;
+  if (Math.abs(swing) > .001 || t < 1) dartFrame = requestAnimationFrame(paintDart);
+}
+function showDart(event) {
+  if (event.pointerType !== "mouse" || !finePointer.matches || document.fullscreenElement) {
+    hideDart();
+    return;
+  }
+  if (!dartReady) return;
+  const now = performance.now();
+  const dx = event.clientX - pointerX, dy = event.clientY - pointerY;
+  if (!reduceDart.matches && lastMove && now - lastMove < 100 && (dx || dy)) {
+    const angle = Math.atan2(-dy, -dx) - .87;
+    const behind = Math.max(-1.1, Math.min(1.1, Math.atan2(Math.sin(angle), Math.cos(angle))));
+    lean = lean * .65 + behind * .35 * Math.min(1, Math.hypot(dx,dy) / 45);
+  } else lean = 0;
+  lastMove = now;
+  if (event.type === "pointerdown" && event.button === 0 && !reduceDart.matches) pressedAt = now;
+  if (!document.documentElement.classList.contains("dart-on")) {
+    dart.style.transform = `translate3d(${event.clientX - 22}px,${event.clientY - 22}px,0)`;
+    document.documentElement.classList.add("dart-on");
+  }
+  if (!dartFrame) dartFrame = requestAnimationFrame(paintDart);
+}
+dart.decode().then(() => {
+  document.body.append(dart);
+  dartReady = true;
+}).catch(hideDart);
+for (const type of ["blur", "pagehide", "dragstart", "pointercancel"]) addEventListener(type, hideDart);
+document.addEventListener("fullscreenchange", hideDart);
+document.addEventListener("visibilitychange", hideDart);
+document.documentElement.addEventListener("pointerleave", hideDart);
+finePointer.addEventListener("change", hideDart);
+reduceDart.addEventListener("change", hideDart);
 function track(event) {
+  showDart(event);
   pointerX = event.clientX;
   pointerY = event.clientY;
   pointerInside = true;
@@ -521,7 +579,7 @@ function track(event) {
 addEventListener("pointermove", track, {passive:true});
 addEventListener("pointerdown", event => {
   track(event);
-  if (!mouseMotion.matches || event.button !== 0) return;
+  if (!mouseMotion.matches || event.pointerType !== "mouse" || event.button !== 0 || document.fullscreenElement) return;
   const tap = document.createElement("i");
   tap.className = "dart-tap";
   tap.style.left = event.clientX + "px";
