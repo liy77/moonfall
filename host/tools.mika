@@ -159,6 +159,28 @@ pub func Vec<String> find_files(query: &str) {
         .collect()
 }
 
+/// The one file a person means by these words, when it is clear which: the only one that fits, or
+/// the only one with exactly this name.
+pub func Option<PathBuf> the_file(query: &str, endings: &[&str]) {
+    split = |text: &str| safety::fold(text).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect::<Vec<_>>()
+    paths: Vec<PathBuf> = find_files(query)
+        .iter()
+        .filter(|h| !h.contains(" [folder] ("))
+        .filter_map(|h| h.rsplit_once(" (").map(|(p, _)| PathBuf::from(p)))
+        .filter(|p| endings.is_empty() || p.extension().is_some_and(|e| endings.contains(&e.to_string_lossy().to_lowercase().as_str())))
+        .collect()
+    wanted = split(query)
+    named: Vec<&PathBuf> = paths
+        .iter()
+        .filter(|p| p.file_stem().is_some_and(|s| split(&s.to_string_lossy()) == wanted) || p.file_name().is_some_and(|s| split(&s.to_string_lossy()) == wanted))
+        .collect()
+    return match (named.as_slice(), paths.as_slice()) {
+        ([one], _) => Some((*one).clone()),
+        ([], [one]) => Some(one.clone()),
+        _ => None,
+    }
+}
+
 /// Whether a place is inside the person's folders and is not a hidden one.
 pub func Result<(), String> inside_home(canonical: &Path) {
     home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).and_then(|h| std::fs::canonicalize(h).ok()).ok_or("sem pasta pessoal")?

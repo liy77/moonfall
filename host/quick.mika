@@ -102,14 +102,115 @@ pub func Option<Quick> parse(request: &str) {
     return Some(Quick { words: left.to_vec(), roles, button, count })
 }
 
+/// "Arrasta o relatório pro WhatsApp", "drag the logo onto the canvas": what, and where to.
+#[derive(Debug, PartialEq, Clone)]
+pub struct Drag {
+    pub what: String,
+    pub onto: String,
+    /// The words say it is a file; with these endings, when they say which kind.
+    pub file: bool,
+    pub endings: &'static [&'static str],
+}
+
+const DRAG_VERBS: [&str; 10] = ["arrasta", "arraste", "arrastar", "arrastando", "solta", "solte", "soltar", "drag", "drop", "puxa"]
+const PLACES: [&str; 9] = ["para", "pra", "pro", "pros", "pras", "ate", "to", "into", "onto"]
+const SOFT_PLACES: [&str; 7] = ["no", "na", "em", "nos", "nas", "on", "in"]
+const ARTICLES: [&str; 14] = ["o", "a", "os", "as", "um", "uma", "meu", "minha", "the", "my", "de", "do", "da", "dentro"]
+const FILES: [(&[&str], &[&str]); 6] = [
+    (&["arquivo", "documento", "file", "document"], &[]),
+    (&["pdf"], &["pdf"]),
+    (&["foto", "imagem", "print", "picture", "photo", "image", "screenshot"], &["png", "jpg", "jpeg", "webp", "gif", "heic", "bmp", "svg"]),
+    (&["planilha", "spreadsheet"], &["xlsx", "xls", "ods", "csv"]),
+    (&["video", "clipe"], &["mp4", "mkv", "mov", "webm", "avi"]),
+    (&["apresentacao", "slides", "presentation"], &["pptx", "ppt", "odp"]),
+]
+
+func Vec<(String, &'a str)> trim<'a>(mut part: &[(String, &'a str)]) {
+    while part.first().is_some_and(|w| ARTICLES.contains(&w.0.as_str()) || SOFT_PLACES.contains(&w.0.as_str())) {
+        part = &part[1..];
+    }
+    return part.to_vec()
+}
+
+pub func Option<Drag> parse_drag(request: &str) {
+    given: Vec<&str> = request.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| !w.is_empty()).collect()
+    all: Vec<(String, &str)> = given.iter().map(|w| (fold(w), *w)).collect()
+    mut left: &[(String, &str)] = &all
+    while left.first().is_some_and(|w| OPENING.contains(&w.0.as_str())) {
+        left = &left[1..];
+    }
+    if !DRAG_VERBS.contains(&left.first()?.0.as_str()) {
+        return None
+    }
+    left = &left[1..]
+    while left.last().is_some_and(|w| CLOSING.contains(&w.0.as_str())) {
+        left = &left[..left.len() - 1];
+    }
+    at = left.iter().rposition(|w| PLACES.contains(&w.0.as_str())).or_else(|| left.iter().rposition(|w| SOFT_PLACES.contains(&w.0.as_str())))?
+    let (mut what, onto) = (trim(&left[..at]), trim(&left[at + 1..]))
+    if what.iter().chain(&onto).any(|w| MORE.contains(&w.0.as_str())) || onto.is_empty() || onto.len() > 5 || what.len() > 8 {
+        return None
+    }
+    mut endings: &'static [&'static str] = &[]
+    mut file = what.iter().any(|w| w.1.rsplit_once('.').is_some_and(|(a, b)| !a.is_empty() && (2..=5).contains(&b.len()) && b.chars().all(|c| c.is_ascii_alphanumeric())))
+    while let Some(kind) = what.first().and_then(|w| FILES.iter().find(|k| k.0.contains(&w.0.as_str()))) {
+        file = true
+        if !kind.1.is_empty() {
+            endings = kind.1
+        }
+        what = trim(&what[1..])
+        while what.first().is_some_and(|w| matches!(w.0.as_str(), "chamado" | "chamada" | "called" | "named")) {
+            what = trim(&what[1..]);
+        }
+    }
+    if what.is_empty() {
+        return None
+    }
+    text = |part: &[(String, &str)]| part.iter().map(|w| w.1).collect::<Vec<_>>().join(" ")
+    return Some(Drag { what: text(&what), onto: text(&onto), file, endings })
+}
+
 const USABLE: [&str; 13] = ["button", "link", "textField", "textArea", "checkbox", "radio", "menuItem", "tab", "comboBox", "popUpButton", "listItem", "treeItem", "row"]
 
-/// Like `find`, but for a place to drop something on: any kind of thing counts.
+/// Like `find`, for what is taken or dropped on: any element with a name, not only controls. The
+/// smallest one of the same name counts (the text inside a card or a row).
 pub func Option<usize> find_any(quick: &Quick, elements: &[Element]) {
-    return find(quick, elements).or_else(|| elements.iter().position(|e| {
+    if quick.words.is_empty() {
+        return None
+    }
+    size = |i: usize| {
+        let r = elements[i].rect
+        (r.2 - r.0) as i64 * (r.3 - r.1) as i64
+    }
+    mut best: Option<(u32, usize)> = None
+    for (i, e) in elements.iter().enumerate() {
+        if e.offscreen || e.password || e.rect.2 <= e.rect.0 || e.rect.3 <= e.rect.1 {
+            continue
+        }
         name = words(&e.name)
-        !e.offscreen && !e.password && !name.is_empty() && quick.words.iter().all(|w| name.contains(w))
-    }))
+        fit = if name == quick.words {
+            3
+        } else if name.starts_with(&quick.words) && name.len() <= quick.words.len() + 4 {
+            2
+        } else if quick.words.iter().all(|w| name.contains(w)) && name.len() <= quick.words.len() + 6 {
+            1
+        } else {
+            continue
+        }
+        if best.is_none_or(|(had, at)| fit > had || fit == had && inside(e.rect, elements[at].rect) && size(i) < size(at)) {
+            best = Some((fit, i));
+        }
+    }
+    let (fit, at) = best?
+    // Two different things that fit equally well: which one is not for guessing.
+    twice = elements.iter().enumerate().any(|(i, e)| {
+        i != at && !e.offscreen && !e.password && e.rect.2 > e.rect.0 && e.rect.3 > e.rect.1 && fit == 3 && words(&e.name) == quick.words && !inside(e.rect, elements[at].rect) && !inside(elements[at].rect, e.rect)
+    })
+    return (!twice).then_some(at)
+}
+
+func bool inside(x: (i32, i32, i32, i32), y: (i32, i32, i32, i32)) {
+    return x.0 >= y.0 && x.1 >= y.1 && x.2 <= y.2 && x.3 <= y.3
 }
 
 /// The one control on the screen that fits. A name said in full wins over one said in part; two
@@ -178,6 +279,19 @@ mod tests {
         // "Isso" is no name: only a control called that would fit.
         for other in ["aperta enter", "clica em salvar e fecha a janela", "clica no primeiro vídeo", "clica nisso", "clica", "abre o Spotify", "clica no botão da direita", "aperta ctrl s", "toca uma música e aumenta o volume"] {
             assert!(parse(other).is_none(), "{other}");
+        }
+    }
+
+    #[test]
+    func void things_to_drag() {
+        let said = |t: &str| parse_drag(t).map(|d| (d.what, d.onto, d.file, d.endings.first().copied().unwrap_or("")));
+        assert_eq!(said("Luna, arrasta o arquivo relatorio.pdf pro WhatsApp"), Some(("relatorio.pdf".into(), "WhatsApp".into(), true, "")));
+        assert_eq!(said("arraste a foto do cachorro para o Telegram, por favor"), Some(("cachorro".into(), "Telegram".into(), true, "png")));
+        assert_eq!(said("arrasta Contrato Final no Discord"), Some(("Contrato Final".into(), "Discord".into(), false, "")));
+        assert_eq!(said("drag the PDF called invoice into my Slack"), Some(("invoice".into(), "Slack".into(), true, "pdf")));
+        assert_eq!(said("arrasta o cartão Comprar leite para Feito"), Some(("cartão Comprar leite".into(), "Feito".into(), false, "")));
+        for other in ["arrasta isso pra lá", "arrasta o relatorio pro WhatsApp e manda oi", "arrasta a janela para a esquerda", "arrasta", "abre o Spotify"] {
+            assert!(parse_drag(other).is_none(), "{other}");
         }
     }
 

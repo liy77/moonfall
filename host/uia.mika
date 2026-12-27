@@ -693,34 +693,45 @@ pub func Result<(), String> move_to(x: i32, y: i32, pill: isize) {
     return Ok(())
 }
 
-/// Presses at one screen point, moves in steps and releases at another.
-pub func Result<(), String> drag(from: (i32, i32), to: (i32, i32), pill: isize) {
-    crate::cursor::glide(from.0, from.1)
-    _back = GiveBack(crate::cursor::pointer())
-    _uncover = Uncover::at(pill, from.0, from.1)
-    unsafe { SetCursorPos(from.0, from.1) };
-    std::thread::sleep(Duration::from_millis(40))
-    if !send(&[mouse_at(MOUSEEVENTF_LEFTDOWN, from.0, from.1)]) {
-        return Err("o Windows bloqueou o arrasto".into())
+/// What `drag` and `hold` below move, press and let go with.
+pub mod grip {
+    import {*} from super
+
+    /// For as long as it lives the pill is out of the way; then the pointer goes back where it was.
+    pub struct Turn { _back: GiveBack, _uncover: Option<Uncover> }
+
+    impl Turn {
+        pub func Self at(pill: isize, (x, y): (i32, i32)) {
+            return Self { _back: GiveBack(crate::cursor::pointer()), _uncover: Uncover::at(pill, x, y) }
+        }
     }
-    const STEPS: i32 = 12
-    for i in 1..=STEPS {
-        x = from.0 + (to.0 - from.0) * i / STEPS
-        y = from.1 + (to.1 - from.1) * i / STEPS
-        send(&[mouse_at(0, x, y)])
+
+    pub func bool go(x: i32, y: i32) {
         crate::cursor::glide(x, y)
-        std::thread::sleep(Duration::from_millis(16));
+        unsafe { SetCursorPos(x, y) };
+        return send(&[mouse_at(0, x, y)])
     }
-    // Another app needs a moment over it to agree to take what is dropped.
-    for step in [1, 0] {
-        std::thread::sleep(Duration::from_millis(90))
-        send(&[mouse_at(0, to.0 - step, to.1)]);
+
+    pub func bool button(which: &str, down: bool) {
+        let (x, y) = crate::cursor::pointer()
+        return send(&[mouse_at(match (which, down) {
+            ("right", true) => 0x8,
+            ("right", false) => 0x10,
+            ("middle", true) => 0x20,
+            ("middle", false) => 0x40,
+            (_, true) => MOUSEEVENTF_LEFTDOWN,
+            (_, false) => MOUSEEVENTF_LEFTUP,
+        }, x, y)])
     }
-    std::thread::sleep(Duration::from_millis(60))
-    if !send(&[mouse_at(MOUSEEVENTF_LEFTUP, to.0, to.1)]) {
-        return Err("o Windows bloqueou o arrasto".into())
+
+    pub func bool keys(combo: &str, down: bool) {
+        mut vks: Vec<u16> = combo.split('+').filter_map(vk_for).collect()
+        if !down {
+            vks.reverse();
+        }
+        inputs: Vec<Input> = vks.iter().map(|&vk| key(vk, !down)).collect()
+        return !inputs.is_empty() && send(&inputs)
     }
-    return Ok(())
 }
 
 /// What is under a screen point, for the safety gate: role, name, whether it is a password
@@ -941,7 +952,7 @@ mod tests {
 
 #[cfg(target_os = "windows")]
 pub import {
-    activate, click_at, desktop, drag, escape_pressed, foreground, init_thread, is_window,
+    grip, activate, click_at, desktop, escape_pressed, foreground, init_thread, is_window,
     move_to, own_process, press, process_name, root, scroll_at, scroll_tick, type_text, window_center, window_process,
     window_title, Live, Observer, UnderPoint,
 } from win
@@ -950,7 +961,7 @@ pub(crate) import {client_area, quick_aim, quick_press, vk_for} from win
 
 #[cfg(not(target_os = "windows"))]
 pub import {
-    activate, bounds, click_at, desktop, drag, escape_pressed, foreground, init_thread, is_window, move_pointer,
+    grip, activate, bounds, click_at, desktop, escape_pressed, foreground, init_thread, is_window, move_pointer,
     move_to, own_process, pointer, press, process_name, root, scroll_at, scroll_tick, type_text, window_center,
     window_process, window_title, Live, Observer, UnderPoint,
 } from non_win
@@ -1065,9 +1076,18 @@ mod non_win {
         return sys::move_to(x, y)
     }
 
-    pub func Result<(), String> drag(from: (i32, i32), to: (i32, i32), _pill: isize) {
-        crate::cursor::glide(from.0, from.1)
-        return sys::drag(from, to)
+    /// What `drag` and `hold` below move, press and let go with.
+    pub mod grip {
+        pub import {go, button, keys} from super::sys
+
+        pub struct Turn;
+
+        impl Turn {
+            pub func Self at(_pill: isize, (x, y): (i32, i32)) {
+                crate::cursor::glide(x, y)
+                return Turn
+            }
+        }
     }
 
     /// Turns the wheel over a point, or wherever the pointer is; about 100 pixels a notch,
@@ -1310,6 +1330,7 @@ mod non_win {
             fn UINative_PointerButton(button: i32, down: i32) -> i32;
             fn UINative_Wheel(dx: i32, dy: i32) -> i32;
             fn UINative_Key(combo: *const c_char) -> i32;
+            fn UINative_KeyHold(combo: *const c_char, down: i32) -> i32;
             fn UINative_Type(text: *const c_char) -> i32;
         }
 
@@ -1422,27 +1443,17 @@ mod non_win {
             return if unsafe { UINative_PointerClick(button_number(button), count as i32) } != 0 { Ok(()) } else { refused() }
         }
 
-        pub func Result<(), String> drag(from: (i32, i32), to: (i32, i32)) {
-            move_to(from.0, from.1)?
-            if unsafe { UINative_PointerButton(1, 1) } == 0 {
-                return refused()
-            }
-            for i in 1..=12 {
-                x = from.0 + (to.0 - from.0) * i / 12
-                y = from.1 + (to.1 - from.1) * i / 12
-                if let Err(e) = move_to(x, y) {
-                    let _ = unsafe { UINative_PointerButton(1, 0) }
-                    return Err(e)
-                }
-                std::thread::sleep(std::time::Duration::from_millis(16));
-            }
-            // Another app needs a moment over it to agree to take what is dropped.
-            for step in [1, 0] {
-                std::thread::sleep(std::time::Duration::from_millis(90))
-                let _ = move_to(to.0 - step, to.1);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(60))
-            return if unsafe { UINative_PointerButton(1, 0) } != 0 { Ok(()) } else { refused() }
+        pub func bool go(x: i32, y: i32) {
+            return move_to(x, y).is_ok()
+        }
+
+        pub func bool button(which: &str, down: bool) {
+            return unsafe { UINative_PointerButton(button_number(which), i32::from(down)) } != 0
+        }
+
+        pub func bool keys(combo: &str, down: bool) {
+            let Ok(text) = std::ffi::CString::new(combo) else { return false }
+            return unsafe { UINative_KeyHold(text.as_ptr(), i32::from(down)) } != 0
         }
 
         pub func Result<(), String> wheel(dx: i32, dy: i32) {
@@ -1686,18 +1697,49 @@ mod non_win {
             return Ok(())
         }
 
-        pub func Result<(), String> drag(from: (i32, i32), to: (i32, i32)) {
-            move_to(from.0, from.1)?
-            if !mouse(1, from.0, from.1, 0, 1) {
-                return refused()
+        /// The button `button` holds down, plus one; 0 for none.
+        static HELD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0)
+
+        pub func bool go(x: i32, y: i32) {
+            return match HELD.load(std::sync::atomic::Ordering::SeqCst) {
+                0 => move_to(x, y).is_ok(),
+                1 => mouse(6, x, y, 0, 0),
+                2 => mouse(7, x, y, 1, 0),
+                n => mouse(27, x, y, n - 1, 0),
             }
-            for i in 1..=12 {
-                x = from.0 + (to.0 - from.0) * i / 12
-                y = from.1 + (to.1 - from.1) * i / 12
-                mouse(6, x, y, 0, 0)
-                std::thread::sleep(Duration::from_millis(16));
+        }
+
+        pub func bool button(which: &str, down: bool) {
+            let (press, release, number) = match which {
+                "right" => (3, 4, 1),
+                "middle" => (25, 26, 2),
+                _ => (1, 2, 0),
             }
-            return if mouse(2, to.0, to.1, 0, 1) { Ok(()) } else { refused() }
+            HELD.store(if down { number + 1 } else { 0 }, std::sync::atomic::Ordering::SeqCst)
+            let (x, y) = pointer().unwrap_or((0, 0))
+            return mouse(if down { press } else { release }, x, y, number, 1)
+        }
+
+        pub func bool keys(combo: &str, down: bool) {
+            mut codes: Vec<u16> = combo.split('+').filter_map(|k| match k {
+                "ctrl" | "win" | "cmd" => Some(55),
+                "shift" => Some(56),
+                "alt" => Some(58),
+                k => key_code(k),
+            }).collect()
+            if !down {
+                codes.reverse();
+            }
+            for code in &codes {
+                unsafe {
+                    event = CGEventCreateKeyboardEvent(std::ptr::null(), *code, down)
+                    if event.is_null() {
+                        return false
+                    }
+                    post(event);
+                }
+            }
+            return !codes.is_empty()
         }
 
         /// Pixel wheel events; positive DY scrolls down, so the wheel turns the other way.
@@ -1712,6 +1754,133 @@ mod non_win {
             return Ok(())
         }
     }
+}
+
+/// Something taken from one place to another: the points it goes through, which button holds it,
+/// keys held meanwhile, and how long to wait before moving (touch lists, icons that wiggle).
+pub struct Haul<'a> {
+    pub path: Vec<(i32, i32)>,
+    pub button: &'a str,
+    pub keys: &'a str,
+    pub rest: u64,
+}
+
+/// What is held down now; let go when this ends, however it ends.
+struct Held<'a> {
+    button: &'a str,
+    keys: &'a str,
+}
+
+impl<'a> Held<'a> {
+    func Result<Self, String> new(button: &'a str, keys: &'a str) {
+        mut held = Self { button: "", keys: "" }
+        if !keys.is_empty() {
+            held.keys = keys
+            if !grip::keys(keys, true) {
+                return Err("não consegui segurar a tecla".into())
+            }
+        }
+        if !button.is_empty() {
+            held.button = button
+            if !grip::button(button, true) {
+                return Err("não consegui segurar o botão".into())
+            }
+        }
+        return Ok(held)
+    }
+}
+
+impl Drop for Held<'_> {
+    func void drop(&mut self) {
+        if !self.button.is_empty() {
+            grip::button(self.button, false);
+        }
+        if !self.keys.is_empty() {
+            grip::keys(self.keys, false);
+        }
+    }
+}
+
+/// The points of a hand's way from one place to another, one every 8 ms: a small pull first, so
+/// that the program sees a drag and not a click, then fast, and slow again at the end.
+func Vec<(i32, i32)> way(from: (i32, i32), to: (i32, i32), first: bool) {
+    let (dx, dy) = ((to.0 - from.0) as f32, (to.1 - from.1) as f32)
+    far = (dx * dx + dy * dy).sqrt()
+    if far < 1. {
+        return Vec::new()
+    }
+    mut points = Vec::new()
+    mut begin = 0.
+    if first {
+        pull = 12f32.min(far)
+        for i in 1..=4 {
+            t = pull * i as f32 / 4. / far
+            points.push((from.0 + (dx * t).round() as i32, from.1 + (dy * t).round() as i32));
+        }
+        begin = pull / far;
+    }
+    steps = ((120. + far * 0.35).min(520.) / 8.).ceil() as i32
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32
+        let t = begin + (1. - begin) * t * t * (3. - 2. * t)
+        points.push((from.0 + (dx * t).round() as i32, from.1 + (dy * t).round() as i32));
+    }
+    return points
+}
+
+/// Presses at the first point, goes through the others and lets go at the last. When the person
+/// stops it, what was taken goes back where it was.
+pub func Result<(), String> drag(haul: &Haul<'_>, pill: isize, cancelled: impl Fn() -> bool) {
+    let Some(&start) = haul.path.first() else { return Err("sem alvo".into()) }
+    let Some(&end) = haul.path.last() else { return Err("sem alvo".into()) }
+    pause = |ms: u64| std::thread::sleep(std::time::Duration::from_millis(ms))
+    _turn = grip::Turn::at(pill, start)
+    if !grip::go(start.0, start.1) {
+        return Err("o sistema bloqueou o arrasto".into())
+    }
+    pause(40)
+    _held = Held::new(haul.button, haul.keys)?
+    mut going = settle(haul.rest.max(50), &cancelled)
+    mut at = start
+    for (n, &next) in haul.path[1..].iter().enumerate() {
+        for (x, y) in way(at, next, n == 0) {
+            if !going || cancelled() {
+                going = false
+                break
+            }
+            grip::go(x, y)
+            at = (x, y)
+            pause(8);
+        }
+        // A corner: things on the way (a tab, a folder) open when something rests on them.
+        if going && next != end {
+            going = settle(120, &cancelled);
+        }
+    }
+    if !going {
+        grip::go(start.0, start.1)
+        pause(60)
+        return Err("cancelado".into())
+    }
+    // Another app needs a moment over it to agree to take what is dropped.
+    for step in [1, 0] {
+        pause(70)
+        grip::go(end.0 - step, end.1);
+    }
+    pause(60)
+    return Ok(())
+}
+
+/// Keeps a button down on a point, or keys, for a time.
+pub func Result<(), String> hold(point: Option<(i32, i32)>, button: &str, keys: &str, ms: u64, pill: isize, cancelled: impl Fn() -> bool) {
+    mut _turn = None
+    if let Some((x, y)) = point {
+        _turn = Some(grip::Turn::at(pill, (x, y)))
+        grip::go(x, y)
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    _held = Held::new(if point.is_some() { button } else { "" }, keys)?
+    return if settle(ms, cancelled) { Ok(()) } else { Err("cancelado".into()) }
 }
 
 /// Waits for the screen to settle after an action, ending early on cancel.

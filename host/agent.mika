@@ -747,7 +747,8 @@ impl Turn<'_> {
             Line::Click { target, .. } => format!("Clicando{}…", name(target)),
             Line::Scroll { .. } => "Rolando…".into(),
             Line::Move { .. } => "Apontando…".into(),
-            Line::Drag { .. } => "Arrastando…".into(),
+            Line::Drag { .. } | Line::Haul { .. } => "Arrastando…".into(),
+            Line::Hold { .. } => "Segurando…".into(),
             Line::Type { .. } | Line::SetValue { .. } => "Digitando…".into(),
             Line::Press(combo) => format!("Teclando {combo}…"),
             Line::Open(app) => format!("Abrindo {}…", short(app, 24)),
@@ -837,11 +838,23 @@ impl Turn<'_> {
                 in_front(hwnd)
                 uia::move_to(x, y, pill)
             }
-            Line::Drag { .. } => {
+            Line::Drag { via, button, keys, rest, .. } => {
                 from = spots.0.and_then(|s| self.screen_point(s)).ok_or("o ponto não está visível")?
                 to = spots.1.and_then(|s| self.screen_point(s)).ok_or("o ponto não está visível")?
+                mut path = vec![from]
+                for stop in via {
+                    path.push(match stop {
+                        Target::Point(x, y) => self.picture.as_ref().and_then(|p| p.to_screen(*x, *y)),
+                        t => live.and_then(|l| l.screen_point(t)),
+                    }.ok_or("o ponto não está visível")?);
+                }
+                path.push(to)
                 in_front(hwnd)
-                uia::drag(from, to, pill)
+                uia::drag(&uia::Haul { path, button, keys, rest: *rest }, pill, || self.cancelled())
+            }
+            Line::Hold { button, keys, ms, .. } => {
+                in_front(hwnd)
+                uia::hold(spots.0.and_then(|s| self.screen_point(s)), button, keys, *ms, pill, || self.cancelled())
             }
             Line::Type { text, .. } => {
                 in_front(hwnd)
@@ -1261,6 +1274,11 @@ impl Turn<'_> {
             self.end_round = true
             return false
         }
+        return self.run(line, snapshot)
+    }
+
+    /// Does one step. False when the round ends with it.
+    func bool run(&mut self, line: Line, snapshot: Snapshot) {
         match line {
             Line::Done => {
                 self.outcome = Some(Outcome::Done)
@@ -1356,9 +1374,9 @@ impl Turn<'_> {
             self.end_round = true
             return false
         }
-        self.planned = self.moved || matches!(line, Line::Tap { .. } | Line::Fill { .. } | Line::Open(_) | Line::OpenUrl(_))
+        self.planned = self.moved || matches!(line, Line::Tap { .. } | Line::Fill { .. } | Line::Haul { .. } | Line::Open(_) | Line::OpenUrl(_))
         self.replace = false
-        if matches!(line, Line::Tap { .. } | Line::Fill { .. }) {
+        if matches!(line, Line::Tap { .. } | Line::Fill { .. } | Line::Haul { .. }) {
             set_status(self.state, "Procurando na tela…")
             let Some(found) = self.by_name(&line) else {
                 self.history.push(format!("{} (failed: not found)", line.redacted(&snapshot)))
@@ -1386,7 +1404,8 @@ impl Turn<'_> {
         let (first, second) = match &line {
             Line::Click { target, .. } | Line::Scroll { target, .. } | Line::Move { target } => (Some(target), None),
             Line::Type { target: Some(t), .. } => (Some(t), None),
-            Line::Drag { from, to } => (Some(from), Some(to)),
+            Line::Drag { from, to, .. } => (Some(from), Some(to)),
+            Line::Hold { target: Some(t), .. } => (Some(t), None),
             _ => (None, None),
         }
         mut spots = (None, None)
@@ -1419,7 +1438,10 @@ impl Turn<'_> {
         fallback = safety::Target { resolved: false, ..Default::default() }
         step = match &line {
             Line::Click { button, .. } => safety::Step::Click { target: target.as_ref(), button },
-            Line::Drag { .. } => safety::Step::Click { target: target.as_ref(), button: "left" },
+            // A card called "Comprar leite" is taken, not pressed; "deslize para pagar" is a control.
+            Line::Drag { .. } if target.as_ref().is_some_and(|t| !t.is_password && !t.own_ui && matches!(t.role.as_str(), "staticText" | "listItem" | "row" | "cell" | "treeItem" | "image" | "group" | "document" | "window")) => safety::Step::Scroll,
+            Line::Drag { button, .. } | Line::Hold { target: Some(_), button, .. } => safety::Step::Click { target: target.as_ref(), button },
+            Line::Hold { keys, .. } => safety::Step::Press { combo: keys },
             Line::Type { text, .. } => safety::Step::Type { text, target: target.as_ref() },
             Line::SetValue { text, .. } => safety::Step::SetValue { text, target: target.as_ref().unwrap_or(&fallback) },
             Line::Press(combo) => safety::Step::Press { combo },
@@ -1433,7 +1455,9 @@ impl Turn<'_> {
         // A drag is checked where it ends too: dropping on a bin or a send target counts.
         if let Line::Drag { .. } = &line {
             end = spots.1.and_then(|s| self.resolve(s))
-            drop = safety::Step::Click { target: end.as_ref(), button: "left" }
+            // On the page itself, its title says nothing about the place.
+            plain = end.as_ref().is_some_and(|t| matches!(t.role.as_str(), "document" | "window") && !t.own_ui)
+            drop = if plain { safety::Step::Scroll } else { safety::Step::Click { target: end.as_ref(), button: "left" } }
             other = safety::guard(safety::evaluate(&drop, &ctx), &drop, &ctx, &self.guards)
             verdict = match (verdict, other) {
                 (Verdict::Block(m), _) | (_, Verdict::Block(m)) => Verdict::Block(m),
@@ -1465,7 +1489,7 @@ impl Turn<'_> {
         }
 
         status = self.describe(&line)
-        if !std::mem::take(&mut self.noted) && matches!(line, Line::Click { .. } | Line::Drag { .. } | Line::Open(_) | Line::OpenUrl(_)) {
+        if !std::mem::take(&mut self.noted) && matches!(line, Line::Click { .. } | Line::Drag { .. } | Line::Hold { .. } | Line::Open(_) | Line::OpenUrl(_)) {
             cursor::note(&i18n::tr(&status));
         }
         set_status(self.state, &status)
@@ -1515,7 +1539,7 @@ impl Turn<'_> {
 func bool by_number(line: &Line) {
     fixed = |t: &Target| !matches!(t, Target::Focused)
     return match line {
-        Line::Click { .. } | Line::Move { .. } | Line::Drag { .. } | Line::SetValue { .. } => true,
+        Line::Click { .. } | Line::Move { .. } | Line::Drag { .. } | Line::Hold { target: Some(_), .. } | Line::SetValue { .. } => true,
         Line::Scroll { target, .. } | Line::Type { target: Some(target), .. } => fixed(target),
         _ => false,
     }
@@ -1645,7 +1669,7 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
         replace: false,
         pending: Vec::new(),
     }
-    if let Some(outcome) = turn.quick() {
+    if let Some(outcome) = turn.quick().or_else(|| turn.quick_drag()) {
         return outcome
     }
     if chain.is_empty() {

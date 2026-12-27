@@ -124,8 +124,101 @@ impl Turn<'_> {
                 self.replace = true
                 Some(Line::Type { text: text.clone(), target: Some(Target::Element(found?)) })
             }
+            Line::Haul { what, onto, .. } => {
+                let (taken, place) = (quick::named(what, ""), quick::named(onto, ""))
+                let find = |t: &Self| {
+                    let elements = &t.live.as_ref()?.snapshot.elements
+                    Some((quick::find_any(&taken, elements)?, quick::find_any(&place, elements)?))
+                }
+                mut found = if self.moved { None } else { find(self) }
+                if found.is_none() {
+                    // What has no name may still be seen in the picture.
+                    seen = !self.moved && self.sight.locator && self.picture.is_some()
+                    found = self.until(if seen { 400 } else { 4000 }, find)
+                    if found.is_none() && seen {
+                        self.moved = false
+                        return Some(Line::Drag { from: Target::Described(what.clone()), via: vec![], to: Target::Described(onto.clone()), button: "left".into(), keys: String::new(), rest: 0 })
+                    }
+                }
+                let (from, to) = found?
+                Some(Line::Drag { from: Target::Element(from), via: vec![], to: Target::Element(to), button: "left".into(), keys: String::new(), rest: 0 })
+            }
             _ => None,
         }
+    }
+
+    /// "Arrasta X pro Y" without asking a model: two things on the screen, or a file and an app or
+    /// folder. None when it is not clear what is meant.
+    pub(super) func Option<Outcome> quick_drag(&mut self) {
+        asked = quick::parse_drag(&self.request)?
+        let (what, onto) = (quick::named(&asked.what, ""), quick::named(&asked.onto, ""))
+        if self.live.is_none() && self.hwnd != 0 && uia::is_window(self.hwnd) {
+            self.live = self.observer.observe(self.hwnd).ok()
+            self.mark_page();
+        }
+        snapshot = self.snapshot()
+        elements = &snapshot.elements
+        line = if !asked.file && quick::find_any(&what, elements).is_some() && quick::find_any(&onto, elements).is_some() {
+            Line::Haul { what: asked.what, onto: asked.onto, app: String::new() }
+        } else {
+            set_status(self.state, "Procurando arquivos…")
+            path = crate::tools::the_file(&asked.what, asked.endings)?.to_string_lossy().into_owned()
+            place = asked.onto.strip_prefix("pasta ").unwrap_or(&asked.onto).to_owned()
+            if desk::folder(&place).is_ok() {
+                Line::MoveFile { path, folder: place }
+            } else {
+                Line::DropFile { path, app: asked.onto, onto: String::new() }
+            }
+        }
+        begun = self.steps
+        self.run(line, snapshot)
+        self.blind = false
+        if self.outcome.is_some() {
+            return self.outcome.take()
+        }
+        return (self.steps > begun && self.history.last().is_some_and(|h| !h.ends_with(')') || h.ends_with("(pasted instead)"))).then_some(Outcome::Done)
+    }
+
+    /// Something of the window in front dropped on another app's.
+    func bool haul(&mut self, entry: String, what: &str, onto: &str, app: &str, snapshot: &Snapshot) {
+        if !self.page_is_safe(&[what, app], snapshot) {
+            return false
+        }
+        if !self.asked_with(&["arrast", "solt", "puxa", "lev", "coloc", "bota", "pass", "mand", "envi", "drag", "drop", "put", "move"]) && !self.confirm(&format!("Entregar {} para {}", short(what, 60), short(app, 40))) {
+            return self.refused()
+        }
+        wanted = quick::named(what, "")
+        there = |t: &Self| quick::find_any(&wanted, &t.live.as_ref()?.snapshot.elements)
+        if self.until(3000, there).is_none() {
+            self.failed(entry, "not found")
+            return false
+        }
+        from = self.hwnd
+        if !self.bring(app) || self.hwnd == from {
+            self.failed(entry, "this app did not open")
+            return false
+        }
+        target = self.hwnd
+        kept = (desk::Kept::of(from), desk::Kept::of(target))
+        desk::arrange(target, Place::Right)
+        desk::arrange(from, Place::Left)
+        uia::settle(300, || self.cancelled())
+        dropped = self.carry(from, target, |e| quick::find_any(&wanted, e), onto)
+        kept.0.back(from)
+        kept.1.back(target)
+        uia::activate(target)
+        uia::settle(200, || self.cancelled())
+        if self.cancelled() {
+            self.outcome = Some(Outcome::Cancelled)
+            return false
+        }
+        self.look_again()
+        if !dropped {
+            self.failed(entry, "the app showed no sign of taking it")
+            return false
+        }
+        self.did(entry)
+        return true
     }
 
     /// After an app was opened: its window, which can take seconds to come.
@@ -371,6 +464,7 @@ impl Turn<'_> {
                 }
             }
             Line::DropFile { path, app, onto } => self.drop_file(entry, path, app, onto, snapshot),
+            Line::Haul { what, onto, app } if !app.is_empty() => self.haul(entry, what, onto, app, snapshot),
             Line::Message { app, person, text } => self.message(entry, app, person, text, snapshot),
             _ => return None,
         })
@@ -414,7 +508,7 @@ impl Turn<'_> {
                 desk::arrange(target, Place::Right)
                 desk::arrange(folder, Place::Left)
                 uia::settle(300, || self.cancelled())
-                dropped = self.carry(folder, target, &name, onto);
+                dropped = self.carry(folder, target, |e| file_item(e, &name), onto);
             }
         }
         // A folder opened for this is put away.
@@ -460,7 +554,7 @@ impl Turn<'_> {
     }
 
     /// The drag itself; true when something changed where the file was dropped.
-    func bool carry(&mut self, folder: isize, target: isize, name: &str, onto: &str) {
+    func bool carry(&mut self, folder: isize, target: isize, pick: impl Fn(&[Element]) -> Option<usize>, onto: &str) {
         uia::activate(target)
         uia::settle(120, || self.cancelled())
         let Ok(there) = self.observer.observe(target) else { return false }
@@ -470,11 +564,11 @@ impl Turn<'_> {
         uia::activate(folder)
         uia::settle(150, || self.cancelled())
         let Ok(here) = self.observer.observe(folder) else { return false }
-        let Some(from) = file_item(&here.snapshot.elements, name).and_then(|i| here.screen_point(&Target::Element(i))) else { return false }
+        let Some(from) = pick(&here.snapshot.elements).and_then(|i| here.screen_point(&Target::Element(i))) else { return false }
         self.on_hold()
         mut looker = capture::Looker::new()
         before = looker.as_mut().and_then(|l| l.look(target))
-        if self.cancelled() || uia::drag(from, to, self.pill).is_err() {
+        if self.cancelled() || uia::drag(&uia::Haul { path: vec![from, to], button: "left", keys: "", rest: 0 }, self.pill, || self.cancelled()).is_err() {
             return false
         }
         return self.changes(looker, before, target, 12)
