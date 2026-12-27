@@ -27,11 +27,13 @@ const SW_SHOWNORMAL: i32 = 1
 
 /// Never loosened: requests about secrets are refused before anything runs.
 func bool touches_secrets(text: &str) {
-    const WORDS: [&str; 12] = [
-        "senha", "password", "cartão", "cartao", "credit card", "cvv", "cpf", "conta bancária",
-        "conta bancaria", "agência", "pix", "token",
-    ]
-    return WORDS.iter().any(|w| text.contains(w))
+    // Whole words: "desenha" is a drawing, and a card on a board is not a bank's.
+    return crate::safety::any_phrase(&crate::safety::fold(text), &[
+        "senha", "senhas", "password", "passwords", "passcode", "cvv", "cvc", "cpf", "pix", "token", "tokens",
+        "cartao de credito", "cartao de debito", "cartoes de credito", "cartao do banco", "numero do cartao", "dados do cartao",
+        "meu cartao", "meus cartoes", "credit card", "credit cards", "debit card", "card number", "my card",
+        "conta bancaria", "dados bancarios", "bank account", "numero da agencia", "agencia e conta",
+    ])
 }
 
 func Vec<u16> wide(s: &str) {
@@ -1281,6 +1283,16 @@ mod actions {
 #[cfg(test)]
 mod action_tests {
     import {parse, Action, Media, Volume} from super::actions
+
+    #[test]
+    func void secrets_are_whole_words() {
+        for no in ["qual é a minha senha", "digita o CPF 123", "meu cartão de crédito", "faz um pix", "my password"] {
+            assert!(crate::fastpath::touches_secrets(no), "{no}")
+        }
+        for yes in ["desenha um círculo", "move o cartão pra Feito", "abre a agência de viagens", "pixel art", "desenhar"] {
+            assert!(!crate::fastpath::touches_secrets(yes), "{yes}");
+        }
+    }
 
     #[test]
     func void named_close_parsing() {

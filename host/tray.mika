@@ -2140,7 +2140,6 @@ mod imp {
     static LISTEN_ON_OPEN: AtomicBool = AtomicBool::new(false)
     static PENDING_REQUEST: Mutex<Option<String>> = Mutex::new(None)
     static LAST_REQUEST: Mutex<Option<Instant>> = Mutex::new(None)
-    static PENDING_NOTICE: Mutex<Option<String>> = Mutex::new(None)
     /// The window's own frame and whether it was shown, from before it became the pill.
     static SAVED: Mutex<Option<(desktop::Rect, bool)>> = Mutex::new(None)
     /// What the UI tick last read of the desktop: GTK and AppKit answer only on that thread.
@@ -2189,10 +2188,8 @@ mod imp {
     }
 
     pub func void notice(b: &mut SignalBridge<'_>, text: &str) {
-        b.set("pillAgentText", text)
-        if let Ok(mut g) = PENDING_NOTICE.lock() {
-            *g = Some(text.to_string())
-        }
+        b.set("pillDetail", crate::i18n::tr(text))
+        b.set_i32("pillAgent", 3);
     }
 
     /// Shows the icon of what is being opened in the pill.
