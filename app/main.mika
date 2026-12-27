@@ -138,6 +138,11 @@ func Result<PathBuf, String> unpack() {
 }
 
 func Result<(), String> run() {
+    // What a desktop's own shortcut runs: the bar of the MoonFall that is open already.
+    #[cfg(target_os = "linux")]
+    if std::env::args().any(|a| a == "--open") && linux::status_icon::ask_to_open() {
+        return Ok(())
+    }
     tray::wait_for_previous()
     let Some(_instance) = tray::SingleInstance::acquire() else {
         return Ok(())

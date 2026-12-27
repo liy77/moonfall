@@ -1084,7 +1084,8 @@ mod non_win {
 
     impl GiveBack {
         func Self new() {
-            return Self(cfg!(target_os = "linux").then(crate::cursor::pointer))
+            // Under Wayland no program knows where the person left it.
+            return Self((cfg!(target_os = "linux") && !places_unknown()).then(crate::cursor::pointer))
         }
     }
 

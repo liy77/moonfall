@@ -2759,6 +2759,10 @@ mod imp {
         /// Grabs the shortcut; false when it cannot be read or another app holds it.
         pub func bool register(mods: &str, key: &str) {
             let Some(want) = parse(mods, key) else { return false }
+            crate::linux::shortcut::prepare(mods, key)
+            if crate::linux::shortcut::wayland() && crate::linux::shortcut::register(mods, key) {
+                return true
+            }
             if let Ok(mut slot) = WANTED.lock() {
                 *slot = Some(want)
             }

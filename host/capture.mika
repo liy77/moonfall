@@ -967,6 +967,67 @@ mod sys {
 
     const BILINEAR: c_int = 2
 
+    extern "C" {
+        fn UINative_ScreenFollow();
+        fn UINative_ScreenCopy(x: i32, y: i32, w: i32, h: i32, pixels: *mut u32) -> i32;
+    }
+
+    func bool wayland() {
+        return std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+    }
+
+    /// The part of the screen Wayland shares with Luna, without her own window: 0xffRRGGBB. The
+    /// first time the desktop asks the person, so a while is given for the answer.
+    func Option<Vec<u32>> shared(l: i32, t: i32, w: i32, h: i32, wait: bool) {
+        mut pixels = vec![0u32; (w as usize) * (h as usize)]
+        end = std::time::Instant::now() + std::time::Duration::from_secs(if wait { 20 } else { 0 })
+        unsafe { UINative_ScreenFollow() };
+        loop {
+            if unsafe { UINative_ScreenCopy(l, t, w, h, pixels.as_mut_ptr()) } != 0 {
+                return Some(pixels)
+            }
+            if std::time::Instant::now() >= end {
+                return None
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+    }
+
+    /// The points `Looker` reads, from the screen that Wayland shares.
+    func Option<Vec<u32>> look_shared(l: i32, t: i32, w: i32, h: i32, lines: i32) {
+        own = crate::cursor::covered()
+        step = (w as usize / 200).max(1)
+        mut out = Vec::with_capacity(lines as usize * 200)
+        for n in 0..lines {
+            y = t + (2 * n + 1) * h / (2 * lines)
+            line = shared(l, y, w, 1, false)?
+            out.extend(line.iter().enumerate().step_by(step).map(|(i, p)| {
+                at = l + i as i32
+                if own.iter().any(|o| at >= o.0 && at < o.2 && y >= o.1 && y < o.3) { 0 } else { *p }
+            }));
+        }
+        return Some(out)
+    }
+
+    func Option<Vec<u8>> from_shared(l: i32, t: i32, w: i32, h: i32, pw: i32, ph: i32, masks: &[(i32, i32, i32, i32)]) {
+        rgb: Vec<u8> = shared(l, t, w, h, true)?.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect()
+        unsafe {
+            full = gdk_pixbuf_new_from_data(rgb.as_ptr(), 0, 0, 8, w, h, w * 3, std::ptr::null(), std::ptr::null())
+            if full.is_null() {
+                return None
+            }
+            small = gdk_pixbuf_scale_simple(full, pw, ph, BILINEAR)
+            g_object_unref(full)
+            if small.is_null() {
+                return None
+            }
+            paint_masks(small, l, t, w as f64 / pw as f64, masks)
+            out = jpeg(small)
+            g_object_unref(small)
+            return out
+        }
+    }
+
     /// Blacks out the masks (screen rectangles) on a pixbuf showing the screen from (`left`, `top`)
     /// at `scale` screen pixels per pixbuf pixel.
     unsafe func void paint_masks(pixbuf: *mut c_void, left: i32, top: i32, scale: f64, masks: &[(i32, i32, i32, i32)]) {
@@ -1033,10 +1094,6 @@ mod sys {
 
     impl Looker {
         pub func Option<Self> new() {
-            // Under Wayland the X screen shows only a part of what is there.
-            if std::env::var("XDG_SESSION_TYPE").is_ok_and(|s| s == "wayland") {
-                return None
-            }
             display = unsafe { XOpenDisplay(std::ptr::null()) }
             return (!display.is_null()).then_some(Looker { display })
         }
@@ -1048,6 +1105,10 @@ mod sys {
             let (w, h) = (r - l, b - t)
             if w < 16 || h < LINES {
                 return None
+            }
+            // Under Wayland the X screen shows only a part of what is there.
+            if wayland() {
+                return look_shared(l, t, w, h, LINES)
             }
             // 0 where Luna's own pointer or a balloon is: no news from the window.
             own = crate::cursor::covered()
@@ -1200,13 +1261,14 @@ mod sys {
         }
     }
 
-    /// The JPEG and which capture made it (3 X11, 4 grim, 5 the desktop's screenshot tool).
+    /// The JPEG and which capture made it (3 X11, 4 grim, 5 the desktop's screenshot tool, 7 the shared screen).
     pub func Option<(Vec<u8>, u8)> grab(l: i32, t: i32, w: i32, h: i32, pw: i32, ph: i32, masks: &[(i32, i32, i32, i32)]) {
-        wayland = std::env::var("XDG_SESSION_TYPE").is_ok_and(|s| s == "wayland")
-        if !wayland {
+        if !wayland() {
             if let Some(j) = from_x11(l, t, w, h, pw, ph, masks) {
                 return Some((j, 3))
             }
+        } else if let Some(j) = from_shared(l, t, w, h, pw, ph, masks) {
+            return Some((j, 7))
         }
         // grim cannot black out a mask; with one the desktop tool's picture is used instead.
         if masks.is_empty() {
@@ -1217,7 +1279,7 @@ mod sys {
         if let Some(j) = from_tool(l, t, w, h, pw, ph, masks) {
             return Some((j, 5))
         }
-        if wayland {
+        if wayland() {
             return from_x11(l, t, w, h, pw, ph, masks).map(|j| (j, 3))
         }
         return None

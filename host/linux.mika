@@ -321,9 +321,30 @@ pub mod icons {
         fn g_error_free(error: *mut c_void);
     }
 
+    #[link(name = "gdk-3")]
+    extern "C" {
+        fn gdk_set_allowed_backends(names: *const c_char);
+    }
+
+    /// Under Wayland a program cannot place its window, keep it above the others or draw a pointer
+    /// of its own; through XWayland, which every desktop has, it can. The screen, the mouse and the
+    /// keyboard of the rest of the desktop still go through the portal.
+    pub func void choose_backend() {
+        set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty())
+        if set("WAYLAND_DISPLAY") && set("DISPLAY") && !set("GDK_BACKEND") && !std::path::Path::new("/mnt/c/Windows/System32/cmd.exe").exists() {
+            unsafe { gdk_set_allowed_backends(cstr("x11,*").as_ptr()) };
+        }
+        // Keeps the permission for the screen under the app's own name.
+        unsafe { std::env::set_var("MOCIDA_APP_ID", APP_ID) };
+    }
+
+    /// The name of the installed .desktop entry.
+    pub const APP_ID: &str = "io.github.liy77.MoonFall"
+
     /// The name docks and task bars know the app by: the one of its .desktop entry.
     pub func void name_app() {
         unsafe {
+            choose_backend()
             g_set_prgname(cstr("moonfall").as_ptr())
             g_set_application_name(cstr("MoonFall").as_ptr());
         }
@@ -454,6 +475,10 @@ pub mod status_icon {
             bus: *mut c_void, name: *const c_char, path: *const c_char, interface: *const c_char, method: *const c_char, values: *mut c_void, reply: *const c_void,
             flags: c_int, wait: c_int, cancel: *mut c_void, done: *const c_void, data: *mut c_void,
         );
+        fn g_dbus_connection_call_sync(
+            bus: *mut c_void, name: *const c_char, path: *const c_char, interface: *const c_char, method: *const c_char, values: *mut c_void, reply: *const c_void,
+            flags: c_int, wait: c_int, cancel: *mut c_void, error: *mut *mut c_void,
+        ) -> *mut c_void;
         fn g_dbus_method_invocation_return_value(call: *mut c_void, values: *mut c_void);
     }
 
@@ -474,6 +499,7 @@ pub mod status_icon {
 
     const ITEM: &str = "org.kde.StatusNotifierItem"
     const MENU: &str = "com.canonical.dbusmenu"
+    const APP: &str = "io.github.liy77.MoonFall"
     const WATCHER: &str = "org.kde.StatusNotifierWatcher"
 
     const DESCRIPTION: &str = "<node>
@@ -495,6 +521,10 @@ pub mod status_icon {
 <property name='ToolTip' type='(sa(iiay)ss)' access='read'/>
 <property name='ItemIsMenu' type='b' access='read'/>
 <property name='Menu' type='o' access='read'/>
+</interface>
+<interface name='io.github.liy77.MoonFall'>
+<method name='Open'/>
+<method name='Show'/>
 </interface>
 <interface name='com.canonical.dbusmenu'>
 <method name='GetLayout'><arg type='i' direction='in'/><arg type='i' direction='in'/><arg type='as' direction='in'/><arg type='u' direction='out'/><arg type='(ia{sv}av)' direction='out'/></method>
@@ -590,6 +620,8 @@ pub mod status_icon {
             let (interface, method) = (CStr::from_ptr(interface).to_string_lossy(), CStr::from_ptr(method).to_string_lossy())
             mut reply: *mut c_void = std::ptr::null_mut()
             match (interface.as_ref(), method.as_ref()) {
+                (APP, "Open") => crate::tray::open_pill(),
+                (APP, "Show") => crate::tray::show_main(),
                 (ITEM, "Activate") => crate::tray::toggle_main(),
                 (ITEM, "SecondaryActivate") => crate::tray::open_pill(),
                 (MENU, "GetLayout") => reply = value("(u(ia{sv}av))", &layout()),
@@ -703,6 +735,33 @@ pub mod status_icon {
         crate::tray::close_hides(false);
     }
 
+    /// Asks the MoonFall that is running to open the bar; false when there is none.
+    pub func bool ask_to_open() {
+        if !has_bus() {
+            return false
+        }
+        unsafe {
+            bus = g_bus_get_sync(2, std::ptr::null_mut(), std::ptr::null_mut())
+            if bus.is_null() {
+                return false
+            }
+            mut error: *mut c_void = std::ptr::null_mut()
+            // 2: does not start one.
+            reply = g_dbus_connection_call_sync(
+                bus, cstr(APP).as_ptr(), cstr("/MoonFall").as_ptr(), cstr(APP).as_ptr(), cstr("Open").as_ptr(), std::ptr::null_mut(), std::ptr::null(), 2, 3000,
+                std::ptr::null_mut(), &mut error,
+            )
+            if !error.is_null() {
+                g_error_free(error);
+            }
+            if reply.is_null() {
+                return false
+            }
+            g_variant_unref(reply)
+            return true
+        }
+    }
+
     /// Runs once on the UI thread, whose loop answers the desktop.
     pub func void install() {
         static ONCE: std::sync::Once = std::sync::Once::new()
@@ -718,12 +777,131 @@ pub mod status_icon {
             if node.is_null() {
                 return
             }
-            for (path, name) in [("/StatusNotifierItem", ITEM), ("/MenuBar", MENU)] {
+            for (path, name) in [("/StatusNotifierItem", ITEM), ("/MenuBar", MENU), ("/MoonFall", APP)] {
                 interface = g_dbus_node_info_lookup_interface(node, cstr(name).as_ptr())
                 g_dbus_connection_register_object(bus, cstr(path).as_ptr(), interface, &HANDLERS, std::ptr::null_mut(), std::ptr::null(), std::ptr::null_mut());
             }
             g_bus_own_name_on_connection(bus, cstr(&bus_name()).as_ptr(), 0, std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null())
+            g_bus_own_name_on_connection(bus, cstr(APP).as_ptr(), 0, std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null())
             g_bus_watch_name_on_connection(bus, cstr(WATCHER).as_ptr(), 0, on_tray, on_no_tray, std::ptr::null_mut(), std::ptr::null());
         });
+    }
+}
+
+/// The shortcut on desktops where a program cannot take a key: a portal asks the desktop for it,
+/// and GNOME, which had none before version 48, keeps it among its own custom shortcuts.
+pub mod shortcut {
+    import {cstr, c_char, c_int} from super
+    import { Command, Stdio } from @process
+
+    extern "C" {
+        fn UINative_HotkeyPortal(combination: *const c_char, description: *const c_char) -> c_int;
+    }
+
+    const LIST: [&str; 2] = ["org.gnome.settings-daemon.plugins.media-keys", "custom-keybindings"]
+    const PLACE: &str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/moonfall/"
+    const WINDOW_MENU: [&str; 2] = ["org.gnome.desktop.wm.keybindings", "activate-window-menu"]
+
+    pub func bool wayland() {
+        return std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+    }
+
+    func bool gnome() {
+        return std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.to_lowercase().contains("gnome") || d.to_lowercase().contains("unity"))
+    }
+
+    func Option<String> gsettings(args: &[&str]) {
+        out = Command::new("gsettings").args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?
+        return out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    }
+
+    /// "Ctrl Alt" and "Espaço" as GNOME writes it: "<Control><Alt>space".
+    func String accelerator(mods: &str, key: &str) {
+        mut out = String::new()
+        for part in mods.split_whitespace() {
+            out += match part { "Ctrl" => "<Control>", "Alt" => "<Alt>", "Shift" => "<Shift>", _ => "<Super>" };
+        }
+        return out + &if key == "Espaço" { "space".to_owned() } else { key.to_lowercase() }
+    }
+
+    /// A text as GVariant writes it; bare, one with quotes of its own would be read as something else.
+    func String text(value: &str) {
+        return format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+    }
+
+    /// The items of a GVariant list of texts.
+    func Vec<String> items(list: &str) {
+        return list.split('\'').skip(1).step_by(2).map(str::to_owned).collect()
+    }
+
+    func String list(items: &[String]) {
+        return format!("[{}]", items.iter().map(|i| format!("'{i}'")).collect::<Vec<_>>().join(", "))
+    }
+
+    /// GNOME gives Alt+Space to the menu of the window, as Windows does; whoever chose it here
+    /// wants MoonFall. It goes back when another shortcut is chosen.
+    func void free(accel: &str) {
+        kept = crate::platform::data_dir().join("window-menu-shortcut")
+        now = gsettings(&["get", WINDOW_MENU[0], WINDOW_MENU[1]]).unwrap_or_default()
+        taken = items(&now)
+        same = |a: &str| a.to_lowercase().replace("<control>", "<primary>") == accel.to_lowercase().replace("<control>", "<primary>")
+        if taken.iter().any(|a| same(a)) {
+            let _ = std::fs::write(&kept, &now)
+            left: Vec<String> = taken.into_iter().filter(|a| !same(a)).collect()
+            gsettings(&["set", WINDOW_MENU[0], WINDOW_MENU[1], &if left.is_empty() { "@as []".to_owned() } else { list(&left) }]);
+        } else if let Ok(before) = std::fs::read_to_string(&kept) {
+            if !items(&before).iter().any(|a| same(a)) {
+                gsettings(&["set", WINDOW_MENU[0], WINDOW_MENU[1], &before])
+                let _ = std::fs::remove_file(&kept)
+            }
+        }
+    }
+
+    func bool gnome_shortcut(accel: &str) {
+        let Some(now) = gsettings(&["get", LIST[0], LIST[1]]) else { return false }
+        let Ok(program) = std::env::current_exe() else { return false }
+        schema = format!("{}.custom-keybinding:{PLACE}", LIST[0])
+        command = format!("\"{}\" --open", program.display())
+        mut done = true
+        for (key, value) in [("name", "MoonFall"), ("command", command.as_str()), ("binding", accel)] {
+            done &= gsettings(&["set", &schema, key, &text(value)]).is_some();
+        }
+        mut all = items(&now)
+        if !all.iter().any(|p| p == PLACE) {
+            all.push(PLACE.to_owned())
+            done &= gsettings(&["set", LIST[0], LIST[1], &list(&all)]).is_some();
+        }
+        return done
+    }
+
+    /// Before a key is asked for in any way.
+    pub func void prepare(mods: &str, key: &str) {
+        if gnome() {
+            free(&accelerator(mods, key));
+        }
+    }
+
+    /// The desktop's own way to a shortcut under Wayland; false when it has none.
+    pub func bool register(mods: &str, key: &str) {
+        mut combination: Vec<&str> = mods.split_whitespace().map(|m| match m { "Ctrl" => "CTRL", "Alt" => "ALT", "Shift" => "SHIFT", _ => "LOGO" }).collect()
+        lower = if key == "Espaço" { "space".to_owned() } else { key.to_lowercase() }
+        combination.push(&lower)
+        if unsafe { UINative_HotkeyPortal(cstr(&combination.join("+")).as_ptr(), cstr(crate::i18n::tr("Falar com a Luna").as_ref()).as_ptr()) } != 0 {
+            return true
+        }
+        return gnome() && gnome_shortcut(&accelerator(mods, key))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        func void writes_the_shortcut_as_gnome_does() {
+            assert_eq!(super::accelerator("Ctrl Alt", "Espaço"), "<Control><Alt>space")
+            assert_eq!(super::accelerator("Super", "K"), "<Super>k")
+            assert_eq!(super::text("\"/a b/it's\" --open"), "'\"/a b/it\\'s\" --open'")
+            assert_eq!(super::items("['<Alt>space', '<Super>m']"), ["<Alt>space", "<Super>m"])
+            assert!(super::items("@as []").is_empty())
+            assert_eq!(super::list(&["a".into(), "b".into()]), "['a', 'b']");
+        }
     }
 }

@@ -13,7 +13,7 @@ docs=$(cd -- "$root/../../Documents" 2>/dev/null && pwd || true)
 bin="$HOME/.local/bin/moonfall"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 icon="$data/icons/hicolor/512x512/apps/moonfall.png"
-entry="$data/applications/moonfall.desktop"
+entry="$data/applications/io.github.liy77.MoonFall.desktop"
 
 say() { printf '\033[1;35m%s\033[0m\n' "$*"; }
 fail() { printf 'build-linux: %s\n' "$*" >&2; exit 1; }
