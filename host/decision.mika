@@ -1,10 +1,10 @@
 // The Decisão group at work: finding on the screen picture the thing the planner described
 // (`click "the red Subscribe button"`). Jev models answer a `box` question with the place in the
 // picture; the others (Gemini Decisions, decision models without boxes) answer a `choice` among
-// the controls read from the window. Requests go through curl.exe with the key on stdin.
+// the controls read from the window. Requests go through Mikasa's `@ai`.
 
 import {Picture} from crate::capture
-import {providers} from crate
+import {providers, web} from crate
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000
 const MAX_CHOICES: usize = 40
@@ -12,7 +12,7 @@ const MAX_CHOICES: usize = 40
 #[derive(Clone, Debug)]
 pub enum Wire {
     /// `POST <base>/systemone` (Jev, OpenCode, QuebraGalho).
-    SystemOne { url: String, opencode: bool },
+    SystemOne { base: &'static str, opencode: bool },
     /// `POST v1beta/decisions` (Google Gemini Decisions).
     Gemini,
 }
@@ -68,45 +68,25 @@ func serde_json::Value questions(boxes: bool, candidates: &[(usize, String)]) {
     }
 }
 
-struct Built {
-    url: String,
-    headers: Vec<String>,
-    body: serde_json::Value,
-}
-
-func Built build(d: &Decider, key: &str, picture: &Picture, what: &str, candidates: &[(usize, String)]) {
+func serde_json::Value build(d: &Decider, picture: &Picture, what: &str, candidates: &[(usize, String)]) {
     import {json} from serde_json
     questions = questions(d.boxes(), candidates)
     match &d.wire {
-        Wire::SystemOne { url, opencode } => {
-            mut headers = vec![format!("Authorization: Bearer {key}"), "TypeSafe-Danger-Zone-Images: true".into()]
-            if *opencode {
-                headers.push(format!("x-opencode-session: {}", session_id()));
-            }
-            Built {
-                url: url.clone(),
-                headers,
-                body: json!({
-                    "model": d.model,
-                    // With an image asset, state maps each evidence key to its value or asset key.
-                    "state": { "screen": "screen", "target": what },
-                    "questions": questions,
-                    "assets": { "screen": { "type": "image", "format": "jpeg", "data_base64": picture.base64 } },
-                }),
-            }
-        }
-        Wire::Gemini => Built {
-            url: "https://generativelanguage.googleapis.com/v1beta/decisions".into(),
-            headers: vec![format!("x-goog-api-key: {key}")],
-            body: json!({
-                "model": d.model,
-                "input": [
-                    { "type": "text", "text": format!("target: {what}\nscreen: the attached screen image") },
-                    { "type": "image", "data": picture.base64, "mime_type": "image/jpeg" },
-                ],
-                "questions": questions,
-            }),
-        },
+        Wire::SystemOne { .. } => json!({
+            "model": d.model,
+            // With an image asset, state maps each evidence key to its value or asset key.
+            "state": { "screen": "screen", "target": what },
+            "questions": questions,
+            "assets": { "screen": { "type": "image", "format": "jpeg", "data_base64": picture.base64 } },
+        }),
+        Wire::Gemini => json!({
+            "model": d.model,
+            "input": [
+                { "type": "text", "text": format!("target: {what}\nscreen: the attached screen image") },
+                { "type": "image", "data": picture.base64, "mime_type": "image/jpeg" },
+            ],
+            "questions": questions,
+        }),
     }
 }
 
@@ -149,8 +129,18 @@ pub func Result<Found, String> locate(d: &Decider, picture: &Picture, what: &str
     if !d.boxes() && candidates.is_empty() {
         return Ok(Found::Nothing)
     }
-    built = build(d, &key, picture, what, candidates)
-    reply = crate::web::post_json(&built.url, &built.headers, built.body.to_string(), 25).send()
+    let (base, path) = match d.wire {
+        Wire::SystemOne { base, .. } => (base, "systemone"),
+        Wire::Gemini => ("https://generativelanguage.googleapis.com/v1beta", "decisions"),
+    }
+    mut ai = web::model(base, &d.model, &key, 25)
+    if let Wire::SystemOne { opencode, .. } = d.wire {
+        ai.header("TypeSafe-Danger-Zone-Images", "true");
+        if opencode {
+            ai.header("x-opencode-session", session_id());
+        }
+    }
+    reply = ai.call(path, &build(d, picture, what, candidates).to_string())
     match reply.status() {
         200 => {}
         401 | 403 => return Err(format!("{} recusou a chave.", d.label)),
@@ -158,7 +148,7 @@ pub func Result<Found, String> locate(d: &Decider, picture: &Picture, what: &str
         ..=0 => return Err(format!("Sem resposta de {}.", d.label)),
         other => return Err(format!("{} respondeu HTTP {other}.", d.label)),
     }
-    json: serde_json::Value = serde_json::from_slice(reply.bytes()).map_err(|_| format!("Resposta inesperada de {}.", d.label))?
+    json: serde_json::Value = serde_json::from_str(reply.rawJson()).map_err(|_| format!("Resposta inesperada de {}.", d.label))?
     return read_answers(&json, d.boxes())
 }
 
@@ -172,13 +162,12 @@ mod tests {
 
     #[test]
     func void jev_asks_for_a_box_with_the_image_asset() {
-        d = Decider { label: "Jev", host: "jev.dev", model: "jev-1.16.0".into(), wire: Wire::SystemOne { url: "https://api.typesafe.ai/v1/systemone".into(), opencode: false } }
+        d = Decider { label: "Jev", host: "jev.dev", model: "jev-1.16.0".into(), wire: Wire::SystemOne { base: "https://api.typesafe.ai/v1", opencode: false } }
         assert!(d.boxes())
-        b = build(&d, "k", &pic(), "botão vermelho", &[])
-        assert_eq!(b.body["state"]["screen"], "screen")
-        assert_eq!(b.body["assets"]["screen"]["data_base64"], "QUJD")
-        assert_eq!(b.body["questions"]["where"]["type"], "box")
-        assert!(b.headers.iter().any(|h| h == "TypeSafe-Danger-Zone-Images: true"))
+        b = build(&d, &pic(), "botão vermelho", &[])
+        assert_eq!(b["state"]["screen"], "screen")
+        assert_eq!(b["assets"]["screen"]["data_base64"], "QUJD")
+        assert_eq!(b["questions"]["where"]["type"], "box")
         found = read_answers(&serde_json::json!({ "answers": { "found": 0.9, "where": { "left": 0.1, "top": 0.2, "right": 0.3, "bottom": 0.4 } } }), true).unwrap()
         assert_eq!(found, Found::Box(0.1, 0.2, 0.3, 0.4))
         assert_eq!(read_answers(&serde_json::json!({ "answers": { "found": 0.1, "where": {} } }), true).unwrap(), Found::Nothing);
@@ -188,9 +177,9 @@ mod tests {
     func void others_choose_among_controls() {
         d = Decider { label: "Gemini", host: "generativelanguage.googleapis.com", model: "gemini-decision-2".into(), wire: Wire::Gemini }
         assert!(!d.boxes())
-        b = build(&d, "k", &pic(), "o sino", &[(4, "button \"Notificações\"".into())])
-        assert_eq!(b.body["questions"]["pick"]["criteria"]["e5"], "button \"Notificações\"")
-        assert_eq!(b.body["input"][1]["mime_type"], "image/jpeg")
+        b = build(&d, &pic(), "o sino", &[(4, "button \"Notificações\"".into())])
+        assert_eq!(b["questions"]["pick"]["criteria"]["e5"], "button \"Notificações\"")
+        assert_eq!(b["input"][1]["mime_type"], "image/jpeg")
         found = read_answers(&serde_json::json!({ "answers": { "pick": { "choice": "e5", "confidence": 0.8 } } }), false).unwrap()
         assert_eq!(found, Found::Element(4))
         assert_eq!(read_answers(&serde_json::json!({ "answers": { "pick": "none" } }), false).unwrap(), Found::Nothing);

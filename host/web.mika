@@ -1,6 +1,7 @@
-// Every web request of the app, through Mikasa's `@http`: connections stay open between
+// Every web request of the app, through Mikasa's `@http` and `@ai`: connections stay open between
 // requests, so the second question to a provider no longer pays for DNS, TCP and TLS.
 
+import { AiClient } from @ai
 import { HttpRequest, HttpResponse } from @http
 import { Path } from @path
 import { AtomicBool, Ordering } from @atomic
@@ -47,9 +48,16 @@ pub func HttpResponse page(url: &str, seconds: u64) {
     return request.send()
 }
 
-/// Opens the connection to a host before it is needed.
-pub func void connect_ahead(url: &str) {
-    get(url, &[], 15).connectAhead();
+/// A client for the API at `base`. It asks once: who calls knows whether another provider follows.
+pub func AiClient model(base: &str, name: &str, key: &str, seconds: i64) {
+    mut ai = AiClient::create(base, name)
+    ai.systemRoots();
+    ai.proxy("");
+    ai.apiKey(key);
+    ai.timeout(seconds * 1000);
+    ai.idleTimeout(0);
+    ai.retries(0);
+    return ai
 }
 
 /// Downloads a public file. `progress` gets the bytes so far. False when it failed or was

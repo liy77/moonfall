@@ -195,9 +195,9 @@ pub func Option<Decider> decider() {
     e = s.decision.iter().filter(|id| s.is_on(Group::Decision, id)).filter_map(|id| entry(id)).find(|e| ready(e, &s))?
     let (model, _) = crate::models::choice(e.name)
     wire = match e.id {
-        "jev" => Wire::SystemOne { url: "https://api.typesafe.ai/v1/systemone".into(), opencode: false },
-        "opencode" => Wire::SystemOne { url: "https://opencode.ai/inference/systemone/v1/systemone".into(), opencode: true },
-        "quebragalho" => Wire::SystemOne { url: "https://api.quebragalho.dev/v1/systemone".into(), opencode: false },
+        "jev" => Wire::SystemOne { base: "https://api.typesafe.ai/v1", opencode: false },
+        "opencode" => Wire::SystemOne { base: "https://opencode.ai/inference/systemone/v1", opencode: true },
+        "quebragalho" => Wire::SystemOne { base: "https://api.quebragalho.dev/v1", opencode: false },
         "gemini-decisions" => Wire::Gemini,
         _ => return None,
     }

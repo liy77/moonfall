@@ -1,11 +1,11 @@
-// Streaming text generation for every Texto provider: xAI (Grok) and OpenAI-compatible chat
-// completions, the ChatGPT plan through the Responses API, Anthropic messages, Gemini, and the
-// person's own Claude Code. HTTP goes through curl.exe with its whole config on stdin, so no key
-// or token ever appears in a process list; Claude Code gets the prompt on stdin too. Nothing is
-// logged. Each call may carry one screen picture.
+// Streaming text generation for every Texto provider, through Mikasa's `@ai`: xAI (Grok) and
+// OpenAI-compatible chat completions, the ChatGPT plan through the Responses API, Anthropic
+// messages and Gemini. The person's own Claude Code is a program and gets the prompt on stdin.
+// Nothing is logged. Each call may carry one screen picture.
 
 import {Picture} from crate::capture
-import {providers, services} from crate
+import {providers, services, web} from crate
+import { AiClient, AiEvent, AiRequest, AiResult } from @ai
 import { HashSet } from @collections
 import { BufRead, BufReader, Write } from @io
 import { Command, Stdio } from @process
@@ -14,9 +14,11 @@ import { Arc, Mutex } from @sync
 import { Duration, Instant } from @time
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000
-const MAX_TOKENS: u32 = 4000
-/// The status `@http` gives when the time ran out.
+const MAX_TOKENS: i64 = 4000
+/// What `failure()` gives when the time ran out.
 const TIMED_OUT: i64 = -4
+/// How long a provider may stay silent before the next one is asked as well.
+const SPARE_AFTER: i64 = 4000
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -107,39 +109,51 @@ pub func bool sees_images(kind: Kind, model: &str) {
     return !text_only(kind, model)
 }
 
-/// Streams the reply; `on_text` gets each piece and returns false to stop early.
-pub func Result<(), Failure> stream(
-    kind: Kind,
-    model: &str,
-    effort: &str,
-    system: &str,
-    user: &str,
-    picture: Option<&Picture>,
-    cancel: &Arc<AtomicBool>,
-    on_text: &mut dyn FnMut(&str) -> bool,
-) {
-    let picture = picture.filter(|_| !text_only(kind, model))
+/// One question to a provider.
+pub struct Ask<'a> {
+    pub kind: Kind,
+    pub model: &'a str,
+    pub effort: &'a str,
+    pub system: &'a str,
+    pub user: &'a str,
+    pub picture: Option<&'a Picture>,
+    /// Provider, model and effort that are asked too when this one stays silent or fails.
+    pub spare: Option<(Kind, String, String)>,
+    /// No other provider follows, so a busy one is asked again.
+    pub last: bool,
+}
+
+/// What has answered while the app runs, by provider, model, effort and picture. Only these get a
+/// spare: a first refusal has to be seen, since it tells what the model cannot take.
+static PROVEN: Mutex<Option<HashSet<String>>> = Mutex::new(None)
+
+func String proof(ask: &Ask<'_>, effort: &str) {
+    return format!("{:?}/{}/{effort}/{}", ask.kind, ask.model, ask.picture.is_some())
+}
+
+/// Streams the reply; `on_text` gets each piece and returns false to stop early. Returns who
+/// answered.
+pub func Result<Kind, Failure> stream(mut ask: Ask<'_>, cancel: &Arc<AtomicBool>, on_text: &mut dyn FnMut(&str) -> bool) {
+    ask.picture = ask.picture.filter(|_| !text_only(ask.kind, ask.model))
+    if ask.kind == Kind::Claude {
+        return claude_code(ask.model, ask.system, ask.user, ask.picture, cancel, on_text).map(|()| Kind::Claude)
+    }
     // The ChatGPT plan steps its effort down on a refusal: the chosen one, then low, then none.
-    mut efforts: Vec<String> = vec![effort.to_owned()]
-    if !effort.is_empty() {
-        if kind == Kind::ChatGPT && effort != "low" {
-            efforts.push("low".into());
+    mut efforts: Vec<&str> = vec![ask.effort]
+    if !ask.effort.is_empty() {
+        if ask.kind == Kind::ChatGPT && ask.effort != "low" {
+            efforts.push("low");
         }
-        efforts.push(String::new());
+        efforts.push("");
     }
     mut effort_index = 0
     mut refreshed = false
     loop {
-        let effort = efforts[effort_index].as_str()
-        result = match kind {
-            Kind::Claude => claude_code(model, system, user, picture, cancel, on_text),
-            _ => http(kind, model, effort, system, user, picture, None, cancel, on_text),
-        }
-        match result {
-            Ok(()) => return Ok(()),
+        match http(&ask, efforts[effort_index], None, cancel, on_text) {
+            Ok(who) => return Ok(who),
             Err(f) if cancel.load(Ordering::SeqCst) => return Err(f),
             Err(f) if f.retry == Retry::WithoutImage => {
-                mark_text_only(kind, model)
+                mark_text_only(ask.kind, ask.model)
                 return Err(f)
             }
             Err(f) if f.retry == Retry::WithoutEffort && effort_index + 1 < efforts.len() => effort_index += 1,
@@ -162,8 +176,9 @@ pub func Option<bool> accepts_effort(kind: Kind, model: &str, effort: &str) {
         return None
     }
     cancel = Arc::new(AtomicBool::new(false))
-    match http(kind, model, effort, "Reply with: ok", "ok", None, Some(16), &cancel, &mut |_| false) {
-        Ok(()) => Some(true),
+    ask = Ask { kind, model, effort, system: "Reply with: ok", user: "ok", picture: None, spare: None, last: true }
+    match http(&ask, effort, Some(16), &cancel, &mut |_| false) {
+        Ok(_) => Some(true),
         Err(f) if f.retry == Retry::WithoutEffort => Some(false),
         Err(_) => None,
     }
@@ -171,138 +186,79 @@ pub func Option<bool> accepts_effort(kind: Kind, model: &str, effort: &str) {
 
 // --- HTTP wires ---
 
-struct Request {
-    url: String,
-    headers: Vec<String>,
-    body: serde_json::Value,
-}
-
-func String data_url(p: &Picture) {
-    return format!("data:image/jpeg;base64,{}", p.base64)
-}
-
 /// The OpenAI-compatible base for the saved key: an OpenRouter key goes to OpenRouter.
 func &'static str openai_base(key: &str) {
     if key.starts_with("sk-or-") { "https://openrouter.ai/api/v1" } else { "https://api.openai.com/v1" }
 }
 
-/// Where requests to a provider go; None for the ones that are no web service of their own.
-pub func Option<String> address(kind: Kind) {
-    if matches!(kind, Kind::Claude) {
-        return None
+/// Opens the connection to a provider before the question is known.
+pub func void warm(kind: Kind) {
+    if let Some(key) = credential(kind) {
+        client(kind, &key, "-", "").warm();
     }
-    return Some(build(kind, &credential(kind)?, "", "", "", "", None).url)
 }
 
-func Request build(kind: Kind, key: &str, model: &str, effort: &str, system: &str, user: &str, picture: Option<&Picture>) {
-    import {json} from serde_json
+func AiClient client(kind: Kind, key: &str, model: &str, effort: &str) {
+    service = if let Kind::Service(id) = kind { services::by_id(id) } else { None }
+    base = match (kind, service) {
+        (_, Some(s)) => s.base(),
+        (Kind::Grok, _) => "https://api.x.ai/v1".into(),
+        (Kind::ChatGPT, _) => "https://api.openai.com/v1".into(),
+        (Kind::Anthropic, _) => "https://api.anthropic.com/v1".into(),
+        (Kind::Gemini, _) => "https://generativelanguage.googleapis.com/v1beta".into(),
+        _ => openai_base(key).into(),
+    }
+    mut ai = web::model(&base, model.trim_start_matches("models/"), key, 75)
+    // Reasoning tokens count against it too. The ChatGPT plan has its own limit.
+    if kind != Kind::ChatGPT {
+        ai.maxTokens(MAX_TOKENS);
+    }
+    match service {
+        Some(s) => s.tune(&mut ai, effort),
+        None => {
+            ai.effort(effort);
+        }
+    }
     match kind {
-        Kind::Grok | Kind::OpenAI | Kind::Service(_) => {
-            content = match picture {
-                Some(p) => json!([{ "type": "text", "text": user }, { "type": "image_url", "image_url": { "url": data_url(p), "detail": "high" } }]),
-                None => json!(user),
-            }
-            mut body = json!({
-                "model": model,
-                "stream": true,
-                "messages": [{ "role": "system", "content": system }, { "role": "user", "content": content }],
-            })
-            service = if let Kind::Service(id) = kind { services::by_id(id) } else { None }
-            base = match service {
-                Some(s) => s.base(),
-                None if kind == Kind::Grok => "https://api.x.ai/v1".into(),
-                None => openai_base(key).into(),
-            }
-            if kind == Kind::Grok {
-                // Reasoning tokens count against max_tokens.
-                body["temperature"] = json!(0)
-                body["max_tokens"] = json!(MAX_TOKENS)
-            } else if base.contains("api.openai.com") {
-                // OpenAI's reasoning models refuse a temperature and the old max_tokens.
-                body["max_completion_tokens"] = json!(MAX_TOKENS)
-            } else {
-                body["max_tokens"] = json!(MAX_TOKENS)
-            }
-            headers = match service {
-                Some(s) => {
-                    s.tune(&mut body, effort)
-                    s.headers(key)
-                }
-                None => {
-                    if !effort.is_empty() {
-                        body["reasoning_effort"] = json!(effort)
-                    }
-                    vec![format!("Authorization: Bearer {key}")]
-                }
-            }
-            Request { url: format!("{base}/chat/completions"), headers, body }
+        Kind::Grok | Kind::Gemini => {
+            ai.temperatureMilli(0);
         }
         Kind::ChatGPT => {
-            mut content = vec![json!({ "type": "input_text", "text": user })]
-            if let Some(p) = picture {
-                content.push(json!({ "type": "input_image", "image_url": data_url(p) }));
-            }
-            mut body = json!({
-                "model": model,
-                "input": [{ "role": "user", "content": content }],
-                "instructions": system,
-                "store": false,
-                "stream": true,
-            })
-            if !effort.is_empty() {
-                body["reasoning"] = json!({ "effort": effort })
-            }
-            Request { url: "https://api.openai.com/v1/responses".into(), headers: vec![format!("Authorization: Bearer {key}")], body }
+            ai.wire("responses");
         }
         Kind::Anthropic => {
-            mut blocks = Vec::new()
-            if let Some(p) = picture {
-                blocks.push(json!({ "type": "image", "source": { "type": "base64", "media_type": "image/jpeg", "data": p.base64 } }));
-            }
-            blocks.push(json!({ "type": "text", "text": user }))
-            mut body = json!({
-                "model": model,
-                "stream": true,
-                "max_tokens": MAX_TOKENS,
-                // The system prompt is the same bytes on every call, so it is cached.
-                "system": [{ "type": "text", "text": system, "cache_control": { "type": "ephemeral" } }],
-                "messages": [{ "role": "user", "content": blocks }],
-            })
-            if !effort.is_empty() {
-                body["output_config"] = json!({ "effort": effort })
-            }
+            // The system prompt is the same bytes on every call.
+            ai.cacheSystem(true);
             if model.trim().to_ascii_lowercase().starts_with("claude-haiku-5") {
-                body["thinking"] = json!({ "type": "disabled" })
-            }
-            Request {
-                url: "https://api.anthropic.com/v1/messages".into(),
-                headers: vec![format!("x-api-key: {key}"), "anthropic-version: 2023-06-01".into()],
-                body,
+                ai.extra(r#"{"thinking":{"type":"disabled"}}"#);
             }
         }
-        Kind::Gemini => {
-            mut parts = vec![json!({ "text": user })]
-            if let Some(p) = picture {
-                parts.push(json!({ "inlineData": { "mimeType": "image/jpeg", "data": p.base64 } }));
-            }
-            mut config = json!({ "temperature": 0, "maxOutputTokens": MAX_TOKENS })
-            if !effort.is_empty() {
-                config["thinkingConfig"] = json!({ "thinkingLevel": effort })
-            }
-            let body = json!({
-                "systemInstruction": { "parts": [{ "text": system }] },
-                "contents": [{ "role": "user", "parts": parts }],
-                "generationConfig": config,
-            })
-            let model = model.trim_start_matches("models/")
-            Request {
-                url: format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse"),
-                headers: vec![format!("x-goog-api-key: {key}")],
-                body,
-            }
-        }
-        Kind::Claude => unreachable!("Claude Code is a local program"),
+        _ => {}
     }
+    return ai
+}
+
+/// The model to ask. When the person chose none, on their own server it is the first one that can
+/// talk, since it often has just one.
+func Option<String> model_for(kind: Kind, key: &str, chosen: &str) {
+    if !chosen.is_empty() {
+        return Some(chosen.to_owned())
+    }
+    const NO_TALK: &[&str] = &["embed", "minilm", "bge-", "rerank", "whisper", "tts"]
+    let Kind::Service(id) = kind else { return None }
+    service = services::by_id(id).filter(|s| s.local || s.host == services::CUSTOM_HOST)?
+    names = web::model(&service.base(), "-", key, 10).models().modelNames()
+    return names.into_iter().find(|n| !NO_TALK.iter().any(|w| n.to_lowercase().contains(w)))
+}
+
+func AiRequest question(ai: &AiClient, system: &str, user: &str, picture: Option<&Picture>) {
+    mut request = ai.request()
+    request.system(system);
+    request.user(user);
+    if let Some(p) = picture {
+        request.image("image/jpeg", &p.base64);
+    }
+    return request
 }
 
 func Option<String> credential(kind: Kind) {
@@ -316,52 +272,6 @@ func Option<String> credential(kind: Kind) {
         Kind::Claude => return None,
     }
     return providers::cred_read(host).map(|k| k.trim().to_owned()).filter(|k| !k.is_empty())
-}
-
-/// One piece of a stream event, by wire.
-enum Piece {
-    Text(String),
-    Nothing,
-    Finished,
-    Failed(String),
-}
-
-func Piece piece(kind: Kind, v: &serde_json::Value) {
-    text = |t: Option<&str>| t.filter(|t| !t.is_empty()).map_or(Piece::Nothing, |t| Piece::Text(t.to_owned()))
-    match kind {
-        Kind::Grok | Kind::OpenAI | Kind::Service(_) => {
-            if let Some(e) = v.get("error") {
-                return Piece::Failed(error_text(e))
-            }
-            text(v["choices"][0]["delta"]["content"].as_str())
-        }
-        Kind::ChatGPT => match v["type"].as_str().unwrap_or("") {
-            "response.output_text.delta" => text(v["delta"].as_str()),
-            "response.completed" => Piece::Finished,
-            "response.failed" => Piece::Failed(error_text(&v["response"]["error"])),
-            "error" => Piece::Failed(error_text(v)),
-            _ => Piece::Nothing,
-        },
-        Kind::Anthropic => match v["type"].as_str().unwrap_or("") {
-            "content_block_delta" if v["delta"]["type"] == "text_delta" => text(v["delta"]["text"].as_str()),
-            "message_stop" => Piece::Finished,
-            "error" => Piece::Failed(error_text(&v["error"])),
-            _ => Piece::Nothing,
-        },
-        Kind::Gemini => {
-            if let Some(e) = v.get("error") {
-                return Piece::Failed(error_text(e))
-            }
-            parts = v["candidates"][0]["content"]["parts"].as_array().cloned().unwrap_or_default()
-            joined: String = parts
-                .iter()
-                .filter(|p| p["thought"].as_bool() != Some(true))
-                .filter_map(|p| p["text"].as_str())
-                .collect()
-            text(Some(joined.as_str()))
-        }
-        Kind::Claude => Piece::Nothing,
-    }
 }
 
 func String error_text(e: &serde_json::Value) {
@@ -421,78 +331,65 @@ impl Watch {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-func Result<(), Failure> http(
-    kind: Kind,
-    model: &str,
-    effort: &str,
-    system: &str,
-    user: &str,
-    picture: Option<&Picture>,
-    tokens: Option<u32>,
-    cancel: &Arc<AtomicBool>,
-    on_text: &mut dyn FnMut(&str) -> bool,
-) {
+func Result<Kind, Failure> http(ask: &Ask<'_>, effort: &str, tokens: Option<i64>, cancel: &Arc<AtomicBool>, on_text: &mut dyn FnMut(&str) -> bool) {
+    kind = ask.kind
     let Some(key) = credential(kind) else {
         return Err(Failure::plain(format!("Falta a chave de {}. Salve em Ajustes › Provedores.", kind.label())))
     }
-    mut request = build(kind, &key, model, effort, system, user, picture)
+    let Some(model) = model_for(kind, &key, ask.model) else {
+        return Err(Failure::plain(format!("Escolha um modelo de {} em Ajustes › Provedores.", kind.label())))
+    }
+    mut ai = client(kind, &key, &model, effort)
+    if ask.last {
+        ai.retries(2);
+    }
     if let Some(n) = tokens {
-        for field in ["max_tokens", "max_completion_tokens"] {
-            if request.body.get(field).is_some() {
-                request.body[field] = serde_json::json!(n)
-            }
+        ai.maxTokens(n);
+    }
+    mut request = question(&ai, ask.system, ask.user, ask.picture)
+    proof = proof(ask, effort)
+    known = PROVEN.lock().is_ok_and(|p| p.as_ref().is_some_and(|p| p.contains(&proof)))
+    if let Some((other, model, effort)) = ask.spare.as_ref().filter(|(k, m, _)| known && (ask.picture.is_none() || sees_images(*k, m))) {
+        if let Some((key, model)) = credential(*other).and_then(|k| model_for(*other, &k, model).map(|m| (k, m))) {
+            request.backup(&question(&client(*other, &key, &model, effort), ask.system, ask.user, ask.picture), SPARE_AFTER);
         }
     }
-    request.headers.push("Accept: text/event-stream".into());
-    mut raw = String::new()
-    mut streamed = false
-    mut finished = false
     mut stopped = false
-    mut stream_error: Option<String> = None
-    reply = crate::web::post_json(&request.url, &request.headers, request.body.to_string(), 75).sendLines(cancel, |line| {
-        let Some(data) = line.strip_prefix("data:") else {
-            if raw.len() < 4000 {
-                raw.push_str(line);
-            }
-            return true
+    answer = request.each(cancel, |event| {
+        if let AiEvent::Text(piece) = event {
+            stopped = !on_text(piece)
         }
-        let data = data.trim()
-        if data == "[DONE]" {
-            finished = true
-            return true
-        }
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(data) else { return true }
-        match piece(kind, &v) {
-            Piece::Text(t) => {
-                streamed = true
-                stopped = !on_text(&t)
-            }
-            Piece::Finished => finished = true,
-            Piece::Failed(e) => stream_error = Some(e),
-            Piece::Nothing => {}
-        }
-        return !stopped && stream_error.is_none()
+        return !stopped
     })
-    if cancel.load(Ordering::SeqCst) || stopped {
-        return Ok(())
+    who = if answer.winner() == 0 { kind } else { ask.spare.as_ref().map_or(kind, |s| s.0) }
+    spoke = !answer.text().is_empty()
+    // A cut stream after some text: what arrived was already acted on.
+    if answer.ok() || spoke || cancel.load(Ordering::SeqCst) {
+        if spoke && who == kind {
+            if let Ok(mut p) = PROVEN.lock() {
+                p.get_or_insert_with(HashSet::new).insert(proof);
+            }
+        }
+        return Ok(who)
     }
-    if let Some(e) = stream_error {
-        label = kind.label()
-        return Err(Failure::plain(if e.is_empty() { format!("{label} interrompeu a resposta. Tente de novo.") } else { format!("{label} recusou: {e}") }))
+    return Err(failure(kind, &answer, &model, ask.picture.is_some(), !effort.is_empty()))
+}
+
+func Failure failure(kind: Kind, answer: &AiResult, model: &str, had_image: bool, had_effort: bool) {
+    label = kind.label()
+    if answer.failure() == TIMED_OUT {
+        return Failure::plain(format!("{label} demorou demais para responder."))
     }
-    status = u16::try_from(reply.status()).unwrap_or(0)
-    if status == 200 && (streamed || finished) {
-        return Ok(())
+    // An address the library does not take is told in its own words too.
+    if answer.status() == 200 || (answer.status() == 0 && answer.failure() == 0) {
+        said = crate::safety::redact(answer.error().trim_start_matches("AI: "))
+        return Failure::plain(if answer.failure() != 0 || said.is_empty() {
+            format!("{label} não mandou resposta. Tente de novo.")
+        } else {
+            format!("{label} recusou: {}", said.chars().take(120).collect::<String>())
+        })
     }
-    if status == 200 || (status == 0 && streamed) {
-        // A cut stream after some text: what arrived was already acted on.
-        return if streamed { Ok(()) } else { Err(Failure::plain(format!("{} não mandou resposta. Tente de novo.", kind.label()))) }
-    }
-    if reply.status() == TIMED_OUT {
-        return Err(Failure::plain(format!("{} demorou demais para responder.", kind.label())))
-    }
-    return Err(http_failure(kind, status, &(raw + &reply.text()), model, picture.is_some(), !effort.is_empty()))
+    return http_failure(kind, u16::try_from(answer.status()).unwrap_or(0), answer.rawJson(), model, had_image, had_effort)
 }
 
 func Failure http_failure(kind: Kind, status: u16, body: &str, model: &str, had_image: bool, had_effort: bool) {
@@ -800,44 +697,40 @@ mod tests {
         return Picture { base64: "QUJD".into(), width: 10, height: 10, origin: (0, 0), scale: 1.0 }
     }
 
-    #[test]
-    func void wires_carry_the_picture_their_way() {
-        p = picture()
-        grok = build(Kind::Grok, "xai-k", "grok-4.7", "low", "S", "U", Some(&p))
-        assert_eq!(grok.url, "https://api.x.ai/v1/chat/completions")
-        assert_eq!(grok.body["messages"][1]["content"][1]["image_url"]["url"], "data:image/jpeg;base64,QUJD")
-        assert_eq!(grok.body["reasoning_effort"], "low")
-        openai = build(Kind::OpenAI, "sk-1", "gpt-6-luna", "", "S", "U", None)
-        assert!(openai.body.get("temperature").is_none() && openai.body["max_completion_tokens"] == 4000)
-        router = build(Kind::Service("openrouter"), "sk-or-1", "m", "", "S", "U", Some(&p))
-        assert_eq!(router.url, "https://openrouter.ai/api/v1/chat/completions")
-        assert_eq!(router.body["reasoning"]["enabled"], false)
-        assert_eq!(router.body["messages"][1]["content"][1]["image_url"]["url"], "data:image/jpeg;base64,QUJD")
-        assert!(build(Kind::Service("ollama"), "", "m", "", "S", "U", None).headers.is_empty())
-        assert_eq!(build(Kind::OpenAI, "sk-or-1", "m", "", "S", "U", None).url, "https://openrouter.ai/api/v1/chat/completions")
-        chatgpt = build(Kind::ChatGPT, "tok", "gpt-6.2-sol", "none", "S", "U", Some(&p))
-        assert_eq!(chatgpt.body["input"][0]["content"][1]["type"], "input_image")
-        assert_eq!(chatgpt.body["instructions"], "S")
-        assert_eq!(chatgpt.body["store"], false)
-        claude = build(Kind::Anthropic, "k", "claude-haiku-5-5", "", "S", "U", Some(&p))
-        assert_eq!(claude.body["messages"][0]["content"][0]["source"]["data"], "QUJD")
-        assert_eq!(claude.body["thinking"]["type"], "disabled")
-        assert!(claude.headers.iter().any(|h| h == "anthropic-version: 2023-06-01"))
-        gemini = build(Kind::Gemini, "k", "gemini-3.5-flash-lite", "low", "S", "U", Some(&p))
-        assert!(gemini.url.ends_with("models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse"))
-        assert_eq!(gemini.body["contents"][0]["parts"][1]["inlineData"]["mimeType"], "image/jpeg")
-        assert_eq!(gemini.body["generationConfig"]["thinkingConfig"]["thinkingLevel"], "low");
+    func serde_json::Value body(kind: Kind, key: &str, model: &str, effort: &str, picture: Option<&Picture>) {
+        ai = client(kind, key, model, effort)
+        assert!(ai.valid(), "{kind:?}")
+        return serde_json::from_str(&question(&ai, "S", "U", picture).bodyJson(true)).unwrap()
     }
 
     #[test]
-    func void stream_events_are_read_per_wire() {
-        v = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap()
-        assert!(matches!(piece(Kind::Grok, &v(r#"{"choices":[{"delta":{"content":"oi"}}]}"#)), Piece::Text(t) if t == "oi"))
-        assert!(matches!(piece(Kind::ChatGPT, &v(r#"{"type":"response.output_text.delta","delta":"a"}"#)), Piece::Text(t) if t == "a"))
-        assert!(matches!(piece(Kind::ChatGPT, &v(r#"{"type":"response.completed"}"#)), Piece::Finished))
-        assert!(matches!(piece(Kind::Anthropic, &v(r#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"b"}}"#)), Piece::Text(t) if t == "b"))
-        assert!(matches!(piece(Kind::Anthropic, &v(r#"{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"x"}}"#)), Piece::Nothing))
-        assert!(matches!(piece(Kind::Gemini, &v(r#"{"candidates":[{"content":{"parts":[{"text":"hm","thought":true},{"text":"c"}]}}]}"#)), Piece::Text(t) if t == "c"));
+    func void wires_carry_the_picture_their_way() {
+        p = picture()
+        grok = body(Kind::Grok, "xai-k", "grok-4.7", "low", Some(&p))
+        assert_eq!(grok["messages"][0]["content"], "S")
+        assert_eq!(grok["messages"][1]["content"][1]["image_url"]["url"], "data:image/jpeg;base64,QUJD")
+        assert_eq!(grok["reasoning_effort"], "low")
+        assert!(grok["temperature"].as_f64() == Some(0.0) && grok["max_tokens"] == 4000)
+        openai = body(Kind::OpenAI, "sk-1", "gpt-6-luna", "", None)
+        assert!(openai.get("temperature").is_none() && openai["max_completion_tokens"] == 4000)
+        router = body(Kind::Service("openrouter"), "sk-or-1", "m", "", Some(&p))
+        assert_eq!(router["reasoning"]["enabled"], false)
+        assert_eq!(router["provider"]["sort"], "latency")
+        assert_eq!(body(Kind::Service("openrouter"), "k", "m", "high", None)["reasoning"]["effort"], "high")
+        assert_eq!(body(Kind::Service("deepseek"), "k", "m", "", None)["thinking"]["type"], "disabled")
+        assert_eq!(body(Kind::Service("ollama"), "", "m", "low", None)["reasoning_effort"], "low")
+        assert_eq!(body(Kind::OpenAI, "sk-or-1", "m", "", None)["max_tokens"], 4000)
+        chatgpt = body(Kind::ChatGPT, "tok", "gpt-6.2-sol", "none", Some(&p))
+        assert_eq!(chatgpt["input"][0]["content"][1]["type"], "input_image")
+        assert!(chatgpt["instructions"] == "S" && chatgpt["store"] == false && chatgpt["reasoning"]["effort"] == "none")
+        assert!(chatgpt.get("max_output_tokens").is_none())
+        claude = body(Kind::Anthropic, "k", "claude-haiku-5-5", "", Some(&p))
+        assert_eq!(claude["messages"][0]["content"][1]["source"]["data"], "QUJD")
+        assert_eq!(claude["thinking"]["type"], "disabled")
+        assert_eq!(claude["system"][0]["cache_control"]["type"], "ephemeral")
+        gemini = body(Kind::Gemini, "k", "models/gemini-3.5-flash-lite", "low", Some(&p))
+        assert_eq!(gemini["contents"][0]["parts"][1]["inlineData"]["mimeType"], "image/jpeg")
+        assert_eq!(gemini["generationConfig"]["thinkingConfig"]["thinkingLevel"], "low");
     }
 
     #[test]

@@ -523,8 +523,8 @@ impl Still {
     }
 }
 
-/// Opens the connection to the provider that will be asked, before the request is said. Called
-/// when Luna starts to listen.
+/// Opens the connections to the provider that will be asked and to its spare, before the request
+/// is said. Called when Luna starts to listen.
 pub func void get_ready() {
     static LAST: Mutex<Option<Instant>> = Mutex::new(None)
     let Ok(mut last) = LAST.lock() else { return }
@@ -535,10 +535,8 @@ pub func void get_ready() {
     let _ = std::thread::Builder::new().name("moonfall-ready".into()).spawn(|| {
         chain = roster::text_chain()
         at = first_provider(&chain, *LAST_GOOD.lock().unwrap_or_else(|e| e.into_inner()))
-        if let Some((kind, _)) = chain.get(at) {
-            if let Some(url) = llm::address(*kind) {
-                crate::web::connect_ahead(&url);
-            }
+        for (kind, _) in chain.iter().cycle().skip(at).take(chain.len().min(2)) {
+            llm::warm(*kind);
         }
     })
 }
@@ -1639,6 +1637,16 @@ const NO_PROVIDER: &str = "Para eu agir na tela, ative um provedor em Ajustes â€
 /// The fallback model that last answered, so the next request does not wait on a failing one.
 static LAST_GOOD: Mutex<Option<(llm::Kind, Instant)>> = Mutex::new(None)
 
+/// The model and effort saved for a provider. Speed over depth: a desktop step needs little
+/// thought, and every round waits on it.
+func (String, String) quick_choice(name: &str) {
+    let (model, mut effort) = crate::models::choice(name)
+    if matches!(effort.as_str(), "medium" | "high" | "xhigh") {
+        effort = "low".into()
+    }
+    return (model, effort)
+}
+
 func usize first_provider(chain: &[(llm::Kind, &'static str)], last: Option<(llm::Kind, Instant)>) {
     return last
         .filter(|(_, at)| at.elapsed() < Duration::from_secs(600))
@@ -1741,11 +1749,13 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
         mut tried = 0
         result = loop {
             let (kind, name) = chain[current]
-            let (model, mut effort) = crate::models::choice(name)
-            // Speed over depth: a desktop step needs little thought, and every round waits on it.
-            if matches!(effort.as_str(), "medium" | "high" | "xhigh") {
-                effort = "low".into()
-            }
+            let (model, effort) = quick_choice(name)
+            last = tried + 1 >= chain.len()
+            spare = chain
+                .get((current + 1) % chain.len())
+                .filter(|(k, _)| !last && *k != llm::Kind::Claude)
+                .map(|&(k, name)| (k, quick_choice(name)))
+                .map(|(k, (model, effort))| (k, model, effort))
             let picture = turn.picture.as_ref().filter(|_| !stay_home && llm::sees_images(kind, &model)).cloned()
             turn.sight = Sight { picture: picture.as_ref().map(|p| (p.width, p.height)), locator: turn.decider.is_some() && !turn.blind }
             prompt = conversation.clone()
@@ -1765,7 +1775,8 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
             mut buffer = String::new()
             let result = {
                 mut on_text = |piece: &str| feed(&mut turn, &mut buffer, piece)
-                llm::stream(kind, &model, &effort, &system, &prompt, picture.as_ref(), cancel, &mut on_text)
+                ask = llm::Ask { kind, model: &model, effort: &effort, system: &system, user: &prompt, picture: picture.as_ref(), spare, last }
+                llm::stream(ask, cancel, &mut on_text)
             }
             if turn.outcome.is_none() && !turn.end_round && !buffer.trim().is_empty() {
                 rest = std::mem::take(&mut buffer)
@@ -1789,7 +1800,11 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
                     break Err(first_failure.unwrap_or(f.message))
                 }
                 Err(f) => break Err(f.message),
-                Ok(()) => break Ok(()),
+                Ok(who) => {
+                    // The spare was quicker: it goes first for the rest of the request.
+                    current = chain.iter().position(|c| c.0 == who).unwrap_or(current)
+                    break Ok(())
+                }
             }
         }
         if result.is_ok() {

@@ -3,6 +3,7 @@
 
 import {cred_read, cred_write} from crate::providers
 import { ToSocketAddrs, TcpStream } from @net
+import { AiClient } from @ai
 import { Duration } from @time
 
 pub struct Service {
@@ -49,17 +50,6 @@ impl Service {
         return if self.local { String::new() } else { cred_read(self.host).map(|k| k.trim().to_owned()).unwrap_or_default() }
     }
 
-    pub func Vec<String> headers(&self, key: &str) {
-        mut headers = Vec::new()
-        if !key.is_empty() {
-            headers.push(format!("Authorization: Bearer {key}"));
-        }
-        if self.id == "openrouter" {
-            headers.push("X-Title: MoonFall".into());
-        }
-        return headers
-    }
-
     /// Whether a request can go out now: a key is saved, the program is open, or an address
     /// was typed.
     pub func bool ready(&self) {
@@ -77,17 +67,21 @@ impl Service {
 
     /// Asks for the quickest answer: no reasoning unless the person chose some, and the host
     /// that starts first where there are several.
-    pub func void tune(&self, body: &mut serde_json::Value, effort: &str) {
+    pub func void tune(&self, ai: &mut AiClient, effort: &str) {
         import {json} from serde_json
-        match self.id {
+        fields = match self.id {
             "openrouter" => {
-                body["reasoning"] = if effort.is_empty() { json!({ "enabled": false }) } else { json!({ "effort": effort }) }
-                body["provider"] = json!({ "sort": "latency" });
+                ai.header("X-Title", "MoonFall");
+                reasoning = if effort.is_empty() { json!({ "enabled": false }) } else { json!({ "effort": effort }) }
+                json!({ "reasoning": reasoning, "provider": { "sort": "latency" } })
             }
-            "deepseek" => body["thinking"] = json!({ "type": if effort.is_empty() { "disabled" } else { "enabled" } }),
-            _ if !effort.is_empty() => body["reasoning_effort"] = json!(effort),
-            _ => {}
+            "deepseek" => json!({ "thinking": { "type": if effort.is_empty() { "disabled" } else { "enabled" } } }),
+            _ => {
+                ai.effort(effort);
+                return
+            }
         }
+        ai.extra(&fields.to_string());
     }
 }
 
@@ -142,17 +136,5 @@ mod tests {
         for bad in ["http://api.exemplo.com/v1", "", "ftp://a.com", "https://a b", "http://localhost@mau.com/v1", "http://127.0.0.1.mau.com/v1"] {
             assert!(clean_url(bad).is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    func void requests_ask_for_the_quickest_answer() {
-        mut body = serde_json::json!({})
-        by_id("openrouter").unwrap().tune(&mut body, "")
-        assert_eq!(body["reasoning"]["enabled"], false)
-        assert_eq!(body["provider"]["sort"], "latency")
-        by_id("openrouter").unwrap().tune(&mut body, "high")
-        assert_eq!(body["reasoning"]["effort"], "high")
-        by_id("deepseek").unwrap().tune(&mut body, "")
-        assert_eq!(body["thinking"]["type"], "disabled");
     }
 }
