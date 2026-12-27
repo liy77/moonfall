@@ -430,7 +430,34 @@ mod sys {
         }
     }
 
+    /// Under Wayland no program places the windows of another: the keys the desktop has for it do.
+    func &'static str place_keys(place: Place) {
+        kde = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("KDE"))
+        return match place {
+            Place::Left => "win+left",
+            Place::Right => "win+right",
+            Place::Full => if kde { "win+pageup" } else { "win+up" },
+            Place::Down => if kde { "win+pagedown" } else { "win+h" },
+            Place::Close => "alt+f4",
+        }
+    }
+
+    func bool by_keys(hwnd: isize, keys: &str) {
+        done = crate::uia::activate(hwnd) && crate::uia::press(keys).is_ok()
+        // The window glides there.
+        std::thread::sleep(std::time::Duration::from_millis(350))
+        return done
+    }
+
     pub func bool arrange(hwnd: isize, place: Place) {
+        if crate::linux::shortcut::wayland() {
+            keys = place_keys(place)
+            if let (Place::Left | Place::Right, Ok(mut all)) = (place, HALVES.lock()) {
+                all.retain(|h| h.0 != hwnd)
+                all.push((hwnd, keys));
+            }
+            return by_keys(hwnd, keys)
+        }
         let Some((l, t, r, b)) = crate::tray::primary_bounds() else { return false }
         let Some(manager) = Manager::open() else { return false }
         return match place {
@@ -446,6 +473,9 @@ mod sys {
         }
     }
 
+    /// The keys that put a window in a half of the screen; the same ones give it back its place.
+    static HALVES: std::sync::Mutex<Vec<(isize, &str)>> = std::sync::Mutex::new(Vec::new())
+
     /// How a window sits now, to put it back later.
     pub struct Kept(Option<(i32, i32, i32, i32)>)
 
@@ -455,6 +485,13 @@ mod sys {
         }
 
         pub func void back(&self, hwnd: isize) {
+            if crate::linux::shortcut::wayland() {
+                half = HALVES.lock().ok().and_then(|mut all| all.iter().position(|h| h.0 == hwnd).map(|i| all.swap_remove(i).1))
+                if let Some(keys) = half {
+                    by_keys(hwnd, keys);
+                }
+                return
+            }
             let (Some((l, t, r, b)), Some(manager)) = (self.0, Manager::open()) else { return }
             screen = crate::tray::primary_bounds().unwrap_or((0, 0, 0, 0))
             if r - l >= screen.2 - screen.0 && b - t >= (screen.3 - screen.1) * 9 / 10 {

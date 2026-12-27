@@ -1296,7 +1296,9 @@ impl Turn<'_> {
     func bool run(&mut self, line: Line, snapshot: Snapshot) {
         match line {
             Line::Done => {
-                self.outcome = Some(Outcome::Done)
+                // Nothing is done when the last thing tried did not work.
+                missed = self.history.last().is_some_and(|h| h.contains("(failed"))
+                self.outcome = Some(if missed { Outcome::Message("Não consegui terminar o que você pediu.".into()) } else { Outcome::Done })
                 return false
             }
             Line::Finish(text) => {

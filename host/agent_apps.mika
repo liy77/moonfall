@@ -500,7 +500,22 @@ impl Turn<'_> {
         mut kept: Option<desk::Kept> = None
         if desk::reveal(&file) {
             // Some file managers do not tell which files they show: those get no long wait.
-            if self.until(6000, |t| (t.hwnd != target).then_some(())).is_some() {
+            // Some desktops open the folder behind the rest and only tell that it is ready.
+            place = file.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default()
+            began = Instant::now()
+            shown = self.until(6000, |t| {
+                if t.hwnd != target {
+                    return Some(())
+                }
+                if began.elapsed().as_millis() > 400 {
+                    behind = crate::context::windows().into_iter().find(|w| w.id != target && (!open.contains(&w.id) || (!place.is_empty() && w.title.to_lowercase() == place)))
+                    if let Some(w) = behind {
+                        uia::activate(w.id);
+                    }
+                }
+                None
+            })
+            if shown.is_some() {
                 folder = self.hwnd;
             }
             if folder != 0 && self.until(1500, |t| file_item(&t.live.as_ref()?.snapshot.elements, &name)).is_some() {
