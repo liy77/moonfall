@@ -802,6 +802,18 @@ pub mod shortcut {
     const PLACE: &str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/moonfall/"
     const WINDOW_MENU: [&str; 2] = ["org.gnome.desktop.wm.keybindings", "activate-window-menu"]
 
+    /// Why other apps cannot be clicked and typed into, in the person's words.
+    pub func Option<&'static str> hands_tied() {
+        extern "C" {
+            fn mocida_portal_muted() -> i32;
+        }
+        return match unsafe { mocida_portal_muted() } {
+            1 => Some("O sistema não me deixou usar o mouse e o teclado. Peça de novo e ligue a opção de interação remota na janela que aparecer."),
+            2 => Some("Este ambiente Wayland não deixa programas usarem o mouse e o teclado. Entre numa sessão X11 para eu agir na tela."),
+            _ => None,
+        }
+    }
+
     pub func bool wayland() {
         return std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
     }

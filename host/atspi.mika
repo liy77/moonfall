@@ -600,7 +600,9 @@ func Option<(i32, i32)> corner(pid: u32, title: &str, size: (i32, i32), controls
     let ink = crate::place::Ink::new(&pixels, w, h)?;
     let known = |b: &(u32, String, (i32, i32), (i32, i32))| b.0 == pid && b.1 == title && b.2 == size;
     let before = BEFORE.lock().ok()?.iter().find(|b| known(b)).map(|b| b.3);
-    let at = crate::place::find(&ink, &crate::place::telling(controls, size), size, before)?;
+    let told = crate::place::telling(controls, size);
+    let works: Vec<_> = crate::tray::displays().iter().map(|d| d.work).collect();
+    let at = crate::place::berth(&ink, &told, size, &works).or_else(|| crate::place::find(&ink, &told, size, before))?;
     let mut all = BEFORE.lock().ok()?;
     all.retain(|b| !known(b));
     all.insert(0, (pid, title.to_owned(), size, at));

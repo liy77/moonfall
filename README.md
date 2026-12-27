@@ -10,7 +10,8 @@ A voice and desktop AI assistant in a floating liquid-glass bar.
 
 <p>
   <img src="https://img.shields.io/badge/Windows-ready-0b84ff?style=for-the-badge" alt="Windows: ready" />
-  <img src="https://img.shields.io/badge/macOS%20%7C%20Linux-experimental-64748b?style=for-the-badge" alt="macOS and Linux: experimental" />
+  <img src="https://img.shields.io/badge/Linux-ready-0b84ff?style=for-the-badge" alt="Linux: ready" />
+  <img src="https://img.shields.io/badge/macOS-experimental-64748b?style=for-the-badge" alt="macOS: experimental" />
   <img src="https://img.shields.io/badge/UI-MocidaUI-6c5ce7?style=for-the-badge" alt="UI: MocidaUI" />
   <img src="https://img.shields.io/badge/Code-Mikasa-e11d48?style=for-the-badge" alt="Code: Mikasa" />
   <img src="https://img.shields.io/badge/License-MIT%20%2B%20No%20Claude-16a34a?style=for-the-badge" alt="License" />
@@ -75,13 +76,13 @@ A floating bar with live desktop refraction, sound waves, activity log and text 
 <td width="50%" valign="top">
 
 ### 🤝 Between apps
-Drags a file from its folder into a chat or an e-mail, messages a person in WhatsApp, Telegram, Discord, Slack or Teams (always asking first), and takes the result of one thing to another place.
+Finds the file you name and drags it into a chat, an e-mail or another window, holds and drags cards, sliders and drawings, messages a person in WhatsApp, Telegram, Discord, Slack or Teams (always asking first), and takes the result of one thing to another place.
 
 </td>
 <td width="50%" valign="top">
 
 ### 🎵 Plays rhythm games
-Circles, sliders and spinners, or falling lanes: she watches the screen and plays in time, on Windows and Linux (X11). Online rankings forbid bots, so play offline.
+Circles, sliders and spinners, or falling lanes: she watches the screen and plays in time, on Windows and Linux. Online rankings forbid bots, so play offline.
 
 </td>
 </tr>
@@ -112,7 +113,8 @@ She shows what she is doing, and while idle she follows your mouse with her eyes
 > "Open YouTube in my browser"
 > "Scroll the feed until I tell you to stop"
 > "Open the last site about Rust I visited"
-> "Drag the contract PDF into the chat with Ana"
+> "Drag the contract PDF into WhatsApp"
+> "Drag the 'Buy milk' card to Done"
 > "Tell João on Discord I'll be 10 minutes late"
 > "Sum up this page and save it to a file"
 > "Remember that my favorite browser is Firefox"
@@ -143,7 +145,16 @@ cd dist/rust; cargo test --profile native
 
 ### Linux
 
-Luna reads the buttons and fields of other apps through the desktop's accessibility service (AT-SPI), which she turns on when she starts. Open your browser after her, and start Chromium browsers with `--force-renderer-accessibility` so that they also show what is inside the pages. X11 gives the best results; under Wayland, moving windows and dragging depend on the desktop.
+Clone the three repositories in the same places as above, then:
+
+```bash
+tools/build-linux.sh --packages     # the packages for Debian/Ubuntu, Fedora and Arch
+tools/build-linux.sh --install      # builds dist/MoonFall and adds it to your applications menu
+```
+
+- Luna reads the buttons and fields of other apps through the desktop's accessibility service (AT-SPI), which she turns on when she starts. Open your browser after her, and start Chromium browsers with `--force-renderer-accessibility` so that they also show what is inside the pages.
+- **X11:** everything works without further permissions.
+- **Wayland:** the desktop asks once whether to share the screen. Turn on **Allow Remote Interaction** and keep **Remember This Selection** checked, or Luna can see but not click, type or drag. Tested on GNOME. Desktops whose portal has no remote control (Sway and other wlroots compositors) let her answer and read, but not act; use an X11 session there.
 
 ## 🗂️ Project layout
 

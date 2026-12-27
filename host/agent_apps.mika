@@ -412,7 +412,7 @@ impl Turn<'_> {
                 if !self.page_is_safe(&[path, folder], snapshot) {
                     return Some(false)
                 }
-                if !self.confirm(&format!("Mover {} para {}", short(path, 70), short(folder, 50))) {
+                if !self.confirm(&format!("Mover {} para {}", brief_path(path), brief_path(folder))) {
                     return Some(self.refused())
                 }
                 match desk::move_file(path, folder) {

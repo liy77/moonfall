@@ -73,6 +73,13 @@ struct State {
 /// How a memory note starts in the activity log; those lines also stay under the reply.
 const MEMO: &str = "✎ Anotando na memória: "
 
+/// Steps that go through the mouse or the keyboard themselves; a button can also be pressed
+/// through the accessibility service.
+#[cfg(target_os = "linux")]
+func bool needs_hands(line: &Line) {
+    return matches!(line, Line::Move { .. } | Line::Drag { .. } | Line::Hold { .. } | Line::Haul { .. } | Line::Scroll { .. } | Line::Press(_) | Line::Type { .. } | Line::DropFile { .. } | Line::Play(_))
+}
+
 func void log_activity(state: &Arc<Mutex<State>>, text: &str) {
     if let Ok(mut s) = state.lock() {
         line = short(text, 56)
@@ -101,6 +108,15 @@ pub struct AgentHost {
     asked: Option<(String, String)>,
     /// Said aloud while the turn ran: the turn stops and the request runs again with it.
     correction: Option<String>,
+}
+
+/// The end of a path, which tells files apart, for a question in the narrow pill.
+func String brief_path(path: &str) {
+    let parts: Vec<&str> = path.split(['/', '\\']).filter(|p| !p.is_empty()).collect()
+    if parts.len() < 3 {
+        return short(path, 60)
+    }
+    return format!("…/{}/{}", short(parts[parts.len() - 2], 24), short(parts[parts.len() - 1], 44))
 }
 
 func String short(text: &str, max: usize) {
@@ -208,7 +224,7 @@ impl AgentHost {
             Ok(mut s) => (s.title.clone(), s.detail.clone(), s.phase, s.outcome.take(), s.reaction, s.log.clone()),
             Err(_) => (String::new(), String::new(), 1, Some(Outcome::Message("O agente parou de responder.".into())), 0, Vec::new()),
         }
-        lines = log.iter().filter(|l| **l != title).cloned().collect::<Vec<_>>()
+        lines = log.iter().filter(|l| **l != title).map(i18n::tr).collect::<Vec<_>>()
         if b.get("pillLog").unwrap_or_default() != lines.join("\n") {
             b.set("pillLog", lines.join("\n"))
             b.set_i32("pillLogLines", lines.len() as i32);
@@ -316,7 +332,7 @@ impl AgentHost {
             }
         }
         // What was noted about the person stays visible under the reply.
-        noted = log.iter().filter(|l| l.starts_with(MEMO)).cloned().collect::<Vec<_>>().join("\n")
+        noted = log.iter().filter(|l| l.starts_with(MEMO)).map(i18n::tr).collect::<Vec<_>>().join("\n")
         if !noted.is_empty() && b.get_i32("pillAgent") >= 3 {
             shown = b.get("pillDetail").unwrap_or_default().to_owned()
             b.set("pillDetail", format!("{shown}\n{noted}"));
@@ -1201,7 +1217,7 @@ impl Turn<'_> {
                     self.outcome = Some(Outcome::Message("Esta página tem texto tentando dar ordens. Por segurança, não mudo arquivos a partir dela.".into()))
                     return false
                 }
-                if !self.confirm(&format!("Alterar {}: “{}” por “{}”", short(&path, 60), short(&old, 40), short(&new, 40))) {
+                if !self.confirm(&format!("Alterar {}: “{}” por “{}”", brief_path(&path), short(&old, 40), short(&new, 40))) {
                     self.outcome = Some(if self.cancel.load(Ordering::SeqCst) { Outcome::Cancelled } else { Outcome::Message("Tudo bem, não mudei o arquivo.".into()) })
                     return false
                 }
@@ -1294,6 +1310,13 @@ impl Turn<'_> {
 
     /// Does one step. False when the round ends with it.
     func bool run(&mut self, line: Line, snapshot: Snapshot) {
+        #[cfg(target_os = "linux")]
+        if needs_hands(&line) {
+            if let Some(why) = crate::linux::shortcut::hands_tied() {
+                self.outcome = Some(Outcome::Message(why.into()))
+                return false
+            }
+        }
         match line {
             Line::Done => {
                 // Nothing is done when the last thing tried did not work.
