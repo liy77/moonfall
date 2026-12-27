@@ -131,7 +131,7 @@ const stage = document.querySelector(".stage");
 const heroNote = document.querySelector("#hero-note");
 const follower = document.querySelector("#follower");
 const face = document.querySelector("#follower-face");
-const mouseMotion = matchMedia("(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)");
+const mouseMotion = matchMedia("(min-width: 851px) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)");
 const LEAVE_AT = 72;
 let followX = 0, followY = 0, flight = 0;
 let mode = "hero", scheduled = false, happy = false, blink = false;
@@ -171,9 +171,11 @@ function applyLang(next) {
   scheduleFollow();
 }
 
+let compactBook = notebook.clientWidth < 490;
 function refreshNotebook() {
   if (mounting) return mounting;
   const requested = lang;
+  const wasCompact = compactBook;
   mounting = mountNotebook().catch((error) => {
     // Static controls keep the local recordings accessible on a failed module
     // fetch or in browsers that disable WebAssembly.
@@ -197,7 +199,7 @@ function refreshNotebook() {
     status.textContent = lang === "pt" ? "Ouça a Luna" : "Hear Luna";
   }).finally(() => {
     mounting = null;
-    if (requested !== lang) refreshNotebook();
+    if (requested !== lang || wasCompact !== compactBook) refreshNotebook();
   });
   return mounting;
 }
@@ -240,26 +242,33 @@ function paintGaze() {
 
 function fitNotebook() {
   const width = notebook.clientWidth;
-  const scale = Math.min(1, width / 560);
+  const compact = width < 490;
+  if (compact !== compactBook) {
+    compactBook = compact;
+    refreshNotebook();
+  }
+  notebook.classList.toggle("compact", compact);
+  const scale = width / (compact ? 320 : 560);
   scaleBox.style.transform = `scale(${scale})`;
-  notebook.style.height = `${280 * scale}px`;
+  notebook.style.height = `${(compact ? 194 : 280) * scale}px`;
   const faceArt = document.querySelector("#notebook-face");
   if (faceArt) {
-    faceArt.style.left = `${28 * scale}px`;
-    faceArt.style.top = `${72 * scale}px`;
-    faceArt.style.width = `${128 * scale}px`;
-    faceArt.style.height = `${128 * scale}px`;
+    faceArt.style.left = `${(compact ? 14 : 28) * scale}px`;
+    faceArt.style.top = `${(compact ? 22 : 72) * scale}px`;
+    faceArt.style.width = `${(compact ? 80 : 128) * scale}px`;
+    faceArt.style.height = `${(compact ? 80 : 128) * scale}px`;
   }
   const line = document.querySelector("#notebook-line");
   if (line) {
-    line.style.fontSize = Math.max(15, 24 * scale) + "px";
-    line.style.left = `${176 * scale}px`;
-    line.style.top = `${108 * scale}px`;
+    line.style.fontSize = Math.max(15, (compact ? 18 : 24) * scale) + "px";
+    line.style.width = ((compact ? 201 : 365) * scale) + "px";
+    line.style.left = `${(compact ? 105 : 176) * scale}px`;
+    line.style.top = `${(compact ? 62 : 108) * scale}px`;
   }
 }
 
 async function mountNotebook() {
-  const file = lang === "pt" ? "luna.mui?v=21" : "luna-en.mui?v=21";
+  const file = (lang === "pt" ? "luna" : "luna-en") + (compactBook ? "-compact" : "") + ".mui?v=25";
   const [{ mount }, source] = await Promise.all([
     import("./play/host.js?v=24"),
     fetch(file).then((res) => {
@@ -512,7 +521,7 @@ function scheduleFollow() {
 function updateFollower() {
   scheduled = false;
   const el = pointerInside ? document.elementFromPoint(pointerX,pointerY) : null;
-  happy = Boolean(el?.closest(".actions a, #baixar a")) && !document.body.classList.contains("intro-lock");
+  happy = (touchSmile || Boolean(el?.closest(".actions a, #baixar a"))) && !document.body.classList.contains("intro-lock");
   stage.classList.toggle("is-happy", happy && mode === "hero");
   follower.classList.toggle("is-happy", happy && mode === "follow");
   follower.classList.toggle("is-clear", !happy && Boolean(el?.closest("video, #notebook")));
@@ -588,6 +597,7 @@ document.addEventListener("visibilitychange", hideDart);
 document.documentElement.addEventListener("pointerleave", hideDart);
 finePointer.addEventListener("change", hideDart);
 reduceDart.addEventListener("change", hideDart);
+let touchSmile = false, smileTimer;
 function track(event) {
   showDart(event);
   pointerX = event.clientX;
@@ -598,6 +608,12 @@ function track(event) {
 addEventListener("pointermove", track, {passive:true});
 addEventListener("pointerdown", event => {
   track(event);
+  if (!mouseMotion.matches && event.target.closest(".stage, .actions a, #notebook button")) {
+    touchSmile = true;
+    clearTimeout(smileTimer);
+    smileTimer = setTimeout(() => { touchSmile = false; pointerInside = false; scheduleFollow(); }, 950);
+    scheduleFollow();
+  }
   if (!mouseMotion.matches || event.pointerType !== "mouse" || event.button !== 0 || document.fullscreenElement) return;
   const tap = document.createElement("i");
   tap.className = "dart-tap";

@@ -329,3 +329,74 @@ html.dart-on .moon-dart { visibility: visible }
 }
 .notebook-basic button:last-child { left: 308px; width: 150px }
 .notebook-basic button:hover, .notebook-basic button:focus-visible { background: #58529a }
+
+/* On narrow screens Luna stays in the hero so she never covers a link. */
+@media (max-width:850px) {
+  .sheet { margin-inline:clamp(7px,2.4vw,16px); padding-inline:clamp(14px,4.6vw,32px); box-shadow:3px 4px 0 var(--shadow) }
+  .top { gap:6px 9px }
+  .top button,.brand,nav a,.ink,.get em,#sound { min-height:44px; display:inline-flex; align-items:center; justify-content:center }
+  nav { border-block:1px dashed var(--dot); min-height:46px; gap:4px; font-size:clamp(15px,4.2vw,18px) }
+  nav a { padding-inline:2px; white-space:nowrap }
+  .follower { display:none }
+  .stage.is-empty img { visibility:visible }
+  .film { margin-inline:0; padding:4px }
+  .film::before,.film::after { width:46px; height:14px }
+  .film::before { left:-10px }
+  .film::after { right:-10px }
+  #sound { top:50%; bottom:auto; transform:translate(-50%,-50%); padding:6px 16px }
+  #sound[hidden] { display:none }
+  .get { grid-template-columns:minmax(0,1fr) auto; gap:2px 10px; padding-block:16px }
+  .get em { min-width:80px }
+  .get span { grid-row:2; grid-column:1 / -1; text-wrap:pretty }
+  .notebook-col { min-width:0 }
+  h1,h2 { text-wrap:balance }
+  .prompts button { min-height:48px }
+  .shots { gap:34px }
+  .photo { min-width:0; padding:8px }
+}
+@media (max-width:650px) {
+  .sheet { padding-top:9px; padding-bottom:max(24px,env(safe-area-inset-bottom)); margin-bottom:14px }
+  .top button { border-width:1.5px; border-radius:14px }
+  .brand { font-size:clamp(23px,6.8vw,28px) }
+  .hero { gap:0; margin:19px 0 28px; grid-template-columns:minmax(0,1fr) }
+  .hero > div { display:contents }
+  .stage { order:-1; width:clamp(124px,39vw,170px); margin:0 auto 4px }
+  .stage::before { inset:22% 0 20% }
+  .stage::after { top:0; right:0; font-size:29px }
+  .stage figcaption { position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden }
+  h1 { font-size:clamp(45px,12.8vw,64px); letter-spacing:-1px }
+  .hero p { font-size:clamp(18px,5.2vw,22px); line-height:1.25; margin:10px auto 19px; text-wrap:pretty; max-width:32ch }
+  .actions { gap:9px; margin-bottom:14px }
+  .actions .ink { font-size:clamp(16px,4.4vw,19px); padding-inline:10px; min-height:48px }
+  .hero small { font-size:15px; line-height:1.55; text-wrap:balance }
+  .hero kbd { font-size:14px; white-space:nowrap }
+  h2 { font-size:clamp(34px,9.5vw,43px); margin-bottom:20px }
+  main > section:not(.hero) { margin-top:44px; scroll-margin-top:18px }
+  .prompts { gap:10px; font-size:clamp(19px,5.4vw,23px) }
+  .prompts button { padding:11px 14px; line-height:1.2; text-wrap:pretty }
+  .examples { gap:30px }
+  .facts { gap:24px; margin-top:30px }
+  .facts h2 { font-size:29px; line-height:1.2; margin-bottom:8px }
+  .photo figcaption { font-size:17px; line-height:1.25; padding:0 5px }
+  .shots { margin-top:28px }
+  footer { gap:8px; line-height:1.35 }
+  .get strong { font-size:25px }
+  .get span { font-size:17px }
+  .notebook { margin-inline:auto }
+  .notebook-col .fine { text-align:center }
+}
+@media (max-width:355px) {
+  .actions { display:grid; gap:10px }
+  .hero .actions .ink { width:100%; font-size:18px }
+  .top { gap:5px }
+  .top button { padding-inline:8px }
+  nav { font-size:14px }
+  .brand img { width:25px; height:25px }
+  .sheet { padding-inline:12px }
+}
+.notebook.compact #notebook-scale { width:320px; height:194px }
+.notebook.compact .mui button,.notebook.compact .mui button.painted { font-size:19px !important; min-height:52px !important }
+.notebook.compact .notebook-basic strong { left:105px; top:25px; font-size:20px }
+.notebook.compact .notebook-basic button { left:16px; top:124px; width:136px; height:52px }
+.notebook.compact .notebook-basic button:last-child { left:166px; width:136px }
+@media (prefers-reduced-motion:reduce) { .stage.is-happy img { animation:none } }

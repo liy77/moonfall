@@ -1,0 +1,20 @@
+// A small notebook panel rendered by MocidaUI in the browser.
+// Button handlers here only assign values the web runtime accepts.
+App() {
+  title: "Luna's notebook"
+  width: 320
+  height: 194
+  background: #f7f8fc
+  entry: Notebook
+}
+
+view Notebook() {
+  mut taps = signal(0)
+  Stack(freeLayout: true, width: 320, height: 194) {
+    Rectangle(x: 0, y: 0, width: 320, height: 194, radius: 0, background: #f7f8fc)
+    Image("assets/luna/gaze-12.png", x: 14, y: 22, width: 80, height: 80, fillMode: fit)
+    Text("Luna's notebook", x: 105, y: 25, size: 20, weight: bold, color: #1b2438)
+    Button("Say hi", x: 16, y: 124, width: 136, height: 52, onClick: { taps += 1 })
+    Button("Ask me", x: 166, y: 124, width: 136, height: 52, onClick: { taps += 1 })
+  }
+}
