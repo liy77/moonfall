@@ -1356,6 +1356,16 @@ pub func Option<usize> cursor_display() {
 }
 
 /// The 1-based position in `displays()` of the monitor the pill is on, while it is open.
+/// Where the pill is on the screen, while it is open.
+pub func Option<(i32, i32, i32, i32)> pill_bounds() {
+    main = MAIN.load(Ordering::SeqCst)
+    mut r = Rect::default()
+    if main == 0 || !PILL.load(Ordering::SeqCst) || unsafe { GetWindowRect(main, &mut r) } == 0 {
+        return None
+    }
+    return Some((r.left, r.top, r.right, r.bottom))
+}
+
 pub func Option<usize> pill_display() {
     main = MAIN.load(Ordering::SeqCst)
     if main == 0 || !PILL.load(Ordering::SeqCst) {
@@ -2267,7 +2277,9 @@ mod imp {
     #[cfg(target_os = "linux")]
     func void paint_over(pixels: &mut [u32], w: i32, h: i32, scale: f32) {
         paint_waves(pixels, w, h, scale)
-        super::draw_app_icon(pixels, w, h, scale);
+        if !crate::prefs::mascot() {
+            super::draw_app_icon(pixels, w, h, scale);
+        }
     }
 
     /// Listening waves, painted before the pill is keyed, matching the Windows layer.
@@ -2507,6 +2519,16 @@ mod imp {
     pub func Option<usize> cursor_display() {
         let (x, y) = (*CURSOR.lock().ok()?)?
         return displays().iter().position(|d| inside(d.bounds, x, y)).map(|i| i + 1)
+    }
+
+    /// Where the pill is on the screen, while it is open.
+    #[cfg(target_os = "linux")]
+    pub func Option<(i32, i32, i32, i32)> pill_bounds() {
+        if !PILL.load(Ordering::SeqCst) {
+            return None
+        }
+        f = (*FRAME.lock().ok()?)?
+        return Some((f.x, f.y, f.x + f.width, f.y + f.height))
     }
 
     pub func Option<usize> pill_display() {

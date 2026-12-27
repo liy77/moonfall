@@ -350,66 +350,221 @@ pub func Option<bool> sound_playing() {
     }
 }
 
-/// The microphone through the system's echo canceller: a source PipeWire already filters
-/// (`*echo-cancel*`), or the PulseAudio filter asked for on the stream (`filter.want`), which
-/// also suppresses noise. Err when no PulseAudio/PipeWire is there, so the plain mic is used.
+/// A recording through PulseAudio or PipeWire, whose samples gather in `heard`.
+#[cfg(target_os = "linux")]
+struct Tap {
+    child: std::process::Child,
+    heard: std::sync::Arc<Heard>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Heard {
+    sound: std::sync::Mutex<Sound>,
+    more: std::sync::Condvar,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Sound {
+    /// The samples not used yet, and the number of the first one since the start.
+    samples: std::collections::VecDeque<i16>,
+    first: i64,
+    ended: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl Sound {
+    func i64 end(&self) {
+        return self.first + self.samples.len() as i64
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Tap {
+    func std::io::Result<Tap> open(device: Option<&str>, name: &str) {
+        import { Read } from @io
+        import { Command, Stdio } from @process
+        mut command = Command::new("pacat")
+        command.args(["--record", "--raw", "--format=s16le", "--rate=16000", "--channels=1", "--latency-msec=20", "--client-name=MoonFall"]).arg(format!("--stream-name={name}"))
+        if let Some(device) = device {
+            command.arg(format!("--device={device}"));
+        }
+        mut child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?
+        mut stdout = child.stdout.take().ok_or(std::io::ErrorKind::BrokenPipe)?
+        heard: std::sync::Arc<Heard> = std::sync::Arc::default()
+        to = heard.clone()
+        std::thread::Builder::new().name("moonfall-sound".into()).spawn(move || {
+            mut raw = [0u8; 1280]
+            mut kept = 0
+            loop {
+                n = stdout.read(&mut raw[kept..]).unwrap_or(0)
+                if let Ok(mut sound) = to.sound.lock() {
+                    if n == 0 {
+                        sound.ended = true;
+                    } else {
+                        full = (kept + n) / 2 * 2
+                        sound.samples.extend(raw[..full].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])))
+                        kept = kept + n - full
+                        if kept == 1 {
+                            raw[0] = raw[full]
+                        }
+                        // Nobody is taking it: only the last seconds are worth keeping.
+                        extra = sound.samples.len().saturating_sub(64000)
+                        sound.samples.drain(..extra)
+                        sound.first += extra as i64;
+                    }
+                }
+                to.more.notify_all()
+                if n == 0 {
+                    break
+                }
+            }
+        })?
+        return Ok(Tap { child, heard })
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Tap {
+    func void drop(&mut self) {
+        let _ = self.child.kill()
+        let _ = self.child.wait();
+    }
+}
+
+/// The speakers in use, by the name of what listens to them.
+#[cfg(target_os = "linux")]
+func Option<String> speakers() {
+    out = std::process::Command::new("pactl").env("LC_ALL", "C").arg("info").stderr(std::process::Stdio::null()).output().ok()?
+    text = String::from_utf8_lossy(&out.stdout).into_owned()
+    return text.lines().find_map(|l| l.strip_prefix("Default Sink: ")).map(|n| format!("{}.monitor", n.trim())).filter(|n| n != ".monitor" && n != "@DEFAULT_SINK@.monitor")
+}
+
+/// The microphone without what this PC is playing, and with less noise when asked: from a source
+/// the system already filters (`*echo-cancel*`), or cleaned here with the sound of the speakers.
+/// Err when no PulseAudio/PipeWire is there, so the plain microphone is used.
 #[cfg(target_os = "linux")]
 pub func Result<(), String> run(
     microphone: Option<&str>,
-    _reduce_noise: bool,
+    reduce_noise: bool,
     running: &std::sync::atomic::AtomicBool,
     on_audio: &mut dyn FnMut(&[i16]),
 ) {
-    import { Read } from @io
     import { Command, Stdio } from @process
+    import { Duration, Instant } from @time
+    import {BLOCK, Canceller} from crate::echo
+    // How much later the speakers' sound may reach us than the microphone's.
+    const AHEAD: i64 = 480
     sources = Command::new("pactl").env("LC_ALL", "C").args(["list", "short", "sources"]).stderr(Stdio::null()).output().map_err(|_| "sem PulseAudio".to_owned())?
     if !sources.status.success() {
         return Err("sem PulseAudio".into())
     }
     text = String::from_utf8_lossy(&sources.stdout).into_owned()
     filtered = text.lines().filter_map(|l| l.split('\t').nth(1)).find(|name| name.contains("echo-cancel") && !name.ends_with(".monitor")).map(str::to_owned)
-    mut command = Command::new("pacat")
-    command.args(["--record", "--raw", "--format=s16le", "--rate=16000", "--channels=1", "--latency-msec=30", "--property=filter.want=echo-cancel", "--property=media.role=phone"])
-    if let Some(source) = filtered {
-        command.arg(format!("--device={source}"));
-    } else if let Some(name) = microphone {
-        device = crate::voice::pulse_source(name)
-        if let Some(id) = device {
-            command.arg(format!("--device={id}"));
-        }
-    }
-    mut child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_| "pacat ausente".to_owned())?
-    let Some(mut stdout) = child.stdout.take() else {
-        let _ = child.kill()
-        return Err("pacat sem saída".into())
-    }
-    mut raw = [0u8; 1920]
-    mut carry: Option<u8> = None
-    mut block: Vec<i16> = Vec::with_capacity(960)
-    mut result = Ok(())
+    mut output = if filtered.is_none() { speakers() } else { None }
+    device = filtered.or_else(|| microphone.and_then(crate::voice::pulse_source))
+    mic = Tap::open(device.as_deref(), "Microfone").map_err(|_| "pacat ausente".to_owned())?
+    mut played = output.as_deref().and_then(|d| Tap::open(Some(d), "Som do PC").ok())
+    mut cleaner = Canceller::new(reduce_noise)
+    // Which sample of the speakers goes with sample 0 of the microphone.
+    mut offset: Option<i64> = None
+    mut drift = 0f32
+    mut checked = Instant::now()
+    mut block = [0i16; BLOCK]
+    mut playing = [0i16; BLOCK]
     while running.load(std::sync::atomic::Ordering::Relaxed) {
-        n = match stdout.read(&mut raw) {
-            Ok(0) | Err(_) => {
-                result = Err("a gravação parou".to_owned())
-                break
+        let (start, latest) = {
+            let Ok(sound) = mic.heard.sound.lock() else { break }
+            let Ok((mut sound, _)) = mic.heard.more.wait_timeout_while(sound, Duration::from_millis(200), |s| s.samples.len() < BLOCK && !s.ended) else { break }
+            if sound.samples.len() < BLOCK {
+                if sound.ended {
+                    return Err("a gravação parou".into())
+                }
+                continue
             }
-            Ok(n) => n,
+            for (b, s) in block.iter_mut().zip(sound.samples.drain(..BLOCK)) {
+                *b = s
+            }
+            let start = sound.first
+            sound.first += BLOCK as i64
+            (start, sound.end())
         }
-        block.clear()
-        mut bytes = &raw[..n]
-        if let Some(low) = carry.take() {
-            block.push(i16::from_le_bytes([low, bytes[0]]))
-            bytes = &bytes[1..]
+        playing.fill(0)
+        if let Some(tap) = &played {
+            if let Ok(mut sound) = tap.heard.sound.lock() {
+                if sound.first > 0 || !sound.samples.is_empty() {
+                    // Both arrive in lumps; what matters is where they stand on average.
+                    apart = (sound.end() - latest) as f32
+                    known = match offset {
+                        Some(o) => {
+                            drift = 0.98 * drift + 0.02 * (apart - (o - AHEAD) as f32)
+                            if drift.abs() > 960.0 { None } else { Some(o) }
+                        }
+                        None => None,
+                    }
+                    let from = known.unwrap_or_else(|| {
+                        drift = 0.0
+                        apart as i64 + AHEAD
+                    })
+                    offset = Some(from)
+                    want = start + from
+                    end = Instant::now() + Duration::from_millis(60)
+                    while sound.end() < want + BLOCK as i64 && !sound.ended {
+                        left = end.saturating_duration_since(Instant::now())
+                        if left.is_zero() {
+                            break
+                        }
+                        sound = match tap.heard.more.wait_timeout(sound, left) {
+                            Ok((s, _)) => s,
+                            Err(_) => return Err("som do PC".into()),
+                        }
+                    }
+                    for (i, p) in playing.iter_mut().enumerate() {
+                        at = want + i as i64 - sound.first
+                        if at >= 0 {
+                            *p = sound.samples.get(at as usize).copied().unwrap_or(0)
+                        }
+                    }
+                    used = (want + BLOCK as i64 - sound.first).clamp(0, sound.samples.len() as i64)
+                    sound.samples.drain(..used as usize)
+                    sound.first += used;
+                }
+            }
         }
-        block.extend(bytes.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])))
-        if bytes.len() % 2 == 1 {
-            carry = bytes.last().copied()
+        on_audio(&cleaner.block(&block, &playing))
+        // The person may switch to a headset in the middle.
+        if output.is_some() && checked.elapsed() > Duration::from_secs(5) {
+            checked = Instant::now()
+            now = speakers()
+            if now.is_some() && now != output {
+                played = now.as_deref().and_then(|d| Tap::open(Some(d), "Som do PC").ok())
+                output = now
+                offset = None;
+            }
         }
-        on_audio(&block)
     }
-    let _ = child.kill()
-    let _ = child.wait()
-    return result
+    return Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    /// Records `MF_AEC_SECONDS` into `MF_AEC_OUT`; run by hand with a sound server.
+    #[test]
+    #[ignore]
+    func void records_without_the_echo() {
+        import { AtomicBool, Ordering } from @atomic
+        seconds: usize = std::env::var("MF_AEC_SECONDS").unwrap().parse().unwrap()
+        running = AtomicBool::new(true)
+        mut all: Vec<u8> = Vec::new()
+        super::run(None, std::env::var("MF_AEC_NOISE").is_ok(), &running, &mut |b| {
+            all.extend(b.iter().flat_map(|s| s.to_le_bytes()))
+            if all.len() > seconds * 32000 {
+                running.store(false, Ordering::Relaxed);
+            }
+        }).unwrap()
+        std::fs::write(std::env::var("MF_AEC_OUT").unwrap(), all).unwrap();
+    }
 }
 
 /// Core Audio has no echo canceller for an input queue; the plain microphone is used.

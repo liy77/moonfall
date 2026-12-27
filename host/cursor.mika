@@ -1073,7 +1073,13 @@ impl Balloon {
             flip = true
             x = anchor.0 - px(8.) - w + m
         }
-        let y = (anchor.1 + px(6.) - apex_y).clamp(work.1, (work.3 - h).max(work.1))
+        mut y = (anchor.1 + px(6.) - apex_y).clamp(work.1, (work.3 - h).max(work.1))
+        // Never over the pill, which says what is happening too.
+        if let Some(pill) = crate::tray::pill_bounds() {
+            if x < pill.2 && x + w > pill.0 && y < pill.3 && y + h > pill.1 {
+                y = if pill.3 + h <= work.3 { pill.3 } else { pill.1 - h };
+            }
+        }
         let apex_y = anchor.1 + px(6.) - y
 
         body_left = if flip { m } else { m + tail }

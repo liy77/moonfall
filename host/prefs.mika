@@ -30,6 +30,13 @@ pub func i32 pill_pos() {
     return THEME_VALUES[2].load(Ordering::SeqCst)
 }
 
+/// Whether Luna shows in the pill, instead of the logo.
+#[cfg(target_os = "linux")]
+pub func bool mascot() {
+    load()
+    return VALUES[4].load(Ordering::Relaxed)
+}
+
 /// The monitor the pill opens on: 0 the one under the pointer, -1 the primary, N the Nth.
 static MONITOR: AtomicI32 = AtomicI32::new(0)
 
