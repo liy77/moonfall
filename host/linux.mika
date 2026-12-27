@@ -1,0 +1,712 @@
+// What Windows gives MoonFall by itself and a Linux desktop answers through D-Bus and GTK: the
+// vault for keys and logins (Secret Service: GNOME Keyring, KWallet, KeePassXC), the icon in the
+// tray with its menu (StatusNotifierItem), and the icons of the installed apps.
+
+import { c_char, c_int, c_void } from @c
+import { CStr, CString } from @ffi
+
+func CString cstr(text: &str) {
+    return CString::new(text.replace('\0', "")).unwrap_or_default()
+}
+
+/// Whether there is a session bus; without one asking it would start one or wait.
+func bool has_bus() {
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some_and(|a| !a.is_empty()) {
+        return true
+    }
+    return std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| std::path::Path::new(&d).join("bus").exists())
+}
+
+/// Keys and logins in the desktop's own vault. Everything is read once, at the start, so that
+/// nothing on the screen ever waits for it; the names (never the keys) are kept in an index.
+pub mod vault {
+    import {cstr, c_char, c_int, c_void, has_bus} from super
+    import { HashMap } from @collections
+    import { PathBuf } from @path
+    import { Condvar, Mutex, OnceLock } from @sync
+    import { Duration, Instant } from @time
+
+    #[repr(C)]
+    struct Attribute {
+        name: *const c_char,
+        kind: c_int,
+    }
+
+    #[repr(C)]
+    struct Schema {
+        name: *const c_char,
+        flags: c_int,
+        attributes: [Attribute; 32],
+        reserved: c_int,
+        more: [*mut c_void; 7],
+    }
+
+    extern "C" {
+        fn dlopen(name: *const c_char, flags: c_int) -> *mut c_void;
+        fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+
+    #[link(name = "glib-2.0")]
+    extern "C" {
+        fn g_hash_table_new(hash: *const c_void, equal: *const c_void) -> *mut c_void;
+        fn g_hash_table_insert(table: *mut c_void, key: *const c_void, value: *const c_void) -> c_int;
+        fn g_hash_table_unref(table: *mut c_void);
+        fn g_str_hash(text: *const c_void) -> u32;
+        fn g_str_equal(a: *const c_void, b: *const c_void) -> c_int;
+        fn g_error_free(error: *mut c_void);
+    }
+
+    type Store = unsafe extern "C" fn(*const Schema, *mut c_void, *const c_char, *const c_char, *const c_char, *mut c_void, *mut *mut c_void) -> c_int
+    type Lookup = unsafe extern "C" fn(*const Schema, *mut c_void, *mut c_void, *mut *mut c_void) -> *mut c_char
+    type Clear = unsafe extern "C" fn(*const Schema, *mut c_void, *mut c_void, *mut *mut c_void) -> c_int
+    type Free = unsafe extern "C" fn(*mut c_char)
+
+    struct Secrets {
+        store: Store,
+        lookup: Lookup,
+        clear: Clear,
+        free: Free,
+    }
+
+    /// The library, when this desktop has it.
+    func Option<&'static Secrets> secrets() {
+        static LIBRARY: OnceLock<Option<Secrets>> = OnceLock::new()
+        return LIBRARY.get_or_init(|| {
+            if !has_bus() {
+                return None
+            }
+            unsafe {
+                library = dlopen(cstr("libsecret-1.so.0").as_ptr(), 2)
+                if library.is_null() {
+                    return None
+                }
+                find = |name: &str| {
+                    found = dlsym(library, cstr(name).as_ptr())
+                    (!found.is_null()).then_some(found)
+                }
+                return Some(Secrets {
+                    store: std::mem::transmute::<*mut c_void, Store>(find("secret_password_storev_sync")?),
+                    lookup: std::mem::transmute::<*mut c_void, Lookup>(find("secret_password_lookupv_sync")?),
+                    clear: std::mem::transmute::<*mut c_void, Clear>(find("secret_password_clearv_sync")?),
+                    free: std::mem::transmute::<*mut c_void, Free>(find("secret_password_free")?),
+                })
+            }
+        }).as_ref()
+    }
+
+    /// Runs `ask` with the schema and the attributes of one entry; None when the vault failed.
+    func Option<T> with_entry<T>(host: &str, ask: impl FnOnce(&Secrets, &Schema, *mut c_void, *mut *mut c_void) -> T) {
+        library = secrets()?
+        let (name, key, value) = (cstr("app.moonfall.Login"), cstr("host"), cstr(host))
+        unsafe {
+            mut schema: Schema = std::mem::zeroed()
+            schema.name = name.as_ptr()
+            schema.attributes[0] = Attribute { name: key.as_ptr(), kind: 0 }
+            table = g_hash_table_new(g_str_hash as *const c_void, g_str_equal as *const c_void)
+            g_hash_table_insert(table, key.as_ptr().cast(), value.as_ptr().cast())
+            mut error: *mut c_void = std::ptr::null_mut()
+            result = ask(library, &schema, table, &mut error)
+            g_hash_table_unref(table)
+            if !error.is_null() {
+                g_error_free(error)
+                return None
+            }
+            return Some(result)
+        }
+    }
+
+    func bool store(host: &str, secret: &str) {
+        let (label, password) = (cstr(&format!("MoonFall: {host}")), cstr(secret))
+        return with_entry(host, |s, schema, table, error| unsafe {
+            (s.store)(schema, table, std::ptr::null(), label.as_ptr(), password.as_ptr(), std::ptr::null_mut(), error)
+        }) == Some(1)
+    }
+
+    func Option<String> lookup(host: &str) {
+        return with_entry(host, |s, schema, table, error| unsafe {
+            found = (s.lookup)(schema, table, std::ptr::null_mut(), error)
+            if found.is_null() {
+                return None
+            }
+            text = std::ffi::CStr::from_ptr(found).to_string_lossy().into_owned()
+            (s.free)(found)
+            Some(text)
+        }).flatten()
+    }
+
+    func PathBuf folder() {
+        return crate::platform::data_dir().join("secrets")
+    }
+
+    func PathBuf file(host: &str) {
+        safe: String = host.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect()
+        return folder().join(safe)
+    }
+
+    /// The names of what is in the vault, one per line.
+    func Vec<String> index() {
+        return std::fs::read_to_string(folder().join(".vault")).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+
+    func void remember(host: &str, there: bool) {
+        mut names = index()
+        names.retain(|n| n != host)
+        if there {
+            names.push(host.to_owned());
+        }
+        let _ = std::fs::create_dir_all(folder())
+        let _ = std::fs::write(folder().join(".vault"), names.join("\n"))
+    }
+
+    /// Without a vault: a file only this person can read.
+    func bool write_file(host: &str, secret: &str) {
+        import { Write } from @io
+        import {OpenOptionsExt} from @os::unix::fs
+        let _ = std::fs::create_dir_all(folder())
+        path = file(host)
+        let _ = std::fs::remove_file(&path)
+        return std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&path).and_then(|mut f| f.write_all(secret.as_bytes())).is_ok()
+    }
+
+    struct Cache {
+        known: Mutex<(bool, HashMap<String, String>)>,
+        ready: Condvar,
+    }
+
+    /// What is known; the first call starts reading the vault, which may ask the person to
+    /// unlock it. Keys that an earlier version left in files move into the vault.
+    func &'static Cache cache() {
+        static CACHE: OnceLock<Cache> = OnceLock::new()
+        static STARTED: std::sync::Once = std::sync::Once::new()
+        kept = CACHE.get_or_init(|| Cache { known: Mutex::new((false, HashMap::new())), ready: Condvar::new() })
+        STARTED.call_once(|| {
+            mut files: Vec<(String, String)> = Vec::new()
+            if let Ok(entries) = std::fs::read_dir(folder()) {
+                for entry in entries.flatten() {
+                    name = entry.file_name().to_string_lossy().into_owned()
+                    if !name.starts_with('.') {
+                        if let Ok(secret) = std::fs::read_to_string(entry.path()) {
+                            files.push((name, secret));
+                        }
+                    }
+                }
+            }
+            names = index()
+            if let Ok(mut known) = kept.known.lock() {
+                known.1.extend(files.iter().cloned())
+                known.0 = names.is_empty();
+            }
+            let _ = std::thread::Builder::new().name("moonfall-vault".into()).spawn(move || {
+                for name in &names {
+                    if let Some(secret) = lookup(name) {
+                        if let Ok(mut known) = kept.known.lock() {
+                            known.1.insert(name.clone(), secret);
+                        }
+                    }
+                }
+                if let Ok(mut known) = kept.known.lock() {
+                    known.0 = true
+                }
+                kept.ready.notify_all()
+                for (name, secret) in files {
+                    if store(&name, &secret) && lookup(&name).as_deref() == Some(secret.as_str()) {
+                        remember(&name, true)
+                        let _ = std::fs::remove_file(file(&name))
+                    }
+                }
+            })
+        })
+        return kept
+    }
+
+    /// Starts reading what is kept, before it is needed.
+    pub func void warm() {
+        cache();
+    }
+
+    pub func Option<String> read(host: &str) {
+        kept = cache()
+        end = Instant::now() + Duration::from_secs(3)
+        mut known = kept.known.lock().ok()?
+        while !known.0 && !known.1.contains_key(host) {
+            left = end.saturating_duration_since(Instant::now())
+            if left.is_zero() {
+                return None
+            }
+            known = kept.ready.wait_timeout(known, left).ok()?.0
+        }
+        return known.1.get(host).cloned()
+    }
+
+    pub func bool write(host: &str, secret: &str) {
+        if let Ok(mut known) = cache().known.lock() {
+            known.1.insert(host.to_owned(), secret.to_owned());
+        }
+        if store(host, secret) {
+            remember(host, true)
+            let _ = std::fs::remove_file(file(host))
+            return true
+        }
+        return write_file(host, secret)
+    }
+
+    pub func void delete(host: &str) {
+        if let Ok(mut known) = cache().known.lock() {
+            known.1.remove(host);
+        }
+        if index().iter().any(|n| n == host) {
+            with_entry(host, |s, schema, table, error| unsafe { (s.clear)(schema, table, std::ptr::null_mut(), error) })
+            remember(host, false);
+        }
+        let _ = std::fs::remove_file(file(host))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        /// Needs a session bus with an unlocked vault.
+        #[test]
+        #[ignore]
+        func void keeps_and_forgets() {
+            assert!(super::secrets().is_some())
+            std::fs::create_dir_all(super::folder()).unwrap()
+            std::fs::write(super::file("old.example"), "from a file").unwrap()
+            assert!(super::write("api.example", "chave-ç-1"))
+            assert_eq!(super::read("api.example").as_deref(), Some("chave-ç-1"))
+            assert_eq!(super::lookup("api.example").as_deref(), Some("chave-ç-1"))
+            assert!(!super::file("api.example").exists())
+            assert_eq!(super::read("old.example").as_deref(), Some("from a file"))
+            std::thread::sleep(std::time::Duration::from_millis(500))
+            assert!(!super::file("old.example").exists())
+            assert_eq!(super::lookup("old.example").as_deref(), Some("from a file"))
+            super::delete("api.example")
+            super::delete("old.example")
+            assert_eq!(super::lookup("api.example"), None)
+            assert_eq!(super::read("api.example"), None);
+        }
+    }
+}
+
+/// Icons of the installed apps, from the desktop's own icon theme.
+pub mod icons {
+    import {CString, cstr, c_char, c_int, c_void} from super
+
+    #[link(name = "gtk-3")]
+    extern "C" {
+        fn gtk_icon_theme_get_default() -> *mut c_void;
+        fn gtk_icon_theme_load_icon(theme: *mut c_void, name: *const c_char, size: c_int, flags: c_int, error: *mut *mut c_void) -> *mut c_void;
+    }
+
+    #[link(name = "gdk_pixbuf-2.0")]
+    extern "C" {
+        fn gdk_pixbuf_new_from_file(path: *const c_char, error: *mut *mut c_void) -> *mut c_void;
+        fn gdk_pixbuf_scale_simple(src: *const c_void, w: c_int, h: c_int, interp: c_int) -> *mut c_void;
+        fn gdk_pixbuf_get_width(pixbuf: *const c_void) -> c_int;
+        fn gdk_pixbuf_get_height(pixbuf: *const c_void) -> c_int;
+        fn gdk_pixbuf_get_n_channels(pixbuf: *const c_void) -> c_int;
+        fn gdk_pixbuf_get_rowstride(pixbuf: *const c_void) -> c_int;
+        fn gdk_pixbuf_get_pixels(pixbuf: *const c_void) -> *const u8;
+    }
+
+    #[link(name = "gobject-2.0")]
+    extern "C" {
+        fn g_object_unref(object: *mut c_void);
+    }
+
+    #[link(name = "glib-2.0")]
+    extern "C" {
+        fn g_idle_add(run: unsafe extern "C" fn(*mut c_void) -> c_int, data: *mut c_void) -> u32;
+        fn g_error_free(error: *mut c_void);
+    }
+
+    const FORCE_SIZE: c_int = 1 << 2
+    const HYPER: c_int = 3
+
+    /// A square of premultiplied 0xAARRGGBB pixels out of a picture, which is released.
+    unsafe func Option<Vec<u32>> square(picture: *mut c_void, size: i32) {
+        unsafe {
+            if picture.is_null() {
+                return None
+            }
+            mut picture = picture
+            if gdk_pixbuf_get_width(picture) != size || gdk_pixbuf_get_height(picture) != size {
+                scaled = gdk_pixbuf_scale_simple(picture, size, size, HYPER)
+                g_object_unref(picture)
+                if scaled.is_null() {
+                    return None
+                }
+                picture = scaled
+            }
+            let (channels, stride, data) = (gdk_pixbuf_get_n_channels(picture) as usize, gdk_pixbuf_get_rowstride(picture) as usize, gdk_pixbuf_get_pixels(picture))
+            mut out = Vec::with_capacity((size * size) as usize)
+            for y in 0..size as usize {
+                for x in 0..size as usize {
+                    p = std::slice::from_raw_parts(data.add(y * stride + x * channels), channels)
+                    a = if channels == 4 { p[3] as u32 } else { 255 }
+                    m = |c: u8| (c as u32 * a + 127) / 255
+                    out.push((a << 24) | (m(p[0]) << 16) | (m(p[1]) << 8) | m(p[2]));
+                }
+            }
+            g_object_unref(picture)
+            return Some(out)
+        }
+    }
+
+    /// A picture file as a square of pixels.
+    pub func Option<Vec<u32>> from_file(path: &std::path::Path, size: i32) {
+        unsafe {
+            mut error: *mut c_void = std::ptr::null_mut()
+            picture = gdk_pixbuf_new_from_file(cstr(&path.to_string_lossy()).as_ptr(), &mut error)
+            if !error.is_null() {
+                g_error_free(error);
+            }
+            return square(picture, size)
+        }
+    }
+
+    /// The `Icon` of a .desktop entry, or of the entry that starts this program.
+    func Option<String> icon_name(target: &str) {
+        entry = if target.ends_with(".desktop") {
+            std::path::PathBuf::from(target)
+        } else {
+            program = std::path::Path::new(target).file_name()?.to_string_lossy().into_owned()
+            crate::apps::desktop_entries().into_iter().find(|e| {
+                crate::apps::exec_args(&e.exec).first().is_some_and(|x| std::path::Path::new(x).file_name().is_some_and(|n| n.to_string_lossy() == program))
+            })?.path
+        }
+        text = std::fs::read_to_string(entry).ok()?
+        return text.lines().skip_while(|l| l.trim() != "[Desktop Entry]").skip(1).take_while(|l| !l.starts_with('[')).find_map(|l| l.strip_prefix("Icon=")).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+    }
+
+    unsafe extern "C" func c_int load(data: *mut c_void) {
+        name = unsafe { CString::from_raw(data as *mut c_char) }
+        size = crate::tray::APP_ICON_SIZE
+        text = name.to_string_lossy()
+        pixels = if text.starts_with('/') {
+            from_file(std::path::Path::new(&*text), size)
+        } else {
+            unsafe {
+                mut error: *mut c_void = std::ptr::null_mut()
+                picture = gtk_icon_theme_load_icon(gtk_icon_theme_get_default(), name.as_ptr(), size, FORCE_SIZE, &mut error)
+                if !error.is_null() {
+                    g_error_free(error);
+                }
+                square(picture, size)
+            }
+        }
+        if let Some(pixels) = pixels {
+            crate::tray::show_app_icon(pixels);
+        }
+        return 0
+    }
+
+    /// Shows the icon of what is being opened in the pill. GTK reads it on its own thread.
+    pub func void show(target: &str) {
+        if let Some(name) = icon_name(target) {
+            unsafe { g_idle_add(load, cstr(&name).into_raw().cast()) };
+        }
+    }
+}
+
+/// The icon in the tray, as KDE, GNOME (with AppIndicator), XFCE, MATE, Cinnamon and the bars of
+/// tiling desktops show it. A click opens or hides MoonFall; the menu is drawn by the desktop.
+pub mod status_icon {
+    import {CStr, cstr, c_char, c_int, c_void, has_bus} from super
+    import { AtomicBool, Ordering } from @atomic
+
+    #[repr(C)]
+    struct Handlers {
+        call: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char, *const c_char, *const c_char, *mut c_void, *mut c_void, *mut c_void),
+        get: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char, *const c_char, *const c_char, *mut *mut c_void, *mut c_void) -> *mut c_void,
+        set: *const c_void,
+        more: [*const c_void; 8],
+    }
+    unsafe impl Sync for Handlers {}
+
+    #[link(name = "gio-2.0")]
+    extern "C" {
+        fn g_bus_get_sync(kind: c_int, cancel: *mut c_void, error: *mut *mut c_void) -> *mut c_void;
+        fn g_bus_own_name_on_connection(bus: *mut c_void, name: *const c_char, flags: c_int, got: *const c_void, lost: *const c_void, data: *mut c_void, free: *const c_void) -> u32;
+        fn g_bus_watch_name_on_connection(
+            bus: *mut c_void, name: *const c_char, flags: c_int, came: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char, *mut c_void),
+            left: unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_void), data: *mut c_void, free: *const c_void,
+        ) -> u32;
+        fn g_dbus_node_info_new_for_xml(xml: *const c_char, error: *mut *mut c_void) -> *mut c_void;
+        fn g_dbus_node_info_lookup_interface(node: *mut c_void, name: *const c_char) -> *mut c_void;
+        fn g_dbus_connection_register_object(bus: *mut c_void, path: *const c_char, interface: *mut c_void, handlers: *const Handlers, data: *mut c_void, free: *const c_void, error: *mut *mut c_void) -> u32;
+        fn g_dbus_connection_call(
+            bus: *mut c_void, name: *const c_char, path: *const c_char, interface: *const c_char, method: *const c_char, values: *mut c_void, reply: *const c_void,
+            flags: c_int, wait: c_int, cancel: *mut c_void, done: *const c_void, data: *mut c_void,
+        );
+        fn g_dbus_method_invocation_return_value(call: *mut c_void, values: *mut c_void);
+    }
+
+    #[link(name = "glib-2.0")]
+    extern "C" {
+        fn g_variant_parse(kind: *const c_char, text: *const c_char, limit: *const c_char, end: *mut *const c_char, error: *mut *mut c_void) -> *mut c_void;
+        fn g_variant_get_child_value(value: *mut c_void, index: usize) -> *mut c_void;
+        fn g_variant_n_children(value: *mut c_void) -> usize;
+        fn g_variant_get_int32(value: *mut c_void) -> i32;
+        fn g_variant_get_string(value: *mut c_void, length: *mut usize) -> *const c_char;
+        fn g_variant_new_int32(value: i32) -> *mut c_void;
+        fn g_variant_new_fixed_array(kind: *const c_char, data: *const c_void, count: usize, size: usize) -> *mut c_void;
+        fn g_variant_new_tuple(parts: *const *mut c_void, count: usize) -> *mut c_void;
+        fn g_variant_new_array(kind: *const c_char, parts: *const *mut c_void, count: usize) -> *mut c_void;
+        fn g_variant_unref(value: *mut c_void);
+        fn g_error_free(error: *mut c_void);
+    }
+
+    const ITEM: &str = "org.kde.StatusNotifierItem"
+    const MENU: &str = "com.canonical.dbusmenu"
+    const WATCHER: &str = "org.kde.StatusNotifierWatcher"
+
+    const DESCRIPTION: &str = "<node>
+<interface name='org.kde.StatusNotifierItem'>
+<method name='Activate'><arg type='i' direction='in'/><arg type='i' direction='in'/></method>
+<method name='SecondaryActivate'><arg type='i' direction='in'/><arg type='i' direction='in'/></method>
+<method name='ContextMenu'><arg type='i' direction='in'/><arg type='i' direction='in'/></method>
+<method name='Scroll'><arg type='i' direction='in'/><arg type='s' direction='in'/></method>
+<property name='Category' type='s' access='read'/>
+<property name='Id' type='s' access='read'/>
+<property name='Title' type='s' access='read'/>
+<property name='Status' type='s' access='read'/>
+<property name='WindowId' type='i' access='read'/>
+<property name='IconName' type='s' access='read'/>
+<property name='IconThemePath' type='s' access='read'/>
+<property name='IconPixmap' type='a(iiay)' access='read'/>
+<property name='OverlayIconName' type='s' access='read'/>
+<property name='AttentionIconName' type='s' access='read'/>
+<property name='ToolTip' type='(sa(iiay)ss)' access='read'/>
+<property name='ItemIsMenu' type='b' access='read'/>
+<property name='Menu' type='o' access='read'/>
+</interface>
+<interface name='com.canonical.dbusmenu'>
+<method name='GetLayout'><arg type='i' direction='in'/><arg type='i' direction='in'/><arg type='as' direction='in'/><arg type='u' direction='out'/><arg type='(ia{sv}av)' direction='out'/></method>
+<method name='GetGroupProperties'><arg type='ai' direction='in'/><arg type='as' direction='in'/><arg type='a(ia{sv})' direction='out'/></method>
+<method name='GetProperty'><arg type='i' direction='in'/><arg type='s' direction='in'/><arg type='v' direction='out'/></method>
+<method name='Event'><arg type='i' direction='in'/><arg type='s' direction='in'/><arg type='v' direction='in'/><arg type='u' direction='in'/></method>
+<method name='EventGroup'><arg type='a(isvu)' direction='in'/><arg type='ai' direction='out'/></method>
+<method name='AboutToShow'><arg type='i' direction='in'/><arg type='b' direction='out'/></method>
+<method name='AboutToShowGroup'><arg type='ai' direction='in'/><arg type='ai' direction='out'/><arg type='ai' direction='out'/></method>
+<property name='Version' type='u' access='read'/>
+<property name='TextDirection' type='s' access='read'/>
+<property name='Status' type='s' access='read'/>
+<property name='IconThemePath' type='as' access='read'/>
+</interface>
+</node>"
+
+    /// What the menu holds: number and text; 0 is a line between two of them.
+    const ITEMS: [(i32, &str); 5] = [(1, "Falar com a Luna"), (2, "Abrir o MoonFall"), (3, "Ajustes…"), (0, ""), (4, "Sair do MoonFall")]
+
+    static HANDLERS: Handlers = Handlers { call: on_call, get: on_get, set: std::ptr::null(), more: [std::ptr::null(); 8] }
+
+    /// A desktop shows the icon now.
+    static SHOWN: AtomicBool = AtomicBool::new(false)
+
+    pub func bool shown() {
+        return SHOWN.load(Ordering::SeqCst)
+    }
+
+    /// Text inside a value written as text.
+    func String quoted(text: &str) {
+        return format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
+    }
+
+    /// A D-Bus value from its text form.
+    unsafe func *mut c_void value(kind: &str, text: &str) {
+        unsafe {
+            mut error: *mut c_void = std::ptr::null_mut()
+            made = g_variant_parse(cstr(kind).as_ptr(), cstr(text).as_ptr(), std::ptr::null(), std::ptr::null_mut(), &mut error)
+            if !error.is_null() {
+                g_error_free(error);
+            }
+            return made
+        }
+    }
+
+    unsafe func String text_at(values: *mut c_void, index: usize) {
+        unsafe {
+            child = g_variant_get_child_value(values, index)
+            text = CStr::from_ptr(g_variant_get_string(child, std::ptr::null_mut())).to_string_lossy().into_owned()
+            g_variant_unref(child)
+            return text
+        }
+    }
+
+    unsafe func i32 number_at(values: *mut c_void, index: usize) {
+        unsafe {
+            child = g_variant_get_child_value(values, index)
+            number = g_variant_get_int32(child)
+            g_variant_unref(child)
+            return number
+        }
+    }
+
+    func String properties(index: usize) {
+        let (_, label) = ITEMS[index]
+        if label.is_empty() {
+            return "{'type': <'separator'>, 'visible': <true>}".into()
+        }
+        return format!("{{'label': <{}>, 'enabled': <true>, 'visible': <true>}}", quoted(&crate::i18n::tr(label).replace('_', "__")))
+    }
+
+    /// The menu's numbers start at 1, in order; the whole menu is 0.
+    func String layout() {
+        children: Vec<String> = (0..ITEMS.len()).map(|i| format!("<(int32 {}, {}, @av [])>", i + 1, properties(i))).collect()
+        return format!("(uint32 1, (0, {{'children-display': <'submenu'>}}, [{}]))", children.join(", "))
+    }
+
+    func void clicked(index: i32) {
+        let Some((what, _)) = ITEMS.get((index - 1).max(0) as usize) else { return }
+        match what {
+            1 => crate::tray::open_pill(),
+            2 => crate::tray::show_main(),
+            3 => crate::tray::open_settings(0),
+            4 => crate::tray::quit(),
+            _ => {}
+        }
+    }
+
+    unsafe extern "C" func void on_call(
+        _bus: *mut c_void, _sender: *const c_char, _path: *const c_char, interface: *const c_char, method: *const c_char, values: *mut c_void, call: *mut c_void, _data: *mut c_void,
+    ) {
+        unsafe {
+            let (interface, method) = (CStr::from_ptr(interface).to_string_lossy(), CStr::from_ptr(method).to_string_lossy())
+            mut reply: *mut c_void = std::ptr::null_mut()
+            match (interface.as_ref(), method.as_ref()) {
+                (ITEM, "Activate") => crate::tray::toggle_main(),
+                (ITEM, "SecondaryActivate") => crate::tray::open_pill(),
+                (MENU, "GetLayout") => reply = value("(u(ia{sv}av))", &layout()),
+                (MENU, "GetGroupProperties") => {
+                    all: Vec<String> = (0..ITEMS.len()).map(|i| format!("({}, {})", i + 1, properties(i))).collect()
+                    reply = value("(a(ia{sv}))", &format!("([{}],)", all.join(", ")));
+                }
+                (MENU, "GetProperty") => {
+                    index = (number_at(values, 0) - 1).clamp(0, ITEMS.len() as i32 - 1) as usize
+                    name = text_at(values, 1)
+                    reply = value("(v)", &match name.as_str() {
+                        "label" => format!("(<{}>,)", quoted(&crate::i18n::tr(ITEMS[index].1))),
+                        "type" if ITEMS[index].1.is_empty() => "(<'separator'>,)".into(),
+                        "type" => "(<'standard'>,)".into(),
+                        "children-display" => "(<''>,)".into(),
+                        _ => "(<true>,)".into(),
+                    });
+                }
+                (MENU, "Event") => {
+                    if text_at(values, 1) == "clicked" {
+                        clicked(number_at(values, 0));
+                    }
+                }
+                (MENU, "EventGroup") => {
+                    events = g_variant_get_child_value(values, 0)
+                    for i in 0..g_variant_n_children(events) {
+                        event = g_variant_get_child_value(events, i)
+                        if text_at(event, 1) == "clicked" {
+                            clicked(number_at(event, 0));
+                        }
+                        g_variant_unref(event);
+                    }
+                    g_variant_unref(events)
+                    reply = value("(ai)", "(@ai [],)");
+                }
+                (MENU, "AboutToShow") => reply = value("(b)", "(false,)"),
+                (MENU, "AboutToShowGroup") => reply = value("(aiai)", "(@ai [], @ai [])"),
+                _ => {}
+            }
+            g_dbus_method_invocation_return_value(call, reply)
+            if !reply.is_null() {
+                g_variant_unref(reply);
+            }
+        }
+    }
+
+    /// MoonFall's icon in the sizes trays use, as the protocol wants it: ARGB, first byte alpha.
+    unsafe func *mut c_void pixmaps() {
+        unsafe {
+            path = crate::platform::data_dir().join("app").join("assets").join("appicon.png")
+            mut sizes: Vec<*mut c_void> = Vec::new()
+            for size in [22, 32, 48, 64] {
+                let Some(pixels) = super::icons::from_file(&path, size) else { continue }
+                bytes: Vec<u8> = pixels.iter().flat_map(|p| {
+                    // Not premultiplied there.
+                    a = p >> 24
+                    plain = |shift: u32| if a == 0 { 0 } else { ((((p >> shift) & 0xff) * 255 + a / 2) / a).min(255) as u8 }
+                    [a as u8, plain(16), plain(8), plain(0)]
+                }).collect()
+                parts = [g_variant_new_int32(size), g_variant_new_int32(size), g_variant_new_fixed_array(cstr("y").as_ptr(), bytes.as_ptr().cast(), bytes.len(), 1)]
+                sizes.push(g_variant_new_tuple(parts.as_ptr(), parts.len()));
+            }
+            return g_variant_new_array(cstr("(iiay)").as_ptr(), sizes.as_ptr(), sizes.len())
+        }
+    }
+
+    unsafe extern "C" func *mut c_void on_get(
+        _bus: *mut c_void, _sender: *const c_char, _path: *const c_char, interface: *const c_char, name: *const c_char, _error: *mut *mut c_void, _data: *mut c_void,
+    ) {
+        unsafe {
+            let (interface, name) = (CStr::from_ptr(interface).to_string_lossy(), CStr::from_ptr(name).to_string_lossy())
+            return match (interface.as_ref(), name.as_ref()) {
+                (_, "Category") => value("s", "'ApplicationStatus'"),
+                (_, "Id") => value("s", "'moonfall'"),
+                (_, "Title") => value("s", "'MoonFall'"),
+                (ITEM, "Status") => value("s", "'Active'"),
+                (_, "WindowId") => value("i", "0"),
+                (ITEM, "IconPixmap") => pixmaps(),
+                (_, "ToolTip") => value("(sa(iiay)ss)", "('', @a(iiay) [], 'MoonFall', '')"),
+                (_, "ItemIsMenu") => value("b", "false"),
+                (_, "Menu") => value("o", "'/MenuBar'"),
+                (_, "Version") => value("u", "3"),
+                (_, "TextDirection") => value("s", "'ltr'"),
+                (_, "Status") => value("s", "'normal'"),
+                (MENU, "IconThemePath") => value("as", "@as []"),
+                _ => value("s", "''"),
+            }
+        }
+    }
+
+    func String bus_name() {
+        return format!("{ITEM}-{}-1", std::process::id())
+    }
+
+    /// A tray is there, or came back: it is told about the icon.
+    unsafe extern "C" func void on_tray(bus: *mut c_void, _name: *const c_char, _owner: *const c_char, _data: *mut c_void) {
+        unsafe {
+            name = value("(s)", &format!("({},)", quoted(&bus_name())))
+            g_dbus_connection_call(
+                bus, cstr(WATCHER).as_ptr(), cstr("/StatusNotifierWatcher").as_ptr(), cstr(WATCHER).as_ptr(), cstr("RegisterStatusNotifierItem").as_ptr(),
+                name, std::ptr::null(), 0, -1, std::ptr::null_mut(), std::ptr::null(), std::ptr::null_mut(),
+            )
+            g_variant_unref(name);
+        }
+        SHOWN.store(true, Ordering::SeqCst)
+        crate::tray::close_hides(true);
+    }
+
+    unsafe extern "C" func void on_no_tray(_bus: *mut c_void, _name: *const c_char, _data: *mut c_void) {
+        SHOWN.store(false, Ordering::SeqCst)
+        crate::tray::close_hides(false);
+    }
+
+    /// Runs once on the UI thread, whose loop answers the desktop.
+    pub func void install() {
+        static ONCE: std::sync::Once = std::sync::Once::new()
+        if !has_bus() {
+            return
+        }
+        ONCE.call_once(|| unsafe {
+            bus = g_bus_get_sync(2, std::ptr::null_mut(), std::ptr::null_mut())
+            if bus.is_null() {
+                return
+            }
+            node = g_dbus_node_info_new_for_xml(cstr(DESCRIPTION).as_ptr(), std::ptr::null_mut())
+            if node.is_null() {
+                return
+            }
+            for (path, name) in [("/StatusNotifierItem", ITEM), ("/MenuBar", MENU)] {
+                interface = g_dbus_node_info_lookup_interface(node, cstr(name).as_ptr())
+                g_dbus_connection_register_object(bus, cstr(path).as_ptr(), interface, &HANDLERS, std::ptr::null_mut(), std::ptr::null(), std::ptr::null_mut());
+            }
+            g_bus_own_name_on_connection(bus, cstr(&bus_name()).as_ptr(), 0, std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null())
+            g_bus_watch_name_on_connection(bus, cstr(WATCHER).as_ptr(), 0, on_tray, on_no_tray, std::ptr::null_mut(), std::ptr::null());
+        });
+    }
+}

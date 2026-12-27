@@ -678,13 +678,13 @@ pub(crate) func void cred_delete(host: &str) {
     unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) };
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 func std::path::PathBuf cred_file(host: &str) {
     safe: String = host.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect()
     return crate::platform::data_dir().join("secrets").join(safe)
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 pub(crate) func bool cred_write(host: &str, secret: &str) {
     p = cred_file(host)
     if let Some(dir) = p.parent() {
@@ -701,14 +701,29 @@ pub(crate) func bool cred_write(host: &str, secret: &str) {
     return true
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 pub(crate) func Option<String> cred_read(host: &str) {
     return std::fs::read_to_string(cred_file(host)).ok()
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 pub(crate) func void cred_delete(host: &str) {
     let _ = std::fs::remove_file(cred_file(host))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) func bool cred_write(host: &str, secret: &str) {
+    return crate::linux::vault::write(host, secret)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) func Option<String> cred_read(host: &str) {
+    return crate::linux::vault::read(host)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) func void cred_delete(host: &str) {
+    crate::linux::vault::delete(host)
 }
 
 func bool cred_exists(host: &str) {
@@ -970,7 +985,7 @@ impl ProviderHost {
                     b.set_i32("grokLogin", 0)
                     b.set_i32("grokConnected", 1)
                     b.set("stGrok", "Conta conectada")
-                    b.set("providerNote", "Conta do Grok Build conectada. O acesso fica no Gerenciador de Credenciais do Windows.");
+                    b.set("providerNote", "Conta do Grok Build conectada. O acesso fica no cofre de senhas do sistema.");
                 }
                 Some(LoginOutcome::Failed(message)) => {
                     self.login = None
@@ -990,7 +1005,7 @@ impl ProviderHost {
                     b.set_i32("chatgptConnected", 1)
                     b.set("chatgptEmail", email)
                     b.set("stChatGPT", "Conectado ao ChatGPT")
-                    b.set("providerNote", "Conta do ChatGPT conectada. O acesso fica no Gerenciador de Credenciais do Windows.");
+                    b.set("providerNote", "Conta do ChatGPT conectada. O acesso fica no cofre de senhas do sistema.");
                 }
                 Some(ChatGPTOutcome::Failed(message)) => {
                     self.chatgpt_login = None
@@ -1106,7 +1121,7 @@ impl ProviderHost {
                 if !key_input.is_empty() {
                     if cred_write(&host, &key_input) {
                         b.set("apiKey", "")
-                        b.set("providerNote", "Salvo no Gerenciador de Credenciais do Windows.")
+                        b.set("providerNote", "Salvo no cofre de senhas do sistema.")
                         if let Some(sig) = signal_for_host(&host) {
                             b.set(sig, if host == GROK_HOST { "Conta conectada" } else { "Chave salva" });
                         }

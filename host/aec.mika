@@ -336,7 +336,7 @@ pub import {run, sound_playing} from win
 pub func Option<bool> sound_playing() {
     #[cfg(target_os = "linux")]
     {
-        out = std::process::Command::new("pactl").args(["list", "sink-inputs"]).stderr(std::process::Stdio::null()).output().ok()?
+        out = std::process::Command::new("pactl").env("LC_ALL", "C").args(["list", "sink-inputs"]).stderr(std::process::Stdio::null()).output().ok()?
         if !out.status.success() {
             return None
         }
@@ -362,7 +362,7 @@ pub func Result<(), String> run(
 ) {
     import { Read } from @io
     import { Command, Stdio } from @process
-    sources = Command::new("pactl").args(["list", "short", "sources"]).stderr(Stdio::null()).output().map_err(|_| "sem PulseAudio".to_owned())?
+    sources = Command::new("pactl").env("LC_ALL", "C").args(["list", "short", "sources"]).stderr(Stdio::null()).output().map_err(|_| "sem PulseAudio".to_owned())?
     if !sources.status.success() {
         return Err("sem PulseAudio".into())
     }

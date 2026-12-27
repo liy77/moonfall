@@ -445,12 +445,7 @@ pub func void notice(b: &mut SignalBridge<'_>, text: &str) {
     b.set_i32("pillAgent", 3);
 }
 
-/// The icon of the app currently being opened (premultiplied BGRA, `APP_ICON_SIZE` square) and
-/// when it was set.
 static MASCOT: AtomicBool = AtomicBool::new(true)
-static APP_ICON: std::sync::Mutex<Option<(Vec<u32>, std::time::Instant)>> = std::sync::Mutex::new(None)
-const APP_ICON_SIZE: i32 = 64
-const APP_ICON_SECONDS: u64 = 30
 
 #[repr(C)]
 struct ShFileInfoW {
@@ -514,8 +509,8 @@ pub func void set_app_icon(target: &str) {
         }
     }
     wide: Vec<u16> = resolved.encode_utf16().chain(Some(0)).collect()
-    let Some((hicon, drawn)) = app_hicon(&wide, APP_ICON_SIZE) else { return }
-    const N: i32 = APP_ICON_SIZE
+    let Some((hicon, drawn)) = app_hicon(&wide, super::APP_ICON_SIZE) else { return }
+    const N: i32 = super::APP_ICON_SIZE
     dc = unsafe { CreateCompatibleDC(0) }
     mut bits: *mut u8 = std::ptr::null_mut()
     bmi = PillBitmapInfo {
@@ -561,78 +556,14 @@ pub func void set_app_icon(target: &str) {
         DestroyIcon(hicon);
     }
     if !pixels.is_empty() {
-        if let Ok(mut slot) = APP_ICON.lock() {
-            *slot = Some((pixels, std::time::Instant::now()))
-        }
-        LAYER_DIRTY.store(true, Ordering::SeqCst)
-        animate_pill();
+        super::show_app_icon(pixels);
     }
 }
 
-/// Clears the temporary app icon so the MoonFall logo returns.
-pub func void clear_app_icon() {
-    if let Ok(mut slot) = APP_ICON.lock() {
-        if slot.take().is_some() {
-            LAYER_DIRTY.store(true, Ordering::SeqCst);
-        }
-    }
-}
-
-/// Whether an app's icon replaces the logo now (the .mui hides the logo meanwhile).
-func bool app_icon_shown() {
-    let Ok(mut slot) = APP_ICON.lock() else { return false }
-    if slot.as_ref().is_some_and(|(_, at)| at.elapsed() > std::time::Duration::from_secs(APP_ICON_SECONDS)) {
-        *slot = None
-        LAYER_DIRTY.store(true, Ordering::SeqCst);
-    }
-    return slot.is_some()
-}
-
-/// Paints the app's icon over the glass in the logo's place, filtered down to the pill's scale.
-func void draw_app_icon(pixels: &mut [u32], w: i32, h: i32, scale: f32) {
-    if !app_icon_shown() {
-        return
-    }
-    let Some(icon) = APP_ICON.lock().ok().and_then(|s| s.as_ref().map(|(p, _)| p.clone())) else { return }
-    n = APP_ICON_SIZE as usize
-    let (x0, y0) = ((16. * scale).round() as i32, (14. * scale).round() as i32)
-    sz = (32. * scale).round().max(1.) as i32
-    ratio = n as f32 / sz as f32
-    channel = |p: u32, shift: u32| ((p >> shift) & 0xff) as f32
-    for dy in 0..sz {
-        py = y0 + dy
-        if py < 0 || py >= h {
-            continue
-        }
-        for dx in 0..sz {
-            px = x0 + dx
-            if px < 0 || px >= w {
-                continue
-            }
-            // Box filter over the source pixels this output pixel covers (premultiplied).
-            let (sx0, sy0) = ((dx as f32 * ratio) as usize, (dy as f32 * ratio) as usize)
-            let (sx1, sy1) = ((((dx + 1) as f32 * ratio).ceil() as usize).clamp(sx0 + 1, n), (((dy + 1) as f32 * ratio).ceil() as usize).clamp(sy0 + 1, n))
-            mut sum = [0f32; 4]
-            for sy in sy0..sy1 {
-                for sx in sx0..sx1 {
-                    let p = icon[sy * n + sx]
-                    for (k, shift) in [24, 16, 8, 0].into_iter().enumerate() {
-                        sum[k] += channel(p, shift)
-                    }
-                }
-            }
-            count = ((sx1 - sx0) * (sy1 - sy0)) as f32
-            let [a, r, g, b] = sum.map(|v| v / count)
-            if a < 0.5 {
-                continue
-            }
-            i = (py * w + px) as usize
-            dst = pixels[i]
-            keep = 1. - a / 255.
-            over = |src: f32, shift: u32| ((src + channel(dst, shift) * keep).round().min(255.) as u32) << shift
-            pixels[i] = over(a, 24) | over(r, 16) | over(g, 8) | over(b, 0)
-        }
-    }
+/// The pill's picture is out of date.
+pub(super) func void redraw_pill() {
+    LAYER_DIRTY.store(true, Ordering::SeqCst)
+    animate_pill();
 }
 
 /// Called by the voice host on every tick of a dictation, and with None when it ends.
@@ -1284,7 +1215,7 @@ unsafe func void draw_layer(hwnd: Hwnd, mem: isize, pixels: &mut [u32], w: i32, 
         scaled = |c: u32| (c * alpha + 127) / 255
         *pixel = (alpha << 24) | (scaled(r) << 16) | (scaled(g) << 8) | scaled(b)
     }
-    if !MASCOT.load(Ordering::Relaxed) { draw_app_icon(pixels, w, h, scale); }
+    if !MASCOT.load(Ordering::Relaxed) { super::draw_app_icon(pixels, w, h, scale); }
 }
 
 /// Light inks on the light theme, and on Liquid Glass over a light desktop.
@@ -2018,10 +1949,7 @@ impl TrayHost {
             b.set_i32("launchAtLogin", self.launch);
         }
         MASCOT.store(b.get_i32("mascot") == 1, Ordering::Relaxed)
-        icon = i32::from(app_icon_shown())
-        if b.get_i32("pillAppIcon") != icon {
-            b.set_i32("pillAppIcon", icon);
-        }
+        super::app_icon_signal(b)
         main = MAIN.load(Ordering::SeqCst)
         zoomed = i32::from(main != 0 && unsafe { IsZoomed(main) } != 0)
         if b.get_i32("winMaximized") != zoomed {
@@ -2256,9 +2184,18 @@ mod imp {
         }
     }
 
-    /// The target app's icon lives in the Windows pill only.
+    /// Shows the icon of what is being opened in the pill.
+    #[cfg(target_os = "linux")]
+    pub func void set_app_icon(target: &str) {
+        crate::linux::icons::show(target)
+    }
+    #[cfg(target_os = "macos")]
     pub func void set_app_icon(_target: &str) {}
-    pub func void clear_app_icon() {}
+
+    pub(super) func void redraw_pill() {
+        #[cfg(target_os = "linux")]
+        unsafe { UINative_RequestPoll() }
+    }
 
     static LISTEN_LEVEL: AtomicI32 = AtomicI32::new(-1)
     static WAVE_LEVEL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0)
@@ -2324,6 +2261,13 @@ mod imp {
         if started.is_err() {
             PACED.store(false, Ordering::SeqCst);
         }
+    }
+
+    /// What is painted into the pill besides its controls: the waves, an app's icon.
+    #[cfg(target_os = "linux")]
+    func void paint_over(pixels: &mut [u32], w: i32, h: i32, scale: f32) {
+        paint_waves(pixels, w, h, scale)
+        super::draw_app_icon(pixels, w, h, scale);
     }
 
     /// Listening waves, painted before the pill is keyed, matching the Windows layer.
@@ -2421,7 +2365,7 @@ mod imp {
 
     // --- The pill ---
 
-    func void open_pill() {
+    pub func void open_pill() {
         if PILL.swap(true, Ordering::SeqCst) {
             return
         }
@@ -2637,7 +2581,47 @@ mod imp {
     }
 
     /// The shortcut is registered by the tick, where the person's choice is.
-    pub func void install() {}
+    pub func void install() {
+        #[cfg(target_os = "linux")]
+        {
+            crate::linux::vault::warm()
+            crate::linux::status_icon::install();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    extern "C" {
+        fn UINative_CloseHides(on: i32);
+        fn UINative_Quit();
+    }
+
+    /// With an icon in the tray, closing the window only hides it, as on Windows.
+    #[cfg(target_os = "linux")]
+    pub func void close_hides(on: bool) {
+        unsafe { UINative_CloseHides(i32::from(on)) };
+    }
+
+    #[cfg(target_os = "linux")]
+    pub func void show_main() {
+        REQUEST.store(1, Ordering::SeqCst)
+        unsafe { UINative_RequestPoll() };
+    }
+
+    /// A click on the tray icon: hides the window in front, else brings it there.
+    #[cfg(target_os = "linux")]
+    pub func void toggle_main() {
+        if !PILL.load(Ordering::SeqCst) && desktop::window_visible() && desktop::window_active() {
+            desktop::show_window(false, false);
+        } else {
+            show_main();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub func void quit() {
+        close_pill()
+        unsafe { UINative_Quit() };
+    }
 
     /// Versailles only ever shipped on Windows: there is nothing to move here.
     pub func void migrate_from_versailles() {}
@@ -2986,6 +2970,7 @@ mod imp {
                 b.set_i32("launchAtLogin", self.launch);
             }
             self.sample()
+            super::app_icon_signal(b)
             show_request = data_dir().join("show-request")
             if show_request.is_file() {
                 let _ = std::fs::remove_file(&show_request)
@@ -3045,7 +3030,7 @@ mod imp {
                     #[cfg(target_os = "linux")]
                     {
                         choose_ink(b)
-                        desktop_glass::set_pill_overlay(Some(paint_waves))
+                        desktop_glass::set_pill_overlay(Some(paint_over))
                         desktop_glass::set_see_through(true, PILL_LIGHT.load(Ordering::Relaxed))
                     }
                     place_pill()
@@ -3121,6 +3106,94 @@ mod imp {
 }
 
 pub import {*} from imp
+
+/// The icon of the app currently being opened (premultiplied BGRA, `APP_ICON_SIZE` square) and
+/// when it was set.
+static APP_ICON: std::sync::Mutex<Option<(Vec<u32>, std::time::Instant)>> = std::sync::Mutex::new(None)
+pub(crate) const APP_ICON_SIZE: i32 = 64
+const APP_ICON_SECONDS: u64 = 30
+
+/// Puts an app's icon in the logo's place for a few seconds.
+pub(crate) func void show_app_icon(pixels: Vec<u32>) {
+    if let Ok(mut slot) = APP_ICON.lock() {
+        *slot = Some((pixels, std::time::Instant::now()))
+    }
+    imp::redraw_pill();
+}
+
+/// The .mui leaves its own logo out while the icon shows.
+func void app_icon_signal(b: &mut mui_runtime::native::SignalBridge<'_>) {
+    icon = i32::from(app_icon_shown())
+    if b.get_i32("pillAppIcon") != icon {
+        b.set_i32("pillAppIcon", icon);
+    }
+}
+
+/// Clears the temporary app icon so the MoonFall logo returns.
+pub func void clear_app_icon() {
+    if let Ok(mut slot) = APP_ICON.lock() {
+        if slot.take().is_some() {
+            imp::redraw_pill();
+        }
+    }
+}
+
+/// Whether an app's icon replaces the logo now (the .mui hides the logo meanwhile).
+func bool app_icon_shown() {
+    let Ok(mut slot) = APP_ICON.lock() else { return false }
+    if slot.as_ref().is_some_and(|(_, at)| at.elapsed() > std::time::Duration::from_secs(APP_ICON_SECONDS)) {
+        *slot = None
+        imp::redraw_pill();
+    }
+    return slot.is_some()
+}
+
+/// Paints the app's icon over the glass in the logo's place, filtered down to the pill's scale.
+func void draw_app_icon(pixels: &mut [u32], w: i32, h: i32, scale: f32) {
+    if !app_icon_shown() {
+        return
+    }
+    let Some(icon) = APP_ICON.lock().ok().and_then(|s| s.as_ref().map(|(p, _)| p.clone())) else { return }
+    n = APP_ICON_SIZE as usize
+    let (x0, y0) = ((16. * scale).round() as i32, (14. * scale).round() as i32)
+    sz = (32. * scale).round().max(1.) as i32
+    ratio = n as f32 / sz as f32
+    channel = |p: u32, shift: u32| ((p >> shift) & 0xff) as f32
+    for dy in 0..sz {
+        py = y0 + dy
+        if py < 0 || py >= h {
+            continue
+        }
+        for dx in 0..sz {
+            px = x0 + dx
+            if px < 0 || px >= w {
+                continue
+            }
+            // Box filter over the source pixels this output pixel covers (premultiplied).
+            let (sx0, sy0) = ((dx as f32 * ratio) as usize, (dy as f32 * ratio) as usize)
+            let (sx1, sy1) = ((((dx + 1) as f32 * ratio).ceil() as usize).clamp(sx0 + 1, n), (((dy + 1) as f32 * ratio).ceil() as usize).clamp(sy0 + 1, n))
+            mut sum = [0f32; 4]
+            for sy in sy0..sy1 {
+                for sx in sx0..sx1 {
+                    let p = icon[sy * n + sx]
+                    for (k, shift) in [24, 16, 8, 0].into_iter().enumerate() {
+                        sum[k] += channel(p, shift)
+                    }
+                }
+            }
+            count = ((sx1 - sx0) * (sy1 - sy0)) as f32
+            let [a, r, g, b] = sum.map(|v| v / count)
+            if a < 0.5 {
+                continue
+            }
+            i = (py * w + px) as usize
+            dst = pixels[i]
+            keep = 1. - a / 255.
+            over = |src: f32, shift: u32| ((src + channel(dst, shift) * keep).round().min(255.) as u32) << shift
+            pixels[i] = over(a, 24) | over(r, 16) | over(g, 8) | over(b, 0)
+        }
+    }
+}
 
 /// Extra pill height for `text` wrapped at `width` logical pixels: the bar holds two lines,
 /// and grows up to six. Estimated a little wide so a line never reaches the buttons.

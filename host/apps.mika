@@ -8,7 +8,7 @@ import { Command, Stdio } from @process
 
 /// Runs a helper quietly; its trimmed stdout when it succeeds.
 func Option<String> output(program: &str, args: &[&str]) {
-    out = Command::new(program).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?
+    out = Command::new(program).args(args).env("LC_ALL", "C.UTF-8").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?
     if !out.status.success() {
         return None
     }

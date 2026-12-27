@@ -71,9 +71,6 @@ struct WaveInCapsW {
     reserved: u16,
 }
 
-#[cfg(target_os = "windows")]
-const DEFAULT_MIC: &str = "Padrão do Windows"
-#[cfg(not(target_os = "windows"))]
 const DEFAULT_MIC: &str = "Padrão do sistema"
 
 /// Capture devices in waveIn order. Index 0 of the result is the system default.
@@ -121,7 +118,7 @@ struct InputDevice {
 /// PulseAudio / PipeWire sources (their monitors left out), else the ALSA capture devices.
 #[cfg(target_os = "linux")]
 func Vec<InputDevice> input_devices() {
-    if let Ok(out) = Command::new("pactl").args(["list", "sources"]).stderr(Stdio::null()).output() {
+    if let Ok(out) = Command::new("pactl").env("LC_ALL", "C").args(["list", "sources"]).stderr(Stdio::null()).output() {
         if out.status.success() {
             text = String::from_utf8_lossy(&out.stdout).into_owned()
             mut found = Vec::new()
@@ -702,7 +699,7 @@ func void mic_loop(
         msg = if res == 2 {
             "Nenhum microfone encontrado neste PC."
         } else {
-            "Não foi possível abrir o microfone. Verifique as Configurações do Windows."
+            "Não foi possível abrir o microfone. Verifique as Configurações do sistema."
         }
         if let Ok(mut guard) = error.lock() {
             *guard = Some(msg.to_owned())
