@@ -63,6 +63,21 @@ jobs:
           Copy-Item dist/MoonFall.exe, LICENSE, THIRD_PARTY_LICENSES.txt $name
           Compress-Archive $name "out/$name.zip"
           Copy-Item dist/MoonFall.exe "out/$name.exe"
+      - name: Open it and see that it stays open
+        working-directory: Projects/moonfall
+        run: |
+          $app = Start-Process dist/MoonFall.exe -PassThru
+          Start-Sleep 12
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $area = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $picture = New-Object Drawing.Bitmap $area.Width, $area.Height
+          [Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
+          $picture.Save("$env:GITHUB_WORKSPACE/open.png")
+          if ($app.HasExited) { throw "MoonFall closed with code $($app.ExitCode)" }
+          Stop-Process $app.Id
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: picture-windows, path: open.png }
       - uses: actions/upload-artifact@v4
         with: { name: windows, path: Projects/moonfall/out/*, if-no-files-found: error }
 
@@ -94,6 +109,20 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends ./out/moonfall_*_amd64.deb
           ! ldd /usr/bin/moonfall | grep "not found"
+      - name: Open it and see that it stays open
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb openbox imagemagick x11-apps
+          export DISPLAY=:9
+          Xvfb :9 -screen 0 1280x800x24 & sleep 2
+          openbox & sleep 1
+          moonfall & app=$!
+          sleep 12
+          import -window root open.png
+          kill -0 $app
+          kill $app
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: picture-linux, path: open.png }
       - uses: actions/upload-artifact@v4
         with: { name: linux, path: Projects/moonfall/out/*, if-no-files-found: error }
 
@@ -107,7 +136,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { path: files, merge-multiple: true }
+        with: { path: files, pattern: '{windows,linux}', merge-multiple: true }
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
