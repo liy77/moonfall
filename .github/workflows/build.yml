@@ -143,4 +143,12 @@ jobs:
         run: |
           (cd files && sha256sum * > SHA256SUMS.txt)
           cp media/moonfall.mp4 files/MoonFall-film.mp4
-          gh release create "$GITHUB_REF_NAME" files/* --title "MoonFall ${GITHUB_REF_NAME#v}" --notes-file ".github/releases/$GITHUB_REF_NAME.md"
+          notes=".github/releases/$GITHUB_REF_NAME.md"
+          title="MoonFall ${GITHUB_REF_NAME#v}"
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            # the tag came from a release made by hand: add the files and the notes
+            gh release edit "$GITHUB_REF_NAME" --title "$title" --notes-file "$notes"
+            gh release upload "$GITHUB_REF_NAME" files/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" files/* --title "$title" --notes-file "$notes"
+          fi
