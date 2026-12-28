@@ -6,6 +6,7 @@ on:
     paths:
       - "site/**"
       - "media/moonfall.mp4"
+      - "media/altstore-*.png"
       - "media/settings-*.png"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
@@ -31,6 +32,10 @@ jobs:
       - name: Prepare the site with the same film and screenshots as the README
         run: |
           cp media/moonfall.mp4 media/settings-{voice,memory}.png site/media/
+          cp media/altstore-{light,dark}.png site/media/
+          if test -s site/altstore.json && jq -e '.apps[0].versions[0].downloadURL | startswith("https://github.com/liy77/moonfall/releases/download/")' site/altstore.json >/dev/null; then
+            sed -i 's|href="[^"]*" data-altstore|href="https://altstore.io/source/liy77.github.io/moonfall/altstore.json" data-altstore|g; s/class="ios-wait"/class="ios-wait" hidden/; s/class="ios-source" hidden/class="ios-source"/' site/index.html
+          fi
           node --check site/site.js
           node --check site/arrival.js
           test -s site/assets/share/moonfall.png

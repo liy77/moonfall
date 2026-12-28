@@ -27,8 +27,8 @@ body { margin: 0; background: var(--outside); color: var(--ink); font: 20px/1.36
 html.intro-lock, body.intro-lock { overflow: hidden; touch-action: none }
 figure, p, h1, h2, h3 { margin: 0 }
 a,button { color: inherit; font: inherit; cursor: pointer; text-underline-offset: 4px }
-button,.ink,.get em,kbd { background: transparent; border: 2px solid; border-radius: 11px 14px 10px 15px; padding: 4px 14px }
-button:hover,.ink:hover,.get:hover em,.solid,.get:first-child em,.prompts [aria-pressed=true] { color: var(--on); background: var(--accent); border-color: var(--ink); box-shadow: 3px 4px 0 var(--shadow) }
+button,.ink,kbd { background: transparent; border: 2px solid; border-radius: 11px 14px 10px 15px; padding: 4px 14px }
+button:hover,.ink:hover,.solid,.prompts [aria-pressed=true] { color: var(--on); background: var(--accent); border-color: var(--ink); box-shadow: 3px 4px 0 var(--shadow) }
 :focus-visible { outline: 3px solid var(--underline); outline-offset: 4px }
 .sheet { max-width: 1010px; margin: 24px auto; padding: 20px 6% 38px; padding-inline: min(6%,64px); background: radial-gradient(var(--dot) 0.9px,transparent 1px) 0 0 / 22px 22px,var(--paper); border: 2px solid; border-radius: 21px 16px 23px 17px; box-shadow: 8px 10px 0 var(--shadow) }
 .top,.brand,nav,.actions,footer { display: flex; align-items: center; gap: 14px }
@@ -81,9 +81,6 @@ h2 { margin-bottom: 28px }
 #notebook-line { line-height: 1.13 }
 .mui button,.mui button.painted { background:#eaedff !important; color:#18162e !important; border:2px solid #1b1934 !important; border-radius:13px !important; font:20px 'Patrick Hand',sans-serif !important; box-shadow:3px 4px 0 #24203a33 !important }
 .mui button:hover,.mui button.painted:hover,.mui button:focus-visible { background:#b9c2fb !important }
-.get { display:grid; grid-template-columns: 29% 1fr auto; align-items:center; gap:16px; padding:16px 0; border-bottom:1px dashed; text-decoration:none }
-.get strong { font-size:29px }
-.get em { font-style:normal; min-width:72px; text-align:center }
 .fine { margin-top: 14px }
 footer { font-size:18px; margin-top:65px }
 @media(max-width:1080px) { .sheet { margin: 16px 4% } }
@@ -121,9 +118,6 @@ footer { font-size:18px; margin-top:65px }
   .examples,.shots { gap:40px }
   .facts { margin-top:37px }
   .prompts [aria-pressed=true] { transform:translateX(4px) rotate(-1deg) }
-  .get { grid-template-columns:1fr auto; gap:5px }
-  .get span { grid-row:2; grid-column:1 / -1 }
-  .get strong { font-size:26px }
   .mui button,.mui button.painted { font-size:24px !important; min-height:56px !important }
   footer { font-size:16px; margin-top:42px }
 }
@@ -235,7 +229,7 @@ html.dart-on .moon-dart { visibility: visible }
 @media (max-width:850px) {
   .sheet { margin-inline:clamp(7px,2.4vw,16px); padding-inline:clamp(14px,4.6vw,32px); box-shadow:3px 4px 0 var(--shadow) }
   .top { gap:6px 9px }
-  .top button,.brand,nav a,.ink,.get em,#sound { min-height:44px; display:inline-flex; align-items:center; justify-content:center }
+  .top button,.brand,nav a,.ink,#sound { min-height:44px; display:inline-flex; align-items:center; justify-content:center }
   nav { border-block:1px dashed var(--dot); min-height:46px; gap:4px; font-size:clamp(15px,4.2vw,18px) }
   nav a { padding-inline:2px; white-space:nowrap }
   .follower { display:none }
@@ -246,9 +240,6 @@ html.dart-on .moon-dart { visibility: visible }
   .film::after { right:-10px }
   #sound { top:50%; bottom:auto; transform:translate(-50%,-50%); padding:6px 16px }
   #sound[hidden] { display:none }
-  .get { grid-template-columns:minmax(0,1fr) auto; gap:2px 10px; padding-block:16px }
-  .get em { min-width:80px }
-  .get span { grid-row:2; grid-column:1 / -1; text-wrap:pretty }
   .notebook-col { min-width:0 }
   h1,h2 { text-wrap:balance }
   .prompts button { min-height:48px }
@@ -281,8 +272,6 @@ html.dart-on .moon-dart { visibility: visible }
   .photo figcaption { font-size:17px; line-height:1.25; padding:0 5px }
   .shots { margin-top:28px }
   footer { gap:8px; line-height:1.35 }
-  .get strong { font-size:25px }
-  .get span { font-size:17px }
   .notebook { margin-inline:auto }
   .notebook-col .fine { text-align:center }
 }
@@ -301,3 +290,79 @@ html.dart-on .moon-dart { visibility: visible }
 .notebook.compact .notebook-basic button { left:16px; top:124px; width:136px; height:52px }
 .notebook.compact .notebook-basic button:last-child { left:166px; width:136px }
 @media (prefers-reduced-motion:reduce) { .stage.is-happy img { animation:none } }
+
+/* Keep the download controls in the notebook's ink and paper palette. */
+.actions .win-download,.platforms,.get em,.source-tools {
+  display:inline-flex; align-items:center; justify-content:center; gap:10px;
+}
+.actions .win-download { min-height:54px; font-size:20px; padding:6px 15px }
+.win-download svg { width:23px; height:23px }
+.alt-badge { display:block; width:169px; max-width:100%; border-radius:12px }
+.alt-badge img { width:100%; height:auto; display:block }
+.alt-badge .badge-day,[data-theme="light"] .badge-night { display:none }
+[data-theme="light"] .badge-day { display:block }
+.platforms { flex-basis:100%; justify-content:flex-start; font-size:18px; color:var(--accent); gap:6px }
+.get-arrow { width:21px; height:21px; flex:none }
+.platforms .get-arrow { width:17px; height:17px }
+.gets { display:grid; gap:12px }
+.get,.iphone {
+  display:grid; align-items:center; grid-template-columns:50px 1fr auto; gap:2px 18px;
+  padding:16px 20px; color:var(--ink); background:var(--card); border:2px solid;
+  border-radius:18px 14px 19px 13px; box-shadow:3px 4px 0 var(--shadow);
+  text-decoration:none;
+}
+.get .os-mark { grid-area:1 / 1 / 3; color:var(--accent); display:grid; place-items:center }
+.os-mark svg { width:32px; height:32px }
+.get strong,.iphone h3 { font:700 30px/1.08 var(--title) }
+.get > span:not(.os-mark),.iphone p,.source-tools { font-size:18px; line-height:1.3 }
+.get > span:not(.os-mark) { grid-area:2/2; opacity:.86 }
+.get em {
+  grid-area:1/3/3; min-width:185px; padding:12px; background:var(--accent);
+  border-radius:13px 11px 14px 10px; color:var(--on); font-size:20px; font-style:normal;
+}
+.get small { font:500 13px/1.1 system-ui,sans-serif; padding-left:10px; border-left:1px solid }
+.iphone { margin-top:18px; grid-template-columns:74px 1fr auto; gap:12px 18px; scroll-margin-top:24px }
+.iphone:target { border-color:var(--underline) }
+.app-icon { border-radius:20%; width:100%; height:auto }
+.ios-wait { color:var(--accent); margin-top:6px }
+.ios-source { grid-column:2/-1; font-size:18px }
+.ios-source summary { cursor:pointer; text-decoration:underline; text-underline-offset:4px }
+.ios-source p { margin:8px 0 }
+.source-tools { justify-content:flex-start; flex-wrap:wrap; max-width:100% }
+.source-tools a { overflow-wrap:anywhere }
+.source-tools button { min-height:44px }
+#copy-status { display:block; color:var(--accent) }
+.take .fine { margin-top:20px; text-align:center }
+.ink,.get,.alt-badge { transition:transform .16s ease, box-shadow .16s ease }
+@media (hover:hover) {
+  .get:hover,.alt-badge:hover,.actions .win-download:hover { transform:translateY(-3px); box-shadow:4px 6px 0 var(--shadow) }
+  .get:hover { border-color:var(--accent) }
+}
+.get:active,.alt-badge:active,.actions .win-download:active { transform:translateY(2px); box-shadow:none }
+@media (max-width:850px) {
+  .actions .win-download { font-size:18px; padding-inline:10px; min-height:48px }
+  .actions .alt-badge { width:150px }
+  .get,.iphone { padding:14px; gap:6px 12px }
+}
+@media (max-width:650px) {
+  .actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:center }
+  .platforms { justify-content:center; min-height:38px }
+  .get,.iphone { grid-template-columns:38px minmax(0,1fr); gap:8px 10px; text-align:left }
+  .get .os-mark { grid-area:1/1 }
+  .os-mark svg { width:26px; height:26px }
+  .get > span:not(.os-mark),.get em,.iphone .alt-badge,.ios-source { grid-area:auto; grid-column:1/-1 }
+  .get em { min-width:0; min-height:46px; padding:8px }
+  .iphone .alt-badge { margin:6px auto }
+  .iphone h3,.get strong { font-size:26px }
+  .ios-copy p,.get > span:not(.os-mark) { font-size:17px }
+}
+@media (max-width:430px) {
+  .hero .actions .ink { width:auto }
+  .hero .actions { flex-direction:column; gap:12px }
+  .actions .alt-badge,.hero .actions .win-download { width:214px; max-width:100% }
+  .hero .actions .win-download { min-height:56px }
+  .platforms { flex-basis:auto }
+}
+@media (prefers-reduced-motion:reduce) {
+  .ink,.get,.alt-badge { transition:none }
+}

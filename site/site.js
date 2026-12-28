@@ -43,13 +43,22 @@ const copy = {
     asksTitle: "Asks first",
     asksBody: "Paying, buying and deleting for good always need your click.",
     filmAria: "MoonFall film. Click to play with sound.",
-    takeTitle: "Take her home",
+    takeTitle: "Download MoonFall",
+    platforms: "Linux and all downloads",
+    iosAction: "MoonFall for iPhone on AltStore",
+    iosBody: "iOS 16 or later with AltStore Classic.",
+    iosWait: "The iPhone release is pending. Set up AltStore Classic in the meantime.",
+    manual: "Add the source manually",
+    pasteSource: "Open Sources in AltStore, tap + and paste the address below.",
+    copySource: "Copy link",
+    copied: "Link copied.",
+    selectLink: "Select the address and copy it.",
     winBody: "Windows 10 and 11. One file, nothing to install.",
     debName: "Ubuntu, Debian",
     debBody: "Ubuntu 24.04, Debian 13 and newer.",
     tarName: "Other Linux",
     tarBody: "Unpack it and run ./install.sh. No root needed.",
-    smartscreen: "Windows may show SmartScreen, because the program is not signed yet: choose “More info”, then “Run anyway”. macOS is still experimental.",
+    smartscreen: "The Windows app is unsigned. macOS support is experimental.",
     fromCode: "Install from the code",
     notebookTitle: "Luna's notebook",
     notebookLead: "This page of hers is drawn by MocidaUI, the same library that draws the app.",
@@ -101,13 +110,22 @@ const copy = {
     asksTitle: "Pergunta antes",
     asksBody: "Pagar, comprar e apagar de vez sempre precisam do seu clique.",
     filmAria: "Filme do MoonFall. Clique para tocar com som.",
-    takeTitle: "Leve ela pra casa",
+    takeTitle: "Baixe o MoonFall",
+    platforms: "Linux e todos os downloads",
+    iosAction: "MoonFall para iPhone no AltStore",
+    iosBody: "iOS 16 ou superior com AltStore Classic.",
+    iosWait: "A versão para iPhone aguarda publicação. Você já pode preparar o AltStore Classic.",
+    manual: "Adicionar a fonte manualmente",
+    pasteSource: "No AltStore, abra Sources, toque em + e cole o endereço abaixo.",
+    copySource: "Copiar link",
+    copied: "Link copiado.",
+    selectLink: "Selecione o endereço e copie o link.",
     winBody: "Windows 10 e 11. Um arquivo, nada para instalar.",
     debName: "Ubuntu, Debian",
     debBody: "Ubuntu 24.04, Debian 13 e mais novos.",
     tarName: "Outro Linux",
     tarBody: "Descompacte e rode ./install.sh. Sem root.",
-    smartscreen: "O Windows pode mostrar o SmartScreen, porque o programa ainda não está assinado: escolha “Mais informações” e depois “Executar assim mesmo”. O macOS ainda é experimental.",
+    smartscreen: "O app para Windows ainda não tem assinatura digital. O suporte ao macOS é experimental.",
     fromCode: "Instalar pelo código",
     notebookTitle: "Caderno da Luna",
     notebookLead: "Esta página dela é desenhada pelo MocidaUI, a mesma biblioteca que desenha o app.",
@@ -143,7 +161,20 @@ function t(key) {
   return copy[lang][key];
 }
 
+const copyStatus = document.querySelector("#copy-status");
+document.querySelector("#copy-source")?.addEventListener("click", async () => {
+  const source = document.querySelector(".source-tools a");
+  try {
+    await navigator.clipboard.writeText(source.href);
+    copyStatus.textContent = t("copied");
+  } catch {
+    window.getSelection()?.selectAllChildren(source);
+    copyStatus.textContent = t("selectLink");
+  }
+});
+
 function applyLang(next) {
+  if (copyStatus) copyStatus.textContent = "";
   silence();
   lang = next === "pt" ? "pt" : "en";
   try { localStorage.setItem("luna-lang", lang); } catch { /* Private mode */ }
