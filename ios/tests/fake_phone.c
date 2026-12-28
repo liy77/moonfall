@@ -483,6 +483,7 @@ const char *luna_text(const char *name) { return setting(name); }
 void luna_set_text(const char *name, const char *value) { printf("  set %s = %s\n", name, value); snprintf(setting(name), 512, "%s", value); }
 int32_t luna_number(const char *name, int32_t otherwise) { const char *v = setting(name); return *v ? atoi(v) : otherwise; }
 void luna_set_number(const char *name, int32_t value) { char text[16]; snprintf(text, 16, "%d", value); luna_set_text(name, text); }
+void luna_refresh_quota(const char *provider) { (void)provider; }
 int32_t luna_has_key(const char *provider) { char name[64]; snprintf(name, 64, "key.%s", provider); return *setting(name) != 0; }
 int32_t luna_set_key(const char *provider, const char *key) {
     char name[64];

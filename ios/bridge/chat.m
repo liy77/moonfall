@@ -5,6 +5,7 @@
 #import <Security/Security.h>
 #include <arpa/inet.h>
 #include <stdatomic.h>
+#include <math.h>
 #include "inside.h"
 
 /* ---- settings */
@@ -53,7 +54,89 @@ int32_t luna_has_key(const char *provider) {
     @autoreleasepool { return luna_secret(luna_string(provider)).length > 0; }
 }
 
+/* Show only counters returned by the provider. A cash balance has no denominator.
+ * No credential goes to a URL supplied by a model or by an API response. */
+static void saveQuota(NSString *provider, NSString *text, int percent) {
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    [prefs setObject:text forKey:setting([@"quota." stringByAppendingString:provider])];
+    [prefs setInteger:percent forKey:setting([@"quotaPct." stringByAppendingString:provider])];
+}
+
+static void rememberRate(NSString *provider, NSHTTPURLResponse *response) {
+    if (!provider.length || ![response isKindOfClass:NSHTTPURLResponse.class]) return;
+    if ([@[@"openrouter", @"deepseek", @"ollama", @"lmstudio"] containsObject:provider]) return;
+    for (NSArray *names in @[@[@"x-ratelimit-remaining-requests", @"x-ratelimit-limit-requests"],
+                             @[@"anthropic-ratelimit-requests-remaining", @"anthropic-ratelimit-requests-limit"]]) {
+        NSString *a = [response valueForHTTPHeaderField:names[0]];
+        NSString *b = [response valueForHTTPHeaderField:names[1]];
+        NSCharacterSet *invalid = NSCharacterSet.decimalDigitCharacterSet.invertedSet;
+        if (!a.length || !b.length || [a rangeOfCharacterFromSet:invalid].length || [b rangeOfCharacterFromSet:invalid].length) continue;
+        double left = a.doubleValue, total = b.doubleValue;
+        if (!(total > 0 && left >= 0 && left <= total && isfinite(total))) continue;
+        saveQuota(provider, [NSString stringWithFormat:@"%.0f / %.0f · %@", left, total, [NSDateFormatter localizedStringFromDate:NSDate.date dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterShortStyle]], (int)lround(100 * (left / total)));
+        return;
+    }
+}
+
+@interface QuotaSession : NSObject <NSURLSessionTaskDelegate>
+@end
+@implementation QuotaSession
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+    willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
+    completionHandler:(void (^)(NSURLRequest *))completion {
+    (void)session; (void)task; (void)response; (void)request;
+    completion(nil);
+}
+@end
+
+void luna_refresh_quota(const char *name) {
+    NSString *provider = luna_string(name);
+    BOOL router = [provider isEqualToString:@"openrouter"];
+    if (!router && ![provider isEqualToString:@"deepseek"]) return;
+    NSString *key = luna_secret(provider);
+    if (!key.length) return;
+    NSString *url = router ? @"https://openrouter.ai/api/v1/key" : @"https://api.deepseek.com/user/balance";
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
+    [req setValue:[@"Bearer " stringByAppendingString:key] forHTTPHeaderField:@"Authorization"];
+    req.timeoutInterval = 10;
+    NSURLSessionConfiguration *cfg = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:cfg delegate:[QuotaSession new] delegateQueue:nil];
+    BOOL pt = luna_language() == 0;
+    saveQuota(provider, @"…", -1);
+    [[session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *err) {
+        if (![luna_secret(provider) isEqualToString:key]) return;
+        NSString *line = pt ? @"Sem dados" : @"Unavailable";
+        int pct = -1;
+        id obj = !err && data && [response isKindOfClass:NSHTTPURLResponse.class] && ((NSHTTPURLResponse *)response).statusCode == 200
+            ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        if ([obj isKindOfClass:NSDictionary.class] && router && [obj[@"data"] isKindOfClass:NSDictionary.class]) {
+            id left = obj[@"data"][@"limit_remaining"], total = obj[@"data"][@"limit"];
+            if ([total isKindOfClass:NSNumber.class] && [left isKindOfClass:NSNumber.class] &&
+                [total doubleValue] > 0 && [left doubleValue] >= 0 && [left doubleValue] <= [total doubleValue]) {
+                pct = (int)lround(100 * ([left doubleValue] / [total doubleValue]));
+                line = [NSString stringWithFormat:@"$%.2f / $%.2f", [left doubleValue], [total doubleValue]];
+            } else if (total == NSNull.null) line = pt ? @"Chave sem teto" : @"No key cap";
+        } else if ([obj isKindOfClass:NSDictionary.class] && [obj[@"balance_infos"] isKindOfClass:NSArray.class]) {
+            NSMutableArray *amounts = [NSMutableArray array];
+            for (id item in obj[@"balance_infos"]) {
+                if (![item isKindOfClass:NSDictionary.class]) continue;
+                NSString *currency = item[@"currency"], *cash = item[@"total_balance"];
+                if (![currency isKindOfClass:NSString.class] || ![@[@"USD",@"CNY"] containsObject:currency] || ![cash isKindOfClass:NSString.class]) continue;
+                NSScanner *scanner = [NSScanner scannerWithString:cash];
+                double value;
+                if ([scanner scanDouble:&value] && scanner.isAtEnd && isfinite(value))
+                    [amounts addObject:[NSString stringWithFormat:@"%@ %.2f", currency, value]];
+            }
+            if (amounts.count) line = [amounts componentsJoinedByString:@" · "];
+        }
+        saveQuota(provider, line, pct);
+        luna_post(LUNA_QUOTA, provider);
+    }] resume];
+    [session finishTasksAndInvalidate];
+}
+
 BOOL luna_keep_secret(NSString *name, NSString *value) {
+    saveQuota(name, @"", -1);
     SecItemDelete((__bridge CFDictionaryRef)key_query(name));
     if (!value.length) return YES;
     NSMutableDictionary *item = key_query(name);
@@ -731,6 +814,7 @@ static Answer *answering; /* guard */
      completionHandler:(void (^)(NSURLSessionResponseDisposition))completion {
     (void)session, (void)task;
     _status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+    if (_status == 200 || _status == 429) rememberRate(self.provider, (NSHTTPURLResponse *)response);
     completion(NSURLSessionResponseAllow);
 }
 

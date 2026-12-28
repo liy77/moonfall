@@ -49,6 +49,7 @@ const TOOL_ASKS: int = 29
 const SERVER_TOLD: int = 30
 const COMPACTED: int = 31
 const PICKED: int = 32
+const QUOTA_READY: int = 33
 
 static mut TALKING: bool = false // hands free: listen again after each answer
 static mut SAID_TO: int = 0      // how much of the answer that arrives was spoken
@@ -640,6 +641,8 @@ func void posted(code: int, text: str) {
             TALKING = false
             if SCREEN == VOICE { luna_hold(REPLY, failure_text()) }
         }
+    } else if code == QUOTA_READY {
+        if SCREEN != SETTINGS || PAGE != PAGE_PROVIDER { return }
     } else if code == MODELS {
         LISTED = 1
         if SCREEN != SETTINGS || PAGE != PAGE_MODELS { return }

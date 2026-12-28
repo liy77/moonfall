@@ -41,6 +41,7 @@ const SET_REMOVE: int = 77
 const SET_ON: int = 78
 const SET_ALWAYS: int = 79
 const SET_WAKE: int = 80
+const SET_QUOTA: int = 81
 const SET_EDIT: int = 2000    // + a row that the person wrote
 
 static mut PAGE: int = 0
@@ -396,6 +397,26 @@ func void page_providers() {
     }
 }
 
+func void quota_card(index: int) {
+    id = provider_id(index)
+    pct = luna_number("quotaPct." + id, 0 - 1)
+    info = luna_text("quota." + id)
+    direct = id == "openrouter" || id == "deepseek"
+    open_card(t("LIMITES E SALDO", "LIMITS AND BALANCE"))
+    next_row(0)
+    mut label = if info == "" { t("Cota não informada", "Quota unavailable") } else { info }
+    if id == "ollama" || id == "lmstudio" { label = t("Servidor local", "Local server") }
+    if pct >= 0 && pct <= 100 {
+        label = decimal(pct) + "%  ·  " + info
+        fill(PAGE_LIST, TILE, 3, ROW_X + 16, ROW_Y + 41, ROW_WIDTH - 32, 6)
+        if pct > 0 { fill(PAGE_LIST, accent(), 3, ROW_X + 16, ROW_Y + 41, (ROW_WIDTH - 32) * pct / 100, 6) }
+    }
+    line(PAGE_LIST, label, 14, 0, ink(), 0, ROW_X + 16, ROW_Y + 10, ROW_WIDTH - 32)
+    ROW_Y += 58
+    if direct { action_row("arrow.clockwise", BLUE, t("Consultar agora", "Check now"), SET_QUOTA) }
+    close_card(if direct { t("Última consulta da chave salva.", "Last check for the saved key.") } else { t("Requisições restantes na última resposta, quando disponíveis.", "Requests remaining at the last response, when available.") })
+}
+
 func void page_provider() {
     index = provider()
     if index < 0 { return }
@@ -404,6 +425,7 @@ func void page_provider() {
         return
     }
     saved = luna_has_key(provider_id(index)) == 1
+    if saved || has_address(index) { quota_card(index) }
     if has_address(index) {
         open_card(t("ENDEREÇO", "ADDRESS"))
         field_row(FIELD, example_address(index), false, SET_FIELD)
@@ -953,6 +975,10 @@ func void remove_row() {
 }
 
 func void touch_settings(tag: int, value: int, text: str) {
+    if tag == SET_QUOTA {
+        if PAGE == PAGE_PROVIDER { luna_refresh_quota(provider_id(provider())) }
+        return
+    }
     if tag == SET_AUTO || tag == SET_WAKE || tag == SET_AUTO_COMPACT || tag == SET_ON || tag == SET_ALWAYS {
         if tag == SET_AUTO { luna_set_number("auto", value) }
         if tag == SET_AUTO_COMPACT { luna_set_number("compact", value) }
