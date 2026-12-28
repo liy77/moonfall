@@ -1291,7 +1291,8 @@ func void present_pill_frame(hwnd: Hwnd) {
             if let Some(back) = backdrop.as_mut() {
                 let t0 = std::time::Instant::now()
                 desktop_glass::make_legible(&mut back.pixels, PILL_LIGHT.load(Ordering::Relaxed))
-                desktop_glass::paint(pixels, back, &desktop_glass::regions(), scale)
+                // The composed MUI layer already carries the highlights.
+                desktop_glass::paint_composed(pixels, back, &desktop_glass::regions(), scale)
                 plog("pill-liquid", t0);
             }
             mut origin = Rect::default()

@@ -148,6 +148,10 @@ MoonFall is written in [Mikasa](https://github.com/liy77/mikasa) and drawn with 
     └── moonfall/
 ```
 
+Use [Mocida eaaf767](https://github.com/liy77/mocida/commit/eaaf7678ed1f72444f85be56244142593f5e2f3e)
+or a compatible revision. The floating bar uses `native::try_run_layered` to keep the Win32 canvas from covering the overlay and `desktop_glass::paint_composed`
+to refract the desktop beneath the highlights already drawn by MocidaUI.
+
 With `mikasa` on your `PATH` (or in `$env:MIKASA`):
 
 ```powershell

@@ -235,7 +235,7 @@ func Result<(), String> run() {
         on_tick: Some(&mut tick),
     }
     // SAFETY: run() is invoked once, synchronously, from main().
-    match unsafe { native::try_run(&doc, &cfg, options) }? {
+    match unsafe { native::try_run_layered(&doc, &cfg, options) }? {
         Outcome::Closed { .. } => Ok(()),
         Outcome::Unsupported(reason) => Err(reason),
         Outcome::Reload(_) => Err("unexpected reload request".into()),
