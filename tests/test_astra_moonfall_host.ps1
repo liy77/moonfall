@@ -1,10 +1,18 @@
 param(
-    [string]$Astra = "C:\Users\hcsbr\Projects\mikasa-moonfall\target\debug\astra.exe",
-    [string]$SignalHost = "C:\Users\hcsbr\Documents\mocida\mocida-rs\target\native\mui-signal-host.exe"
+    [string]$Astra = $env:ASTRA,
+    [string]$SignalHost = $env:MUI_SIGNAL_HOST_BIN
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
+# Prefer the matching project toolchain. An older PATH installation may
+# predate SignalText in the native UI kit.
+if (!$Astra) {
+    $Astra = @("$root\..\mikasa\target\release\astra.exe", "$root\..\Projects\mikasa\target\release\astra.exe") |
+        Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (!$Astra) { $Astra = "astra" }
+}
+$oldSignalHost = $env:MUI_SIGNAL_HOST_BIN
 $hostMika = Join-Path $root "native\moonfall_host.mika"
 $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("moonfall-aot-host-" + [guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $tmpDir | Out-Null
@@ -61,7 +69,7 @@ fn main() {
 '@ | Set-Content -Path $fixtureRs -Encoding UTF8
 
 try {
-    if (Test-Path $SignalHost) {
+    if ($SignalHost -and (Test-Path -LiteralPath $SignalHost)) {
         $env:MUI_SIGNAL_HOST_BIN = $SignalHost
         $hostKind = "mocida-native"
     } else {
@@ -78,7 +86,6 @@ try {
     } finally {
         Pop-Location
     }
-    Remove-Item Env:MUI_SIGNAL_HOST_BIN -ErrorAction SilentlyContinue
 
     if ($code -ne 0) { throw "astra native-services failed ($code): $output" }
     $lines = @($output)
@@ -88,5 +95,6 @@ try {
     }
     Write-Output "astra-moonfall-host: ok (frame=219, host=$hostKind)"
 } finally {
+    $env:MUI_SIGNAL_HOST_BIN = $oldSignalHost
     if (Test-Path $tmpDir) { Remove-Item -Recurse -Force $tmpDir }
 }

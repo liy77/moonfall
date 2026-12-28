@@ -12,6 +12,9 @@ if (-not $Mikasa) {
 
 if (-not $Check -and -not $SkipIcon) { & "$PSScriptRoot\make-icon.ps1" | Out-Null }
 
+# Compile and evaluate the pure plans at build time. No service or child process at startup.
+& "$PSScriptRoot\build-plans.ps1" -Mikasa $Mikasa
+
 # Embedded files: everything under ui\assets, addressed as the .mui refers to them.
 $ui = Join-Path $root "ui"
 $lines = Get-ChildItem (Join-Path $ui "assets") -Recurse -File | Sort-Object FullName | ForEach-Object {

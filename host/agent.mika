@@ -52,6 +52,7 @@ enum Outcome {
     Done,
     Finished(String),
     Answer(String),
+    Local(String),
     Ask(String),
     Choose(String, Vec<String>),
     Message(String),
@@ -279,12 +280,16 @@ impl AgentHost {
             }
         }
         let request = self.current.clone()
-        crate::context::record(&request, &match &outcome {
-            Outcome::Done => "Pronto.".to_owned(),
-            Outcome::Finished(t) | Outcome::Answer(t) | Outcome::Ask(t) | Outcome::Message(t) => t.clone(),
-            Outcome::Choose(q, options) => format!("{q} ({})", options.join(" / ")),
-            Outcome::Cancelled => "(cancelado)".to_owned(),
-        })
+        if let Outcome::Local(reply) = &outcome {
+            crate::context::record_local(&request, reply);
+        } else {
+            crate::context::record(&request, &match &outcome {
+                Outcome::Done => "Pronto.".to_owned(),
+                Outcome::Local(t) | Outcome::Finished(t) | Outcome::Answer(t) | Outcome::Ask(t) | Outcome::Message(t) => t.clone(),
+                Outcome::Choose(q, options) => format!("{q} ({})", options.join(" / ")),
+                Outcome::Cancelled => "(cancelado)".to_owned(),
+            })
+        }
         b.set_i32("pillOptCount", 0)
         b.set_i32("pillExtraH", 0)
         match outcome {
@@ -298,6 +303,10 @@ impl AgentHost {
                 journal::record(&request, Kind::Done, &text)
                 self.show(b, &i18n::tr("Pronto."), &short(&text, 220), 3)
                 speech::speak(&text);
+            }
+            Outcome::Local(text) => {
+                journal::record(&request, Kind::Answer, &text)
+                self.show(b, "Resultado", &short(&text, 220), 3);
             }
             Outcome::Answer(text) => {
                 journal::record(&request, Kind::Answer, &text)
@@ -374,8 +383,12 @@ impl AgentHost {
                 .name("moonfall-agent".into())
                 .spawn(move || {
                     // The app the request or the conversation is about, else the window in use.
-                    target = crate::context::target_window(&request)
-                    outcome = run(request, target, &state, &cancel, pill)
+                    outcome = if let Some(result) = direct(&request, &state, &cancel) {
+                        result
+                    } else {
+                        target = crate::context::target_window(&request)
+                        run(request, target, &state, &cancel, pill)
+                    }
                     if let Ok(mut s) = state.lock() {
                         s.outcome = Some(outcome)
                     }
@@ -451,6 +464,94 @@ struct Turn<'a> {
     replace: bool,
     /// Tools that only read, running side by side until the round ends.
     pending: Vec<(String, JoinHandle<(String, bool)>)>,
+}
+
+func bool confirm_local(state: &Arc<Mutex<State>>, cancel: &Arc<AtomicBool>, summary: &str) {
+    spoken = crate::approval::Answer::listen(summary)
+    if let Ok(mut s) = state.lock() {
+        s.phase = 2
+        s.title = if spoken.is_some() { "Posso continuar? Diga sim ou não." } else { "Posso continuar?" }.into()
+        s.detail = summary.to_owned()
+        s.decision = None
+    }
+    // A spoken answer starts after the question is read aloud, so it gets that time too.
+    seconds = if spoken.is_some() { CONFIRM_SECONDS + 10 } else { CONFIRM_SECONDS }
+    end = Instant::now() + Duration::from_secs(seconds)
+    mut answer = false
+    while Instant::now() < end && !cancel.load(Ordering::SeqCst) {
+        if let Some(d) = state.lock().ok().and_then(|s| s.decision) {
+            answer = d
+            break
+        }
+        if let Some(d) = spoken.as_ref().and_then(crate::approval::Answer::answer) {
+            answer = d
+            break
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    drop(spoken)
+    if let Ok(mut s) = state.lock() {
+        s.phase = 1
+        s.detail.clear()
+        s.decision = None
+    }
+    return answer
+}
+
+// Only original requests reach this entry point. Search results remain display data.
+func Option<Outcome> direct(request: &str, state: &Arc<Mutex<State>>, cancel: &Arc<AtomicBool>) {
+    if cancel.load(Ordering::SeqCst) { return Some(Outcome::Cancelled) }
+    if let Some(query) = crate::tools::web_query(request) {
+        if query.is_empty() || query.chars().count() > 300 {
+            return Some(Outcome::Message("Informe uma busca de até 300 caracteres.".into()))
+        }
+        set_status(state, "Pesquisando na web…")
+        results = crate::tools::web_search(&query)
+        if cancel.load(Ordering::SeqCst) { return Some(Outcome::Cancelled) }
+        return Some(match results {
+            Ok(text) => {
+                cards = text.lines().collect::<Vec<_>>()
+                summary = cards.chunks_exact(3).take(2).map(|r| {
+                    domain = r[1].split('/').nth(2).unwrap_or("")
+                    format!("{} · {}", short(r[0].trim_start_matches("- "), 65), domain)
+                }).collect::<Vec<_>>().join("\n")
+                Outcome::Local(summary)
+            }
+            Err(e) => Outcome::Message(e),
+        })
+    }
+    task = crate::crafting::parse(request)?
+    import { Task } from crate::crafting
+    match task {
+        Task::Help => return Some(Outcome::Local("Minecraft Java: diga ‘Minecraft pule’ ou ‘como craftar picareta no Minecraft’. Para executar, abra a bancada com os materiais e diga ‘craftar picareta no Minecraft’.".into())),
+        Task::Recipe(i, true) => return Some(Outcome::Local(crate::crafting::guide(i))),
+        _ => {}
+    }
+    #[cfg(target_os = "windows")]
+    {
+        hwnd = uia::root(tray::previous_window())
+        if hwnd == 0 || !crate::crafting::game(hwnd) {
+            return Some(Outcome::Message("Deixe o Minecraft Java em primeiro plano antes de chamar a Luna.".into()))
+        }
+        target = safety::fold(&format!("java javaw minecraft {} {request}", uia::window_title(hwnd)))
+        for (term, block) in crate::safeguards::load().rules {
+            if block && !term.trim().is_empty() && safety::any_phrase(&target, &[safety::fold(&term).as_str()]) {
+                return Some(Outcome::Message("Uma salvaguarda bloqueou o comando.".into()))
+            }
+        }
+        let summary = match task {
+            Task::Recipe(i, _) => format!("{request}? {}", crate::crafting::guide(i)),
+            _ => format!("Enviar ‘{request}’ ao Minecraft uma vez?"),
+        }
+        if !confirm_local(state, cancel, &summary) || cancel.load(Ordering::SeqCst) { return Some(Outcome::Cancelled) }
+        set_status(state, "Minecraft · Esc para parar")
+        return Some(match crate::crafting::perform(hwnd, task, cancel) {
+            Ok(text) => Outcome::Local(text),
+            Err(e) => Outcome::Message(e.into()),
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    return Some(Outcome::Message("Os controles do Minecraft requerem Windows. Posso explicar a receita.".into()))
 }
 
 func void set_status(state: &Arc<Mutex<State>>, title: &str) {
@@ -637,35 +738,7 @@ impl Turn<'_> {
 
     /// Asks the person in the pill; silence for 15 seconds is a no.
     func bool confirm(&self, summary: &str) {
-        spoken = crate::approval::Answer::listen(summary)
-        if let Ok(mut s) = self.state.lock() {
-            s.phase = 2
-            s.title = if spoken.is_some() { "Posso continuar? Diga sim ou não." } else { "Posso continuar?" }.into()
-            s.detail = summary.to_owned()
-            s.decision = None
-        }
-        // A spoken answer starts after the question is read aloud, so it gets that time too.
-        seconds = if spoken.is_some() { CONFIRM_SECONDS + 10 } else { CONFIRM_SECONDS }
-        end = Instant::now() + Duration::from_secs(seconds)
-        mut answer = false
-        while Instant::now() < end && !self.cancel.load(Ordering::SeqCst) {
-            if let Some(d) = self.state.lock().ok().and_then(|s| s.decision) {
-                answer = d
-                break
-            }
-            if let Some(d) = spoken.as_ref().and_then(crate::approval::Answer::answer) {
-                answer = d
-                break
-            }
-            std::thread::sleep(Duration::from_millis(40));
-        }
-        drop(spoken)
-        if let Ok(mut s) = self.state.lock() {
-            s.phase = 1
-            s.detail.clear()
-            s.decision = None
-        }
-        return answer
+        return confirm_local(self.state, self.cancel, summary)
     }
 
     /// A request that only names one control is done at once, through the same gate as every

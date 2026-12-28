@@ -360,6 +360,11 @@ impl Looker {
     }
 }
 
+pub func Option<wgc::Frame> game_frame(hwnd: isize) {
+    r = bounds(hwnd)?
+    return wgc::grab((r.left,r.top,r.right,r.bottom))
+}
+
 pub func Option<(Vec<u32>, usize, usize)> raw(hwnd: isize) {
     r = bounds(hwnd)?
     _hidden = HideOwn::start()
@@ -791,7 +796,7 @@ mod tests {
 #[cfg(target_os = "windows")]
 pub import {base64, raw, window, Looker, Picture, LAST_SOURCE} from win
 #[cfg(target_os = "windows")]
-pub(crate) import {wgc, HideOwn} from win
+pub(crate) import {wgc, game_frame, HideOwn} from win
 
 #[cfg(not(target_os = "windows"))]
 #[derive(Clone, Debug)]

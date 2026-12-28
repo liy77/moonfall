@@ -1,0 +1,66 @@
+// Compiled directly to x64. Produce immutable plans at build time.
+// Only numeric cells cross the process boundary. No voice or screen data.
+import("../host/mascot_frame.mika")
+
+func int cell(code: int, index: int)
+    requires { code >= 0 && index >= 0 && index < 9 }
+    ensures { result >= 0 && result <= 9 }
+{
+    mut digits = code
+    mut i = 8
+    while i > index {
+        digits = digits / 10
+        i = i - 1
+    }
+    return digits % 10
+}
+
+func void recipe(id: int, code: int)
+    requires { id >= 1 && id <= 20 && code > 0 && code < 1000000000 }
+{
+    mut index = 0
+    while index < 9 {
+        native_byte_set(4 + (id - 1) * 9 + index, cell(code, index))
+        index = index + 1
+    }
+}
+
+func void main() {
+    native_byte_set(0, 77)
+    native_byte_set(1, 70)
+    native_byte_set(2, 1)
+    native_byte_set(3, 20)
+    // Digits are hotbar slots in reading order, zero means empty.
+    recipe(1, 100000000)
+    recipe(2, 100100000)
+    recipe(3, 110110000)
+    recipe(4, 111101111)
+    recipe(5, 100200000)
+    recipe(6, 111020020)
+    recipe(7, 100100200)
+    recipe(8, 100200200)
+    recipe(9, 110120020)
+    recipe(10, 110020020)
+    recipe(11, 110110110)
+    recipe(12, 101111111)
+    recipe(13, 111111111)
+    recipe(14, 101111101)
+    recipe(15, 111111000)
+    recipe(16, 111000000)
+    recipe(17, 111222000)
+    recipe(18, 101101111)
+    recipe(19, 101111000)
+    recipe(20, 111000000)
+    // Precompute all cyclic faces, including the speaking frames. No IPC per frame.
+    mut mood = 0
+    while mood < 7 {
+        mut tick = 0
+        while tick < 32 {
+            frame = mascot_frame(true, mood == 6, mood, tick, false, 0, 0)
+            native_byte_set(184 + mood * 32 + tick, frame)
+            tick = tick + 1
+        }
+        mood = mood + 1
+    }
+    native_write(0, 408)
+}

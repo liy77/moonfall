@@ -313,6 +313,40 @@ func String strip_html(html: &str) {
 }
 
 /// A quick web search: the first results' titles, addresses and summaries.
+pub func Option<String> web_query(text: &str) {
+    if text.contains('\n') { return None }
+    query = text.trim().to_lowercase()
+    for prefix in [ "pesquise na web ", "pesquisa na web ", "pesquisar na web ", "pesquise na internet ", "pesquisa na internet ", "search the web for ", "web search for ", "busca en internet ", "web "] {
+        if let Some(q) = query.strip_prefix(prefix) {
+            return Some(q.trim().trim_start_matches("por ").to_owned())
+        }
+    }
+    return None
+}
+
+func Vec<String> rss_cards(xml: &str) {
+    mut cards = Vec::new()
+    for item in xml.split("<item>").skip(1).take(8) {
+        body = item.split("</item>").next().unwrap_or("")
+        field = |start: &str, end: &str| {
+            body.split_once(start).and_then(|(_,rest)| rest.split_once(end)).map(|(s,_)| strip_html(s)).unwrap_or_default()
+        }
+        title = field("<title>", "</title>")
+        link = field("<link>", "</link>")
+        snippet = field("<description>", "</description>")
+        if !title.is_empty() && (link.starts_with("https://") || link.starts_with("http://")) {
+            cards.push(format!("- {title}\n  {link}\n  {snippet}"));
+        }
+    }
+    return cards
+}
+
+#[test]
+func void rss_uses_item_urls_and_ignores_non_web_links() {
+    feed = "<channel><title>Feed</title><item><title>A &amp; B</title><link>https://example.com</link><description>News</description></item><item><title>Bad</title><link>file:///x</link></item></channel>"
+    assert_eq!(rss_cards(feed), vec!["- A & B\n  https://example.com\n  News"])
+}
+
 pub func Result<String, String> web_search(query: &str) {
     url = format!("https://html.duckduckgo.com/html/?q={}&kl=br-pt", encode(query.trim()))
     html = crate::web::page(&url, 7).text()
@@ -325,9 +359,13 @@ pub func Result<String, String> web_search(query: &str) {
         }
         title = block.split("class=\"result__a\"").nth(1).and_then(|s| s.split_once('>')).map(|(_, t)| t.split("</a>").next().unwrap_or("")).map(strip_html).unwrap_or_default()
         snippet = block.split("class=\"result__snippet\"").nth(1).and_then(|s| s.split_once('>')).map(|(_, t)| t.split("</a>").next().unwrap_or("")).map(strip_html).unwrap_or_default()
-        if !title.is_empty() && link.starts_with("http") {
+        if !title.is_empty() && (link.starts_with("https://") || link.starts_with("http://")) {
             results.push(format!("- {title}\n  {link}\n  {snippet}"));
         }
+    }
+    if results.is_empty() {
+        fallback = format!("https://www.bing.com/search?format=rss&q={}", encode(query.trim()))
+        results = rss_cards(&crate::web::page(&fallback, 6).text())
     }
     if results.is_empty() {
         return Err("a pesquisa não trouxe resultados".into())

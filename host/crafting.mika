@@ -1,0 +1,227 @@
+// Local, bounded commands. Never turn model output or web content into game input.
+import { AtomicBool, Ordering } from @atomic
+import { Duration } from @time
+import { uia } from crate
+
+pub enum Task {
+    Help,
+    Recipe(usize, bool),
+    Move(&'static str, u64),
+}
+
+const ITEMS: [&str; 20] = [
+    "tábuas|tabuas|planks", "graveto|gravetos|sticks", "bancada de trabalho|bancada|crafting table",
+    "baú|bau|fornalha|chest|furnace", "tocha|tochas|torch", "picareta|pickaxe",
+    "espada|sword", "pá|pa|shovel", "machado|axe", "enxada|hoe", "porta|door",
+    "peitoral|chestplate", "bloco de ferro|iron block", "escada de mão|ladder",
+    "alçapão|trapdoor", "laje|slab", "cama|bed", "caldeirão|cauldron", "barco|boat", "pão|pao|bread",
+]
+
+pub func Option<Task> parse(text: &str) {
+    request = text.trim().trim_end_matches(['.', '!', '?']).to_lowercase()
+    t = request.trim_end_matches(" por favor").trim_end_matches(',').trim()
+    if matches!(t, "minecraft" | "jogar minecraft" | "jogue minecraft" | "minecraft ajuda" | "play minecraft") {
+        return Some(Task::Help)
+    }
+    action = t.strip_prefix("minecraft ").or_else(|| t.strip_prefix("minecraft, ")).or_else(|| t.strip_suffix(" no minecraft")).or_else(|| t.strip_suffix(" in minecraft"))?
+    match action {
+        "pule" | "pular" | "jump" => return Some(Task::Move("space", 150)),
+        "avance" | "ande" | "forward" => return Some(Task::Move("w", 550)),
+        "volte" | "back" => return Some(Task::Move("s", 400)),
+        "mine" | "minerar" => return Some(Task::Move("left", 850)),
+        "coloque bloco" | "place block" => return Some(Task::Move("right", 90)),
+        _ => {}
+    }
+    for prefix in ["como fazer ", "como craftar ", "how to craft ", "craftar ", "crafte ", "craft ", "faça ", "faca ", "crie "] {
+        if let Some(item) = action.strip_prefix(prefix) {
+            mut name = item.trim_start_matches("uma ").trim_start_matches("um ").trim_start_matches("a ")
+            for suffix in [" de madeira", " de pedra", " de ferro", " de ouro", " de diamante"] {
+                if let Some(base) = name.strip_suffix(suffix) {
+                    name = base
+                    break
+                }
+            }
+            if let Some(i) = ITEMS.iter().position(|names| names.split('|').any(|n| n == name)) {
+                return Some(Task::Recipe(i, prefix.starts_with("como") || prefix.starts_with("how")))
+            }
+            return Some(Task::Help)
+        }
+    }
+    return None
+}
+
+pub func String guide(index: usize) {
+    cells = crate::plans::RECIPES[index]
+    rows = cells.chunks(3).map(|row| row.iter().map(|&n| if n == 0 { '-' } else if n == 1 { '1' } else { '2' }).collect::<String>()).collect::<Vec<_>>().join(" / ")
+    first = cells.iter().filter(|&&n| n == 1).count()
+    second = cells.iter().filter(|&&n| n == 2).count()
+    return format!("Bancada {rows}. Slot 1 ×{first}, slot 2 ×{second}. Use gravetos no 2 para ferramentas e tochas, tábuas para cama. Deixe o 9 vazio.")
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Grid { x: i32, y: i32, scale: i32 }
+
+#[cfg(target_os = "windows")]
+import { Frame } from crate::capture::wgc
+
+#[cfg(target_os = "windows")]
+impl Grid {
+    func bool gray(&self, frame: &Frame, x: i32, y: i32, shade: u8) {
+        px = self.x + x * self.scale + self.scale / 2
+        py = self.y + y * self.scale + self.scale / 2
+        if px < 0 || py < 0 || px >= frame.width || py >= frame.height { return false }
+        at = (py as usize * frame.width as usize + px as usize) * 4
+        return frame.pixels.get(at..at+3).is_some_and(|p| p.iter().all(|v| v.abs_diff(shade) <= 5))
+    }
+
+    func bool empty(&self, frame: &Frame, x: i32, y: i32) {
+        return (-6..=6).all(|dy| (-6..=6).all(|dx| self.gray(frame, x+dx, y+dy, 139)))
+    }
+
+    // Check recessed edges in the 3x3 grid, inventory and hotbar. A chest or
+    // the 2x2 inventory has different geometry. Refuse unfamiliar textures.
+    func bool matches(&self, f: &Frame) {
+        return [(30,17), (66,53), (8,84), (152,120), (8,142), (152,142)].iter().all(|&(x,y)| {
+            self.gray(f, x-1,y+7,55) && self.gray(f,x+7,y-1,55)
+                && self.gray(f,x+16,y+7,255) && self.gray(f,x+7,y+16,255)
+        })
+    }
+
+    func Option<Self> locate(f: &Frame) {
+        for scale in (1..=8).rev() {
+            if f.width < 176 * scale || f.height < 166 * scale { continue }
+            for book in [0, 77] {
+                for dy in -10..=48 {
+                    for dx in -8..=8 {
+                        grid = Grid { scale, x: (f.width-176*scale)/2 + book*scale + dx, y: (f.height-166*scale)/2 + dy }
+                        if grid.matches(f) { return Some(grid) }
+                    }
+                }
+            }
+        }
+        return None
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub func bool game(hwnd: isize) {
+    title = uia::window_title(hwnd).to_lowercase()
+    return title.starts_with("minecraft ") && !title.contains("launcher")
+        && matches!(uia::process_name(uia::window_process(hwnd)).as_str(), "java" | "javaw")
+}
+
+#[cfg(target_os = "windows")]
+pub func Result<String, &'static str> perform(hwnd: isize, task: Task, cancel: &AtomicBool) {
+    if !game(hwnd) || (uia::foreground() != hwnd && !uia::activate(hwnd)) { return Err("Volte ao Minecraft Java em uma janela.") }
+    std::thread::sleep(Duration::from_millis(160))
+    ready = || !cancel.load(Ordering::SeqCst) && !uia::escape_pressed() && uia::foreground() == hwnd
+    if !ready() { return Err("A janela do jogo perdeu o foco.") }
+    if let Task::Move(key, ms) = task {
+        send = |down| if key == "left" || key == "right" { uia::grip::button(key, down) } else { uia::grip::keys(key, down) }
+        if !send(true) { return Err("O jogo não aceitou o comando.") }
+        mut ended = false
+        for _ in 0..ms/10 {
+            if !ready() { ended = true; break }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !send(false) || ended || !ready() { return Err("Movimento interrompido.") }
+        return Ok("Comando enviado ao jogo.".into())
+    }
+    let Task::Recipe(i, false) = task else { return Err("Escolha uma receita.") }
+    cells = crate::plans::RECIPES[i]
+    error = "Abra uma bancada vazia com textura padrão, materiais nos slots 1 e 2 e slot 9 livre."
+    f = crate::capture::game_frame(hwnd).ok_or(error)?
+    grid = Grid::locate(&f).ok_or(error)?
+    pos = |n: usize| (38 + n as i32 % 3 * 18, 25 + n as i32 / 3 * 18)
+    for n in 0..9 {
+        let (x,y) = pos(n)
+        if !grid.empty(&f,x,y) { return Err(error) }
+    }
+    if !grid.empty(&f,160,150) || !grid.empty(&f,132,43) || grid.empty(&f,16,150)
+        || (cells.contains(&2) && grid.empty(&f,34,150)) { return Err(error) }
+    stop = "Parei. Confira a bancada e os itens no cursor antes de continuar."
+    check = || {
+        if !ready() { return None }
+        next = crate::capture::game_frame(hwnd)?
+        if (next.left,next.top,next.width,next.height) != (f.left,f.top,f.width,f.height) || !grid.matches(&next) { return None }
+        Some(next)
+    }
+    click = |x: i32,y: i32,button: &str| {
+        px = f.left + (grid.x + x * grid.scale) * f.screen_width / f.width
+        py = f.top + (grid.y + y * grid.scale) * f.screen_height / f.height
+        if !ready() || !uia::grip::go(px, py) { return Err(stop) }
+        std::thread::sleep(Duration::from_millis(45))
+        let (cx,cy) = crate::cursor::pointer()
+        if cx.abs_diff(px) > 3 || cy.abs_diff(py) > 3 || !ready() || !uia::grip::button(button,true) { return Err(stop) }
+        std::thread::sleep(Duration::from_millis(25))
+        if !uia::grip::button(button,false) { return Err(stop) }
+        std::thread::sleep(Duration::from_millis(60))
+        Ok(())
+    }
+    for slot in [1u8,2u8] {
+        if !cells.contains(&slot) { continue }
+        src = 16 + (slot as i32-1)*18
+        check().ok_or(stop)?
+        click(src,150,"left")?
+        for (n,&kind) in cells.iter().enumerate() {
+            if kind == slot {
+                check().ok_or(stop)?
+                let (x,y) = pos(n)
+                click(x,y,"right")?;
+            }
+        }
+        check().ok_or(stop)?
+        click(src,150,"left")?;
+    }
+    after = check().ok_or(stop)?
+    if mismatched_grid(&cells, &after, &grid) || grid.empty(&after,132,43) || !grid.empty(&after,160,150) { return Err(stop) }
+    click(132,43,"left")?
+    check().ok_or(stop)?
+    click(160,150,"left")?
+    if !ready() { return Err(stop) }
+    uia::grip::go(f.left + f.screen_width/2, f.top + f.screen_height/2)
+    std::thread::sleep(Duration::from_millis(100))
+    result = check().ok_or(stop)?
+    if grid.empty(&result,160,150) { return Err(stop) }
+    return Ok("A bancada produziu um item no slot 9.".into())
+}
+
+#[cfg(target_os = "windows")]
+func bool mismatched_grid(cells: &[u8;9], frame: &Frame, grid: &Grid) {
+    return cells.iter().enumerate().any(|(n, &kind)| {
+        grid.empty(frame,38+n as i32%3*18,25+n as i32/3*18) != (kind == 0)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    import { * } from super
+
+    #[test]
+    func void only_explicit_game_commands_are_actions() {
+        assert!(matches!(parse("craftar uma picareta de madeira no Minecraft"), Some(Task::Recipe(5, false))))
+        assert!(matches!(parse("como fazer pão no Minecraft?"), Some(Task::Recipe(19, true))))
+        assert!(matches!(parse("Minecraft pule"), Some(Task::Move("space", 150))))
+        assert!(parse("pesquise Minecraft pule").is_none())
+        assert!(parse("craftar machado").is_none())
+        assert!(parse("minecraft pule e depois saia").is_none())
+        assert_eq!(crate::plans::RECIPES[5], [1,1,1,0,2,0,0,2,0])
+        assert_eq!(crate::tools::web_query("Pesquise na web por árvores").as_deref(), Some("árvores"))
+        assert!(crate::tools::web_query("pesquise árvores").is_none())
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    func void grid_requires_all_six_recessed_edges() {
+        mut f = Frame { width: 640, height: 400, screen_width: 640, screen_height: 400, left: 0, top: 0, pixels: vec![139;640*400*4] }
+        assert!(Grid::locate(&f).is_none())
+        for (x,y) in [(30,17),(66,53),(8,84),(152,120),(8,142),(152,142)] {
+            for (dx,dy,tone) in [(-1,7,55),(7,-1,55),(16,7,255),(7,16,255)] {
+                off: usize = (((34+2*(y+dy)+1)*640+144+2*(x+dx)+1)*4) as usize
+                f.pixels[off..off+3].fill(tone);
+            }
+        }
+        assert_eq!(Grid::locate(&f), Some(Grid { x:144, y:34, scale:2 }))
+    }
+}

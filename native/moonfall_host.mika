@@ -1,0 +1,26 @@
+// Numeric and text bridge contract exercised by tests/test_astra_moonfall_host.ps1.
+import { Path } from @path
+import { Window, SignalBridge, SignalRead, SignalText } from @uikit
+import("../host/mascot_frame.mika")
+
+func main() {
+    root = Path::join("local", "MoonFall")
+    println(Path::join(root, "app"))
+    w = Window::new("MoonFall signals", 400, 160)
+    println(w.signalInt(1, 0) == 0 && w.signalInt(2, 0) == 0)
+    println(w.signalBool(3, false) == 0 && w.signalInt(4, 0) == 0)
+    println(w.signalString(5, "Pronta") == 0)
+    face = SignalBridge::bind(w, 4)
+    title = SignalBridge::bind(w, 5)
+    println(w.show() == 0)
+    frame = mascot_frame(true, true, 1, 2, false, 0, 0)
+    println(face.set_i32(frame) == 0)
+    println(title.set_string("Ouvindo...") == 0)
+    value = face.get_i32()
+    println(value.value())
+    caption = title.get_string()
+    println(caption.text())
+    caption.close()
+    closed = w.close()
+    return
+}

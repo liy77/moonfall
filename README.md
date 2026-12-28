@@ -162,6 +162,8 @@ powershell tools/build-app.ps1 -Release # build dist\MoonFall.exe with native LT
 cd dist/rust; cargo test --profile native
 ```
 
+For the full Windows AOT build, local web searches and Minecraft Java controls see the [native guide](native/README.md).
+
 Close MoonFall before replacing a changed Windows executable. An unchanged build can run while the app stays open. The standalone renderer needs whole-program optimization to discard references to unused backends.
 
 ### Linux

@@ -644,6 +644,9 @@ pub func Outcome run(text: &str) {
     if touches_secrets(&lower) {
         return Outcome::Refused("Senhas, cartões e CPF eu não toco.")
     }
+    if crate::tools::web_query(text).is_some() || crate::crafting::parse(text).is_some() {
+        return Outcome::Unsupported
+    }
     if scrolling() && crate::wake::called::stop_command(text) {
         stop_scrolling()
         crate::speech::stop()

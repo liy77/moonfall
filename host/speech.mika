@@ -534,7 +534,10 @@ impl SpeechHost {
             self.error = Some(slot.clone())
             if self.backend == 1 {
                 if !crate::local_ai::is_kokoro_ready() {
-                    b.set("ttsNote", "Baixe o Kokoro em Ajustes › Voz.");
+                    name = format!("assets/voice-examples/{}.wav", b.get_i32("kokoroVoice").clamp(0, 3))
+                    if let Some((_, audio)) = crate::embedded::FILES.iter().find(|(file, _)| *file == name.as_str()) {
+                        std::thread::spawn(move || play_wav(audio));
+                    }
                 } else {
                     b.set("ttsNote", "")
                     say_local("Oi! Eu sou a Luna. O que vamos fazer hoje?", Some(slot), false);

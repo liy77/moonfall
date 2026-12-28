@@ -1,0 +1,46 @@
+// MUI sends signed integer signals as name=value lines, terminated by an empty line.
+// The schema comes from the companion file. Never accept a partial frame.
+pub func void append_frame(values: &mut Vec<int>, data: &Vec<int>) {
+    mut value = 0
+    mut negative = false
+    mut in_value = false
+    mut i = 0
+    while i < data.len() {
+        c = data[i]
+        if c == 61 {
+            in_value = true
+            value = 0
+            negative = false
+        } else if c == 10 {
+            if !in_value {
+                return
+            }
+            if negative { values.push(0 - value) } else { values.push(value) }
+            in_value = false
+        } else if in_value {
+            if c == 45 { negative = true }
+            if c >= 48 && c <= 57 && value < 1000000000 {
+                value = value * 10 + c - 48
+            }
+        }
+        i = i + 1
+    }
+}
+
+
+// A pipe read can split a signal line, or contain several complete snapshots.
+// Keep a single bounded frame. A malformed oversized snapshot is discarded.
+pub func void push_byte(inbox: &mut Vec<int>, byte: int) {
+    if inbox.len() < 4096 {
+        inbox.push(byte)
+    } else {
+        inbox[4094] = inbox[4095]
+        inbox[4095] = byte
+    }
+}
+
+pub func bool at_boundary(inbox: &Vec<int>) {
+    n = inbox.len()
+    if n < 2 { return false }
+    return inbox[n-2] == 10 && inbox[n-1] == 10
+}

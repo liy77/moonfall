@@ -227,10 +227,15 @@ impl PrefsHost {
             // with the matching expression while it moves, just like the pill.
             gaze = sampled.filter(|_| (pill && mood == 0) || crate::tray::pointer_moving())
             let (gx, gy) = gaze.unwrap_or((0, 0))
-            frame = crate::mascot_frame::mascot_frame(
-                true, speaking, mood as i64, (tick % 32) as i64,
-                gaze.is_some(), gx as i64, gy as i64,
-            ) as i32
+            frame = if speaking || (gaze.is_none() && (0..=5).contains(&mood)) {
+                row = if speaking { 6 } else { mood as usize }
+                crate::plans::FACES[row][(tick % 32) as usize] as i32
+            } else {
+                crate::mascot_frame::mascot_frame(
+                    true, speaking, mood as i64, (tick % 32) as i64,
+                    gaze.is_some(), gx as i64, gy as i64,
+                ) as i32
+            }
             // Absolute: a picture named by a signal is read from disk as is, not from the UI folder.
             sprite = if !pill && (7..17).contains(&mood) {
                 format!("assets/luna/{}.png", mood - 7)
