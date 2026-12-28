@@ -12,6 +12,7 @@ A voice and desktop AI assistant in a floating liquid-glass bar.
   <img src="https://img.shields.io/badge/Windows-ready-0b84ff?style=for-the-badge" alt="Windows: ready" />
   <img src="https://img.shields.io/badge/Linux-ready-0b84ff?style=for-the-badge" alt="Linux: ready" />
   <img src="https://img.shields.io/badge/macOS-experimental-64748b?style=for-the-badge" alt="macOS: experimental" />
+  <img src="https://img.shields.io/badge/iPhone-experimental-64748b?style=for-the-badge&logo=apple" alt="iPhone: experimental" />
   <img src="https://img.shields.io/badge/UI-MocidaUI-6c5ce7?style=for-the-badge" alt="UI: MocidaUI" />
   <img src="https://img.shields.io/badge/Code-Mikasa-e11d48?style=for-the-badge" alt="Code: Mikasa" />
   <img src="https://img.shields.io/badge/License-MIT%20%2B%20No%20Claude-16a34a?style=for-the-badge" alt="License" />
@@ -22,6 +23,8 @@ https://github.com/user-attachments/assets/fa306d90-b0bc-48ad-8379-8b35c5525d70
 <sub>▶ <a href="https://liy77.github.io/moonfall/media/moonfall.mp4">Open the film with sound</a> · MoonFall performs the actions on demo pages and a game built for the film.</sub>
 
 ### [🌙 Website](https://liy77.github.io/moonfall/) · [⬇️ Download](https://github.com/liy77/moonfall/releases/latest)
+
+<a href="https://altstore.io/source/liy77.github.io/moonfall/altstore.json"><img src="https://img.shields.io/badge/Add_to_AltStore-iPhone-00827c?style=for-the-badge&logo=altstore&logoColor=white" alt="Add the MoonFall source to AltStore" height="36" /></a>
 
 [Features](#-features) · [Meet Luna](#-meet-luna) · [Screens](#-screens) · [Build](#-build) · [Privacy](#-privacy-and-safety)
 
@@ -206,7 +209,14 @@ Luna for iPhone lives in `ios/`: a Mikasa program compiled ahead of time to arm6
 
 **Talk about anything.** Choose who answers in **Ajustes → Quem responde**: the same text providers and default models as on the desktop, with your own key, a ChatGPT plan, or Ollama, LM Studio or another address on your network. Three desktop options need a computer and are not there: a Claude subscription, which goes through the `claude` program, the decision models that click on other apps, and OpenAI Speech. Without a model Luna still does everything in the list above. Conversations stay on the phone and keys in its Keychain; what you write goes from the phone straight to the provider that you chose.
 
-**Install it with AltStore.** Run the manual **iOS app for AltStore** workflow, or `bash tools/build-ios.sh` on a Mac with Xcode, Rust, CMake and the same checkout layout. Both give an unsigned `MoonFall.ipa` for iOS 16 or later. In AltStore open **My Apps → +** and choose it. With a free Apple ID AltStore has to renew the app every 7 days.
+**She does the work.** The models use the phone through tools: contacts, calls, messages, calendar, reminders, timers, photos to find and to send, apps, maps, web pages, the clipboard and a memory that you can read and erase. What reaches other people waits for **Permitir** in the conversation, by touch or by voice. **Ajustes → Aprovações** makes Luna ask always, only when it matters or never.
+
+- **Context:** the ring at the top shows how much of the model's context is taken. At 80% the start of the conversation becomes a summary; you still see all of it.
+- **Auto:** with a TypeSafe key, Jev reads each question and picks which of your models answers. Models may also consult it, and the conversation shows when they do.
+- **Skills:** 14 ready ones, such as translating, studying and planning the day, and your own.
+- **MCP:** eight public servers without an account, or any HTTP server with a token. Servers that need a browser login or run on a computer do not work.
+
+**Install it with AltStore.** On the iPhone, with [AltStore Classic](https://altstore.io) set up, open [**Add to AltStore**](https://altstore.io/source/liy77.github.io/moonfall/altstore.json), or in AltStore open **Sources → +** and paste `https://liy77.github.io/moonfall/altstore.json`. To build it yourself, run the manual **iOS app for AltStore** workflow, or `bash tools/build-ios.sh` on a Mac with Xcode, Rust, CMake and the same checkout layout. Both give an unsigned `MoonFall.ipa` for iOS 16 or later. Open that file with **My Apps → +**. With a free Apple ID AltStore has to renew the app every 7 days.
 
 What iOS decides: it asks before each call, and you press send on each message. "Ei Luna" is off until you turn it on in Settings: the microphone then stays on, with its orange dot, also over other apps and a locked screen, which takes battery, and the app has to be opened once after a restart. No app may draw over another one, so there Luna shows in the Dynamic Island and the lock screen. `moonfall://listen` from the Shortcuts app, the Action button or Back Tap also starts a conversation. An alarm is a set of notifications, which silent mode mutes. The first photo search reads the whole library and can take minutes; the next ones reuse what it found. Speech is recognized on the phone when iOS has the language there, and otherwise by Apple.
 
