@@ -251,7 +251,7 @@ pub func Result<String, String> open_file(path: &str) {
     return Ok(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_owned()))
 }
 
-func String encode(query: &str) {
+pub(crate) func String encode(query: &str) {
     mut out = String::new()
     for b in query.bytes() {
         match b {

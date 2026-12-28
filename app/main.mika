@@ -40,6 +40,10 @@ mod decision
 #[path = "../host/demo.mika"]
 mod demo
 mod embedded
+#[path = "../host/controls.mika"]
+mod controls
+#[path = "../host/bridge.mika"]
+mod bridge
 mod plans
 #[path = "../host/crafting.mika"]
 mod crafting
@@ -121,6 +125,7 @@ mod wake
 mod words
 
 func void main() {
+    if bridge::cli() { return }
     if let Err(message) = run() {
         tray::fatal(&format!("{}\n\n{message}", i18n::tr("O MoonFall não conseguiu abrir.")));
     }
@@ -200,6 +205,7 @@ func Result<(), String> run() {
     mut mcp_host = mcp::McpHost::default()
     mut roster_host = roster::RosterHost::default()
     mut wake_host = wake::WakeHost::default()
+    mut motion = controls::Motion::default()
     mut words_host = words::WordsHost::default()
     mut tick = |b: &mut native::SignalBridge<'_>| {
         language_host.tick(b)
@@ -220,7 +226,9 @@ func Result<(), String> run() {
         speech_host.tick(b)
         demo_host.tick(b)
         tray_host.tick(b)
+        controls::tick(b)
         agent_host.tick(b)
+        motion.tick(b)
         language_host.translate_display(b);
     }
     mut ready = |_: &str| {
@@ -228,6 +236,12 @@ func Result<(), String> run() {
         #[cfg(target_os = "linux")]
         atspi::wake()
         tray::install()
+        if std::env::args().any(|a| a == "--demo-confirm") {
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(1100));
+                crate::tray::wake_with(Some("demonstrar confirmação".into()));
+            });
+        }
     }
     options = Options {
         base_dir: Some(Path::new(&dir)),

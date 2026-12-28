@@ -1060,6 +1060,11 @@ func void listen(running: &AtomicBool, settings: &Mutex<Settings>) {
                 Some(None) => continue,
                 None => heard,
             }
+            if let Some(cmd) = crate::controls::command(&said) {
+                crate::controls::queue(cmd)
+                crate::agent::heard_during_turn(called::Spoken::Stop)
+                continue
+            }
             if let Some(spoken) = called::during_turn(&said) {
                 if spoken == called::Spoken::Stop {
                     crate::fastpath::stop_scrolling()
@@ -1072,7 +1077,7 @@ func void listen(running: &AtomicBool, settings: &Mutex<Settings>) {
             crate::tray::wake_with(request);
         } else if current.follow_up
             && crate::tray::last_request().is_some_and(|t| t.elapsed() < Duration::from_secs(current.follow_up_seconds as u64))
-            && called::is_request(&heard)
+            && (called::is_request(&heard) || crate::controls::command(&heard).is_some())
             && !detector.only_mentions(&heard)
         {
             // The open window: right after a request the name is optional.

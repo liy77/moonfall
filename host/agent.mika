@@ -230,8 +230,9 @@ impl AgentHost {
             Err(_) => (String::new(), String::new(), 1, Some(Outcome::Message("O agente parou de responder.".into())), 0, Vec::new()),
         }
         lines = log.iter().filter(|l| **l != title).map(i18n::tr).collect::<Vec<_>>()
-        if b.get("pillLog").unwrap_or_default() != lines.join("\n") {
-            b.set("pillLog", lines.join("\n"))
+        joined = lines.join("\n")
+        if b.get("pillLog").unwrap_or_default() != joined {
+            b.set("pillLog", joined)
             b.set_i32("pillLogLines", lines.len() as i32);
         }
         if reaction != 0 {
@@ -246,7 +247,11 @@ impl AgentHost {
                 Some(text) => self.show(b, "Corrigindo…", &short(&text, 80), 1),
                 None => {
                     let detail = if phase == 1 { crate::cursor::recent_note().unwrap_or(detail) } else { detail }
-                    self.show(b, &title, &detail, phase)
+                    if phase == 1 && crate::controls::PAUSED.load(Ordering::Acquire) {
+                        self.show(b, "Pausado · solte o mouse para retomar", &detail, phase)
+                    } else {
+                        self.show(b, &title, &detail, phase)
+                    }
                 }
             }
             b.keep_animating()
@@ -520,6 +525,10 @@ func Option<Outcome> direct(request: &str, state: &Arc<Mutex<State>>, cancel: &A
             Err(e) => Outcome::Message(e),
         })
     }
+    if matches!(request.to_lowercase().as_str(), "demonstrar confirmação" | "demo confirmation" | "demonstrar confirmacao") {
+        accepted = confirm_local(state,cancel,"Abrir a prévia do MoonFall? Esta demonstração não altera nenhum arquivo.")
+        return Some(Outcome::Local(if accepted { "Confirmação recebida." } else { "Demonstração encerrada." }.into()))
+    }
     task = crate::crafting::parse(request)?
     import { Task } from crate::crafting
     match task {
@@ -641,7 +650,7 @@ func Snapshot empty_snapshot(app: &str) {
 
 impl Turn<'_> {
     func bool cancelled(&self) {
-        return self.cancel.load(Ordering::SeqCst) || uia::escape_pressed()
+        return self.cancel.load(Ordering::SeqCst)
     }
 
     func Snapshot snapshot(&self) {
@@ -874,9 +883,13 @@ impl Turn<'_> {
         while HOLD.load(Ordering::SeqCst) && held.elapsed() < Duration::from_secs(12) && !self.cancelled() {
             std::thread::sleep(Duration::from_millis(40));
         }
+        while crate::controls::PAUSED.load(Ordering::Acquire) && !self.cancelled() {
+            std::thread::sleep(Duration::from_millis(16));
+        }
         if self.cancelled() {
             return Err("cancelado".into())
         }
+        crate::controls::acting(true)
         match line {
             Line::Click { button, count, .. } => {
                 let spot = spots.0.ok_or("sem alvo")?
@@ -1599,7 +1612,14 @@ impl Turn<'_> {
         set_status(self.state, &status)
         was = uia::root(uia::foreground())
         still = Still::before(&line)
+        if matches!(line, Line::Type { .. } | Line::Press(_) | Line::Drag { .. }) || matches!(line, Line::Click { .. } | Line::SetValue { .. }) {
+            crate::controls::forget();
+        }
         result = self.execute(&line, spots)
+        crate::controls::acting(false)
+        if result.is_ok() && matches!(line, Line::Type { .. }) {
+            crate::controls::typed(self.hwnd);
+        }
         mut entry = line.redacted(snapshot)
         if result.is_err() {
             entry += " (failed)"
@@ -1684,17 +1704,21 @@ func (String, bool) read_only(line: &Line) {
 func bool feed(turn: &mut Turn<'_>, buffer: &mut String, piece: &str) {
     buffer.push_str(piece)
     mut from = 0
+    mut consumed = 0
     while let Some(pos) = buffer[from..].find('\n').map(|p| p + from) {
-        if !planner::quotes_closed(&buffer[..pos]) {
+        if !planner::quotes_closed(&buffer[consumed..pos]) {
             from = pos + 1
             continue
         }
-        line: String = buffer.drain(..=pos).collect()
-        from = 0
-        if !turn.handle(line.trim_end_matches(['\r', '\n'])) {
+        line = buffer[consumed..pos].trim_end_matches('\r')
+        consumed = pos + 1
+        from = consumed
+        if !turn.handle(line) {
+            buffer.drain(..consumed);
             return false
         }
     }
+    if consumed > 0 { buffer.drain(..consumed); }
     return true
 }
 

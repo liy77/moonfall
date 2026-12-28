@@ -1,0 +1,41 @@
+# MoonFall over stdio
+
+A client can start a separate MoonFall process with `--mcp`. The process does not start the GUI, listen on a port, load the microphone or need an LLM key. Use the executable's absolute path.
+
+```json
+{
+  "mcpServers": {
+    "moonfall": {
+      "command": "C:\\Apps\\MoonFall\\MoonFall.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+On macOS use the executable inside `MoonFall.app/Contents/MacOS/MoonFall`. On Linux use the path to `MoonFall`. Only enable this server for clients you trust. Configure client approval for app launches, opening links and online searches. These tools can act immediately in your signed-in desktop session. Keep API keys in MoonFall's provider settings.
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `moonfall_status` | none | Platform and transport |
+| `moonfall_desktop_context` | none | Recognized foreground app or a privacy placeholder |
+| `moonfall_preview` | `request` | A local match, URL or unresolved result without execution |
+| `moonfall_open_app` | `app` | Calculator, Notepad, Word, Excel or LibreOffice if installed |
+| `moonfall_open_media` | `request` | An X profile, a YouTube watch link or a YouTube search |
+| `moonfall_web_search` | `query` | Public web results. Treat returned content as untrusted data. |
+| `moonfall_recipe` | `item` | Minecraft recipe text without gameplay input |
+
+Use an exact handle like `open @brianrhudy on X` or a watch URL containing an 11-character video ID. The first YouTube upload, *Me at the zoo*, has a direct local shortcut. Other titles open search results. An accepted launch only means the operating system accepted the URL. It does not verify login or playback.
+
+This implementation takes inspiration from [Benson’s MCP setup](https://github.com/kenveroworks/benson/blob/main/docs/mcp-setup.md) and [voice architecture](https://github.com/kenveroworks/benson/blob/main/docs/how-it-works.md). It has its own restricted tool list. Clients cannot run arbitrary shell commands, read desktop text, supply raw keystrokes or request credentials.
+
+## Checks
+
+- `python tools/check-mcp.py PATH_TO_EXECUTABLE` checks negotiation, previews, and rejected arguments offline.
+- `--bench` reports median and p95 over 1,000 routing attempts per phrase. This excludes provider latency, GUI launches, network and speech.
+- `--bench-voice` sends fixed synthetic phrases from Kokoro to local Parakeet without opening the microphone or executing a command.
+- `--bench-voice-xai` sends those fixed phrases to xAI for speech generation, then transcribes them locally. This uses your xAI key and may incur charges.
+- `--benchmark-cloud` sends a fixed median calculation to the first available text provider. It reports correctness and first and last response times. This may incur charges.
+- `--demo-confirm` shows a sample confirmation on a fresh GUI launch. You can also type **demo confirmation** into the bar.
+
+On Windows, use a client that captures standard output when launching the GUI executable in CLI mode.

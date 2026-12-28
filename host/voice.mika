@@ -1100,8 +1100,8 @@ const RESUME_AFTER: Duration = Duration::from_millis(1200)
 /// Shorten only a complete local utterance. A stale live pass must not
 /// swallow a continuation, e.g. "open Excel ... and create a chart".
 func Duration end_pause(text: &str, covers_speech: bool) {
-    if covers_speech && crate::wake::called::stop_command(text) {
-        return Duration::from_millis(260)
+    if covers_speech && crate::controls::command(text).is_some() {
+        return Duration::from_millis(190)
     }
     if sounds_unfinished(text) { return UNFINISHED_PAUSE }
     if covers_speech && crate::fastpath::instant_request(text) {
@@ -1584,7 +1584,10 @@ mod tests {
         assert_eq!(super::end_pause("abre o youtube", false), super::END_PAUSE)
         assert_eq!(super::end_pause("abre o youtube e", true), super::UNFINISHED_PAUSE)
         assert_eq!(super::end_pause("explique o youtube", true), super::END_PAUSE)
-        assert_eq!(super::end_pause("pare", true).as_millis(), 260)
+        for command in ["pare","stop","sleep","desfazer","undo that"] {
+            assert_eq!(super::end_pause(command, true).as_millis(), 190)
+            assert_eq!(super::end_pause(command, false), super::END_PAUSE)
+        }
     }
 
     #[test]

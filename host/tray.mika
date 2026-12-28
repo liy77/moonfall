@@ -1297,6 +1297,7 @@ func void present_pill_frame(hwnd: Hwnd) {
                 desktop_glass::paint_composed(pixels, back, &desktop_glass::regions(), scale)
                 plog("pill-liquid", t0);
             }
+            crate::controls::contour(pixels, w, scale)
             mut origin = Rect::default()
             GetWindowRect(hwnd, &mut origin)
             dst = Point { x: origin.left, y: origin.top }
@@ -1561,7 +1562,11 @@ pub func void wake_with(request: Option<String>) {
 }
 
 /// When the last request was sent, for the open window after it.
-pub func Option<std::time::Instant> last_request() {
+pub func void end_followup() {
+        if let Ok(mut time) = LAST_REQUEST.lock() { *time = None }
+    }
+
+    pub func Option<std::time::Instant> last_request() {
     return LAST_REQUEST.lock().ok().and_then(|t| *t)
 }
 
@@ -2437,6 +2442,10 @@ mod imp {
         open_pill();
     }
 
+    pub func void end_followup() {
+        if let Ok(mut time) = LAST_REQUEST.lock() { *time = None }
+    }
+
     pub func Option<Instant> last_request() {
         return LAST_REQUEST.lock().ok().and_then(|g| *g)
     }
@@ -3273,9 +3282,9 @@ func void update_pill_extra(b: &mut mui_runtime::native::SignalBridge<'_>) {
             n => n * 17 + 8,
         }
     } else if agent == 0 && b.get_i32("pillMic") == 1 {
-        text_extra(b.get("pillText").unwrap_or_default(), 236., 15.)
+        0
     } else if agent == 2 {
-        text_extra(detail, 190., 13.)
+        164
     } else if agent == 3 && b.get_i32("pillQuick") == 2 && b.get_i32("pillConverse") == 0 {
         0
     } else if agent >= 3 {
@@ -3294,6 +3303,10 @@ func void route_request(b: &mut mui_runtime::native::SignalBridge<'_>, text: &st
     import {fastpath} from crate
     b.set_i32("pillQuick", 0)
     routed = crate::selfconfig::without_name(text)
+    if let Some(control) = crate::controls::command(&routed) {
+        crate::controls::dispatch(b, control)
+        return
+    }
     outcome = crate::selfconfig::run(&routed).unwrap_or_else(|| fastpath::run(&routed))
     match outcome {
         fastpath::Outcome::Opened(app) => {

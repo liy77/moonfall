@@ -1,0 +1,264 @@
+// Local controls run before dispatch and never need a provider.
+import { Mutex } from @sync
+import { Duration, Instant } from @time
+import { AtomicBool, Ordering } from @atomic
+import { SignalBridge } from @uikit
+import { uia, tray } from crate
+
+#[derive(PartialEq, Debug, Clone, Copy)]
+pub enum Command { Stop, Sleep, Undo }
+
+pub func Option<Command> command(text: &str) {
+    key = text.trim().trim_end_matches(['.', '!', '?']).trim().to_lowercase()
+    return match key.as_str() {
+        "undo" | "undo that" | "desfazer" | "desfaça" | "desfaca" | "desfaz isso" | "desfaça isso" | "deshacer" | "annule ça" => Some(Command::Undo),
+        "sleep" | "go to sleep" | "durma" | "dormir" | "pode dormir" | "encerrar conversa" | "encerre a conversa" | "terminar conversa" | "end conversation" | "terminar conversación" => Some(Command::Sleep),
+        _ if key.len() <= 64 && crate::wake::called::stop_command(&key) => Some(Command::Stop),
+        _ => None,
+    }
+}
+
+// Store no text. Undo expires, is single-use and cannot be redirected to another window.
+struct Edit { hwnd: isize, pid: u32, title: String, time: Instant }
+static LAST: Mutex<Option<Edit>> = Mutex::new(None)
+const TTL: u64 = 20
+
+pub func void forget() {
+    if let Ok(mut edit) = LAST.lock() { *edit = None }
+}
+
+pub func void typed(hwnd: isize) {
+    if hwnd == 0 || uia::root(uia::foreground()) != hwnd { return }
+    if let Ok(mut edit) = LAST.lock() {
+        *edit = Some(Edit { hwnd, pid: uia::window_process(hwnd), title: uia::window_title(hwnd), time: Instant::now() })
+    }
+}
+
+func bool undo() {
+    let Some(edit) = LAST.lock().ok().and_then(|mut x| x.take()) else { return false }
+    if edit.time.elapsed() >= Duration::from_secs(TTL) || !uia::is_window(edit.hwnd)
+        || uia::root(tray::previous_window()) != edit.hwnd || uia::window_process(edit.hwnd) != edit.pid
+        || uia::window_title(edit.hwnd) != edit.title { return false }
+    if uia::foreground() != edit.hwnd && !uia::activate(edit.hwnd) { return false }
+    return uia::root(uia::foreground()) == edit.hwnd && uia::press(if cfg!(target_os="macos") { "cmd+z" } else { "ctrl+z" }).is_ok()
+}
+
+static END: AtomicBool = AtomicBool::new(false)
+static UNDO: AtomicBool = AtomicBool::new(false)
+pub func void queue(cmd: Command) {
+    if cmd == Command::Sleep { END.store(true, Ordering::Release) }
+    if cmd == Command::Undo { UNDO.store(true, Ordering::Release) }
+    crate::speech::stop()
+    crate::play::stop()
+    crate::fastpath::stop_scrolling()
+}
+
+pub func void dispatch(b: &mut SignalBridge<'_>, cmd: Command) {
+    queue(cmd)
+    if crate::agent::BUSY.load(Ordering::SeqCst) { b.set_i32("pillStop", 1) }
+    if cmd != Command::Undo {
+        b.set_i32("pillMic", 0)
+        b.set_i32("pillEnd", 1)
+        b.set("pillText", "")
+        if cmd == Command::Stop && !crate::agent::BUSY.load(Ordering::SeqCst) {
+            b.set("pillDetail", "Parei.")
+            b.set_i32("pillAgent", 3);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Watch {
+    down: bool,
+    first: Option<Instant>,
+    point: Option<(i32, i32)>,
+    motion: Option<Instant>,
+}
+static WATCH: Mutex<Option<Watch>> = Mutex::new(None)
+static ACTING: AtomicBool = AtomicBool::new(false)
+pub static PAUSED: AtomicBool = AtomicBool::new(false)
+
+impl Watch {
+    func bool escape(&mut self, down: bool, now: Instant) {
+        edge = down && !self.down
+        self.down = down
+        if !edge { return false }
+        if self.first.take().is_some_and(|t| now.duration_since(t) <= Duration::from_millis(550)) {
+            return true
+        }
+        self.first = Some(now)
+        return false
+    }
+
+    func bool moved(&mut self, p: (i32,i32), now: Instant) {
+        if let Some((x,y)) = self.point {
+            if x.abs_diff(p.0) > 3 || y.abs_diff(p.1) > 3 {
+                self.motion = Some(now)
+                self.point = Some(p)
+            }
+        } else { self.point = Some(p) }
+        return self.motion.is_some_and(|t| now.duration_since(t) < Duration::from_millis(950))
+    }
+}
+
+pub func void acting(value: bool) {
+    if !value {
+        if let Ok(mut slot) = WATCH.lock() {
+            if let Some(w) = slot.as_mut() { w.point = None }
+        }
+    }
+    ACTING.store(value, Ordering::Release)
+}
+
+pub func void tick(b: &mut SignalBridge<'_>) {
+    busy = crate::agent::BUSY.load(Ordering::SeqCst)
+    if b.get_i32("pillUndo") == 1 {
+        b.set_i32("pillUndo", 0)
+        dispatch(b, Command::Undo);
+    }
+    if !busy && END.swap(false, Ordering::AcqRel) {
+        crate::tray::end_followup()
+        UNDO.store(false, Ordering::Release)
+        b.set_i32("pillEnd", 1)
+        b.set_i32("pillMic", 0)
+        b.set_i32("pillClose", 1)
+        b.set_i32("pillAgentReset", 1);
+    }
+    if !busy && UNDO.swap(false, Ordering::AcqRel) {
+        ok = undo()
+        b.set("pillDetail", if ok { "Desfazer enviado ao aplicativo." } else { "Não há edição recente nesta janela." })
+        b.set("pillText", "")
+        b.set_i32("pillQuick", 0)
+        b.set_i32("pillAgent", 3);
+    }
+    can = !busy && b.get_i32("pillAgent") == 3 && LAST.lock().ok().is_some_and(|slot| slot.as_ref().is_some_and(|e| e.time.elapsed() < Duration::from_secs(TTL)))
+    if b.get_i32("pillCanUndo") != i32::from(can) { b.set_i32("pillCanUndo", i32::from(can)) }
+    if let Ok(mut slot) = WATCH.lock() {
+        if !busy {
+            *slot = None
+            PAUSED.store(false, Ordering::Release)
+            ACTING.store(false, Ordering::Release)
+            return
+        }
+        now = Instant::now()
+        w = slot.get_or_insert_with(Watch::default)
+        if w.escape(uia::escape_pressed(), now) {
+            dispatch(b, Command::Stop);
+        }
+        if !ACTING.load(Ordering::Acquire) {
+            paused = b.get_i32("pillAgent") == 1 && w.moved(crate::cursor::pointer(), now)
+            PAUSED.store(paused, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    import { * } from super
+    #[test]
+    func void local_commands_and_input_edges() {
+        assert_eq!(command("Undo that!"), Some(Command::Undo))
+        assert_eq!(command("sleep"), Some(Command::Sleep))
+        assert_eq!(command("digite sleep"), None)
+        assert_eq!(command("stop"), Some(Command::Stop))
+        assert_eq!(command("desfaça isso"), Some(Command::Undo))
+        mut watch = Watch::default()
+        t = Instant::now()
+        assert!(!watch.escape(true,t))
+        assert!(!watch.escape(true,t))
+        assert!(!watch.escape(false,t))
+        assert!(watch.escape(true,t + Duration::from_millis(250)))
+        assert!(!watch.moved((5,5),t))
+        assert!(watch.moved((20,10),t))
+        assert!(!watch.moved((20,10),t + Duration::from_secs(1)))
+    }
+}
+
+#[derive(Default)]
+pub struct Motion {
+    drop_start: Option<Instant>,
+    message: String,
+    since: Option<Instant>,
+}
+static DROP: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1)
+
+func void number(b: &mut SignalBridge<'_>, key: &str, n: i32) {
+    if b.get_i32(key) != n { b.set_i32(key, n); }
+}
+
+// The card emerges as a bead, rounds out, then separates from the capsule.
+func (i32,i32,i32) shape(phase: i32) {
+    t = phase.clamp(0, 100) as f32 / 100.
+    // Keep the neck narrow until it breaks. Let the card settle 18 pt below the bar.
+    a = ((t - 0.34) / 0.66).clamp(0.,1.)
+    wide = a*a*(3. - 2.*a)
+    fall = (t / 0.68).min(1.)
+    top = 31. + 49.*fall*fall*(3. - 2.*fall) - 6.*wide
+    return ((24. + 380.*wide).round() as i32, (24. + 110.*wide).round() as i32, top.round() as i32)
+}
+
+impl Motion {
+    pub func void tick(&mut self, b: &mut SignalBridge<'_>) {
+        phase = b.get_i32("pillAgent")
+        if b.get_i32("screen") != 2 {
+            self.drop_start = None
+            DROP.store(-1, Ordering::Relaxed)
+            return
+        }
+        if phase == 2 {
+            ms = self.drop_start.get_or_insert_with(Instant::now).elapsed().as_millis()
+            p = (ms * 100 / 530).min(100) as i32
+            DROP.store(p, Ordering::Relaxed)
+            let (w,h,y) = shape(p)
+            number(b, "dropW", w)
+            number(b, "dropH", h)
+            number(b, "dropY", y)
+            number(b, "dropReady", i32::from(p >= 95))
+            if p < 100 { b.keep_animating(); }
+        } else if self.drop_start.take().is_some() {
+            DROP.store(-1, Ordering::Relaxed)
+            number(b, "dropReady", 0)
+        }
+        text = if phase == 1 { b.get("pillTitle") } else if phase == 0 && b.get_i32("pillMic") == 1 { b.get("pillText") } else { None }.unwrap_or("")
+        if self.message != text {
+            if self.message.is_empty() || !text.starts_with(&self.message) { self.since = Some(Instant::now()) }
+            self.message = text.to_owned()
+        }
+        width = if phase == 1 { 320 } else { 232 }
+        span = (self.message.chars().count() as i32 * 8 + 14 - width).max(0)
+        mut offset = 0
+        if span > 0 {
+            let ms = self.since.get_or_insert_with(Instant::now).elapsed().as_millis() as i32
+            offset = if phase == 0 { span } else { ((ms % (span*22+1800) - 800) / 22).clamp(0,span) }
+            if phase == 1 { b.keep_animating(); }
+        }
+        number(b,"pillSlide",offset)
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub func void contour(pixels: &mut [u32], width: i32, scale: f32) {
+    p = DROP.load(Ordering::Relaxed)
+    if p < 0 || width <= 0 || scale <= 0. { return }
+    let (w,h,top) = shape(p)
+    r = (h as f32 / 2.).min(24.)
+    blend = (0.9 * (60-p) as f32).clamp(0., 14.)
+    for (i,px) in pixels.iter_mut().enumerate() {
+        x = ((i as i32 % width) as f32 + 0.5) / scale - 230.
+        y = ((i as i32 / width) as f32 + 0.5) / scale
+        if y < 48. { continue }
+        a = (x.abs()-200.).max(0.).hypot(y-30.) - 26.
+        dx = x.abs() - (w as f32 / 2. - r)
+        dy = (y - top as f32 - h as f32 / 2.).abs() - (h as f32 / 2. - r)
+        d = dx.max(0.).hypot(dy.max(0.)) + dx.max(dy).min(0.) - r
+        join = (blend - (a-d).abs()).max(0.)
+        dist = a.min(d) - join*join / (4.*blend.max(0.001))
+        if dist >= 0.5 {
+            *px = 0
+        } else if dist > -0.5 {
+            m = ((0.5-dist)*255.).round() as u32
+            part = |shift: u32| (((*px >> shift) & 255) * m / 255) << shift
+            *px = part(0) | part(8) | part(16) | part(24)
+        }
+    }
+}

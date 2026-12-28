@@ -1,0 +1,21 @@
+name: macOS app and local commands
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  app:
+    runs-on: macos-15
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: moonfall }
+      - uses: actions/checkout@v4
+        with: { repository: liy77/mocida, path: Projects/mocida }
+      - uses: actions/checkout@v4
+        with: { repository: liy77/mikasa, path: Projects/mikasa, submodules: true }
+      - name: Build and verify the local app bundle
+        run: |
+          command -v ninja || brew install ninja
+          bash moonfall/tools/build-macos.sh
+      - name: Exercise stdio without accessing the desktop
+        run: python3 moonfall/tools/check-mcp.py moonfall/dist/MoonFall.app/Contents/MacOS/MoonFall

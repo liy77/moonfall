@@ -125,6 +125,21 @@ She shows what she is doing, and while idle she follows your mouse with her eyes
 
 The default shortcut is <kbd>Alt</kbd> + <kbd>Space</kbd>, and you can change it in **Settings → Shortcut**.
 
+### While Luna is working
+
+| To | Say or do |
+| --- | --- |
+| Stop a running task | Press **Esc twice** within 550 ms, or say **“stop”** or **“pare”** while listening. |
+| Pause before the next action | Move your mouse. Luna waits until the pointer has been still for about a second. |
+| Undo recent typing | Click **Desfazer** or say **“undo that”** or **“desfazer”** within 20 seconds in the same window. |
+| End the conversation | Say **“sleep”** or **“durma”**. |
+
+Undo sends the app’s normal undo shortcut once. It depends on the editor’s undo history. It cannot take back a sent message, a purchase or a deleted file. Use it before making another edit.
+
+### Local MCP server
+
+Start the executable with `--mcp` from a trusted MCP client. [Setup, available tools and performance checks](docs/local-mcp.md).
+
 ## 🔧 Build
 
 **Requirements (Windows):** Rust, Visual Studio Build Tools with the Windows SDK, CMake and PowerShell.
@@ -175,6 +190,10 @@ tools/build-linux.sh --install      # builds dist/MoonFall and adds it to your a
 - Luna reads the buttons and fields of other apps through the desktop's accessibility service (AT-SPI), which she turns on when she starts. Open your browser after her, and start Chromium browsers with `--force-renderer-accessibility` so that they also show what is inside the pages.
 - **X11:** everything works without further permissions.
 - **Wayland:** the desktop asks once whether to share the screen. Turn on **Allow Remote Interaction** and keep **Remember This Selection** checked, or Luna can see but not click, type or drag. Tested on GNOME. Desktops whose portal has no remote control (Sway and other wlroots compositors) let her answer and read, but not act; use an X11 session there.
+
+### macOS · experimental
+
+With the same checkout layout, install Xcode command line tools, Rust, CMake and Ninja, then run `bash tools/build-macos.sh`. This builds a local Metal app, signs it ad hoc and runs the offline routing benchmark. Open `dist/MoonFall.app` and grant only the permissions needed for the features you use under **System Settings → Privacy & Security**. Voice needs Microphone. Desktop actions use Accessibility and Automation. Visual tasks use Screen Recording. The bundle is for local testing and has no notarization. The manual macOS workflow checks packaging and MCP without granting desktop access.
 
 ## 🗂️ Project layout
 

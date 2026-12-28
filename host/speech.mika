@@ -130,7 +130,7 @@ func void save(speak: bool, voice: &str, local: bool) {
     let _ = std::fs::write(path(), text + "\n")
 }
 
-func Result<Vec<u8>, String> synthesize(key: &str, voice: &str, text: &str) {
+pub(crate) func Result<Vec<u8>, String> synthesize(key: &str, voice: &str, text: &str) {
     language = crate::i18n::LANGS.get(crate::i18n::current()).map(|l| l.3).unwrap_or("pt-BR")
     body = serde_json::json!({
         "text": text,

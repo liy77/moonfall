@@ -26,7 +26,7 @@ pub enum Outcome {
 const SW_SHOWNORMAL: i32 = 1
 
 /// Never loosened: requests about secrets are refused before anything runs.
-func bool touches_secrets(text: &str) {
+pub(crate) func bool touches_secrets(text: &str) {
     // Whole words: "desenha" is a drawing, and a card on a board is not a bank's.
     return crate::safety::any_phrase(&crate::safety::fold(text), &[
         "senha", "senhas", "password", "passwords", "passcode", "cvv", "cvc", "cpf", "pix", "token", "tokens",
@@ -181,7 +181,7 @@ func &str app_alias(name: &str) {
         "claude desktop" => "claude",
         "bloco de nota" | "note pad" => "notepad",
         "arquivos do windows" | "windows explorer" | "explorer de arquivos" => "explorer",
-        "calculadora do windows" => "calculadora",
+        "calculadora do windows" | "calculadoras" => "calculadora",
         _ => name,
     }
 }
@@ -230,13 +230,17 @@ func &str spoken_base(name: &str) {
 /// anything, enumerate windows or read browsing history.
 pub func bool instant_request(text: &str) {
     if text.len() > 144 || touches_secrets(text) { return false }
+    if crate::bridge::address(text).is_some() { return true }
     let Some(raw) = app_name(text) else { return false }
     name = app_alias(spoken_base(&raw))
     if !simple_name(name) { return false }
     if known_site(name).is_some() || BROWSER.contains(&name) { return true }
     #[cfg(target_os = "windows")]
     if builtin(name).is_some() { return true }
-    key = office(name).map(|pair| pair.0).unwrap_or(name)
+    // Recognize Office by name even while the installed-app index is warming.
+    // Launch still resolves an installed target and checks all safeguards.
+    if office(name).is_some() { return true }
+    key = name
     return APPS.get().and_then(|lock| lock.read().ok()).is_some_and(|index| index.lookup(key, false).is_some())
 }
 
@@ -643,6 +647,13 @@ pub func Outcome run(text: &str) {
     lower = text.to_lowercase()
     if touches_secrets(&lower) {
         return Outcome::Refused("Senhas, cartões e CPF eu não toco.")
+    }
+    if let Some(url) = crate::bridge::address(text) {
+        if !crate::bridge::allowed(&format!("{text} {url}")) {
+            return Outcome::Refused("A abertura foi bloqueada pelas salvaguardas.")
+        }
+        if !open_url(&url) { return Outcome::NotFound("navegador".into()) }
+        return Outcome::Opened(if url.starts_with("https://x.com/") { "perfil no X" } else if url.contains("/results?") { "busca do YouTube" } else { "vídeo no YouTube" }.into())
     }
     if crate::tools::web_query(text).is_some() || crate::crafting::parse(text).is_some() {
         return Outcome::Unsupported
@@ -1613,7 +1624,7 @@ mod action_tests {
             raw = super::app_name(request).unwrap()
             assert_eq!(super::app_alias(&raw), target, "{request}")
         }
-        for request in ["abre o YouTube", "open Google Drive", "pode abrir o Gmail por favor", "ouvre youtube"] {
+        for request in ["abre o YouTube", "open Google Drive", "pode abrir o Gmail por favor", "ouvre youtube", "abra o Excel", "abra o LibreOffice"] {
             assert!(super::instant_request(request), "{request}")
         }
         for request in ["não abra o youtube", "abre o YouTube e pesquise", "open Gmail and reply", "abre minha senha", "abra o Chrome --incognito", "abra o github.com/script", "apague o Word", "open ../word"] {

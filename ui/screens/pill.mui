@@ -1,6 +1,11 @@
     if screen == 2 {
       // Match the native layer's 4 pt inset and 26 pt mask even when choices
       // expand the bar. The dark layer is keyed over black by the host.
+      if pillAgent == 2 {
+        Rectangle(x: 0, y: 0, width: 460, height: Window.height, background: #000000)
+        Glass(x: 4, y: 4, width: 452, height: 52, radius: 26, effect: "liquid-glass", glassStyle: "regular", glassGroup: "permission", glassSpacing: 7, glassAppearance: "dark", glassShadow: 0, tint: #142449, tintOpacity: 0.46) {}
+        Glass(x: 230 - dropW / 2, y: dropY, width: dropW, height: dropH, radius: 24, effect: "liquid-glass", glassStyle: "regular", glassGroup: "permission", glassSpacing: 7, glassAppearance: "dark", glassShadow: 0, tint: #142449, tintOpacity: 0.46) {}
+      } else {
       if pillInk == 1 {
         Rectangle(x: 0, y: 0, width: 460, height: Window.height, background: #cbd0da)
         Glass(x: 4, y: 4, width: 452, height: Window.height - 8, radius: 26, effect: "liquid-glass",
@@ -14,6 +19,7 @@
           Glass(x: 4, y: 4, width: 452, height: Window.height - 8, radius: 26, effect: "liquid-glass",
                 glassStyle: "regular", glassAppearance: "auto", glassShadow: 0) {}
         }
+      }
       }
       // A logo fica sempre à esquerda; uma reação troca por um emoji com transição, e o app
       // que está abrindo põe o próprio ícone no lugar (desenhado pelo host sobre o vidro).
@@ -83,7 +89,11 @@
           // Both texts always exist here; the host fills `pillText` (live transcript) and `pillHint`
           // ("Ouvindo…" until the first words), so stopping never leaves one behind the other.
           // The host grows the window with the transcript (pillExtraH); 24 px stay clear of ■.
-          Text("${pillText}", x: 110, y: 8, width: 236, height: Window.height - 16, size: 15, vAlign: center, color: auto, wrap: word)
+          Scroll(x: 110, y: 8, width: 236, height: 44) {
+            Stack(freeLayout: true, width: 236, height: 44) {
+              Text("${pillText}", x: 0 - pillSlide, y: 0, width: 4096, height: 44, size: 15, vAlign: center, color: auto, wrap: ellipsis)
+            }
+          }
           Text("${pillHint}", x: 110, y: 8, width: 236, height: Window.height - 16, size: 15, vAlign: center, color: auto, wrap: ellipsis)
           Button("■", variant: "glassProminent", tint: #e5484d, tintOpacity: 0.85, size: 14, x: 370, y: 12, width: 36, height: 36, radius: 18,
                  onClick: { pillMic = 0; pillEnd = 1 })
@@ -107,18 +117,26 @@
       if pillAgent == 1 {
         // Use the current step in the compact bar, not a copy of the whole request.
         Rectangle(x: 59, y: 26, width: 8, height: 8, radius: 4, background: #69aaff)
-        Text("${pillTitle}", x: 78, y: 8, width: 324, height: 44, size: 15, weight: bold, vAlign: center, color: auto, wrap: ellipsis)
+        Scroll(x: 78, y: 8, width: 324, height: 44) {
+            Stack(freeLayout: true, width: 324, height: 44) {
+              Text("${pillTitle}", x: 0 - pillSlide, y: 0, width: 4096, height: 44, size: 15, vAlign: center, color: auto, wrap: ellipsis)
+            }
+          }
         if pillLogLines > 0 {
           Text("${pillLog}", x: 58, y: 54, width: 348, height: Window.height - 58, size: 12, color: auto, wrap: word)
         }
       }
       if pillAgent == 2 {
-        Rectangle(x: 58, y: 26, width: 8, height: 8, radius: 4, background: #ffb44a)
-        Text("${pillDetail}", x: 74, y: 6, width: 190, height: Window.height - 12, size: 13, vAlign: center, color: auto, wrap: word)
-        Button("Cancelar", variant: "glass", color: auto, size: 12, x: 272, y: 14, width: 64, height: 32, radius: 16,
-               animateIn: "pop", transition: 220, onClick: { pillDecision = 2 })
-        Button("Confirmar", variant: "glassProminent", tint: #1f6feb, tintOpacity: 0.85, size: 12, x: 340, y: 14, width: 66, height: 32, radius: 16,
-               animateIn: "pop", transition: 220, onClick: { pillDecision = 1 })
+        Text("${pillTitle}", x: 63, y: 9, width: 342, height: 42, size: 15, weight: bold, vAlign: center, color: #ffffff, wrap: ellipsis)
+        if dropReady == 1 {
+          Scroll(x: 48, y: 94, width: 364, height: 54, fadeEdges: 4) {
+            Text("${pillDetail}", width: 350, size: 14, color: #f2f6ff, wrap: word)
+          }
+          Button("Cancelar", variant: "glass", color: #ffffff, size: 13, x: 48, y: 156, width: 176, height: 36, radius: 18,
+                 animateIn: "fade", transition: 140, onClick: { pillDecision = 2 })
+          Button("Confirmar", variant: "glassProminent", tint: #336ee6, tintOpacity: 0.93, color: #ffffff, size: 13, x: 236, y: 156, width: 176, height: 36, radius: 18,
+                 animateIn: "pop", transition: 200, onClick: { pillDecision = 1 })
+        }
       }
       if pillAgent >= 3 {
         if pillConverse == 1 {
@@ -131,14 +149,20 @@
               Rectangle(x: 59, y: 26, width: 8, height: 8, radius: 4, background: #32ce9b)
               Text("${pillDetail}", x: 76, y: 8, width: 244, height: 44, size: 15, weight: bold, vAlign: center, color: auto, wrap: ellipsis)
             } else {
-              Text("${pillDetail}", x: 58, y: 6, width: 256, height: Window.height - 12, size: 15, vAlign: center, color: auto, wrap: word)
+              Text("${pillDetail}", x: 58, y: 6, width: 246, height: Window.height - 12, size: 15, vAlign: center, color: auto, wrap: word)
             }
           } else {
             Text("${pillDetail}", x: 58, y: 6, width: 256, height: 48, size: 15, vAlign: center, color: auto, wrap: word)
           }
           if pillAgent == 3 {
+            if pillCanUndo == 1 {
+              Button("", variant: "glassProminent", tint: #203661, tintOpacity: 0.84, x: 312, y: 13, width: 94, height: 34, radius: 17, animateIn: "pop", transition: 200, onClick: { pillUndo = 1 })
+              Image("assets/ui/undo-moon.png", x: 326, y: 22, width: 16, height: 16, fillMode: fit)
+              Text("Desfazer", x: 346, y: 13, width: 52, height: 34, vAlign: center, size: 12, weight: bold, color: #ffffff)
+            } else {
             Button("Novo", variant: "glass", color: auto, size: 12, x: 330, y: 14, width: 76, height: 32, radius: 16,
                    animateIn: "pop", transition: 200, onClick: { pillAgentReset = 1 })
+            }
           } else {
             Button("Responder", variant: "glassProminent", tint: #1f6feb, tintOpacity: 0.85, size: 12, x: 330, y: 14, width: 76, height: 32, radius: 16,
                    animateIn: "pop", transition: 200, onClick: { pillAgentReset = 1 })

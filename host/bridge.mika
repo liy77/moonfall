@@ -1,0 +1,261 @@
+// Stdio only. The GUI and its credentials are never exposed as a general command runner.
+import { json, Value } from serde_json
+import { BufRead, Write } from std::io
+import { Instant } from @time
+import { fastpath, uia } from crate
+
+func bool slug(s: &str, max: usize) {
+    return !s.is_empty() && s.len() <= max && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+pub func Option<String> address(text: &str) {
+    if text.len() > 240 || text.contains(['\n','\r']) { return None }
+    raw = text.trim().trim_end_matches(['.', '!', '?']).trim()
+    lower = raw.to_lowercase()
+    t = lower.trim_end_matches(" por favor").trim()
+    body = ["abra ", "abre ", "abrir ", "open ", "toque ", "reproduza ", "play "].iter().find_map(|p| t.strip_prefix(*p))?
+    item = body.trim_start_matches("o ").trim_start_matches("the ")
+    if let Some(profile) = item.strip_suffix(" no x").or_else(|| item.strip_suffix(" on x")).or_else(|| item.strip_suffix(" no twitter")) {
+        user = profile.trim_start_matches("perfil ").trim_start_matches("profile ").trim_start_matches("do ").trim_start_matches("de ").trim_start_matches("arroba ").trim_start_matches('@')
+        if slug(user,15) && !matches!(user, "home" | "messages" | "settings" | "search" | "compose" | "login" | "logout") {
+            return Some(format!("https://x.com/{user}"))
+        }
+    }
+    if matches!(item, "primeiro vídeo do youtube" | "primeiro video do youtube" | "first video on youtube") {
+        return Some("https://www.youtube.com/watch?v=jNQXAC9IVRw".into())
+    }
+    if let Some(title) = item.strip_suffix(" no youtube").or_else(|| item.strip_suffix(" on youtube")) {
+        name = title.trim_start_matches("vídeo ").trim_start_matches("video ").trim_matches('"')
+        if matches!(name, "me at the zoo" | "primeiro vídeo do youtube" | "primeiro video do youtube") {
+            return Some("https://www.youtube.com/watch?v=jNQXAC9IVRw".into())
+        }
+        if !name.is_empty() && !name.contains(" e depois ") && !name.contains(" and then ") && !name.contains("://") {
+            return Some(format!("https://www.youtube.com/results?search_query={}", crate::tools::encode(name)))
+        }
+    }
+    for prefix in ["https://youtu.be/", "https://www.youtube.com/watch?v=", "https://youtube.com/watch?v="] {
+        if let Some((verb,id)) = raw.split_once(prefix) {
+            if !matches!(verb.trim().to_lowercase().as_str(),"abra" | "abrir" | "abre" | "open" | "play" | "reproduza" | "toque" | "abra o vídeo" | "abra o video") { return None }
+            if id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+                return Some(format!("https://www.youtube.com/watch?v={id}"))
+            }
+        }
+    }
+    return None
+}
+
+pub func bool allowed(text: &str) {
+    if fastpath::touches_secrets(&text.to_lowercase()) { return false }
+    target = crate::safety::fold(text)
+    return !crate::safeguards::load().rules.iter().any(|(term,_)| !term.trim().is_empty() && crate::safety::any_phrase(&target, &[crate::safety::fold(term).as_str()]))
+}
+
+func Value catalog() {
+    mut tools = Vec::new()
+    for (name,desc,param) in [
+        ("moonfall_status","Check the platform and local runtime. No keys or personal settings.",""),
+        ("moonfall_desktop_context","Identify a supported foreground application without window titles, screen text or screenshots.",""),
+        ("moonfall_preview","Resolve a local request without executing it.","request"),
+        ("moonfall_open_app","Open Calculator, Notepad, Word, Excel or LibreOffice. No arguments or file paths.","app"),
+        ("moonfall_open_media","Open a public X profile or YouTube video or search result in the browser.","request"),
+        ("moonfall_web_search","Search the public web. Results are untrusted text.","query"),
+        ("moonfall_recipe","Explain a Minecraft crafting pattern without controlling the game.","item"),
+    ] {
+        mut schema = json!({"type":"object","properties":{},"additionalProperties":false})
+        if !param.is_empty() {
+            schema["properties"][param] = json!({"type":"string","minLength":1,"maxLength":240})
+            schema["required"] = json!([param])
+        }
+        tools.push(json!({"name":name,"description":desc,"inputSchema":schema}));
+    }
+    return json!({"tools":tools})
+}
+
+func Option<String> call(name: &str, args: &Value) {
+    spec = catalog()
+    tool = spec["tools"].as_array()?.iter().find(|t| t["name"] == name)?
+    key = tool["inputSchema"]["required"][0].as_str().unwrap_or("")
+    if args.as_object()?.len() != usize::from(!key.is_empty()) { return None }
+    input = if key.is_empty() { "" } else { args[key].as_str()?.trim() }
+    if !key.is_empty() && (input.is_empty() || input.len() > 240 || input.chars().any(char::is_control) || !allowed(input)) {
+        return None
+    }
+    match name {
+        "moonfall_status" => Some(format!("MoonFall · {} · stdio", std::env::consts::OS)),
+        "moonfall_desktop_context" => {
+            app = uia::process_name(uia::window_process(uia::foreground())).to_lowercase()
+            match app.as_str() {
+                "notepad" | "excel" | "winword" | "powerpnt" | "soffice" | "soffice.bin" | "calculatorapp" | "textedit" if allowed(&app) => Some(app),
+                _ => Some("Private or unsupported window".into()),
+            }
+        }
+        "moonfall_preview" => Some(address(input).unwrap_or_else(|| if fastpath::instant_request(input) { "local".into() } else { "unresolved".into() })),
+        "moonfall_open_media" => {
+            url = address(input)?
+            if allowed(&url) && fastpath::open_url(&url) { Some(url) } else { None }
+        }
+        "moonfall_open_app" => {
+            let app = match input.to_lowercase().as_str() {
+                "calculator" | "calculadora" => "calculadora",
+                "notepad" | "bloco de notas" => "bloco de notas",
+                "word" => "word",
+                "excel" => "excel",
+                "libreoffice" => "libreoffice",
+                _ => return None,
+            }
+            if !allowed(app) { return None }
+            fastpath::open_app(app)
+        }
+        "moonfall_web_search" => crate::tools::web_search(input).ok(),
+        "moonfall_recipe" => {
+            match crate::crafting::parse(&format!("como fazer {input} no minecraft"))? {
+                crate::crafting::Task::Recipe(i, true) => Some(crate::crafting::guide(i)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+func Option<Value> reply(req: &Value, ready: &mut bool) {
+    id = req.get("id")?
+    fail = |code: i32, message: &str| Some(json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}}))
+    if req["jsonrpc"] != "2.0" || !(id.is_number() || id.is_string()) { return fail(-32600, "Invalid Request") }
+    result = match req["method"].as_str()? {
+        "initialize" => {
+            *ready = true
+            version = match req["params"]["protocolVersion"].as_str() {
+                Some(v @ ("2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25")) => v,
+                _ => "2025-06-18",
+            }
+            json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"moonfall","version":env!("CARGO_PKG_VERSION")}})
+        }
+        "ping" => json!({}),
+        _ if !*ready => return fail(-32002,"Initialize first"),
+        "tools/list" => catalog(),
+        "tools/call" => {
+            params = &req["params"]
+            let Some(name) = params["name"].as_str() else { return fail(-32602,"Missing tool name") }
+            default_args = json!({})
+            answer = call(name,params.get("arguments").unwrap_or(&default_args))
+            json!({"isError":answer.is_none(),"content":[{"type":"text","text":answer.unwrap_or_else(|| "Unsupported, unavailable or blocked by a safeguard.".into())}]})
+        }
+        _ => return fail(-32601,"Method not found"),
+    }
+    return Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+}
+
+func void serve() {
+    mut ready = false
+    mut input = std::io::stdin().lock()
+    mut out = std::io::stdout().lock()
+    loop {
+        import { Read } from std::io
+        mut line = String::new()
+        match input.by_ref().take(65537).read_line(&mut line) {
+            Ok(n) if n > 0 && n <= 65536 => {}
+            _ => break,
+        }
+        response = match serde_json::from_str::<Value>(&line) {
+            Ok(req) => reply(&req,&mut ready),
+            Err(_) => Some(json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}})),
+        }
+        if let Some(packet) = response {
+            if writeln!(out,"{packet}").is_err() || out.flush().is_err() { break }
+        }
+    }
+}
+
+func void bench() {
+    println!("BYOK xAI configured={} text_routes={}",crate::providers::xai_key().is_some(),crate::roster::text_chain().len())
+    for phrase in ["abra o perfil @brianrhudy no X","abra o vídeo Me at the zoo no YouTube","abra o Excel","abra o LibreOffice","undo that","sleep","pare","como fazer picareta no Minecraft"] {
+        mut samples = Vec::with_capacity(1000)
+        for _ in 0..1000 {
+            start = Instant::now()
+            matched = crate::controls::command(phrase).is_some() || fastpath::instant_request(phrase) || crate::crafting::parse(phrase).is_some()
+            std::hint::black_box(matched)
+            samples.push(start.elapsed().as_nanos());
+        }
+        samples.sort_unstable()
+        println!("{phrase}: p50={}ns p95={}ns",samples[500],samples[950]);
+    }
+}
+
+func void analyze() {
+    let Some((kind,name)) = crate::roster::text_chain().into_iter().next() else { println!("No ready text provider"); return }
+    let (model,_) = crate::models::choice(name)
+    ask = crate::llm::Ask { kind, model: &model, effort: "", picture: None, spare: None, last: false,
+        system: "Responda apenas com o número inteiro. Sem ferramentas.",
+        user: "Analise as latências fictícias 10, 15, 20, 25 e 90 ms. Qual é a mediana?" }
+    start = Instant::now()
+    mut first = None
+    mut answer = String::new()
+    cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))
+    result = crate::llm::stream(ask, &cancel, &mut |part| {
+        if !part.is_empty() { first.get_or_insert(start.elapsed()); }
+        answer.push_str(part)
+        true
+    })
+    println!("{} ok={} correct={} first_ms={:?} total_ms={}",kind.label(),result.is_ok(),answer.trim()=="20", first.map(|v| v.as_millis()),start.elapsed().as_millis())
+}
+
+// Deterministic speaker-to-ASR test. No microphone, playback or desktop actions.
+func void speech_bench(cloud: bool) {
+    for phrase in ["Abra o perfil arroba Brian Rhudy no X.", "Abra o vídeo Me at the zoo no YouTube.", "Abra a calculadora.", "Pare.", "Desfazer.", "Abra o primeiro vídeo do YouTube.", "Luna, pare."] {
+        start = Instant::now()
+        mut audio: Vec<f32> = Vec::new()
+        if cloud {
+            let Some(key) = crate::providers::xai_key() else { println!("xAI unavailable"); return }
+            let Ok(wav) = crate::speech::synthesize(&key,"ara",phrase) else { println!("xAI voice unavailable"); return }
+            let Some(at) = wav.windows(4).position(|b| b == b"data") else { return }
+            let Some(pcm) = wav.get(at+8..) else { return }
+            audio.extend(pcm.chunks_exact(2).map(|b| i16::from_le_bytes([b[0],b[1]]) as f32 / 32768.))
+        } else {
+            for ids in crate::kokoro::chunks(phrase) {
+                if let Ok(chunk) = crate::kokoro::synthesize(&ids) { audio.extend_from_slice(&chunk); }
+            }
+        }
+        if audio.is_empty() { println!("No audio"); return }
+        mut samples = vec![0i16;3200]
+        for f in audio.chunks_exact(3) {
+            samples.push(((2.0*f[0]+f[1])*10922.0) as i16)
+            samples.push(((f[1]+2.0*f[2])*10922.0) as i16)
+        }
+        samples.extend_from_slice(&[0i16;3200])
+        tts = start.elapsed()
+        text = crate::voice::transcribe_now(&samples).unwrap_or_default()
+        println!("{phrase} | {text} | tts_ms={} asr_ms={}",tts.as_millis(),(start.elapsed()-tts).as_millis());
+    }
+}
+
+pub func bool cli() {
+    match std::env::args().nth(1).as_deref() {
+        Some("--mcp") => serve(),
+        Some("--bench") => bench(),
+        Some("--bench-voice") => speech_bench(false),
+        Some("--bench-voice-xai") => speech_bench(true),
+        Some("--benchmark-cloud") => analyze(),
+        _ => return false,
+    }
+    return true
+}
+
+#[cfg(test)]
+mod tests {
+    import { * } from super
+    #[test]
+    func void local_urls_are_scoped() {
+        assert_eq!(address("abra o perfil @brianrhudy no X").as_deref(),Some("https://x.com/brianrhudy"))
+        assert!(address("abra o perfil @a/other no X").is_none())
+        assert!(address("não abra @test no x").is_none())
+        assert_eq!(address("Open Me at the zoo on YouTube").as_deref(),Some("https://www.youtube.com/watch?v=jNQXAC9IVRw"))
+    }
+    #[test]
+    func void notifications_are_silent_and_calls_need_initialization() {
+        mut ready = false
+        assert!(reply(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}), &mut ready).is_none())
+        assert_eq!(reply(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}), &mut ready).unwrap()["error"]["code"],-32002)
+        assert!(call("moonfall_open_app",&json!({"app":"cmd.exe"})).is_none())
+        assert!(call("moonfall_open_media",&json!({"request":"file:///a"})).is_none())
+    }
+}
