@@ -226,13 +226,13 @@ impl Field {
 
     /// The highest places (in pixels of this field), none nearer to a higher one than `apart`.
     func Vec<(f32, f32)> peaks(&self, least: f32, apart: f32, most: usize) {
-        let mut at: Vec<(f32, usize)> = self.sum.iter().enumerate().filter(|(_, v)| **v > least).map(|(i, v)| (*v, i)).collect();
+        mut at: Vec<(f32, usize)> = self.sum.iter().enumerate().filter(|(_, v)| **v > least).map(|(i, v)| (*v, i)).collect();
         if at.len() > 4000 {
             at.select_nth_unstable_by(4000, |a, b| b.0.total_cmp(&a.0));
             at.truncate(4000);
         }
         at.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
-        let mut tops: Vec<(usize, usize)> = Vec::new();
+        mut tops: Vec<(usize, usize)> = Vec::new();
         for (_, i) in at {
             let (x, y) = (i % self.w, i / self.w);
             let near = tops.iter().any(|p| {
@@ -359,7 +359,7 @@ impl Scan {
             }
             let _ = last_hit;
         }
-        let mut left: Vec<f32> = (0..count)
+        mut left: Vec<f32> = (0..count)
             .map(|k| if inside[k] as f32 > 0.4 * ANGLES as f32 { (seen[k] as f32 / inside[k] as f32).min(1.0) } else { 0.0 })
             .collect();
         for _ in 0..5 {
@@ -372,7 +372,7 @@ impl Scan {
                 *v = 0.0;
             }
             let (lo, hi) = (k.saturating_sub(line + 1), (k + line + 2).min(count));
-            let mut found: Vec<(usize, f32)> = Vec::with_capacity(ANGLES);
+            mut found: Vec<(usize, f32)> = Vec::with_capacity(ANGLES);
             for a in 0..ANGLES {
                 let row = &self.ridge[a * count..(a + 1) * count];
                 if row[lo..hi].iter().any(|v| *v > least) {
@@ -438,7 +438,7 @@ func Option<(f64, f64, f64)> closing(rings: &[(f64, f32)]) {
         return None
     }
     let last = rings.iter().map(|r| r.0).fold(f64::MIN, f64::max);
-    let mut best: (usize, f64, usize) = (0, 0.0, 0);
+    mut best: (usize, f64, usize) = (0, 0.0, 0);
     let mut tried = 0;
     'pairs: for i in 0..rings.len() {
         for j in i + 1..rings.len() {
@@ -464,7 +464,7 @@ func Option<(f64, f64, f64)> closing(rings: &[(f64, f32)]) {
         return None
     }
     let start = rings[best.2];
-    let mine: Vec<(f64, f32)> = rings.iter().copied().filter(|r| (r.1 as f64 - (start.1 as f64 - best.1 * (r.0 - start.0))).abs() < 1.6).collect();
+    mine: Vec<(f64, f32)> = rings.iter().copied().filter(|r| (r.1 as f64 - (start.1 as f64 - best.1 * (r.0 - start.0))).abs() < 1.6).collect();
     let times = |list: &[(f64, f32)], from: f64| {
         let mut n = 0;
         let mut was = f64::MIN;
@@ -539,7 +539,7 @@ impl Rings {
     }
 
     pub func Vec<Note> coming(&self) {
-        let mut out: Vec<Note> = self.notes.iter().filter(|n| n.sure && !n.done).cloned().collect();
+        mut out: Vec<Note> = self.notes.iter().filter(|n| n.sure && !n.done).cloned().collect();
         out.sort_by(|a, b| a.due.total_cmp(&b.due));
         return out
     }
@@ -628,7 +628,7 @@ impl Rings {
     /// A large ring that closes in on the middle of the picture, where no note is.
     func void find_wheel(&mut self, t: f64, g: &Grey) {
         let unit = g.w.min(g.h) as f32;
-        let mut best: Option<Ring> = None;
+        mut best: Option<Ring> = None;
         // Its line is as thick as the picture is large.
         let line = ((unit / 110.0).round() as usize).max(3);
         for down in [0.0, 0.016] {
@@ -703,8 +703,8 @@ impl Rings {
         if late.len() < 3 || late[late.len() - 1].0 - late[0].0 < 0.03 {
             return (0.0, 0.0)
         }
-        let xs: Vec<(f64, f32)> = late.iter().map(|p| (p.0, p.1)).collect();
-        let ys: Vec<(f64, f32)> = late.iter().map(|p| (p.0, p.2)).collect();
+        xs: Vec<(f64, f32)> = late.iter().map(|p| (p.0, p.1)).collect();
+        ys: Vec<(f64, f32)> = late.iter().map(|p| (p.0, p.2)).collect();
         return (line_fit(&xs).0 as f32 * self.step, line_fit(&ys).0 as f32 * self.step)
     }
 
@@ -717,7 +717,7 @@ impl Rings {
         for k in [0.88, 0.94, 1.0] {
             self.field.add(&self.edges, (0.0, 0.0), r * k, f32::MAX);
         }
-        let mut places: Vec<(f32, f32)> = self.field.peaks(1.0, r * 0.15, 16).into_iter().map(|p| (2.0 * p.0, 2.0 * p.1)).collect();
+        mut places: Vec<(f32, f32)> = self.field.peaks(1.0, r * 0.15, 16).into_iter().map(|p| (2.0 * p.0, 2.0 * p.1)).collect();
         // A circle under a slider or another circle is not always found again.
         for n in self.notes.iter().filter(|n| !n.done && n.due > t) {
             let (x, y) = (n.x / step, n.y / step);
@@ -733,7 +733,7 @@ impl Rings {
         }
         let line = ((r * 0.09).round() as usize).max(2);
         let count = (r * (FAR - 1.0)) as usize + 2 * line;
-        let mut rings: Vec<Ring> = Vec::new();
+        mut rings: Vec<Ring> = Vec::new();
         for (x, y) in places {
             for ring in self.scan.around(g, x, y, r, count, line, 4) {
                 let known = rings.iter().any(|o| (ring.x - o.x).abs() < 2.0 && (ring.y - o.y).abs() < 2.0 && (ring.r - o.r).abs() < 2.0);
@@ -870,8 +870,8 @@ impl Rings {
                 continue;
             }
             // The closing ring is somewhere else in every frame; what stays is the circle.
-            let late: Vec<&Vec<f32>> = p.still.iter().rev().take(7).collect();
-            let stays: Vec<f32> = (0..late[0].len())
+            late: Vec<&Vec<f32>> = p.still.iter().rev().take(7).collect();
+            stays: Vec<f32> = (0..late[0].len())
                 .map(|k| if (k as f32) < from || k as f64 >= size * 0.95 { 0.0 } else { quantile(late.iter().map(|l| l[k]).collect(), 0.25) })
                 .collect();
             if !stays.iter().any(|v| *v >= 8.0) {
@@ -887,7 +887,7 @@ impl Rings {
             self.radius = r;
             self.speed = speed;
             let (x, y) = (p.x * self.step, p.y * self.step);
-            let seen: Vec<(f64, f32)> =
+            seen: Vec<(f64, f32)> =
                 p.rings.iter().copied().filter(|x| (x.1 as f64 - (size + speed * (at - x.0))).abs() < 0.08 * r as f64).collect();
             for (when, ring) in seen {
                 self.add(when, x, y, ring);
@@ -914,7 +914,7 @@ struct Patch {
 /// Connected cells of a mask: box (left, top, right, bottom) and how many cells.
 pub func Vec<((usize, usize, usize, usize), usize)> patches(mask: &mut [bool], w: usize, h: usize) {
     let mut out = Vec::new();
-    let mut todo: Vec<usize> = Vec::new();
+    mut todo: Vec<usize> = Vec::new();
     for start in 0..w * h {
         if !mask[start] {
             continue;
@@ -995,7 +995,7 @@ impl Lanes {
     }
 
     pub func Vec<Note> coming(&self) {
-        let mut out: Vec<Note> = self.notes.iter().filter(|n| n.sure && !n.done).cloned().collect();
+        mut out: Vec<Note> = self.notes.iter().filter(|n| n.sure && !n.done).cloned().collect();
         out.sort_by(|a, b| a.due.total_cmp(&b.due));
         return out
     }
@@ -1040,7 +1040,7 @@ impl Lanes {
         if self.ground.is_empty() || t - self.painted > 0.8 {
             // What is there most of the time is the ground.
             self.painted = t;
-            let frames: Vec<&Vec<u8>> = self.old.iter().rev().step_by(2).map(|f| &f.1).collect();
+            frames: Vec<&Vec<u8>> = self.old.iter().rev().step_by(2).map(|f| &f.1).collect();
             let mut cell = vec![0u8; frames.len()];
             self.ground = (0..g.px.len())
                 .map(|i| {
@@ -1057,7 +1057,7 @@ impl Lanes {
             return
         }
         let (hw, hh) = (g.w / 2, g.h / 2);
-        let mut mask: Vec<bool> = (0..hw * hh)
+        mut mask: Vec<bool> = (0..hw * hh)
             .map(|i| {
                 let j = (i / hw) * 2 * g.w + (i % hw) * 2;
                 (g.px[j] as i32 - self.ground[j] as i32).abs() > 24
@@ -1087,11 +1087,11 @@ impl Lanes {
             return
         }
         let speed = median(self.moves.iter().map(|m| m.3).collect());
-        let kept: Vec<(f32, f32, f32, f64)> = self.moves.iter().copied().filter(|m| (m.3 / speed - 1.0).abs() < 0.35).collect();
+        kept: Vec<(f32, f32, f32, f64)> = self.moves.iter().copied().filter(|m| (m.3 / speed - 1.0).abs() < 0.35).collect();
         let width = quantile(kept.iter().map(|m| m.1).collect(), 0.5);
-        let mut xs: Vec<f32> = kept.iter().filter(|m| (m.1 - width).abs() < 0.3 * width).map(|m| m.0).collect();
+        mut xs: Vec<f32> = kept.iter().filter(|m| (m.1 - width).abs() < 0.3 * width).map(|m| m.0).collect();
         xs.sort_by(|a, b| a.total_cmp(b));
-        let mut groups: Vec<Vec<f32>> = Vec::new();
+        mut groups: Vec<Vec<f32>> = Vec::new();
         for x in xs {
             match groups.last_mut() {
                 Some(last) if x - last[last.len() - 1] <= 0.4 * width => last.push(x),
@@ -1123,7 +1123,7 @@ impl Lanes {
     func Option<(f32, f32)> find_line(&self, high: usize) {
         let mut across = vec![f32::MAX; high];
         for &(x, w) in &self.columns {
-            let rows: Vec<f32> = (0..high).map(|y| Self::row_mean(&self.ground, self.wide, x, 0.3 * w, y)).collect();
+            rows: Vec<f32> = (0..high).map(|y| Self::row_mean(&self.ground, self.wide, x, 0.3 * w, y)).collect();
             for y in 0..high {
                 let jump = if y >= 2 && y + 2 < high { (rows[y + 2] - rows[y - 2]).abs() } else { 0.0 };
                 across[y] = across[y].min(jump);
@@ -1154,11 +1154,11 @@ impl Lanes {
         for lane in 0..self.columns.len() {
             let (x, w) = self.columns[lane];
             let (l, r) = ((x - 0.25 * w).max(0.0) as usize, ((x + 0.25 * w) as usize + 1).min(g.w));
-            let mut top: Option<usize> = None;
+            mut top: Option<usize> = None;
             for y in 0..=cut.min(g.h) {
                 let there = y < cut.min(g.h) && {
                     let row = y * g.w;
-                    let off: i32 = (row + l..row + r).map(|i| (g.px[i] as i32 - self.ground[i] as i32).abs()).sum();
+                    off: i32 = (row + l..row + r).map(|i| (g.px[i] as i32 - self.ground[i] as i32).abs()).sum();
                     off > 18 * (r - l) as i32
                 };
                 match (there, top) {
@@ -1272,7 +1272,7 @@ mod tests {
         let mut rnd = Random(seed);
         let (w, h) = (960usize, 540usize);
         let ground = scenery(w, h, &mut rnd);
-        let mut map: Vec<(f64, f32, f32)> = Vec::new();
+        mut map: Vec<(f64, f32, f32)> = Vec::new();
         let mut t = 2.0;
         while t < 14.0 {
             map.push((t, 2.0 * r + rnd.next() * (w as f32 - 4.0 * r), 2.0 * r + rnd.next() * (h as f32 - 4.0 * r)));
@@ -1350,7 +1350,7 @@ mod tests {
             ("hard 144", 0.6, 0.28, 19.0, 144.0, 0.9),
             ("insane 144", 0.45, 0.17, 18.0, 144.0, 0.85),
         ];
-        let runs: Vec<_> = cases.iter().map(|c| std::thread::spawn({
+        runs: Vec<_> = cases.iter().map(|c| std::thread::spawn({
             let c = *c;
             move || play_rings(7, c.1, c.2, c.3, c.4)
         })).collect();
@@ -1384,7 +1384,7 @@ mod tests {
             }
         }
         // Lane, start and end of each note.
-        let mut map: Vec<(usize, f64, f64)> = Vec::new();
+        mut map: Vec<(usize, f64, f64)> = Vec::new();
         let mut t = 2.0;
         while t < 14.0 {
             let lane = (rnd.next() * 4.0) as usize;
@@ -1394,7 +1394,7 @@ mod tests {
         }
         let mut eyes = Lanes::new(4);
         let mut hit = vec![false; map.len()];
-        let mut errors: Vec<f64> = Vec::new();
+        mut errors: Vec<f64> = Vec::new();
         let mut now = 0.0;
         while now < 15.0 {
             let mut g = ground.clone();

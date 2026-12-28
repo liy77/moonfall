@@ -380,7 +380,7 @@ pub func bool close(display: &str, target: &str) {
         let bin = program.unwrap_or_else(|| target.to_owned())
         let exe = Path::new(&bin).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or(bin)
         // The kernel keeps 15 characters of a process name.
-        let short: String = exe.chars().take(15).collect()
+        short: String = exe.chars().take(15).collect()
         return ok("pkill", &["-TERM", "-x", &short])
     }
     #[cfg(target_os = "macos")]

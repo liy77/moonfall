@@ -270,13 +270,13 @@ func Option<(String, PathBuf)> find_installed(name: &str) {
         for dir in start_menu_dirs() {
             shortcuts(&dir, 3, &mut links);
         }
-        let found: Links = std::sync::Arc::new(links.into_iter().map(|p| (stem(&p), p)).collect())
+        found: Links = std::sync::Arc::new(links.into_iter().map(|p| (stem(&p), p)).collect())
         *cached = Some((std::time::Instant::now(), found.clone()))
         found
         }
     }
     #[cfg(not(target_os = "windows"))]
-    let all: Vec<(String, PathBuf)> = crate::apps::installed()
+    all: Vec<(String, PathBuf)> = crate::apps::installed()
     // Shortcuts nobody means by a short name: these open only when asked for by their own words.
     const ONLY_BY_NAME: [&str; 9] =
         ["media player", "command prompt for vs", "native tools", "cross tools", "readme", "documentation", "website", "manual", "release notes"]

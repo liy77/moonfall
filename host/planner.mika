@@ -916,7 +916,7 @@ pub func Result<Option<Line>, String> parse_line(raw: &str, snapshot: &Snapshot,
             let (question, mut after) = take_quoted(rest).ok_or("expected quoted question")?
             mut options: Vec<String> = Vec::new()
             while let Some((option, next)) = take_quoted(after) {
-                let option: String = option.trim().chars().take(40).collect()
+                option: String = option.trim().chars().take(40).collect()
                 let lower = option.to_lowercase();
                 // "Outro" is always offered by the pill itself.
                 if !option.is_empty() && lower != "outro" && lower != "other" && !options.contains(&option) && options.len() < 5 {

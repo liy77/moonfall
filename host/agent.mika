@@ -114,7 +114,7 @@ pub struct AgentHost {
 
 /// The end of a path, which tells files apart, for a question in the narrow pill.
 func String brief_path(path: &str) {
-    let parts: Vec<&str> = path.split(['/', '\\']).filter(|p| !p.is_empty()).collect()
+    parts: Vec<&str> = path.split(['/', '\\']).filter(|p| !p.is_empty()).collect()
     if parts.len() < 3 {
         return short(path, 60)
     }
@@ -1600,7 +1600,7 @@ func (String, bool) read_only(line: &Line) {
             (if found.is_empty() { format!("recall \"{q}\": nothing saved about it.") } else { format!("recall \"{q}\":\n{}", found.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n")) }, false)
         }
         Line::History(q) => {
-            let found: Vec<String> = crate::history::search(q, 10).iter().map(|(url, title, at)| format!("- {} ({}) {}", short(title, 90), crate::tools::when(*at), safety::redact(url))).collect()
+            found: Vec<String> = crate::history::search(q, 10).iter().map(|(url, title, at)| format!("- {} ({}) {}", short(title, 90), crate::tools::when(*at), safety::redact(url))).collect()
             (if found.is_empty() { format!("history \"{q}\": nothing matched (or the history switch is off).") } else { format!("history \"{q}\", newest first:\n{}", found.join("\n")) }, false)
         }
         _ => (String::new(), true),

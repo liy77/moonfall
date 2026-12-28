@@ -186,7 +186,7 @@ unsafe func Vec<Value> values(iter: &mut Iter) {
         match kind {
             0 => return out,
             b's' | b'o' | b'g' => {
-                let mut at: *const c_char = std::ptr::null();
+                mut at: *const c_char = std::ptr::null();
                 dbus_message_iter_get_basic(iter, (&mut at as *mut *const c_char).cast());
                 out.push(Value::Text(if at.is_null() { String::new() } else { CStr::from_ptr(at).to_string_lossy().into_owned() }));
             }
@@ -253,7 +253,7 @@ impl Bus {
 
     func Vec<Option<Vec<Value>>> all_within(&self, asks: Vec<Ask<'_>>, patience: c_int) {
         unsafe {
-            let sent: Vec<*mut c_void> = asks
+            sent: Vec<*mut c_void> = asks
                 .into_iter()
                 .map(|a| {
                     let text = |s: &str| CString::new(s).unwrap_or_default();
@@ -371,7 +371,7 @@ impl Node {
 }
 
 func Option<(i32, i32, i32, i32)> rect_of(value: Option<&Value>, shift: (i32, i32)) {
-    let v: Vec<i32> = value?.list().iter().map(|n| n.whole() as i32).collect();
+    v: Vec<i32> = value?.list().iter().map(|n| n.whole() as i32).collect();
     return (v.len() == 4 && v[2] > 1 && v[3] > 1).then(|| (v[0] + shift.0, v[1] + shift.1, v[0] + v[2] + shift.0, v[1] + v[3] + shift.1))
 }
 
@@ -435,13 +435,13 @@ impl Reader {
             .iter()
             .map(|p| Ask { name: "org.freedesktop.DBus", path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus", method: "GetConnectionUnixProcessID", args: vec![Arg::Said(p.name.clone())] })
             .collect());
-        let mine: Vec<&Place> = programs.iter().zip(&owners).filter(|(_, o)| o.as_ref().and_then(|v| v.first()).is_some_and(|v| v.whole() == pid as i64)).map(|(p, _)| p).collect();
+        mine: Vec<&Place> = programs.iter().zip(&owners).filter(|(_, o)| o.as_ref().and_then(|v| v.first()).is_some_and(|v| v.whole() == pid as i64)).map(|(p, _)| p).collect();
         // In a sandbox the program has another number: then only the title tells.
         let known = !mine.is_empty();
-        let asked: Vec<&Place> = if known { mine } else { programs.iter().collect() };
-        let windows: Vec<Place> = self.bus.all(asked.iter().map(|p| p.ask(ACCESSIBLE, "GetChildren", vec![])).collect()).iter().flatten().flat_map(|v| places(v.first())).collect();
+        asked: Vec<&Place> = if known { mine } else { programs.iter().collect() };
+        windows: Vec<Place> = self.bus.all(asked.iter().map(|p| p.ask(ACCESSIBLE, "GetChildren", vec![])).collect()).iter().flatten().flat_map(|v| places(v.first())).collect();
         let details = self.bus.all(windows.iter().flat_map(|w| [w.title(), w.ask(ACCESSIBLE, "GetState", vec![])]).collect());
-        let mut best: Option<(i32, usize)> = None;
+        mut best: Option<(i32, usize)> = None;
         for i in 0..windows.len() {
             let name = details[2 * i].as_ref().and_then(|v| v.first()).map(|v| v.text()).unwrap_or("");
             let state = states(details[2 * i + 1].as_ref());
@@ -513,7 +513,7 @@ impl Reader {
     pub func Option<Read> read(&self, pid: u32, title: &str, bounds: (i32, i32, i32, i32), in_window: bool) {
         let end = Instant::now() + Duration::from_millis(900);
         let window = self.window(pid, title)?;
-        let roles: Vec<u32> = ROLES.iter().chain(&LATER_ROLES).copied().collect();
+        roles: Vec<u32> = ROLES.iter().chain(&LATER_ROLES).copied().collect();
         let search = window.ask("org.a11y.atspi.Collection", "GetMatches", vec![Arg::Having { roles, states: &[SHOWING] }, Arg::Unsigned(1), Arg::Signed(0), Arg::Truth(true)]);
         let mut found = match self.bus.one(search) {
             Some(v) => places(Some(&v)),
@@ -572,7 +572,7 @@ impl Reader {
             read.nodes.push(Node { bus: self.bus.clone(), place, shift, in_window });
         }
         if in_window {
-            let rects: Vec<_> = read.elements.iter().filter(|e| !e.offscreen).map(|e| e.rect).collect();
+            rects: Vec<_> = read.elements.iter().filter(|e| !e.offscreen).map(|e| e.rect).collect();
             if let Some((x, y)) = corner(pid, title, (bounds.2 - bounds.0, bounds.3 - bounds.1), &rects) {
                 for e in &mut read.elements {
                     e.rect = (e.rect.0 + x, e.rect.1 + y, e.rect.2 + x, e.rect.3 + y);
@@ -584,7 +584,7 @@ impl Reader {
             }
         }
         // What the fields hold; never of a password.
-        let fields: Vec<usize> = (0..read.elements.len()).filter(|i| read.elements[*i].role == "textField" && !read.elements[*i].password).take(60).collect();
+        fields: Vec<usize> = (0..read.elements.len()).filter(|i| read.elements[*i].role == "textField" && !read.elements[*i].password).take(60).collect();
         let held = self.bus.all(fields.iter().map(|i| read.nodes[*i].place.ask("org.a11y.atspi.Text", "GetText", vec![Arg::Signed(0), Arg::Signed(400)])).collect());
         for (i, text) in fields.into_iter().zip(held) {
             read.elements[i].value = text.and_then(|v| v.into_iter().next()).map(|v| v.text().to_owned()).filter(|t| !t.is_empty());
@@ -601,7 +601,7 @@ func Option<(i32, i32)> corner(pid: u32, title: &str, size: (i32, i32), controls
     let known = |b: &(u32, String, (i32, i32), (i32, i32))| b.0 == pid && b.1 == title && b.2 == size;
     let before = BEFORE.lock().ok()?.iter().find(|b| known(b)).map(|b| b.3);
     let told = crate::place::telling(controls, size);
-    let works: Vec<_> = crate::tray::displays().iter().map(|d| d.work).collect();
+    works: Vec<_> = crate::tray::displays().iter().map(|d| d.work).collect();
     let at = crate::place::berth(&ink, &told, size, &works).or_else(|| crate::place::find(&ink, &told, size, before))?;
     let mut all = BEFORE.lock().ok()?;
     all.retain(|b| !known(b));
@@ -650,7 +650,7 @@ mod tests {
     #[test]
     #[ignore]
     func void reads_a_window() {
-        let pid: u32 = std::env::var("MOONFALL_READ").unwrap().parse().unwrap();
+        pid: u32 = std::env::var("MOONFALL_READ").unwrap().parse().unwrap();
         let reader = Reader::new().unwrap();
         for _ in 0..5 {
             let begin = Instant::now();
