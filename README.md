@@ -150,7 +150,7 @@ MoonFall is written in [Mikasa](https://github.com/liy77/mikasa) and drawn with 
     └── moonfall/
 ```
 
-Use [Mocida eaaf767](https://github.com/liy77/mocida/commit/eaaf7678ed1f72444f85be56244142593f5e2f3e)
+Use [Mocida 5caaab7](https://github.com/liy77/mocida/commit/5caaab779d7da99d00de8d2f789e530f4e44b51d)
 or a compatible revision. The floating bar uses `native::try_run_layered` to keep the Win32 canvas from covering the overlay and `desktop_glass::paint_composed`
 to refract the desktop beneath the highlights already drawn by MocidaUI.
 
@@ -162,7 +162,7 @@ powershell tools/build-app.ps1 -Release # build dist\MoonFall.exe with native LT
 cd dist/rust; cargo test --profile native
 ```
 
-For the full Windows AOT build, local web searches and Minecraft Java controls see the [native guide](native/README.md).
+The full Windows app compiles the plans with direct Mikasa AOT and builds the host with Precise and native LTO. For the separate direct AOT package, its supported features and how to run the tests, see the [native guide](native/README.md).
 
 Close MoonFall before replacing a changed Windows executable. An unchanged build can run while the app stays open. The standalone renderer needs whole-program optimization to discard references to unused backends.
 

@@ -1,0 +1,47 @@
+// Refresh display choices on tab changes and when the bar settings change.
+import("signals.mika")
+import("inputs.mika")
+import { stdin_read_into } from @io
+
+#[link(name = "user32")]
+extern "system" {
+    func i32 GetSystemMetrics(index: i32);
+}
+
+func void update(values: &Vec<int>) {
+    mut displays = GetSystemMetrics(80)
+    if displays < 1 { displays = 1 }
+    theme = values[0]
+    monitor = values[1]
+    println("BEGIN")
+    signal_number("monitorCount", displays)
+    if monitor != 9 && (monitor < 0 || monitor > displays || monitor > 8) {
+        signal_number("pillScreen", 0)
+    }
+    if theme < 0 || theme > 2 { signal_number("pillTheme", 0) }
+    if values[2] < 0 || values[2] > 1 { signal_number("pillPos", 0) }
+    if values[3] < 0 || values[3] > 2 { signal_number("uiTheme", 0) }
+    if theme == 2 { signal_number("pillInk", 1) } else { signal_number("pillInk", 0) }
+    println("COMMIT")
+}
+
+func void main() {
+    chunk = Buffer::alloc(256)
+    mut inbox = []
+    mut length = stdin_read_into(chunk)
+    while length > 0 {
+        data = chunk.to_bytes()
+        mut cursor = 0
+        while cursor < length {
+            push_byte(&mut inbox, data[cursor])
+            cursor = cursor + 1
+            if !at_boundary(&inbox) { continue }
+            mut values = []
+            if inbox.len() < 4096 { append_frame(&mut values, &inbox) }
+            inbox.clear()
+            if values.len() == 5 { update(&values) }
+        }
+        length = stdin_read_into(chunk)
+    }
+    chunk.free()
+}

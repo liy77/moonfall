@@ -3,11 +3,13 @@ param([string]$Mikasa = "mikasa", [int]$Tab = 0, [switch]$Onboarding)
 $ErrorActionPreference = "Stop"
 if ($Tab -lt 0 -or $Tab -gt 14) { throw "Expected a tab in 0..14" }
 $root = Split-Path $PSScriptRoot -Parent
-$out = Join-Path $root "dist\aot-preview"
+$stage = Join-Path $root "dist\aot-preview\src"
+$out = Join-Path $root "dist\aot-preview\package"
+[void][IO.Directory]::CreateDirectory($stage)
 $ui = Join-Path $root "ui"
 [void][IO.Directory]::CreateDirectory($out)
 function Write-MoonFallSource([string]$name, [string]$text) {
-    $dest = Join-Path $out $name
+    $dest = Join-Path $stage $name
     if (!(Test-Path -LiteralPath $dest) -or [IO.File]::ReadAllText($dest) -cne $text) {
         [IO.File]::WriteAllText($dest, $text, [Text.UTF8Encoding]::new($false))
     }
@@ -38,8 +40,8 @@ foreach ($file in [IO.Directory]::EnumerateFiles($assets, "*", [IO.SearchOption]
         [IO.File]::Copy($file, $dest, $true)
     }
 }
-Copy-Item -LiteralPath "$root\app\moonfall.ico" -Destination "$out\app.ico" -Force
-Push-Location $out
+Copy-Item -LiteralPath "$root\app\moonfall.ico" -Destination "$stage\app.ico" -Force
+Push-Location $stage
 try {
     & $Mikasa build --backend native moonfall.mika -o "$out\MoonFall.exe"
     if ($LASTEXITCODE) { throw "Mikasa native failed ($LASTEXITCODE)" }

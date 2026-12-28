@@ -18,7 +18,11 @@ The helper recognizes the table geometry and whether slots look occupied. It can
 ```powershell
 ./tools/build-preview.ps1
 python tests/test_native_package.py
-./dist/aot-preview/MoonFall.exe
+./dist/aot-preview/package/MoonFall.exe
 ```
 
-The optional preview exercises direct AOT jobs for Luna, provider editing and the four WAV previews. Its executable needs the adjacent assets and runtime. It has no authentication or desktop agent. Keep it separate from the complete app. Never distribute local preferences or logs.
+Use Windows x64 with `mikasa.exe`, `mikasa-rt.exe` and the native Mocida package. The compiler can locate the runtime and `mui-native.exe` alongside itself. Use `MIKASA_RT_BIN` and `MUI_NATIVE_BIN` to select other builds. Run `./tools/build-preview.ps1 -Tab 5` to start on appearance settings.
+
+The compiler embeds the MUI document and job configuration. It builds the Luna animation, provider editor, appearance and local voice sample jobs as machine code. The launcher uses the runtime for system services. Display detection runs at startup and when changing settings tabs. The preview remembers themes, display choice, local switches and provider order. It uses light and dark ink for explicit themes. Adaptive desktop brightness, global shortcuts, account authentication, transcription, agent execution and free-form speech still require the full host.
+
+Distribute only `MoonFall.exe`, `assets/` and `runtime/` from `dist/aot-preview/package/`. The adjacent `src/` directory is a build input. Never distribute `.data/`, which contains local preferences and logs. The preview is for testing with local data. Avoid entering credentials.

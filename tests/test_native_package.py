@@ -1,9 +1,21 @@
 """Drive the AOT programs over the same numeric signal stream used by Mocida."""
+import hashlib
 import subprocess
 import sys
 from pathlib import Path
 
-RUNTIME = (Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[1] / "dist/aot-preview") / "runtime"
+RUNTIME = (Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[1] / "dist/aot-preview/package") / "runtime"
+
+
+package = RUNTIME.parent
+assert not list(package.glob("*.mika")) and not list(package.glob("*.sidecar"))
+for image in [package / "MoonFall.exe", RUNTIME / "mikasa-rt.exe"]:
+    with image.open("rb") as f:
+        assert f.read(2) == b"MZ", image
+for name in ["appearance", "providers", "luna", "preview"]:
+    job = (RUNTIME / f"{name}.mkp").read_bytes()
+    assert job[:8] == b"MIKAPKG1" and len(job) > 40, name
+    assert hashlib.sha256(job[40:]).digest() == job[8:40], name
 
 
 def exchange(job, frames):
@@ -54,3 +66,15 @@ frames.append(dict(tab=1, screen=1, demoFace=16))
 lines = exchange("luna", frames)
 assert lines == [f"SET lunaImage assets/luna/{i}.png" for i in range(10)], lines
 print("Native Luna passed all stills and stops on tab change")
+
+frames = [
+    dict(pillTheme=2, pillScreen=9, pillPos=1, uiTheme=2, tab=5),
+    dict(pillTheme=1, pillScreen=0, pillPos=0, uiTheme=0, tab=5),
+    dict(pillTheme=-1, pillScreen=99, pillPos=2, uiTheme=9, tab=0),
+]
+states = list(results(exchange("appearance", frames)))
+assert len(states) == 3
+assert int(states[0]["monitorCount"]) >= 1 and "pillScreen" not in states[0]
+assert [s["pillInk"] for s in states] == ["1", "0", "0"]
+assert all(states[2][key] == "0" for key in ("pillScreen", "pillTheme", "pillPos", "uiTheme"))
+print("Native appearance passed display detection, ink and invalid preferences")

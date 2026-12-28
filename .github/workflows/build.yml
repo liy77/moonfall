@@ -28,13 +28,13 @@ jobs:
       - uses: actions/checkout@v4
         with: { path: Projects/moonfall }
       - uses: actions/checkout@v4
-        with: { repository: liy77/mocida, ref: e0902a0788a896032be962e1a26b20fdbfadc7e0, path: Documents/mocida }
+        with: { repository: liy77/mocida, ref: 5caaab779d7da99d00de8d2f789e530f4e44b51d, path: Documents/mocida }
       - uses: actions/checkout@v4
         with: { repository: liy77/mikasa, path: Documents/mikasa, submodules: true }
 
       - name: Build Mikasa
         working-directory: Documents/mikasa
-        run: cargo build --release --bin mikasa
+        run: cargo build --release -p mikasa -p astra-vm --bin mikasa --bin mikasa-rt
 
       - name: Build MocidaUI
         working-directory: Documents
@@ -50,6 +50,24 @@ jobs:
           cmake --build mocida/build/scene3d --config Release --parallel
           if ($LASTEXITCODE) { throw "scene3d failed" }
 
+      - name: Compile the direct AOT host
+        working-directory: Documents/mocida
+        run: |
+          $env:MOCIDA_INCLUDE_DIR = "$PWD/mocida/src/headers"
+          $env:MOCIDA_LIB_DIR = "$PWD/build/native-webview/Release"
+          $env:MOCIDA_NATIVE_SCENE3D_LIB_DIR = "$PWD/build/scene3d/Release"
+          $env:MOCIDA_NATIVE_WEBVIEW = "1"
+          $env:MOCIDA_WEBVIEW2_NUGET_DIR = "$env:GITHUB_WORKSPACE/Documents/mocida.webview2"
+          $env:LIBCLANG_PATH = "C:/Program Files/LLVM/bin"
+          cargo build --manifest-path mocida-rs/Cargo.toml --locked -p mui-dev --profile native --features native-scene3d --bin mui-native
+      - name: Verify the direct AOT package
+        working-directory: Projects/moonfall
+        run: |
+          $env:MUI_NATIVE_BIN = "$env:GITHUB_WORKSPACE/Documents/mocida/mocida-rs/target/native/mui-native.exe"
+          ./tools/build-preview.ps1 -Mikasa "$env:GITHUB_WORKSPACE/Documents/mikasa/target/release/mikasa.exe"
+          python tests/test_native_package.py
+          if ($LASTEXITCODE) { throw "AOT tests failed" }
+          ./tests/test_native_startup.ps1
       - name: Build MoonFall
         working-directory: Projects/moonfall
         run: ./tools/build-app.ps1 -SkipIcon -Mikasa "$env:GITHUB_WORKSPACE/Documents/mikasa/target/release/mikasa.exe"
@@ -89,7 +107,7 @@ jobs:
       - uses: actions/checkout@v4
         with: { path: Projects/moonfall }
       - uses: actions/checkout@v4
-        with: { repository: liy77/mocida, ref: e0902a0788a896032be962e1a26b20fdbfadc7e0, path: Documents/mocida }
+        with: { repository: liy77/mocida, ref: 5caaab779d7da99d00de8d2f789e530f4e44b51d, path: Documents/mocida }
       - uses: actions/checkout@v4
         with: { repository: liy77/mikasa, path: Documents/mikasa, submodules: true }
 
