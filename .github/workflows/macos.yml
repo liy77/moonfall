@@ -1,10 +1,20 @@
 name: macOS app and local commands
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS runner architecture
+        type: choice
+        options:
+          - macos-15
+          - macos-15-intel
+        default: macos-15
+        required: true
 permissions:
   contents: read
 jobs:
   app:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
@@ -23,6 +33,6 @@ jobs:
         run: ditto -c -k --keepParent moonfall/dist/MoonFall.app MoonFall-macOS.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: MoonFall-macOS
+          name: MoonFall-macOS-${{ runner.arch }}
           path: MoonFall-macOS.zip
           if-no-files-found: error
