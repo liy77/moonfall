@@ -2,7 +2,7 @@
 # Builds MoonFall for iPhone on a Mac with Xcode and CMake.
 #
 #   tools/build-ios.sh            dist/ios/MoonFall.ipa, for AltStore to sign and install
-#   tools/build-ios.sh simulator  dist/ios/simulator/MoonFall.app
+#   tools/build-ios.sh simulator  dist/ios/simulator/MoonFall.app, and bridge-test beside it
 #
 # Needs the Mocida and Mikasa checkouts next to this one, as in the README. MIKASA chooses
 # another compiler.
@@ -100,5 +100,13 @@ if [[ "$sdk" == iphoneos ]]; then
   rm -rf "$package"
   ls -l "$root/dist/ios/MoonFall.ipa"
 else
+  # ios/tests/bridge.m: the same bridge with a program of its own, for `simctl spawn`.
+  "${cc[@]}" -fobjc-arc -Dmain=luna_main -c "$root/ios/bridge/luna.m" -o "$out/obj/luna-test.o"
+  "${cc[@]}" -fobjc-arc -c "$root/ios/tests/bridge.m" -o "$out/obj/bridge-test.o"
+  xcrun --sdk "$sdk" clang++ -target "$triple" -fobjc-arc "$out/obj/bridge-test.o" "$out/obj/luna-test.o" "${bridge[@]:1}" \
+    "${frameworks[@]}" -weak_framework ActivityKit -Wl,-sectcreate,__TEXT,__info_plist,"$root/ios/Info.plist" \
+    -L "$(xcrun --sdk "$sdk" --show-sdk-path)/usr/lib/swift" -L "$(dirname "$(xcrun --find swiftc)")/../lib/swift/$sdk" \
+    -Wl,-rpath,/usr/lib/swift -o "$out/bridge-test"
+  codesign --force --sign - "$out/bridge-test"
   echo "$app"
 fi

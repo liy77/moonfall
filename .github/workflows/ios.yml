@@ -46,17 +46,29 @@ jobs:
           device="$(xcrun simctl list devices available | grep -m1 -oE 'iPhone[^(]*\([0-9A-F-]{36}\)' | grep -oE '[0-9A-F-]{36}')"
           xcrun simctl boot "$device"
           xcrun simctl bootstatus "$device"
+          # The conversation with the models and the servers, against ones that check every request.
+          python3 moonfall/ios/tests/bridge_server.py 8765 &
+          server=$!
+          xcrun simctl spawn "$device" "$PWD/moonfall/dist/ios/simulator/bridge-test"
+          kill $server
           xcrun simctl install "$device" moonfall/dist/ios/simulator/MoonFall.app
           xcrun simctl launch "$device" org.moonfall.luna
           sleep 12
           xcrun simctl io "$device" screenshot home.png
+          # The voice screen. iOS asks for the speech permission over it.
+          xcrun simctl privacy "$device" grant microphone org.moonfall.luna
+          xcrun simctl launch "$device" org.moonfall.luna
+          sleep 4
+          xcrun simctl openurl "$device" moonfall://talk
+          sleep 6
+          xcrun simctl io "$device" screenshot voice.png
           # Fails when the app has crashed.
           xcrun simctl spawn "$device" launchctl list | grep org.moonfall.luna
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: simulator-screenshot
-          path: home.png
+          path: "*.png"
           if-no-files-found: ignore
 
   publish:
