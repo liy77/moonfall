@@ -20,10 +20,11 @@ UI = Path(__file__).resolve().parents[1] / "ui"
 TITLE = f"MoonFall scroll test {os.getpid()}"
 
 
-VIEWS = {"voice": (1, 5), "providers": (4, 2), "models": (5, 4), "chat": (15, 8)}
+VIEWS = {"voice": (1, 5), "providers": (4, 2), "models": (5, 4), "chat": (15, 8),
+         "compact": (15, 8), "picker": (15, 2)}
 
 
-def view(tab):
+def view(tab, name="chat"):
     source = (UI / "moonfall.mui").read_text(encoding="utf-8")
     source = re.sub(r'// @include "([^"]+)"',
                     lambda m: (UI / m[1]).read_text(encoding="utf-8"), source)
@@ -44,6 +45,15 @@ def view(tab):
                            f"turnReply{i}": "Uma resposta de teste para medir a rolagem. " * 3,
                            f"turnName{i}": "Luna", f"turnTop{i}": i * 220,
                            f"turnQH{i}": 46, f"turnAH{i}": 64})
+        if name == "compact":
+            values["chatShift"] = 84
+        if name == "picker":
+            # The chooser has an independent inner scroll above the composer.
+            values = {"chatPicker": 1, "menuCount": 14}
+            for i in range(14):
+                values.update({f"menuLabel{i}": f"Provedor {i + 1}",
+                               f"menuModel{i}": "Modelo de teste",
+                               f"menuIcon{i}": "assets/providers/openai.png"})
         for key, value in values.items():
             source, n = re.subn(rf"(?m)^  mut {key} = signal\(.*\)$",
                                 f"  mut {key} = signal({json.dumps(value)})", source)
@@ -71,6 +81,9 @@ def measure(user, hwnd, log, name, travel, precision):
     if not user.GetClientRect(hwnd, c.byref(client)) or not user.ClientToScreen(hwnd, c.byref(point)):
         raise RuntimeError("Cannot locate the settings pane")
     x, y = point.x + round(client.right * .63), point.y + client.bottom // 2
+    if name == "picker":
+        x = point.x + round(client.right * .44)
+        y = point.y + round(client.bottom * .48)
     location = (x & 65535) | ((y & 65535) << 16)
     start = log.stat().st_size if log.exists() else 0
     # Reverse before reaching the edge, otherwise we would time an idle window.
@@ -78,7 +91,7 @@ def measure(user, hwnd, log, name, travel, precision):
     deadline = time.perf_counter()
     for i in range(2 * travel * count * math.ceil(16 / travel)):
         delta = step if i // (travel * count) % 2 else -step
-        if name == "chat":
+        if name in ("chat", "compact"):
             delta = -delta
         if not user.PostMessageW(hwnd, 0x020A, (delta & 65535) << 16, location):
             raise RuntimeError("WM_MOUSEWHEEL failed")
@@ -123,7 +136,7 @@ def main():
             with tempfile.NamedTemporaryFile(dir=UI, suffix=".mui", delete=False) as f:
                 document = Path(f.name)
             try:
-                document.write_text(view(tab), encoding="utf-8")
+                document.write_text(view(tab, name), encoding="utf-8")
                 log = Path(temp) / "mocida-profile.log"
                 initial = log.stat().st_size if log.exists() else 0
                 with subprocess.Popen([Path(args.host).resolve(), document], cwd=UI, env=env) as app:

@@ -1,209 +1,232 @@
       // The chat occupies its own layout, independent of the settings column.
       if tab == 15 {
-        Glass(x: 12, y: 12, width: 228, height: Window.height - 24, radius: 22, effect: "liquid-glass", glassStyle: "regular", tint: #151929, tintOpacity: 0.44, blur: 9, refraction: 0.45, bevel: 9) {}
-        Image("assets/ribbon.png", x: 32, y: 32, width: 27, height: 27, fillMode: fit)
-        Text("MoonFall", x: 69, y: 33, size: 18, weight: bold, color: #f7f9ff)
-        Button("", variant: "glassProminent", tint: #304a78, tintOpacity: 0.82, x: 25, y: 80, width: 202, height: 40, radius: 14, onClick: { chatAction = 3 })
-        Image("assets/ui/chat_plus.png", x: 39, y: 91, width: 18, height: 18, fillMode: fit)
-        Text("Nova conversa", x: 68, y: 90, size: 14, weight: bold, color: #f5f8ff)
-        TextField(value: chatSearch, onChange: { |v| chatSearch = v }, placeholder: "Buscar conversas", material: "liquid-glass", x: 25, y: 131, width: 202, height: 36, radius: 13)
-        if chatSearch == "" {
-          Image("assets/ui/chat_search.png", x: 200, y: 141, width: 16, height: 16, fillMode: fit)
-        }
-        Text("Recentes", x: 35, y: 194, size: 12, weight: bold, color: #b2bdd4)
-        if recentCount == 0 {
-          if chatSearch == "" {
-            Text("Nenhuma conversa ainda", x: 35, y: 225, width: 174, size: 13, color: #a9b2c9, wrap: word)
-          } else {
-            Text("Nenhuma conversa encontrada.", x: 35, y: 225, width: 174, size: 13, color: #a9b2c9, wrap: word)
-          }
-        } else {
-          Scroll(x: 22, y: 218, width: 208, height: Window.height - 351, fadeEdges: 5) {
-            Stack(freeLayout: true, width: 208, height: recentCount * 40 + 8) {
-              if recentCount > 0 {
-                if recentSelected0 == 1 {
-                  Rectangle(x: 2, y: 4, width: 202, height: 37, radius: 11, background: #8eb5ff20)
-                }
-                Image("${recentIcon0}", x: 12, y: 14, width: 17, height: 17, fillMode: fit)
-                Text("${recentName0}", x: 39, y: 13, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
-                Button("", variant: "row", x: 2, y: 4, width: 202, height: 37, radius: 11, onClick: { chatAction = 10 })
+        if chatShift == 0 {
+          Stack(freeLayout: true, x: 0, y: 0, width: 240, height: Window.height, animateIn: "slide", transition: 165) {
+            Glass(x: 12, y: 12, width: 228, height: Window.height - 24, radius: 22, effect: "liquid-glass", glassStyle: "regular", tint: #151929, tintOpacity: 0.44, blur: 9, refraction: 0.45, bevel: 9) {}
+            Image("assets/ribbon.png", x: 32, y: 32, width: 27, height: 27, fillMode: fit)
+            Text("MoonFall", x: 69, y: 33, size: 18, weight: bold, color: #f7f9ff)
+            Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 186, y: 28, width: 38, height: 36, radius: 11, onClick: { chatPicker = 0; chatShift = 84 })
+            Rectangle(x: 196, y: 38, width: 18, height: 16, radius: 4, background: #00000000, borderColor: #c2cdea, borderWidth: 1.5)
+            Rectangle(x: 202, y: 39, width: 1.5, height: 14, background: #c2cdea)
+            Button("", variant: "glassProminent", tint: #304a78, tintOpacity: 0.82, x: 25, y: 80, width: 202, height: 40, radius: 14, onClick: { chatAction = 3 })
+            Image("assets/ui/chat_plus.png", x: 39, y: 91, width: 18, height: 18, fillMode: fit)
+            Text("Nova conversa", x: 68, y: 90, size: 14, weight: bold, color: #f5f8ff)
+            TextField(value: chatSearch, onChange: { |v| chatSearch = v }, placeholder: "Buscar conversas", material: "liquid-glass", x: 25, y: 131, width: 202, height: 36, radius: 13)
+            if chatSearch == "" {
+              Image("assets/ui/chat_search.png", x: 200, y: 141, width: 16, height: 16, fillMode: fit)
+            }
+            Text("Recentes", x: 35, y: 194, size: 12, weight: bold, color: #b2bdd4)
+            if recentCount == 0 {
+              if chatSearch == "" {
+                Text("Nenhuma conversa ainda", x: 35, y: 225, width: 174, size: 13, color: #a9b2c9, wrap: word)
+              } else {
+                Text("Nenhuma conversa encontrada.", x: 35, y: 225, width: 174, size: 13, color: #a9b2c9, wrap: word)
               }
-              if recentCount > 1 {
-                if recentSelected1 == 1 {
-                  Rectangle(x: 2, y: 44, width: 202, height: 37, radius: 11, background: #8eb5ff20)
+            } else {
+              Scroll(x: 22, y: 218, width: 208, height: Window.height - 351, fadeEdges: 5) {
+                Stack(freeLayout: true, width: 208, height: recentCount * 40 + 8) {
+                  if recentCount > 0 {
+                    if recentSelected0 == 1 {
+                      Rectangle(x: 2, y: 4, width: 202, height: 37, radius: 11, background: #8eb5ff20)
+                    }
+                    Image("${recentIcon0}", x: 12, y: 14, width: 17, height: 17, fillMode: fit)
+                    Text("${recentName0}", x: 39, y: 13, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
+                    Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 2, y: 4, width: 202, height: 37, radius: 11, onClick: { chatAction = 10 })
+                  }
+                  if recentCount > 1 {
+                    if recentSelected1 == 1 {
+                      Rectangle(x: 2, y: 44, width: 202, height: 37, radius: 11, background: #8eb5ff20)
+                    }
+                    Image("${recentIcon1}", x: 12, y: 54, width: 17, height: 17, fillMode: fit)
+                    Text("${recentName1}", x: 39, y: 53, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
+                    Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 2, y: 44, width: 202, height: 37, radius: 11, onClick: { chatAction = 11 })
+                  }
+                  if recentCount > 2 {
+                    if recentSelected2 == 1 {
+                      Rectangle(x: 2, y: 84, width: 202, height: 37, radius: 11, background: #8eb5ff20)
+                    }
+                    Image("${recentIcon2}", x: 12, y: 94, width: 17, height: 17, fillMode: fit)
+                    Text("${recentName2}", x: 39, y: 93, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
+                    Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 2, y: 84, width: 202, height: 37, radius: 11, onClick: { chatAction = 12 })
+                  }
+                  if recentCount > 3 {
+                    if recentSelected3 == 1 {
+                      Rectangle(x: 2, y: 124, width: 202, height: 37, radius: 11, background: #8eb5ff20)
+                    }
+                    Image("${recentIcon3}", x: 12, y: 134, width: 17, height: 17, fillMode: fit)
+                    Text("${recentName3}", x: 39, y: 133, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
+                    Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 2, y: 124, width: 202, height: 37, radius: 11, onClick: { chatAction = 13 })
+                  }
+                  if recentCount > 4 {
+                    if recentSelected4 == 1 {
+                      Rectangle(x: 2, y: 164, width: 202, height: 37, radius: 11, background: #8eb5ff20)
+                    }
+                    Image("${recentIcon4}", x: 12, y: 174, width: 17, height: 17, fillMode: fit)
+                    Text("${recentName4}", x: 39, y: 173, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
+                    Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 2, y: 164, width: 202, height: 37, radius: 11, onClick: { chatAction = 14 })
+                  }
+                  if recentCount > 5 {
+                    if recentSelected5 == 1 {
+                      Rectangle(x: 2, y: 204, width: 202, height: 37, radius: 11, background: #8eb5ff20)
+                    }
+                    Image("${recentIcon5}", x: 12, y: 214, width: 17, height: 17, fillMode: fit)
+                    Text("${recentName5}", x: 39, y: 213, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
+                    Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 2, y: 204, width: 202, height: 37, radius: 11, onClick: { chatAction = 15 })
+                  }
+                  if recentCount > 6 {
+                    if recentSelected6 == 1 {
+                      Rectangle(x: 2, y: 244, width: 202, height: 37, radius: 11, background: #8eb5ff20)
+                    }
+                    Image("${recentIcon6}", x: 12, y: 254, width: 17, height: 17, fillMode: fit)
+                    Text("${recentName6}", x: 39, y: 253, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
+                    Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 2, y: 244, width: 202, height: 37, radius: 11, onClick: { chatAction = 16 })
+                  }
+                  if recentCount > 7 {
+                    if recentSelected7 == 1 {
+                      Rectangle(x: 2, y: 284, width: 202, height: 37, radius: 11, background: #8eb5ff20)
+                    }
+                    Image("${recentIcon7}", x: 12, y: 294, width: 17, height: 17, fillMode: fit)
+                    Text("${recentName7}", x: 39, y: 293, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
+                    Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 2, y: 284, width: 202, height: 37, radius: 11, onClick: { chatAction = 17 })
+                  }
+                  if recentCount > 8 {
+                    if recentSelected8 == 1 {
+                      Rectangle(x: 2, y: 324, width: 202, height: 37, radius: 11, background: #8eb5ff20)
+                    }
+                    Image("${recentIcon8}", x: 12, y: 334, width: 17, height: 17, fillMode: fit)
+                    Text("${recentName8}", x: 39, y: 333, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
+                    Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 2, y: 324, width: 202, height: 37, radius: 11, onClick: { chatAction = 18 })
+                  }
+                  if recentCount > 9 {
+                    if recentSelected9 == 1 {
+                      Rectangle(x: 2, y: 364, width: 202, height: 37, radius: 11, background: #8eb5ff20)
+                    }
+                    Image("${recentIcon9}", x: 12, y: 374, width: 17, height: 17, fillMode: fit)
+                    Text("${recentName9}", x: 39, y: 373, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
+                    Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 2, y: 364, width: 202, height: 37, radius: 11, onClick: { chatAction = 19 })
+                  }
+                  if recentCount > 10 {
+                    if recentSelected10 == 1 {
+                      Rectangle(x: 2, y: 404, width: 202, height: 37, radius: 11, background: #8eb5ff20)
+                    }
+                    Image("${recentIcon10}", x: 12, y: 414, width: 17, height: 17, fillMode: fit)
+                    Text("${recentName10}", x: 39, y: 413, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
+                    Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 2, y: 404, width: 202, height: 37, radius: 11, onClick: { chatAction = 20 })
+                  }
+                  if recentCount > 11 {
+                    if recentSelected11 == 1 {
+                      Rectangle(x: 2, y: 444, width: 202, height: 37, radius: 11, background: #8eb5ff20)
+                    }
+                    Image("${recentIcon11}", x: 12, y: 454, width: 17, height: 17, fillMode: fit)
+                    Text("${recentName11}", x: 39, y: 453, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
+                    Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 2, y: 444, width: 202, height: 37, radius: 11, onClick: { chatAction = 21 })
+                  }
+                  if recentCount > 12 {
+                    if recentSelected12 == 1 {
+                      Rectangle(x: 2, y: 484, width: 202, height: 37, radius: 11, background: #8eb5ff20)
+                    }
+                    Image("${recentIcon12}", x: 12, y: 494, width: 17, height: 17, fillMode: fit)
+                    Text("${recentName12}", x: 39, y: 493, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
+                    Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 2, y: 484, width: 202, height: 37, radius: 11, onClick: { chatAction = 22 })
+                  }
+                  if recentCount > 13 {
+                    if recentSelected13 == 1 {
+                      Rectangle(x: 2, y: 524, width: 202, height: 37, radius: 11, background: #8eb5ff20)
+                    }
+                    Image("${recentIcon13}", x: 12, y: 534, width: 17, height: 17, fillMode: fit)
+                    Text("${recentName13}", x: 39, y: 533, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
+                    Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 2, y: 524, width: 202, height: 37, radius: 11, onClick: { chatAction = 23 })
+                  }
+                  if recentCount > 14 {
+                    if recentSelected14 == 1 {
+                      Rectangle(x: 2, y: 564, width: 202, height: 37, radius: 11, background: #8eb5ff20)
+                    }
+                    Image("${recentIcon14}", x: 12, y: 574, width: 17, height: 17, fillMode: fit)
+                    Text("${recentName14}", x: 39, y: 573, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
+                    Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 2, y: 564, width: 202, height: 37, radius: 11, onClick: { chatAction = 24 })
+                  }
+                  if recentCount > 15 {
+                    if recentSelected15 == 1 {
+                      Rectangle(x: 2, y: 604, width: 202, height: 37, radius: 11, background: #8eb5ff20)
+                    }
+                    Image("${recentIcon15}", x: 12, y: 614, width: 17, height: 17, fillMode: fit)
+                    Text("${recentName15}", x: 39, y: 613, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
+                    Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 2, y: 604, width: 202, height: 37, radius: 11, onClick: { chatAction = 25 })
+                  }
                 }
-                Image("${recentIcon1}", x: 12, y: 54, width: 17, height: 17, fillMode: fit)
-                Text("${recentName1}", x: 39, y: 53, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
-                Button("", variant: "row", x: 2, y: 44, width: 202, height: 37, radius: 11, onClick: { chatAction = 11 })
-              }
-              if recentCount > 2 {
-                if recentSelected2 == 1 {
-                  Rectangle(x: 2, y: 84, width: 202, height: 37, radius: 11, background: #8eb5ff20)
-                }
-                Image("${recentIcon2}", x: 12, y: 94, width: 17, height: 17, fillMode: fit)
-                Text("${recentName2}", x: 39, y: 93, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
-                Button("", variant: "row", x: 2, y: 84, width: 202, height: 37, radius: 11, onClick: { chatAction = 12 })
-              }
-              if recentCount > 3 {
-                if recentSelected3 == 1 {
-                  Rectangle(x: 2, y: 124, width: 202, height: 37, radius: 11, background: #8eb5ff20)
-                }
-                Image("${recentIcon3}", x: 12, y: 134, width: 17, height: 17, fillMode: fit)
-                Text("${recentName3}", x: 39, y: 133, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
-                Button("", variant: "row", x: 2, y: 124, width: 202, height: 37, radius: 11, onClick: { chatAction = 13 })
-              }
-              if recentCount > 4 {
-                if recentSelected4 == 1 {
-                  Rectangle(x: 2, y: 164, width: 202, height: 37, radius: 11, background: #8eb5ff20)
-                }
-                Image("${recentIcon4}", x: 12, y: 174, width: 17, height: 17, fillMode: fit)
-                Text("${recentName4}", x: 39, y: 173, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
-                Button("", variant: "row", x: 2, y: 164, width: 202, height: 37, radius: 11, onClick: { chatAction = 14 })
-              }
-              if recentCount > 5 {
-                if recentSelected5 == 1 {
-                  Rectangle(x: 2, y: 204, width: 202, height: 37, radius: 11, background: #8eb5ff20)
-                }
-                Image("${recentIcon5}", x: 12, y: 214, width: 17, height: 17, fillMode: fit)
-                Text("${recentName5}", x: 39, y: 213, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
-                Button("", variant: "row", x: 2, y: 204, width: 202, height: 37, radius: 11, onClick: { chatAction = 15 })
-              }
-              if recentCount > 6 {
-                if recentSelected6 == 1 {
-                  Rectangle(x: 2, y: 244, width: 202, height: 37, radius: 11, background: #8eb5ff20)
-                }
-                Image("${recentIcon6}", x: 12, y: 254, width: 17, height: 17, fillMode: fit)
-                Text("${recentName6}", x: 39, y: 253, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
-                Button("", variant: "row", x: 2, y: 244, width: 202, height: 37, radius: 11, onClick: { chatAction = 16 })
-              }
-              if recentCount > 7 {
-                if recentSelected7 == 1 {
-                  Rectangle(x: 2, y: 284, width: 202, height: 37, radius: 11, background: #8eb5ff20)
-                }
-                Image("${recentIcon7}", x: 12, y: 294, width: 17, height: 17, fillMode: fit)
-                Text("${recentName7}", x: 39, y: 293, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
-                Button("", variant: "row", x: 2, y: 284, width: 202, height: 37, radius: 11, onClick: { chatAction = 17 })
-              }
-              if recentCount > 8 {
-                if recentSelected8 == 1 {
-                  Rectangle(x: 2, y: 324, width: 202, height: 37, radius: 11, background: #8eb5ff20)
-                }
-                Image("${recentIcon8}", x: 12, y: 334, width: 17, height: 17, fillMode: fit)
-                Text("${recentName8}", x: 39, y: 333, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
-                Button("", variant: "row", x: 2, y: 324, width: 202, height: 37, radius: 11, onClick: { chatAction = 18 })
-              }
-              if recentCount > 9 {
-                if recentSelected9 == 1 {
-                  Rectangle(x: 2, y: 364, width: 202, height: 37, radius: 11, background: #8eb5ff20)
-                }
-                Image("${recentIcon9}", x: 12, y: 374, width: 17, height: 17, fillMode: fit)
-                Text("${recentName9}", x: 39, y: 373, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
-                Button("", variant: "row", x: 2, y: 364, width: 202, height: 37, radius: 11, onClick: { chatAction = 19 })
-              }
-              if recentCount > 10 {
-                if recentSelected10 == 1 {
-                  Rectangle(x: 2, y: 404, width: 202, height: 37, radius: 11, background: #8eb5ff20)
-                }
-                Image("${recentIcon10}", x: 12, y: 414, width: 17, height: 17, fillMode: fit)
-                Text("${recentName10}", x: 39, y: 413, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
-                Button("", variant: "row", x: 2, y: 404, width: 202, height: 37, radius: 11, onClick: { chatAction = 20 })
-              }
-              if recentCount > 11 {
-                if recentSelected11 == 1 {
-                  Rectangle(x: 2, y: 444, width: 202, height: 37, radius: 11, background: #8eb5ff20)
-                }
-                Image("${recentIcon11}", x: 12, y: 454, width: 17, height: 17, fillMode: fit)
-                Text("${recentName11}", x: 39, y: 453, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
-                Button("", variant: "row", x: 2, y: 444, width: 202, height: 37, radius: 11, onClick: { chatAction = 21 })
-              }
-              if recentCount > 12 {
-                if recentSelected12 == 1 {
-                  Rectangle(x: 2, y: 484, width: 202, height: 37, radius: 11, background: #8eb5ff20)
-                }
-                Image("${recentIcon12}", x: 12, y: 494, width: 17, height: 17, fillMode: fit)
-                Text("${recentName12}", x: 39, y: 493, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
-                Button("", variant: "row", x: 2, y: 484, width: 202, height: 37, radius: 11, onClick: { chatAction = 22 })
-              }
-              if recentCount > 13 {
-                if recentSelected13 == 1 {
-                  Rectangle(x: 2, y: 524, width: 202, height: 37, radius: 11, background: #8eb5ff20)
-                }
-                Image("${recentIcon13}", x: 12, y: 534, width: 17, height: 17, fillMode: fit)
-                Text("${recentName13}", x: 39, y: 533, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
-                Button("", variant: "row", x: 2, y: 524, width: 202, height: 37, radius: 11, onClick: { chatAction = 23 })
-              }
-              if recentCount > 14 {
-                if recentSelected14 == 1 {
-                  Rectangle(x: 2, y: 564, width: 202, height: 37, radius: 11, background: #8eb5ff20)
-                }
-                Image("${recentIcon14}", x: 12, y: 574, width: 17, height: 17, fillMode: fit)
-                Text("${recentName14}", x: 39, y: 573, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
-                Button("", variant: "row", x: 2, y: 564, width: 202, height: 37, radius: 11, onClick: { chatAction = 24 })
-              }
-              if recentCount > 15 {
-                if recentSelected15 == 1 {
-                  Rectangle(x: 2, y: 604, width: 202, height: 37, radius: 11, background: #8eb5ff20)
-                }
-                Image("${recentIcon15}", x: 12, y: 614, width: 17, height: 17, fillMode: fit)
-                Text("${recentName15}", x: 39, y: 613, width: 153, size: 13, color: #e4eaf8, wrap: ellipsis)
-                Button("", variant: "row", x: 2, y: 604, width: 202, height: 37, radius: 11, onClick: { chatAction = 25 })
               }
             }
+            Rectangle(x: 31, y: Window.height - 121, width: 190, height: 1, background: #ffffff16)
+            Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 24, y: Window.height - 112, width: 202, height: 40, radius: 12, onClick: { editing = 0; serviceMenu = 0; provGroup = 1; tab = 0 })
+            Text("Provedores", x: 36, y: Window.height - 101, size: 13, color: #dbe3f6)
+            Image("assets/providers/grok.png", x: 123, y: Window.height - 100, width: 16, height: 16, fillMode: fit)
+            Image("assets/providers/openai.png", x: 146, y: Window.height - 100, width: 16, height: 16, fillMode: fit)
+            Image("assets/providers/gemini.png", x: 169, y: Window.height - 100, width: 16, height: 16, fillMode: fit)
+            Image("assets/providers/claude.png", x: 192, y: Window.height - 100, width: 16, height: 16, fillMode: fit)
+            Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 24, y: Window.height - 68, width: 202, height: 42, radius: 13, onClick: { tab = 7 })
+            Image("assets/ui/chat_config.png", x: 36, y: Window.height - 57, width: 20, height: 20, fillMode: fit)
+            Text("Configurações", x: 67, y: Window.height - 57, size: 14, color: #f2f5ff)
+          }
+        } else {
+          Stack(freeLayout: true, x: 0, y: 0, width: 72, height: Window.height, animateIn: "slide", transition: 165) {
+            Glass(x: 12, y: 12, width: 60, height: Window.height - 24, radius: 22, effect: "liquid-glass", glassStyle: "regular", tint: #151929, tintOpacity: 0.44, blur: 9, refraction: 0.45, bevel: 9) {}
+            Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 23, y: 28, width: 38, height: 36, radius: 11, onClick: { chatPicker = 0; chatShift = 0 })
+            Rectangle(x: 33, y: 38, width: 18, height: 16, radius: 4, background: #00000000, borderColor: #c2cdea, borderWidth: 1.5)
+            Rectangle(x: 39, y: 39, width: 1.5, height: 14, background: #c2cdea)
+            Button("", variant: "glassProminent", tint: #304a78, tintOpacity: 0.82, x: 22, y: 80, width: 40, height: 40, radius: 14, onClick: { chatAction = 3 })
+            Image("assets/ui/chat_plus.png", x: 33, y: 91, width: 18, height: 18, fillMode: fit)
+            Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 22, y: 130, width: 40, height: 40, radius: 12, onClick: { chatShift = 0 })
+            Image("assets/ui/chat_search.png", x: 33, y: 141, width: 18, height: 18, fillMode: fit)
+            Rectangle(x: 28, y: Window.height - 121, width: 28, height: 1, background: #ffffff16)
+            Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 22, y: Window.height - 112, width: 40, height: 40, radius: 12, onClick: { editing = 0; serviceMenu = 0; provGroup = 1; tab = 0 })
+            Image("assets/sidebar/providers.png", x: 32, y: Window.height - 102, width: 20, height: 20, fillMode: fit)
+            Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 22, y: Window.height - 68, width: 40, height: 42, radius: 13, onClick: { tab = 7 })
+            Image("assets/ui/chat_config.png", x: 32, y: Window.height - 57, width: 20, height: 20, fillMode: fit)
           }
         }
-        Rectangle(x: 31, y: Window.height - 121, width: 190, height: 1, background: #ffffff16)
-        Button("", variant: "row", x: 24, y: Window.height - 112, width: 202, height: 40, radius: 12, onClick: { editing = 0; serviceMenu = 0; provGroup = 1; tab = 0 })
-        Text("Provedores", x: 36, y: Window.height - 101, size: 13, color: #dbe3f6)
-        Image("assets/providers/grok.png", x: 123, y: Window.height - 100, width: 16, height: 16, fillMode: fit)
-        Image("assets/providers/openai.png", x: 146, y: Window.height - 100, width: 16, height: 16, fillMode: fit)
-        Image("assets/providers/gemini.png", x: 169, y: Window.height - 100, width: 16, height: 16, fillMode: fit)
-        Image("assets/providers/claude.png", x: 192, y: Window.height - 100, width: 16, height: 16, fillMode: fit)
-        Button("", variant: "row", x: 24, y: Window.height - 68, width: 202, height: 42, radius: 13, onClick: { tab = 7 })
-        Image("assets/ui/chat_config.png", x: 36, y: Window.height - 57, width: 20, height: 20, fillMode: fit)
-        Text("Configurações", x: 67, y: Window.height - 57, size: 14, color: #f2f5ff)
         if chatCount == 0 {
           if mascot == 1 {
-            Image("${lunaImage}", x: Window.width / 2 + 64, y: Window.height / 2 - 244, width: 112, height: 112, fillMode: fit)
+            Image("${lunaImage}", x: Window.width / 2 - chatShift + 64, y: Window.height / 2 - 244, width: 112, height: 112, fillMode: fit, animateIn: "popin", transition: 210)
           } else {
-            Image("assets/ribbon.png", x: Window.width / 2 + 80, y: Window.height / 2 - 225, width: 80, height: 80, fillMode: fit)
+            Image("assets/ribbon.png", x: Window.width / 2 - chatShift + 80, y: Window.height / 2 - 225, width: 80, height: 80, fillMode: fit)
           }
-          Text("${chatGreeting}", x: 240, y: Window.height / 2 - 120, width: Window.width - 240, align: center, size: 29, weight: bold, color: #f7f9ff)
-          Text("Em que posso ajudar?", x: 240, y: Window.height / 2 - 76, width: Window.width - 240, align: center, size: 16, color: #b9c4dc)
-          Stack(freeLayout: true, x: Window.width / 2 - 155, y: Window.height / 2 - 29, width: 269, height: 50) {
+          Text("${chatGreeting}", x: 240 - chatShift * 2, y: Window.height / 2 - 120, width: Window.width - 240 + chatShift * 2, align: center, size: 29, weight: bold, color: #f7f9ff)
+          Text("Em que posso ajudar?", x: 240 - chatShift * 2, y: Window.height / 2 - 76, width: Window.width - 240 + chatShift * 2, align: center, size: 16, color: #b9c4dc)
+          Stack(freeLayout: true, x: Window.width / 2 - chatShift - 155, y: Window.height / 2 - 29, width: 269, height: 50, animateIn: "slide", transition: 205) {
             Rectangle(x: 0, y: 0, width: 269, height: 50, radius: 15, background: #c2d5ff0c, borderColor: #b7cfff1f, borderWidth: 1)
             Image("assets/ui/chat_calendar.png", x: 17, y: 15, width: 20, height: 20, fillMode: fit)
             Text("Planejar meu dia", x: 50, y: 15, size: 14, color: #e9eefa)
             Image("assets/ui/chat_diagonal.png", x: 237, y: 18, width: 14, height: 14, fillMode: fit)
-            Button("", variant: "row", x: 0, y: 0, width: 269, height: 50, radius: 15, onClick: { chatDraft = "Ajude-me a organizar meu dia. " })
+            Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 0, y: 0, width: 269, height: 50, radius: 15, onClick: { chatDraft = "Ajude-me a organizar meu dia. " })
           }
-          Stack(freeLayout: true, x: Window.width / 2 + 126, y: Window.height / 2 - 29, width: 269, height: 50) {
+          Stack(freeLayout: true, x: Window.width / 2 - chatShift + 126, y: Window.height / 2 - 29, width: 269, height: 50, animateIn: "slide", transition: 205) {
             Rectangle(x: 0, y: 0, width: 269, height: 50, radius: 15, background: #c2d5ff0c, borderColor: #b7cfff1f, borderWidth: 1)
             Image("assets/ui/chat_write.png", x: 17, y: 15, width: 20, height: 20, fillMode: fit)
             Text("Revisar um texto", x: 50, y: 15, size: 14, color: #e9eefa)
             Image("assets/ui/chat_diagonal.png", x: 237, y: 18, width: 14, height: 14, fillMode: fit)
-            Button("", variant: "row", x: 0, y: 0, width: 269, height: 50, radius: 15, onClick: { chatDraft = "Revise este texto e preserve meu estilo. " })
+            Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 0, y: 0, width: 269, height: 50, radius: 15, onClick: { chatDraft = "Revise este texto e preserve meu estilo. " })
           }
-          Stack(freeLayout: true, x: Window.width / 2 - 155, y: Window.height / 2 + 32, width: 269, height: 50) {
+          Stack(freeLayout: true, x: Window.width / 2 - chatShift - 155, y: Window.height / 2 + 32, width: 269, height: 50, animateIn: "slide", transition: 205) {
             Rectangle(x: 0, y: 0, width: 269, height: 50, radius: 15, background: #c2d5ff0c, borderColor: #b7cfff1f, borderWidth: 1)
             Image("assets/ui/chat_read.png", x: 17, y: 15, width: 20, height: 20, fillMode: fit)
             Text("Resumir um conteúdo", x: 50, y: 15, size: 14, color: #e9eefa)
             Image("assets/ui/chat_diagonal.png", x: 237, y: 18, width: 14, height: 14, fillMode: fit)
-            Button("", variant: "row", x: 0, y: 0, width: 269, height: 50, radius: 15, onClick: { chatDraft = "Resuma os pontos principais deste conteúdo. " })
+            Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 0, y: 0, width: 269, height: 50, radius: 15, onClick: { chatDraft = "Resuma os pontos principais deste conteúdo. " })
           }
-          Stack(freeLayout: true, x: Window.width / 2 + 126, y: Window.height / 2 + 32, width: 269, height: 50) {
+          Stack(freeLayout: true, x: Window.width / 2 - chatShift + 126, y: Window.height / 2 + 32, width: 269, height: 50, animateIn: "slide", transition: 205) {
             Rectangle(x: 0, y: 0, width: 269, height: 50, radius: 15, background: #c2d5ff0c, borderColor: #b7cfff1f, borderWidth: 1)
             Image("assets/ui/chat_idea.png", x: 17, y: 15, width: 20, height: 20, fillMode: fit)
             Text("Explorar ideias", x: 50, y: 15, size: 14, color: #e9eefa)
             Image("assets/ui/chat_diagonal.png", x: 237, y: 18, width: 14, height: 14, fillMode: fit)
-            Button("", variant: "row", x: 0, y: 0, width: 269, height: 50, radius: 15, onClick: { chatDraft = "Sugira algumas ideias sobre " })
+            Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 0, y: 0, width: 269, height: 50, radius: 15, onClick: { chatDraft = "Sugira algumas ideias sobre " })
           }
         } else {
-          Text("${chatTitle}", x: 274, y: 26, width: Window.width - 470, size: 16, weight: bold, color: #f1f4ff, wrap: ellipsis)
+          Text("${chatTitle}", x: 274 - chatShift * 2, y: 26, width: Window.width - 470 + chatShift * 2, size: 16, weight: bold, color: #f1f4ff, wrap: ellipsis)
           if chatBusy == 0 {
-            Button("", variant: "row", x: Window.width - 162, y: 19, width: 34, height: 34, radius: 12, onClick: { deleteChat = 1 })
+            Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: Window.width - 162, y: 19, width: 34, height: 34, radius: 12, onClick: { deleteChat = 1 })
             Image("assets/ui/chat_trash.png", x: Window.width - 154, y: 27, width: 18, height: 18, fillMode: fit)
           }
-          Scroll(x: Window.width / 2 - 226, y: 68, width: 692, height: Window.height - 238, anchor: "bottom", focusItem: 0 - 1, focusTick: chatFocus, fadeEdges: 10) {
+          Scroll(x: Window.width / 2 - chatShift - 226, y: 68, width: 692, height: Window.height - 238, anchor: "bottom", focusItem: 0 - 1, focusTick: chatFocus, fadeEdges: 10) {
             Stack(freeLayout: true, width: 682, height: chatBody) {
               if chatCount > 0 {
                 Rectangle(x: 156, y: turnTop0 + 8, width: 514, height: turnQH0, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a)
@@ -214,7 +237,7 @@
                 if chatBusy == 0 {
                   Image("assets/ui/chat_copy.png", x: 47, y: turnTop0 + turnQH0 + turnAH0 + 53, width: 15, height: 15, fillMode: fit)
                   Text("Copiar", x: 68, y: turnTop0 + turnQH0 + turnAH0 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", x: 38, y: turnTop0 + turnQH0 + turnAH0 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 50 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop0 + turnQH0 + turnAH0 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 50 })
                 }
               }
               if chatCount > 1 {
@@ -226,7 +249,7 @@
                 if chatBusy == 0 {
                   Image("assets/ui/chat_copy.png", x: 47, y: turnTop1 + turnQH1 + turnAH1 + 53, width: 15, height: 15, fillMode: fit)
                   Text("Copiar", x: 68, y: turnTop1 + turnQH1 + turnAH1 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", x: 38, y: turnTop1 + turnQH1 + turnAH1 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 51 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop1 + turnQH1 + turnAH1 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 51 })
                 }
               }
               if chatCount > 2 {
@@ -238,7 +261,7 @@
                 if chatBusy == 0 {
                   Image("assets/ui/chat_copy.png", x: 47, y: turnTop2 + turnQH2 + turnAH2 + 53, width: 15, height: 15, fillMode: fit)
                   Text("Copiar", x: 68, y: turnTop2 + turnQH2 + turnAH2 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", x: 38, y: turnTop2 + turnQH2 + turnAH2 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 52 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop2 + turnQH2 + turnAH2 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 52 })
                 }
               }
               if chatCount > 3 {
@@ -250,7 +273,7 @@
                 if chatBusy == 0 {
                   Image("assets/ui/chat_copy.png", x: 47, y: turnTop3 + turnQH3 + turnAH3 + 53, width: 15, height: 15, fillMode: fit)
                   Text("Copiar", x: 68, y: turnTop3 + turnQH3 + turnAH3 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", x: 38, y: turnTop3 + turnQH3 + turnAH3 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 53 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop3 + turnQH3 + turnAH3 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 53 })
                 }
               }
               if chatCount > 4 {
@@ -262,7 +285,7 @@
                 if chatBusy == 0 {
                   Image("assets/ui/chat_copy.png", x: 47, y: turnTop4 + turnQH4 + turnAH4 + 53, width: 15, height: 15, fillMode: fit)
                   Text("Copiar", x: 68, y: turnTop4 + turnQH4 + turnAH4 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", x: 38, y: turnTop4 + turnQH4 + turnAH4 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 54 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop4 + turnQH4 + turnAH4 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 54 })
                 }
               }
               if chatCount > 5 {
@@ -274,7 +297,7 @@
                 if chatBusy == 0 {
                   Image("assets/ui/chat_copy.png", x: 47, y: turnTop5 + turnQH5 + turnAH5 + 53, width: 15, height: 15, fillMode: fit)
                   Text("Copiar", x: 68, y: turnTop5 + turnQH5 + turnAH5 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", x: 38, y: turnTop5 + turnQH5 + turnAH5 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 55 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop5 + turnQH5 + turnAH5 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 55 })
                 }
               }
               if chatCount > 6 {
@@ -286,7 +309,7 @@
                 if chatBusy == 0 {
                   Image("assets/ui/chat_copy.png", x: 47, y: turnTop6 + turnQH6 + turnAH6 + 53, width: 15, height: 15, fillMode: fit)
                   Text("Copiar", x: 68, y: turnTop6 + turnQH6 + turnAH6 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", x: 38, y: turnTop6 + turnQH6 + turnAH6 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 56 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop6 + turnQH6 + turnAH6 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 56 })
                 }
               }
               if chatCount > 7 {
@@ -298,7 +321,7 @@
                 if chatBusy == 0 {
                   Image("assets/ui/chat_copy.png", x: 47, y: turnTop7 + turnQH7 + turnAH7 + 53, width: 15, height: 15, fillMode: fit)
                   Text("Copiar", x: 68, y: turnTop7 + turnQH7 + turnAH7 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", x: 38, y: turnTop7 + turnQH7 + turnAH7 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 57 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop7 + turnQH7 + turnAH7 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 57 })
                 }
               }
               if chatCount > 8 {
@@ -310,7 +333,7 @@
                 if chatBusy == 0 {
                   Image("assets/ui/chat_copy.png", x: 47, y: turnTop8 + turnQH8 + turnAH8 + 53, width: 15, height: 15, fillMode: fit)
                   Text("Copiar", x: 68, y: turnTop8 + turnQH8 + turnAH8 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", x: 38, y: turnTop8 + turnQH8 + turnAH8 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 58 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop8 + turnQH8 + turnAH8 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 58 })
                 }
               }
               if chatCount > 9 {
@@ -322,7 +345,7 @@
                 if chatBusy == 0 {
                   Image("assets/ui/chat_copy.png", x: 47, y: turnTop9 + turnQH9 + turnAH9 + 53, width: 15, height: 15, fillMode: fit)
                   Text("Copiar", x: 68, y: turnTop9 + turnQH9 + turnAH9 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", x: 38, y: turnTop9 + turnQH9 + turnAH9 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 59 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop9 + turnQH9 + turnAH9 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 59 })
                 }
               }
               if chatCount > 10 {
@@ -334,7 +357,7 @@
                 if chatBusy == 0 {
                   Image("assets/ui/chat_copy.png", x: 47, y: turnTop10 + turnQH10 + turnAH10 + 53, width: 15, height: 15, fillMode: fit)
                   Text("Copiar", x: 68, y: turnTop10 + turnQH10 + turnAH10 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", x: 38, y: turnTop10 + turnQH10 + turnAH10 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 60 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop10 + turnQH10 + turnAH10 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 60 })
                 }
               }
               if chatCount > 11 {
@@ -346,7 +369,7 @@
                 if chatBusy == 0 {
                   Image("assets/ui/chat_copy.png", x: 47, y: turnTop11 + turnQH11 + turnAH11 + 53, width: 15, height: 15, fillMode: fit)
                   Text("Copiar", x: 68, y: turnTop11 + turnQH11 + turnAH11 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", x: 38, y: turnTop11 + turnQH11 + turnAH11 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 61 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop11 + turnQH11 + turnAH11 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 61 })
                 }
               }
               if chatCount > 12 {
@@ -358,7 +381,7 @@
                 if chatBusy == 0 {
                   Image("assets/ui/chat_copy.png", x: 47, y: turnTop12 + turnQH12 + turnAH12 + 53, width: 15, height: 15, fillMode: fit)
                   Text("Copiar", x: 68, y: turnTop12 + turnQH12 + turnAH12 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", x: 38, y: turnTop12 + turnQH12 + turnAH12 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 62 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop12 + turnQH12 + turnAH12 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 62 })
                 }
               }
               if chatCount > 13 {
@@ -370,7 +393,7 @@
                 if chatBusy == 0 {
                   Image("assets/ui/chat_copy.png", x: 47, y: turnTop13 + turnQH13 + turnAH13 + 53, width: 15, height: 15, fillMode: fit)
                   Text("Copiar", x: 68, y: turnTop13 + turnQH13 + turnAH13 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", x: 38, y: turnTop13 + turnQH13 + turnAH13 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 63 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop13 + turnQH13 + turnAH13 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 63 })
                 }
               }
               if chatCount > 14 {
@@ -382,7 +405,7 @@
                 if chatBusy == 0 {
                   Image("assets/ui/chat_copy.png", x: 47, y: turnTop14 + turnQH14 + turnAH14 + 53, width: 15, height: 15, fillMode: fit)
                   Text("Copiar", x: 68, y: turnTop14 + turnQH14 + turnAH14 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", x: 38, y: turnTop14 + turnQH14 + turnAH14 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 64 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop14 + turnQH14 + turnAH14 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 64 })
                 }
               }
               if chatCount > 15 {
@@ -394,204 +417,210 @@
                 if chatBusy == 0 {
                   Image("assets/ui/chat_copy.png", x: 47, y: turnTop15 + turnQH15 + turnAH15 + 53, width: 15, height: 15, fillMode: fit)
                   Text("Copiar", x: 68, y: turnTop15 + turnQH15 + turnAH15 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", x: 38, y: turnTop15 + turnQH15 + turnAH15 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 65 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop15 + turnQH15 + turnAH15 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 65 })
                 }
               }
             }
           }
         }
-        Glass(x: Window.width / 2 - 229, y: Window.height - 150, width: 698, height: 122, radius: 25, effect: "liquid-glass", glassStyle: "regular", tint: #252c40, tintOpacity: 0.54, blur: 8, refraction: 0.45, bevel: 10) {}
-        if chatPicker == 0 {
-          TextField(value: chatDraft, onChange: { |v| chatDraft = v }, placeholder: "Mensagem para a Luna", x: Window.width / 2 - 215, y: Window.height - 139, width: 670, height: 46, size: 15, radius: 15, background: #00000000, borderWidth: 0, onSubmit: { chatAction = 1 })
+        Glass(x: Window.width / 2 - chatShift - 229, y: Window.height - 150, width: 698, height: 122, radius: 25, effect: "liquid-glass", glassStyle: "regular", tint: #252c40, tintOpacity: 0.54, blur: 8, refraction: 0.45, bevel: 10) {}
+        if deleteChat == 0 {
+          TextField(value: chatDraft, onChange: { |v| chatDraft = v }, placeholder: "Mensagem para a Luna", x: Window.width / 2 - chatShift - 215, y: Window.height - 139, width: 670, height: 46, size: 15, radius: 15, background: #00000000, borderWidth: 0, onSubmit: { chatAction = 1 })
         }
         if chatBusy == 0 {
-          Button("", variant: "row", x: Window.width / 2 - 213, y: Window.height - 81, width: 240, height: 40, radius: 14, onClick: { chatAction = 4 })
+          if chatModel == "Auto" {
+            Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: Window.width / 2 - chatShift - 213, y: Window.height - 81, width: 114, height: 40, radius: 14, onClick: { chatAction = 4 })
+          } else {
+            Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: Window.width / 2 - chatShift - 213, y: Window.height - 81, width: 240, height: 40, radius: 14, onClick: { chatAction = 4 })
+          }
         }
-        Image("${chatModelIcon}", x: Window.width / 2 - 202, y: Window.height - 71, width: 20, height: 20, fillMode: fit)
+        Image("${chatModelIcon}", x: Window.width / 2 - chatShift - 202, y: Window.height - 71, width: 20, height: 20, fillMode: fit)
         if chatModel == "Auto" {
-          Text("Auto", x: Window.width / 2 - 172, y: Window.height - 71, size: 14, weight: bold, color: #f2f5ff)
-          Image("assets/ui/chat_down.png", x: Window.width / 2 - 130, y: Window.height - 67, width: 13, height: 13, fillMode: fit)
+          Text("Auto", x: Window.width / 2 - chatShift - 172, y: Window.height - 71, size: 14, weight: bold, color: #f2f5ff)
+          Image("assets/ui/chat_down.png", x: Window.width / 2 - chatShift - 130, y: Window.height - 67, width: 13, height: 13, fillMode: fit)
         } else {
-          Text("${chatModel}", x: Window.width / 2 - 172, y: Window.height - 71, width: 165, size: 14, weight: bold, color: #f2f5ff, wrap: ellipsis)
-          Image("assets/ui/chat_down.png", x: Window.width / 2 + 1, y: Window.height - 67, width: 13, height: 13, fillMode: fit)
+          Text("${chatModel}", x: Window.width / 2 - chatShift - 172, y: Window.height - 71, width: 165, size: 14, weight: bold, color: #f2f5ff, wrap: ellipsis)
+          Image("assets/ui/chat_down.png", x: Window.width / 2 - chatShift + 1, y: Window.height - 67, width: 13, height: 13, fillMode: fit)
         }
         if chatBusy == 1 {
-          Text("Respondendo…", x: Window.width / 2 + 266, y: Window.height - 69, width: 124, size: 12, color: #bfd1ff, align: center)
-          Button("", variant: "glass", x: Window.width / 2 + 410, y: Window.height - 83, width: 42, height: 42, radius: 21, onClick: { chatAction = 2 })
-          Image("assets/ui/chat_stop.png", x: Window.width / 2 + 420, y: Window.height - 73, width: 22, height: 22, fillMode: fit)
+          Text("Respondendo…", x: Window.width / 2 - chatShift + 266, y: Window.height - 69, width: 124, size: 12, color: #bfd1ff, align: center)
+          Button("", variant: "glass", x: Window.width / 2 - chatShift + 410, y: Window.height - 83, width: 42, height: 42, radius: 21, onClick: { chatAction = 2 })
+          Image("assets/ui/chat_stop.png", x: Window.width / 2 - chatShift + 420, y: Window.height - 73, width: 22, height: 22, fillMode: fit)
         } else {
           if chatDraft == "" {
-            Rectangle(x: Window.width / 2 + 410, y: Window.height - 83, width: 42, height: 42, radius: 21, background: #ffffff20, borderWidth: 1, borderColor: #ffffff20)
+            Rectangle(x: Window.width / 2 - chatShift + 410, y: Window.height - 83, width: 42, height: 42, radius: 21, background: #ffffff20, borderWidth: 1, borderColor: #ffffff20)
           } else {
-            Button("", variant: "glassProminent", tint: #366bed, tintOpacity: 0.92, x: Window.width / 2 + 410, y: Window.height - 83, width: 42, height: 42, radius: 21, onClick: { chatAction = 1 })
+            Button("", variant: "glassProminent", tint: #366bed, tintOpacity: 0.92, x: Window.width / 2 - chatShift + 410, y: Window.height - 83, width: 42, height: 42, radius: 21, onClick: { chatAction = 1 })
           }
-          Image("assets/ui/chat_up.png", x: Window.width / 2 + 420, y: Window.height - 73, width: 22, height: 22, fillMode: fit)
+          Image("assets/ui/chat_up.png", x: Window.width / 2 - chatShift + 420, y: Window.height - 73, width: 22, height: 22, fillMode: fit)
         }
         if chatFull == 1 {
-          Text("Limite de 16 conversas. Apague uma para continuar.", x: 270, y: 49, size: 12, color: #ffbe91)
+          Text("Limite de 16 conversas. Apague uma para continuar.", x: 270 - chatShift * 2, y: 49, size: 12, color: #ffbe91)
         }
         if chatPicker == 1 {
-          Rectangle(x: 242, y: 46, width: Window.width - 244, height: Window.height - 48, radius: 20, background: #060a147d)
-          Button("", variant: "row", x: 242, y: 45, width: Window.width - 244, height: Window.height - 48, onClick: { chatPicker = 0 })
-          Stack(freeLayout: true, x: Window.width / 2 - 67, y: Window.height / 2 - 173, width: 374, height: 365) {
-            Rectangle(x: 0, y: 0, width: 374, height: 365, radius: 20, background: #202638, borderWidth: 1, borderColor: #536380)
-            Text("Quem responde", x: 20, y: 16, size: 15, weight: bold, color: #f5f8ff)
-            Button("×", variant: "glass", x: 330, y: 11, width: 28, height: 28, radius: 14, size: 15, onClick: { chatPicker = 0 })
-            Button("", variant: "row", x: 10, y: 50, width: 354, height: 51, radius: 12, onClick: { chatAction = 5 })
-            Image("assets/ui/chat_auto.png", x: 22, y: 65, width: 22, height: 22, fillMode: fit)
-            Text("Auto", x: 56, y: 55, size: 14, weight: bold, color: #eff4ff)
-            Text("Usar a ordem dos provedores de Texto", x: 56, y: 76, size: 12, color: #bac6df)
+          Button("", variant: "row", x: 240 - chatShift * 2, y: 42, width: Window.width - 240 + chatShift * 2, height: Window.height - 42, onClick: { chatPicker = 0 }, onEscape: { chatPicker = 0 })
+          Stack(freeLayout: true, x: Window.width / 2 - chatShift - 219, y: Window.height - 466, width: 314, height: 312, animateIn: "menu", animateOrigin: "bottom", transition: 180) {
+            Rectangle(x: 0, y: 0, width: 314, height: 302, radius: 20, background: #202638, borderWidth: 1, borderColor: #495773, shadow: "0px 8px 22px #00000050")
+            Rectangle(x: 44, y: 294, width: 14, height: 14, radius: 3, rotation: 45, background: #202638)
+            Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 9, y: 8, width: 296, height: 50, radius: 13, onClick: { chatAction = 5 })
+            Image("assets/ui/chat_auto.png", x: 22, y: 22, width: 22, height: 22, fillMode: fit)
+            Text("Auto", x: 56, y: 13, size: 14, weight: bold, color: #eff4ff)
+            Text("Seguir a ordem dos provedores", x: 56, y: 34, size: 12, color: #bac6df)
             if chatModel == "Auto" {
-              Image("assets/ui/check-moon.png", x: 326, y: 65, width: 18, height: 18, fillMode: fit)
+              Image("assets/ui/check-moon.png", x: 263, y: 24, width: 18, height: 18, fillMode: fit)
             }
-            Rectangle(x: 20, y: 106, width: 334, height: 1, background: #ffffff18)
+            Rectangle(x: 20, y: 62, width: 274, height: 1, background: #ffffff18)
             if menuCount == 0 {
               if menuLoading == 1 {
-                Text("Verificando provedores…", x: 24, y: 148, size: 13, color: #bed1ee)
+                Text("Verificando provedores…", x: 24, y: 137, size: 13, color: #bed1ee)
               } else {
-                Text("Adicione um provedor de Texto para começar.", x: 24, y: 148, width: 320, size: 13, color: #bed1ee, wrap: word)
+                Text("Adicione um provedor de Texto para começar.", x: 24, y: 127, width: 266, size: 13, color: #bed1ee, wrap: word)
               }
             }
-            Scroll(x: 10, y: 112, width: 354, height: 198, fadeEdges: 6) {
-              Stack(freeLayout: true, width: 350, height: menuCount * 50 + 8) {
+            Scroll(x: 10, y: 68, width: 294, height: 184, fadeEdges: 4) {
+              Stack(freeLayout: true, width: 292, height: menuCount * 46 + 6) {
                 if menuCount > 0 {
                   Image("${menuIcon0}", x: 12, y: 17, width: 22, height: 22, fillMode: fit)
-                  Text("${menuLabel0}", x: 46, y: 8, width: 260, size: 14, color: #f3f6ff, wrap: ellipsis)
-                  Text("${menuModel0}", x: 46, y: 29, width: 260, size: 12, color: #b0bdd4, wrap: ellipsis)
+                  Text("${menuLabel0}", x: 46, y: 8, width: 202, size: 13, color: #f3f6ff, wrap: ellipsis)
+                  Text("${menuModel0}", x: 46, y: 29, width: 202, size: 11, color: #b0bdd4, wrap: ellipsis)
                   if chatModel == menuLabel0 {
-                    Image("assets/ui/check-moon.png", x: 316, y: 18, width: 18, height: 18, fillMode: fit)
+                    Image("assets/ui/check-moon.png", x: 253, y: 18, width: 18, height: 18, fillMode: fit)
                   }
-                  Button("", variant: "row", x: 0, y: 4, width: 346, height: 48, radius: 12, onClick: { chatAction = 30 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 0, y: 4, width: 284, height: 44, radius: 12, onClick: { chatAction = 30 })
                 }
                 if menuCount > 1 {
-                  Image("${menuIcon1}", x: 12, y: 67, width: 22, height: 22, fillMode: fit)
-                  Text("${menuLabel1}", x: 46, y: 58, width: 260, size: 14, color: #f3f6ff, wrap: ellipsis)
-                  Text("${menuModel1}", x: 46, y: 79, width: 260, size: 12, color: #b0bdd4, wrap: ellipsis)
+                  Image("${menuIcon1}", x: 12, y: 63, width: 22, height: 22, fillMode: fit)
+                  Text("${menuLabel1}", x: 46, y: 54, width: 202, size: 13, color: #f3f6ff, wrap: ellipsis)
+                  Text("${menuModel1}", x: 46, y: 75, width: 202, size: 11, color: #b0bdd4, wrap: ellipsis)
                   if chatModel == menuLabel1 {
-                    Image("assets/ui/check-moon.png", x: 316, y: 68, width: 18, height: 18, fillMode: fit)
+                    Image("assets/ui/check-moon.png", x: 253, y: 64, width: 18, height: 18, fillMode: fit)
                   }
-                  Button("", variant: "row", x: 0, y: 54, width: 346, height: 48, radius: 12, onClick: { chatAction = 31 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 0, y: 50, width: 284, height: 44, radius: 12, onClick: { chatAction = 31 })
                 }
                 if menuCount > 2 {
-                  Image("${menuIcon2}", x: 12, y: 117, width: 22, height: 22, fillMode: fit)
-                  Text("${menuLabel2}", x: 46, y: 108, width: 260, size: 14, color: #f3f6ff, wrap: ellipsis)
-                  Text("${menuModel2}", x: 46, y: 129, width: 260, size: 12, color: #b0bdd4, wrap: ellipsis)
+                  Image("${menuIcon2}", x: 12, y: 109, width: 22, height: 22, fillMode: fit)
+                  Text("${menuLabel2}", x: 46, y: 100, width: 202, size: 13, color: #f3f6ff, wrap: ellipsis)
+                  Text("${menuModel2}", x: 46, y: 121, width: 202, size: 11, color: #b0bdd4, wrap: ellipsis)
                   if chatModel == menuLabel2 {
-                    Image("assets/ui/check-moon.png", x: 316, y: 118, width: 18, height: 18, fillMode: fit)
+                    Image("assets/ui/check-moon.png", x: 253, y: 110, width: 18, height: 18, fillMode: fit)
                   }
-                  Button("", variant: "row", x: 0, y: 104, width: 346, height: 48, radius: 12, onClick: { chatAction = 32 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 0, y: 96, width: 284, height: 44, radius: 12, onClick: { chatAction = 32 })
                 }
                 if menuCount > 3 {
-                  Image("${menuIcon3}", x: 12, y: 167, width: 22, height: 22, fillMode: fit)
-                  Text("${menuLabel3}", x: 46, y: 158, width: 260, size: 14, color: #f3f6ff, wrap: ellipsis)
-                  Text("${menuModel3}", x: 46, y: 179, width: 260, size: 12, color: #b0bdd4, wrap: ellipsis)
+                  Image("${menuIcon3}", x: 12, y: 155, width: 22, height: 22, fillMode: fit)
+                  Text("${menuLabel3}", x: 46, y: 146, width: 202, size: 13, color: #f3f6ff, wrap: ellipsis)
+                  Text("${menuModel3}", x: 46, y: 167, width: 202, size: 11, color: #b0bdd4, wrap: ellipsis)
                   if chatModel == menuLabel3 {
-                    Image("assets/ui/check-moon.png", x: 316, y: 168, width: 18, height: 18, fillMode: fit)
+                    Image("assets/ui/check-moon.png", x: 253, y: 156, width: 18, height: 18, fillMode: fit)
                   }
-                  Button("", variant: "row", x: 0, y: 154, width: 346, height: 48, radius: 12, onClick: { chatAction = 33 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 0, y: 142, width: 284, height: 44, radius: 12, onClick: { chatAction = 33 })
                 }
                 if menuCount > 4 {
-                  Image("${menuIcon4}", x: 12, y: 217, width: 22, height: 22, fillMode: fit)
-                  Text("${menuLabel4}", x: 46, y: 208, width: 260, size: 14, color: #f3f6ff, wrap: ellipsis)
-                  Text("${menuModel4}", x: 46, y: 229, width: 260, size: 12, color: #b0bdd4, wrap: ellipsis)
+                  Image("${menuIcon4}", x: 12, y: 201, width: 22, height: 22, fillMode: fit)
+                  Text("${menuLabel4}", x: 46, y: 192, width: 202, size: 13, color: #f3f6ff, wrap: ellipsis)
+                  Text("${menuModel4}", x: 46, y: 213, width: 202, size: 11, color: #b0bdd4, wrap: ellipsis)
                   if chatModel == menuLabel4 {
-                    Image("assets/ui/check-moon.png", x: 316, y: 218, width: 18, height: 18, fillMode: fit)
+                    Image("assets/ui/check-moon.png", x: 253, y: 202, width: 18, height: 18, fillMode: fit)
                   }
-                  Button("", variant: "row", x: 0, y: 204, width: 346, height: 48, radius: 12, onClick: { chatAction = 34 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 0, y: 188, width: 284, height: 44, radius: 12, onClick: { chatAction = 34 })
                 }
                 if menuCount > 5 {
-                  Image("${menuIcon5}", x: 12, y: 267, width: 22, height: 22, fillMode: fit)
-                  Text("${menuLabel5}", x: 46, y: 258, width: 260, size: 14, color: #f3f6ff, wrap: ellipsis)
-                  Text("${menuModel5}", x: 46, y: 279, width: 260, size: 12, color: #b0bdd4, wrap: ellipsis)
+                  Image("${menuIcon5}", x: 12, y: 247, width: 22, height: 22, fillMode: fit)
+                  Text("${menuLabel5}", x: 46, y: 238, width: 202, size: 13, color: #f3f6ff, wrap: ellipsis)
+                  Text("${menuModel5}", x: 46, y: 259, width: 202, size: 11, color: #b0bdd4, wrap: ellipsis)
                   if chatModel == menuLabel5 {
-                    Image("assets/ui/check-moon.png", x: 316, y: 268, width: 18, height: 18, fillMode: fit)
+                    Image("assets/ui/check-moon.png", x: 253, y: 248, width: 18, height: 18, fillMode: fit)
                   }
-                  Button("", variant: "row", x: 0, y: 254, width: 346, height: 48, radius: 12, onClick: { chatAction = 35 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 0, y: 234, width: 284, height: 44, radius: 12, onClick: { chatAction = 35 })
                 }
                 if menuCount > 6 {
-                  Image("${menuIcon6}", x: 12, y: 317, width: 22, height: 22, fillMode: fit)
-                  Text("${menuLabel6}", x: 46, y: 308, width: 260, size: 14, color: #f3f6ff, wrap: ellipsis)
-                  Text("${menuModel6}", x: 46, y: 329, width: 260, size: 12, color: #b0bdd4, wrap: ellipsis)
+                  Image("${menuIcon6}", x: 12, y: 293, width: 22, height: 22, fillMode: fit)
+                  Text("${menuLabel6}", x: 46, y: 284, width: 202, size: 13, color: #f3f6ff, wrap: ellipsis)
+                  Text("${menuModel6}", x: 46, y: 305, width: 202, size: 11, color: #b0bdd4, wrap: ellipsis)
                   if chatModel == menuLabel6 {
-                    Image("assets/ui/check-moon.png", x: 316, y: 318, width: 18, height: 18, fillMode: fit)
+                    Image("assets/ui/check-moon.png", x: 253, y: 294, width: 18, height: 18, fillMode: fit)
                   }
-                  Button("", variant: "row", x: 0, y: 304, width: 346, height: 48, radius: 12, onClick: { chatAction = 36 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 0, y: 280, width: 284, height: 44, radius: 12, onClick: { chatAction = 36 })
                 }
                 if menuCount > 7 {
-                  Image("${menuIcon7}", x: 12, y: 367, width: 22, height: 22, fillMode: fit)
-                  Text("${menuLabel7}", x: 46, y: 358, width: 260, size: 14, color: #f3f6ff, wrap: ellipsis)
-                  Text("${menuModel7}", x: 46, y: 379, width: 260, size: 12, color: #b0bdd4, wrap: ellipsis)
+                  Image("${menuIcon7}", x: 12, y: 339, width: 22, height: 22, fillMode: fit)
+                  Text("${menuLabel7}", x: 46, y: 330, width: 202, size: 13, color: #f3f6ff, wrap: ellipsis)
+                  Text("${menuModel7}", x: 46, y: 351, width: 202, size: 11, color: #b0bdd4, wrap: ellipsis)
                   if chatModel == menuLabel7 {
-                    Image("assets/ui/check-moon.png", x: 316, y: 368, width: 18, height: 18, fillMode: fit)
+                    Image("assets/ui/check-moon.png", x: 253, y: 340, width: 18, height: 18, fillMode: fit)
                   }
-                  Button("", variant: "row", x: 0, y: 354, width: 346, height: 48, radius: 12, onClick: { chatAction = 37 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 0, y: 326, width: 284, height: 44, radius: 12, onClick: { chatAction = 37 })
                 }
                 if menuCount > 8 {
-                  Image("${menuIcon8}", x: 12, y: 417, width: 22, height: 22, fillMode: fit)
-                  Text("${menuLabel8}", x: 46, y: 408, width: 260, size: 14, color: #f3f6ff, wrap: ellipsis)
-                  Text("${menuModel8}", x: 46, y: 429, width: 260, size: 12, color: #b0bdd4, wrap: ellipsis)
+                  Image("${menuIcon8}", x: 12, y: 385, width: 22, height: 22, fillMode: fit)
+                  Text("${menuLabel8}", x: 46, y: 376, width: 202, size: 13, color: #f3f6ff, wrap: ellipsis)
+                  Text("${menuModel8}", x: 46, y: 397, width: 202, size: 11, color: #b0bdd4, wrap: ellipsis)
                   if chatModel == menuLabel8 {
-                    Image("assets/ui/check-moon.png", x: 316, y: 418, width: 18, height: 18, fillMode: fit)
+                    Image("assets/ui/check-moon.png", x: 253, y: 386, width: 18, height: 18, fillMode: fit)
                   }
-                  Button("", variant: "row", x: 0, y: 404, width: 346, height: 48, radius: 12, onClick: { chatAction = 38 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 0, y: 372, width: 284, height: 44, radius: 12, onClick: { chatAction = 38 })
                 }
                 if menuCount > 9 {
-                  Image("${menuIcon9}", x: 12, y: 467, width: 22, height: 22, fillMode: fit)
-                  Text("${menuLabel9}", x: 46, y: 458, width: 260, size: 14, color: #f3f6ff, wrap: ellipsis)
-                  Text("${menuModel9}", x: 46, y: 479, width: 260, size: 12, color: #b0bdd4, wrap: ellipsis)
+                  Image("${menuIcon9}", x: 12, y: 431, width: 22, height: 22, fillMode: fit)
+                  Text("${menuLabel9}", x: 46, y: 422, width: 202, size: 13, color: #f3f6ff, wrap: ellipsis)
+                  Text("${menuModel9}", x: 46, y: 443, width: 202, size: 11, color: #b0bdd4, wrap: ellipsis)
                   if chatModel == menuLabel9 {
-                    Image("assets/ui/check-moon.png", x: 316, y: 468, width: 18, height: 18, fillMode: fit)
+                    Image("assets/ui/check-moon.png", x: 253, y: 432, width: 18, height: 18, fillMode: fit)
                   }
-                  Button("", variant: "row", x: 0, y: 454, width: 346, height: 48, radius: 12, onClick: { chatAction = 39 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 0, y: 418, width: 284, height: 44, radius: 12, onClick: { chatAction = 39 })
                 }
                 if menuCount > 10 {
-                  Image("${menuIcon10}", x: 12, y: 517, width: 22, height: 22, fillMode: fit)
-                  Text("${menuLabel10}", x: 46, y: 508, width: 260, size: 14, color: #f3f6ff, wrap: ellipsis)
-                  Text("${menuModel10}", x: 46, y: 529, width: 260, size: 12, color: #b0bdd4, wrap: ellipsis)
+                  Image("${menuIcon10}", x: 12, y: 477, width: 22, height: 22, fillMode: fit)
+                  Text("${menuLabel10}", x: 46, y: 468, width: 202, size: 13, color: #f3f6ff, wrap: ellipsis)
+                  Text("${menuModel10}", x: 46, y: 489, width: 202, size: 11, color: #b0bdd4, wrap: ellipsis)
                   if chatModel == menuLabel10 {
-                    Image("assets/ui/check-moon.png", x: 316, y: 518, width: 18, height: 18, fillMode: fit)
+                    Image("assets/ui/check-moon.png", x: 253, y: 478, width: 18, height: 18, fillMode: fit)
                   }
-                  Button("", variant: "row", x: 0, y: 504, width: 346, height: 48, radius: 12, onClick: { chatAction = 40 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 0, y: 464, width: 284, height: 44, radius: 12, onClick: { chatAction = 40 })
                 }
                 if menuCount > 11 {
-                  Image("${menuIcon11}", x: 12, y: 567, width: 22, height: 22, fillMode: fit)
-                  Text("${menuLabel11}", x: 46, y: 558, width: 260, size: 14, color: #f3f6ff, wrap: ellipsis)
-                  Text("${menuModel11}", x: 46, y: 579, width: 260, size: 12, color: #b0bdd4, wrap: ellipsis)
+                  Image("${menuIcon11}", x: 12, y: 523, width: 22, height: 22, fillMode: fit)
+                  Text("${menuLabel11}", x: 46, y: 514, width: 202, size: 13, color: #f3f6ff, wrap: ellipsis)
+                  Text("${menuModel11}", x: 46, y: 535, width: 202, size: 11, color: #b0bdd4, wrap: ellipsis)
                   if chatModel == menuLabel11 {
-                    Image("assets/ui/check-moon.png", x: 316, y: 568, width: 18, height: 18, fillMode: fit)
+                    Image("assets/ui/check-moon.png", x: 253, y: 524, width: 18, height: 18, fillMode: fit)
                   }
-                  Button("", variant: "row", x: 0, y: 554, width: 346, height: 48, radius: 12, onClick: { chatAction = 41 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 0, y: 510, width: 284, height: 44, radius: 12, onClick: { chatAction = 41 })
                 }
                 if menuCount > 12 {
-                  Image("${menuIcon12}", x: 12, y: 617, width: 22, height: 22, fillMode: fit)
-                  Text("${menuLabel12}", x: 46, y: 608, width: 260, size: 14, color: #f3f6ff, wrap: ellipsis)
-                  Text("${menuModel12}", x: 46, y: 629, width: 260, size: 12, color: #b0bdd4, wrap: ellipsis)
+                  Image("${menuIcon12}", x: 12, y: 569, width: 22, height: 22, fillMode: fit)
+                  Text("${menuLabel12}", x: 46, y: 560, width: 202, size: 13, color: #f3f6ff, wrap: ellipsis)
+                  Text("${menuModel12}", x: 46, y: 581, width: 202, size: 11, color: #b0bdd4, wrap: ellipsis)
                   if chatModel == menuLabel12 {
-                    Image("assets/ui/check-moon.png", x: 316, y: 618, width: 18, height: 18, fillMode: fit)
+                    Image("assets/ui/check-moon.png", x: 253, y: 570, width: 18, height: 18, fillMode: fit)
                   }
-                  Button("", variant: "row", x: 0, y: 604, width: 346, height: 48, radius: 12, onClick: { chatAction = 42 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 0, y: 556, width: 284, height: 44, radius: 12, onClick: { chatAction = 42 })
                 }
                 if menuCount > 13 {
-                  Image("${menuIcon13}", x: 12, y: 667, width: 22, height: 22, fillMode: fit)
-                  Text("${menuLabel13}", x: 46, y: 658, width: 260, size: 14, color: #f3f6ff, wrap: ellipsis)
-                  Text("${menuModel13}", x: 46, y: 679, width: 260, size: 12, color: #b0bdd4, wrap: ellipsis)
+                  Image("${menuIcon13}", x: 12, y: 615, width: 22, height: 22, fillMode: fit)
+                  Text("${menuLabel13}", x: 46, y: 606, width: 202, size: 13, color: #f3f6ff, wrap: ellipsis)
+                  Text("${menuModel13}", x: 46, y: 627, width: 202, size: 11, color: #b0bdd4, wrap: ellipsis)
                   if chatModel == menuLabel13 {
-                    Image("assets/ui/check-moon.png", x: 316, y: 668, width: 18, height: 18, fillMode: fit)
+                    Image("assets/ui/check-moon.png", x: 253, y: 616, width: 18, height: 18, fillMode: fit)
                   }
-                  Button("", variant: "row", x: 0, y: 654, width: 346, height: 48, radius: 12, onClick: { chatAction = 43 })
+                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 0, y: 602, width: 284, height: 44, radius: 12, onClick: { chatAction = 43 })
                 }
               }
             }
-            Button("Gerenciar provedores", variant: "glass", size: 13, x: 15, y: 316, width: 344, height: 35, radius: 15, onClick: { chatPicker = 0; serviceMenu = 0; editing = 0; provGroup = 1; tab = 0 })
+            Rectangle(x: 20, y: 254, width: 274, height: 1, background: #ffffff18)
+            Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 9, y: 259, width: 296, height: 36, radius: 12, onClick: { chatPicker = 0; serviceMenu = 0; editing = 0; provGroup = 1; tab = 0 })
+            Image("assets/ui/chat_config.png", x: 24, y: 268, width: 18, height: 18, fillMode: fit)
+            Text("Gerenciar provedores", x: 56, y: 268, size: 13, color: #d3e1ff)
+            Image("assets/ui/chat_diagonal.png", x: 267, y: 270, width: 14, height: 14, fillMode: fit)
           }
         }
         if deleteChat == 1 {
-          Rectangle(x: 242, y: 46, width: Window.width - 244, height: Window.height - 48, radius: 20, background: #060a147d)
-          Button("", variant: "row", x: 242, y: 45, width: Window.width - 244, height: Window.height - 48, onClick: { deleteChat = 0 })
-          Rectangle(x: Window.width / 2 - 76, y: Window.height / 2 - 78, width: 392, height: 156, radius: 22, background: #22283a, borderColor: #ffffff25, borderWidth: 1)
-          Text("Apagar esta conversa?", x: Window.width / 2 - 54, y: Window.height / 2 - 52, size: 18, weight: bold, color: #ffffff)
-          Text("As mensagens serão removidas deste PC.", x: Window.width / 2 - 54, y: Window.height / 2 - 21, size: 13, color: #c9d1e0)
-          Button("Cancelar", variant: "glass", x: Window.width / 2 - 54, y: Window.height / 2 + 16, width: 168, height: 40, radius: 19, size: 13, onClick: { deleteChat = 0 })
-          Button("Apagar", variant: "glassProminent", tint: #872e42, tintOpacity: 0.8, x: Window.width / 2 + 126, y: Window.height / 2 + 16, width: 168, height: 40, radius: 19, size: 13, onClick: { chatAction = 6 })
+          Rectangle(x: 242 - chatShift * 2, y: 46, width: Window.width - 244 + chatShift * 2, height: Window.height - 48, radius: 20, background: #060a147d)
+          Button("", variant: "row", x: 242 - chatShift * 2, y: 45, width: Window.width - 244 + chatShift * 2, height: Window.height - 48, onClick: { deleteChat = 0 })
+          Rectangle(x: Window.width / 2 - chatShift - 76, y: Window.height / 2 - 78, width: 392, height: 156, radius: 22, background: #22283a, borderColor: #ffffff25, borderWidth: 1)
+          Text("Apagar esta conversa?", x: Window.width / 2 - chatShift - 54, y: Window.height / 2 - 52, size: 18, weight: bold, color: #ffffff)
+          Text("As mensagens serão removidas deste PC.", x: Window.width / 2 - chatShift - 54, y: Window.height / 2 - 21, size: 13, color: #c9d1e0)
+          Button("Cancelar", variant: "glass", x: Window.width / 2 - chatShift - 54, y: Window.height / 2 + 16, width: 168, height: 40, radius: 19, size: 13, onClick: { deleteChat = 0 })
+          Button("Apagar", variant: "glassProminent", tint: #872e42, tintOpacity: 0.8, x: Window.width / 2 - chatShift + 126, y: Window.height / 2 + 16, width: 168, height: 40, radius: 19, size: 13, onClick: { chatAction = 6 })
         }
       }
