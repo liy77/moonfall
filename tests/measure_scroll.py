@@ -1,10 +1,11 @@
-"""Time scrolling in MoonFall's actual settings views on a Windows Mocida host.
+"""Time scrolling in MoonFall's settings and Luna chat on a Windows Mocida host.
 
 Run with --host PATH_TO_MUI_NATIVE. No account, voice capture or service is started.
 """
 import argparse
 import ctypes as c
 from ctypes import wintypes as w
+import json
 import math
 import os
 from pathlib import Path
@@ -19,6 +20,9 @@ UI = Path(__file__).resolve().parents[1] / "ui"
 TITLE = f"MoonFall scroll test {os.getpid()}"
 
 
+VIEWS = {"voice": (1, 5), "providers": (4, 2), "models": (5, 4), "chat": (15, 8)}
+
+
 def view(tab):
     source = (UI / "moonfall.mui").read_text(encoding="utf-8")
     source = re.sub(r'// @include "([^"]+)"',
@@ -31,6 +35,20 @@ def view(tab):
         if source.count(before) != 1:
             raise RuntimeError(f"Unexpected screen declaration {before}")
         source = source.replace(before, after)
+    if tab == 15:
+        # Use all available turns with fixed geometry. No live conversation
+        # or provider is needed to exercise the bottom-anchored scroll area.
+        values = {"chatCount": 16, "chatBody": 16 * 220}
+        for i in range(16):
+            values.update({f"turnQuestion{i}": f"Pergunta de teste {i + 1}",
+                           f"turnReply{i}": "Uma resposta de teste para medir a rolagem. " * 3,
+                           f"turnName{i}": "Luna", f"turnTop{i}": i * 220,
+                           f"turnQH{i}": 46, f"turnAH{i}": 64})
+        for key, value in values.items():
+            source, n = re.subn(rf"(?m)^  mut {key} = signal\(.*\)$",
+                                f"  mut {key} = signal({json.dumps(value)})", source)
+            if n != 1:
+                raise RuntimeError(f"Missing chat signal {key}")
     return source
 
 
@@ -60,6 +78,8 @@ def measure(user, hwnd, log, name, travel, precision):
     deadline = time.perf_counter()
     for i in range(2 * travel * count * math.ceil(16 / travel)):
         delta = step if i // (travel * count) % 2 else -step
+        if name == "chat":
+            delta = -delta
         if not user.PostMessageW(hwnd, 0x020A, (delta & 65535) << 16, location):
             raise RuntimeError("WM_MOUSEWHEEL failed")
         deadline = max(deadline + pause, time.perf_counter())
@@ -82,6 +102,7 @@ def measure(user, hwnd, log, name, travel, precision):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default=os.getenv("MUI_NATIVE_BIN") or shutil.which("mui-native"))
+    parser.add_argument("--view", choices=VIEWS, help="only exercise the specified view")
     args = parser.parse_args()
     if not args.host or not Path(args.host).is_file():
         parser.error("Pass --host PATH_TO_MUI_NATIVE")
@@ -96,7 +117,9 @@ def main():
     user.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
     with tempfile.TemporaryDirectory() as temp:
         env = dict(os.environ, MOCIDA_PROFILE="frames", TEMP=temp, TMP=temp)
-        for tab, name, travel in [(1, "voice", 5), (4, "providers", 2), (5, "models", 4)]:
+        for name, (tab, travel) in VIEWS.items():
+            if args.view and name != args.view:
+                continue
             with tempfile.NamedTemporaryFile(dir=UI, suffix=".mui", delete=False) as f:
                 document = Path(f.name)
             try:
