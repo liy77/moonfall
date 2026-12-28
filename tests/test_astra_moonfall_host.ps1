@@ -1,13 +1,14 @@
 param(
     [string]$Astra = $env:ASTRA,
-    [string]$SignalHost = $env:MUI_SIGNAL_HOST_BIN
+    [string]$SignalHost = $env:MUI_SIGNAL_HOST_BIN,
+    [string]$Mikasa
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 # Prefer the matching project toolchain. An older PATH installation may
 # predate SignalText in the native UI kit.
-if (!$Astra) {
+if (!$Astra -and !$Mikasa) {
     $Astra = @("$root\..\mikasa\target\release\astra.exe", "$root\..\Projects\mikasa\target\release\astra.exe") |
         Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if (!$Astra) { $Astra = "astra" }
@@ -69,7 +70,8 @@ fn main() {
 '@ | Set-Content -Path $fixtureRs -Encoding UTF8
 
 try {
-    if ($SignalHost -and (Test-Path -LiteralPath $SignalHost)) {
+    if ($SignalHost) {
+        if (!(Test-Path -LiteralPath $SignalHost -PathType Leaf)) { throw "Missing native signal host: $SignalHost" }
         $env:MUI_SIGNAL_HOST_BIN = $SignalHost
         $hostKind = "mocida-native"
     } else {
@@ -81,13 +83,17 @@ try {
 
     Push-Location $root
     try {
-        $output = & $Astra native-services --timeout-seconds 20 $hostMika
+        $output = if ($Mikasa) {
+            & $Mikasa run --backend native --services --timeout-seconds 20 $hostMika
+        } else {
+            & $Astra native-services --timeout-seconds 20 $hostMika
+        }
         $code = $LASTEXITCODE
     } finally {
         Pop-Location
     }
 
-    if ($code -ne 0) { throw "astra native-services failed ($code): $output" }
+    if ($code -ne 0) { throw "native signal test failed ($code): $output" }
     $lines = @($output)
     $expected = @("local\MoonFall\app", "true", "true", "true", "true", "true", "true", "219", "Ouvindo...")
     if (($lines -join "`n") -ne ($expected -join "`n")) {

@@ -59,7 +59,7 @@ jobs:
           $env:MOCIDA_NATIVE_WEBVIEW = "1"
           $env:MOCIDA_WEBVIEW2_NUGET_DIR = "$env:GITHUB_WORKSPACE/Documents/mocida.webview2"
           $env:LIBCLANG_PATH = "C:/Program Files/LLVM/bin"
-          cargo build --manifest-path mocida-rs/Cargo.toml --locked -p mui-dev --profile native --features native-scene3d --bin mui-native
+          cargo build --manifest-path mocida-rs/Cargo.toml --locked -p mui-dev --profile native --features native-scene3d --bin mui-native --bin mui-signal-host
       - name: Verify the direct AOT package
         working-directory: Projects/moonfall
         run: |
@@ -68,6 +68,8 @@ jobs:
           python tests/test_native_package.py
           if ($LASTEXITCODE) { throw "AOT tests failed" }
           ./tests/test_native_startup.ps1
+          $env:MOCIDA_WINDOW_HIDDEN = "1"
+          ./tests/test_astra_moonfall_host.ps1 -Mikasa "$env:GITHUB_WORKSPACE/Documents/mikasa/target/release/mikasa.exe" -SignalHost "$env:GITHUB_WORKSPACE/Documents/mocida/mocida-rs/target/native/mui-signal-host.exe"
       - name: Build MoonFall
         working-directory: Projects/moonfall
         run: ./tools/build-app.ps1 -SkipIcon -Mikasa "$env:GITHUB_WORKSPACE/Documents/mikasa/target/release/mikasa.exe"
