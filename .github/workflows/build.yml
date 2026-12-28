@@ -24,58 +24,43 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 120
     steps:
-      # properties.kson finds Mocida and Mikasa at ../../Documents, as on the dev machine.
+      # properties.kson finds Mocida and Mikasa at ../Projects, as on the dev machine.
       - uses: actions/checkout@v4
-        with: { path: Projects/moonfall }
+        with: { path: moonfall }
       - uses: actions/checkout@v4
-        with: { repository: liy77/mocida, ref: 5caaab779d7da99d00de8d2f789e530f4e44b51d, path: Documents/mocida }
+        with: { repository: liy77/mocida, ref: main, path: Projects/mocida }
       - uses: actions/checkout@v4
-        with: { repository: liy77/mikasa, path: Documents/mikasa, submodules: true }
+        with: { repository: liy77/mikasa, path: Projects/mikasa, submodules: true }
 
       - name: Build Mikasa
-        working-directory: Documents/mikasa
+        working-directory: Projects/mikasa
         run: cargo build --release -p mikasa -p astra-vm --bin mikasa --bin mikasa-rt
 
-      - name: Build MocidaUI
-        working-directory: Documents
+      - name: Build the shared native Mocida SDK
+        working-directory: Projects/mocida
         run: |
           $ErrorActionPreference = "Stop"
+          $sdk = "$env:GITHUB_WORKSPACE/Documents/mocida.webview2"
           Invoke-WebRequest https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.2792.45 -OutFile webview2.zip
-          Expand-Archive webview2.zip mocida.webview2
-          $sdk = "$env:GITHUB_WORKSPACE/Documents/mocida.webview2".Replace("\", "/")
-          cmake -S mocida/mocida/src/native -B mocida/build/native-webview -G "Visual Studio 17 2022" -DMOCIDA_BUILD_TESTS=OFF -DMOCIDA_NATIVE_UI=ON -DMOCIDA_NATIVE_WEBVIEW=ON "-DMOCIDA_WEBVIEW2_NUGET_DIR=$sdk"
-          cmake --build mocida/build/native-webview --config Release --target mocida_native --parallel
-          if ($LASTEXITCODE) { throw "mocida_native failed" }
-          cmake -S mocida/mocida/src/native/scene3d -B mocida/build/scene3d -G "Visual Studio 17 2022" -DMOCIDA_BUILD_TESTS=OFF -DMOCIDA_NATIVE_D3D12=ON
-          cmake --build mocida/build/scene3d --config Release --parallel
-          if ($LASTEXITCODE) { throw "scene3d failed" }
-
-      - name: Compile the direct AOT host
-        working-directory: Documents/mocida
-        run: |
-          $env:MOCIDA_INCLUDE_DIR = "$PWD/mocida/src/headers"
-          $env:MOCIDA_LIB_DIR = "$PWD/build/native-webview/Release"
-          $env:MOCIDA_NATIVE_SCENE3D_LIB_DIR = "$PWD/build/scene3d/Release"
+          Expand-Archive webview2.zip $sdk
           $env:MOCIDA_NATIVE_WEBVIEW = "1"
-          $env:MOCIDA_WEBVIEW2_NUGET_DIR = "$env:GITHUB_WORKSPACE/Documents/mocida.webview2"
-          $env:LIBCLANG_PATH = "C:/Program Files/LLVM/bin"
-          cargo build --manifest-path mocida-rs/Cargo.toml --locked -p mui-dev --profile native --features native-scene3d --bin mui-native --bin mui-signal-host
+          $env:MOCIDA_WEBVIEW2_NUGET_DIR = $sdk
+          python build.py all
       - name: Verify the direct AOT package
-        working-directory: Projects/moonfall
+        working-directory: moonfall
         run: |
-          $env:MUI_NATIVE_BIN = "$env:GITHUB_WORKSPACE/Documents/mocida/mocida-rs/target/native/mui-native.exe"
-          ./tools/build-preview.ps1 -Mikasa "$env:GITHUB_WORKSPACE/Documents/mikasa/target/release/mikasa.exe"
+          ./tools/build-preview.ps1
           python tests/test_native_package.py
           if ($LASTEXITCODE) { throw "AOT tests failed" }
           ./tests/test_native_startup.ps1
           $env:MOCIDA_WINDOW_HIDDEN = "1"
-          ./tests/test_astra_moonfall_host.ps1 -Mikasa "$env:GITHUB_WORKSPACE/Documents/mikasa/target/release/mikasa.exe" -SignalHost "$env:GITHUB_WORKSPACE/Documents/mocida/mocida-rs/target/native/mui-signal-host.exe"
+          ./tests/test_astra_moonfall_host.ps1 -Mikasa "$env:GITHUB_WORKSPACE/Projects/mikasa/target/release/mikasa.exe" -SignalHost "$env:GITHUB_WORKSPACE/Projects/mocida/build/desktop/Release-3d-webview/sdk/bin/mui-signal-host.exe"
       - name: Build MoonFall
-        working-directory: Projects/moonfall
-        run: ./tools/build-app.ps1 -SkipIcon -Mikasa "$env:GITHUB_WORKSPACE/Documents/mikasa/target/release/mikasa.exe"
+        working-directory: moonfall
+        run: ./tools/build-app.ps1 -SkipIcon -Mikasa "$env:GITHUB_WORKSPACE/Projects/mikasa/target/release/mikasa.exe"
 
       - name: Pack
-        working-directory: Projects/moonfall
+        working-directory: moonfall
         run: |
           $version = (Select-String -Path properties.kson -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           $name = "MoonFall-$version-windows-x64"
@@ -84,7 +69,7 @@ jobs:
           Compress-Archive $name "out/$name.zip"
           Copy-Item dist/MoonFall.exe "out/$name.exe"
       - name: Open it and see that it stays open
-        working-directory: Projects/moonfall
+        working-directory: moonfall
         run: |
           $app = Start-Process dist/MoonFall.exe -PassThru
           Start-Sleep 12
@@ -99,7 +84,7 @@ jobs:
         if: always()
         with: { name: picture-windows, path: open.png }
       - uses: actions/upload-artifact@v4
-        with: { name: windows, path: Projects/moonfall/out/*, if-no-files-found: error }
+        with: { name: windows, path: moonfall/out/*, if-no-files-found: error }
 
   linux:
     name: Linux
@@ -107,25 +92,25 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-        with: { path: Projects/moonfall }
+        with: { path: moonfall }
       - uses: actions/checkout@v4
-        with: { repository: liy77/mocida, ref: 5caaab779d7da99d00de8d2f789e530f4e44b51d, path: Documents/mocida }
+        with: { repository: liy77/mocida, ref: main, path: Projects/mocida }
       - uses: actions/checkout@v4
-        with: { repository: liy77/mikasa, path: Documents/mikasa, submodules: true }
+        with: { repository: liy77/mikasa, path: Projects/mikasa, submodules: true }
 
       - name: Install the libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build pkg-config glslc \
-            libvulkan-dev libgtk-3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libssl-dev dpkg-dev
+            libvulkan-dev libwayland-dev wayland-protocols libx11-dev libgtk-3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libssl-dev dpkg-dev
       - name: Build MoonFall
-        working-directory: Projects/moonfall
+        working-directory: moonfall
         run: tools/build-linux.sh
       - name: Pack
-        working-directory: Projects/moonfall
+        working-directory: moonfall
         run: tools/package-linux.sh "$(sed -n 's/^version = "\(.*\)"/\1/p' properties.kson)" out
       - name: Install the package and see that nothing is missing
-        working-directory: Projects/moonfall
+        working-directory: moonfall
         run: |
           sudo apt-get install -y --no-install-recommends ./out/moonfall_*_amd64.deb
           ! ldd /usr/bin/moonfall | grep "not found"
@@ -144,7 +129,7 @@ jobs:
         if: always()
         with: { name: picture-linux, path: open.png }
       - uses: actions/upload-artifact@v4
-        with: { name: linux, path: Projects/moonfall/out/*, if-no-files-found: error }
+        with: { name: linux, path: moonfall/out/*, if-no-files-found: error }
 
   release:
     name: Release

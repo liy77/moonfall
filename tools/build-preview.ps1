@@ -1,8 +1,13 @@
 # Compile the native MUI package and all Mikasa jobs with the direct AOT backend.
-param([string]$Mikasa = "mikasa", [int]$Tab = 0, [switch]$Onboarding)
+param([string]$Mikasa = $env:MIKASA, [int]$Tab = 0, [switch]$Onboarding)
 $ErrorActionPreference = "Stop"
 if ($Tab -lt 0 -or $Tab -gt 14) { throw "Expected a tab in 0..14" }
 $root = Split-Path $PSScriptRoot -Parent
+$projects = Join-Path $root "..\Projects"
+if (!$Mikasa) {
+    $local = Join-Path $projects "mikasa\target\release\mikasa.exe"
+    $Mikasa = if (Test-Path -LiteralPath $local) { (Resolve-Path -LiteralPath $local).Path } else { "mikasa" }
+}
 $stage = Join-Path $root "dist\aot-preview\src"
 $out = Join-Path $root "dist\aot-preview\package"
 [void][IO.Directory]::CreateDirectory($stage)
@@ -41,8 +46,16 @@ foreach ($file in [IO.Directory]::EnumerateFiles($assets, "*", [IO.SearchOption]
     }
 }
 Copy-Item -LiteralPath "$root\app\moonfall.ico" -Destination "$stage\app.ico" -Force
+$previousHost = $env:MUI_NATIVE_BIN
 Push-Location $stage
 try {
+    if (!$previousHost) {
+        $hostPath = Join-Path $projects "mocida\build\desktop\Release-3d-webview\sdk\bin\mui-native.exe"
+        $env:MUI_NATIVE_BIN = (Resolve-Path -LiteralPath $hostPath).Path
+    }
     & $Mikasa build --backend native moonfall.mika -o "$out\MoonFall.exe"
     if ($LASTEXITCODE) { throw "Mikasa native failed ($LASTEXITCODE)" }
-} finally { Pop-Location }
+} finally {
+    $env:MUI_NATIVE_BIN = $previousHost
+    Pop-Location
+}

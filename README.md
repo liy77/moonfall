@@ -129,22 +129,29 @@ The default shortcut is <kbd>Alt</kbd> + <kbd>Space</kbd>, and you can change it
 
 **Requirements (Windows):** Rust, Visual Studio Build Tools with the Windows SDK, CMake and PowerShell.
 
-MoonFall is written in [Mikasa](https://github.com/liy77/mikasa) and drawn with [MocidaUI](https://github.com/liy77/mocida). `properties.kson` expects both under `Documents`, two levels above this repository:
+MoonFall is written in [Mikasa](https://github.com/liy77/mikasa) and drawn with [MocidaUI](https://github.com/liy77/mocida). Use the primary checkouts under `Projects`. The build scripts resolve paths relative to the repository, so the parent directory can be anywhere.
 
 ```text
 <home>/
-├── Documents/
+├── Projects/
 │   ├── mikasa/
-│   └── mocida/       # build its native library first (see its README)
-└── Projects/
-    └── moonfall/
+│   └── mocida/
+├── Documents/mocida.webview2/   # extracted Microsoft SDK on Windows
+└── moonfall/
 ```
 
-Use [Mocida 5caaab7](https://github.com/liy77/mocida/commit/5caaab779d7da99d00de8d2f789e530f4e44b51d)
-or a compatible revision. The floating bar uses `native::try_run_layered` to keep the Win32 canvas from covering the overlay and `desktop_glass::paint_composed`
+Build the shared Windows SDK once. Run these commands from the MoonFall root, with the Microsoft WebView2 NuGet package extracted at the path shown above or set `MOCIDA_WEBVIEW2_NUGET_DIR` to an existing installation.
+
+```powershell
+$env:MOCIDA_NATIVE_WEBVIEW = "1"
+$env:MOCIDA_WEBVIEW2_NUGET_DIR = (Resolve-Path ../Documents/mocida.webview2).Path
+../Projects/mocida/build.ps1 all
+```
+
+The floating bar uses `native::try_run_layered` to keep the Win32 canvas from covering the overlay and `desktop_glass::paint_composed`
 to refract the desktop beneath the highlights already drawn by MocidaUI.
 
-With `mikasa` on your `PATH` (or in `$env:MIKASA`):
+The scripts use the local Mikasa release binary or the installed CLI. Set `$env:MIKASA` to override the compiler.
 
 ```powershell
 powershell tools/build-app.ps1 -Check   # type-check the app and tests without linking

@@ -4,12 +4,12 @@
 #
 #   tools/build-linux.sh [--install | --uninstall | --packages]
 #
-#   MIKASA            the mikasa compiler (default: the one built in Documents/mikasa, else PATH)
+#   MIKASA            the mikasa compiler (default: the one built in Projects/mikasa, else PATH)
 #   ORT_LIB_LOCATION  folder of an ONNX Runtime already on this PC (default: it is downloaded)
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-docs=$(cd -- "$root/../../Documents" 2>/dev/null && pwd || true)
+projects=$(cd -- "$root/../Projects" 2>/dev/null && pwd || true)
 bin="$HOME/.local/bin/moonfall"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 icon="$data/icons/hicolor/512x512/apps/moonfall.png"
@@ -27,7 +27,7 @@ case "${1:-}" in
     --packages)
         cat <<'P'
 Debian, Ubuntu, Mint:
-  sudo apt install build-essential cmake ninja-build pkg-config glslc libvulkan-dev libgtk-3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+  sudo apt install build-essential cmake ninja-build pkg-config glslc libvulkan-dev libx11-dev libwayland-dev wayland-protocols libgtk-3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
   sudo apt install pulseaudio-utils libsecret-1-0 at-spi2-core xclip
 Fedora:
   sudo dnf install gcc gcc-c++ cmake ninja-build pkgconf glslc vulkan-loader-devel gtk3-devel gstreamer1-devel gstreamer1-plugins-base-devel
@@ -45,8 +45,8 @@ P
     *) fail "unknown option $1" ;;
 esac
 
-[ -n "$docs" ] && [ -d "$docs/mocida" ] && [ -d "$docs/mikasa" ] || fail "clone liy77/mikasa and liy77/mocida into $(dirname -- "$(dirname -- "$root")")/Documents"
-for tool in cargo cmake ninja pkg-config glslc; do
+[ -n "$projects" ] && [ -d "$projects/mocida" ] && [ -d "$projects/mikasa" ] || fail "expected the primary Mikasa and Mocida checkouts in $(dirname -- "$root")/Projects"
+for tool in cargo cmake python3 pkg-config glslc; do
     command -v "$tool" >/dev/null || fail "$tool is missing; see tools/build-linux.sh --packages"
 done
 for library in gtk+-3.0 gstreamer-app-1.0 gstreamer-video-1.0; do
@@ -54,22 +54,16 @@ for library in gtk+-3.0 gstreamer-app-1.0 gstreamer-video-1.0; do
 done
 
 if [ -z "${MIKASA:-}" ]; then
-    MIKASA="$docs/mikasa/target/release/mikasa"
+    MIKASA="$projects/mikasa/target/release/mikasa"
     if [ ! -x "$MIKASA" ]; then
         say "Building the Mikasa compiler"
-        cargo build --release --bin mikasa --manifest-path "$docs/mikasa/Cargo.toml"
+        cargo build --release --bin mikasa --manifest-path "$projects/mikasa/Cargo.toml"
     fi
 fi
 
 say "Building MocidaUI"
-native="$docs/mocida/build/native-linux"
-scene="$docs/mocida/build/scene3d"
-[ -f "$native/build.ninja" ] || cmake -S "$docs/mocida/mocida/src/native" -B "$native" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DMOCIDA_BUILD_TESTS=OFF -DMOCIDA_NATIVE_UI=ON -DMOCIDA_NATIVE_WEBVIEW=OFF
-[ -f "$scene/build.ninja" ] || cmake -S "$docs/mocida/mocida/src/native/scene3d" -B "$scene" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DMOCIDA_BUILD_TESTS=OFF -DMOCIDA_NATIVE_VULKAN=ON
-cmake --build "$native" --parallel
-cmake --build "$scene" --parallel
+MOCIDA_NATIVE_WEBVIEW=0 python3 "$projects/mocida/build.py" c
+native="$projects/mocida/build/desktop/Release-3d/sdk/lib"
 
 # Embedded files: everything under ui/assets, addressed as the .mui refers to them.
 embedded=$(mktemp)
@@ -86,7 +80,8 @@ rm -f "$embedded"
 say "Building MoonFall"
 [ -z "${ORT_LIB_LOCATION:-}" ] || export ORT_PREFER_DYNAMIC_LINK=1 ORT_SKIP_DOWNLOAD=1
 # Online, so that Cargo can fetch what is not on this PC yet.
-export CFORGE_ONLINE=1 MOCIDA_NATIVE_WEBVIEW=0 MOCIDA_LIB_DIR="$native" MOCIDA_NATIVE_SCENE3D_LIB_DIR="$scene"
+export CFORGE_ONLINE=1 MOCIDA_NATIVE_WEBVIEW=0 MOCIDA_LIB_DIR="$native" MOCIDA_NATIVE_SCENE3D_LIB_DIR="$native" \
+    MOCIDA_NATIVE_SCENE3D_WAYLAND=1 MOCIDA_INCLUDE_DIR="$projects/mocida/mocida/src/headers"
 (cd "$root" && CFORGE_RELEASE=1 "$MIKASA" build .)
 [ -x "$root/dist/MoonFall" ] || fail "the build left no dist/MoonFall"
 say "Ready: $root/dist/MoonFall"

@@ -1,26 +1,34 @@
 param(
-    [string]$Astra = $(if ($env:ASTRA_BIN) { $env:ASTRA_BIN } else { "C:\Users\hcsbr\Projects\mikasa-moonfall\target\debug\astra.exe" }),
-    [string]$SignalHost = $(if ($env:MUI_SIGNAL_HOST_BIN) { $env:MUI_SIGNAL_HOST_BIN } else { "C:\Users\hcsbr\Documents\mocida\mocida-rs\target\native\mui-signal-host.exe" }),
-    [int]$TimeoutSeconds = 0
+    [string]$Astra = $env:ASTRA_BIN,
+    [string]$SignalHost = $env:MUI_SIGNAL_HOST_BIN,
+    [int]$TimeoutSeconds = 0,
+    [string]$Mikasa = $env:MIKASA
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 $entry = Join-Path $root "native\moonfall_host.mika"
 
-if (-not (Test-Path $Astra)) { throw "astra.exe not found at $Astra" }
+$projects = Join-Path $root "..\Projects"
+if (!$Astra -and !$Mikasa) {
+    $local = Join-Path $projects "mikasa\target\release\mikasa.exe"
+    $Mikasa = if (Test-Path -LiteralPath $local) { $local } else { "mikasa" }
+}
+if (!$SignalHost) { $SignalHost = Join-Path $projects "mocida\build\desktop\Release-3d-webview\sdk\bin\mui-signal-host.exe" }
+$previousHost = $env:MUI_SIGNAL_HOST_BIN
 if (-not (Test-Path $SignalHost)) { throw "mui-signal-host.exe not found at $SignalHost" }
 
 $env:MUI_SIGNAL_HOST_BIN = $SignalHost
 Push-Location $root
 try {
-    if ($TimeoutSeconds -gt 0) {
-        & $Astra native-services --timeout-seconds $TimeoutSeconds $entry
+    $timeout = if ($TimeoutSeconds -gt 0) { @("--timeout-seconds", $TimeoutSeconds) }
+    if ($Astra) {
+        & $Astra native-services @timeout $entry
     } else {
-        & $Astra native-services $entry
+        & $Mikasa run --backend native --services @timeout $entry
     }
     exit $LASTEXITCODE
 } finally {
     Pop-Location
-    Remove-Item Env:MUI_SIGNAL_HOST_BIN -ErrorAction SilentlyContinue
+    $env:MUI_SIGNAL_HOST_BIN = $previousHost
 }

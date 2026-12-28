@@ -6,7 +6,7 @@ $root = Split-Path $PSScriptRoot -Parent
 $app = Join-Path $root "app"
 
 if (-not $Mikasa) {
-    $local = Join-Path $root "..\mikasa\target\release\mikasa.exe"
+    $local = Join-Path $root "..\Projects\mikasa\target\release\mikasa.exe"
     $Mikasa = if (Test-Path $local) { $local } else { "mikasa" }
 }
 
@@ -49,18 +49,42 @@ if (-not $Check) {
     }
 }
 
+# Older shells can inherit stale headers and libraries from a previous SDK.
+$source = Join-Path $root "..\Projects\mocida"
+$lib = Join-Path $source "build\desktop\Release-3d-webview\sdk\lib"
+foreach ($archive in "mocida_native.lib", "mocida_native_scene3d.lib") {
+    if (!(Test-Path -LiteralPath "$lib\$archive" -PathType Leaf)) {
+        throw "Missing $lib\$archive. Build the Mocida desktop SDK with 3D and WebView2."
+    }
+}
+$native = @{
+    MOCIDA_INCLUDE_DIR = (Resolve-Path -LiteralPath "$source\mocida\src\headers").Path
+    MOCIDA_LIB_DIR = (Resolve-Path -LiteralPath $lib).Path
+    MOCIDA_NATIVE_SCENE3D_LIB_DIR = (Resolve-Path -LiteralPath $lib).Path
+    MOCIDA_NATIVE_WEBVIEW = "1"
+    MOCIDA_LIB_NAME = "mocida_native"
+}
+$previous = @{}
+
 # A build must never kill an unrelated process or change the invoking shell's profile.
 $oldTarget = $env:CARGO_TARGET_DIR
 $oldRelease = $env:CFORGE_RELEASE
 $oldCheck = $env:CFORGE_CHECK
 Push-Location $root
 try {
+    foreach ($name in $native.Keys) {
+        $previous[$name] = [Environment]::GetEnvironmentVariable($name)
+        [Environment]::SetEnvironmentVariable($name, $native[$name])
+    }
     Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
     if ($Release -or $env:GITHUB_ACTIONS -eq "true") { $env:CFORGE_RELEASE = '1' }
     if ($Check) { $env:CFORGE_CHECK = '1' }
     & $Mikasa build .
     if ($LASTEXITCODE -ne 0) { throw "mikasa build failed" }
 } finally {
+    foreach ($name in $previous.Keys) {
+        [Environment]::SetEnvironmentVariable($name, $previous[$name])
+    }
     $env:CARGO_TARGET_DIR = $oldTarget
     $env:CFORGE_RELEASE = $oldRelease
     $env:CFORGE_CHECK = $oldCheck
