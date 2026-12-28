@@ -24,7 +24,12 @@ https://github.com/user-attachments/assets/fa306d90-b0bc-48ad-8379-8b35c5525d70
 
 ### [🌙 Website](https://liy77.github.io/moonfall/) · [⬇️ Download](https://github.com/liy77/moonfall/releases/latest)
 
-<a href="https://altstore.io/source/liy77.github.io/moonfall/altstore.json"><img src="https://img.shields.io/badge/Add_to_AltStore-iPhone-00827c?style=for-the-badge&logo=altstore&logoColor=white" alt="Add the MoonFall source to AltStore" height="36" /></a>
+<a href="https://altstore.io/source/liy77.github.io/moonfall/altstore.json">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./media/altstore-dark.png" />
+    <img src="./media/altstore-light.png" alt="Download on AltStore" width="245" />
+  </picture>
+</a>
 
 [Features](#-features) · [Meet Luna](#-meet-luna) · [Screens](#-screens) · [Build](#-build) · [Privacy](#-privacy-and-safety)
 
@@ -216,7 +221,7 @@ Luna for iPhone lives in `ios/`: a Mikasa program compiled ahead of time to arm6
 - **Skills:** 14 ready ones, such as translating, studying and planning the day, and your own.
 - **MCP:** eight public servers without an account, or any HTTP server with a token. Servers that need a browser login or run on a computer do not work.
 
-**Install it with AltStore.** On the iPhone, with [AltStore Classic](https://altstore.io) set up, open [**Add to AltStore**](https://altstore.io/source/liy77.github.io/moonfall/altstore.json), or in AltStore open **Sources → +** and paste `https://liy77.github.io/moonfall/altstore.json`. To build it yourself, run the manual **iOS app for AltStore** workflow, or `bash tools/build-ios.sh` on a Mac with Xcode, Rust, CMake and the same checkout layout. Both give an unsigned `MoonFall.ipa` for iOS 16 or later. Open that file with **My Apps → +**. With a free Apple ID AltStore has to renew the app every 7 days.
+**Install it with AltStore.** On the iPhone, with [AltStore Classic](https://altstore.io) set up, open [**Download on AltStore**](https://altstore.io/source/liy77.github.io/moonfall/altstore.json), or in AltStore open **Sources → +** and paste `https://liy77.github.io/moonfall/altstore.json`. To build it yourself, run the manual **iOS app for AltStore** workflow, or `bash tools/build-ios.sh` on a Mac with Xcode, Rust, CMake and the same checkout layout. Both give an unsigned `MoonFall.ipa` for iOS 16 or later. Open that file with **My Apps → +**. With a free Apple ID AltStore has to renew the app every 7 days.
 
 What iOS decides: it asks before each call, and you press send on each message. "Ei Luna" is off until you turn it on in Settings: the microphone then stays on, with its orange dot, also over other apps and a locked screen, which takes battery, and the app has to be opened once after a restart. No app may draw over another one, so there Luna shows in the Dynamic Island and the lock screen. `moonfall://listen` from the Shortcuts app, the Action button or Back Tap also starts a conversation. An alarm is a set of notifications, which silent mode mutes. The first photo search reads the whole library and can take minutes; the next ones reuse what it found. Speech is recognized on the phone when iOS has the language there, and otherwise by Apple.
 
