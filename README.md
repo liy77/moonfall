@@ -106,16 +106,6 @@ She shows what she is doing, and while idle she follows your mouse with her eyes
 
 </div>
 
-## 🎬 On a Windows desktop
-
-<div align="center">
-
-<a href="./media/demo.mp4"><img src="./media/demo.webp" alt="MoonFall on Windows: opening NASA's YouTube channel, opening a video, scrolling X until told to stop and saving a note to memory" width="760" /></a>
-
-<sub>▶ <a href="./media/demo.mp4">Watch with sound (1080p)</a> · The bar is the app's own interface; requests are scripted and the desktop is composed from real screenshots.</sub>
-
-</div>
-
 ## 🖼️ Screens
 
 | Voice | Memory |
