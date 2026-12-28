@@ -222,6 +222,8 @@ static void draw_html(FILE *f, const View *v, int parent) {
         } else if (c->kind == UI_NATIVE_IMAGE) {
             if (!strncmp(c->assetPath, "system:", 7))
                 fprintf(f, "color:#%06x' class=sf data-name='%s' data-size=%d>", a ? a & 0xffffff : 0x888888, c->assetPath + 7, c->width);
+            /* The marks are white. */
+            else if (a) fprintf(f, "filter:brightness(%d%%)'><img src='file://%s' style='width:100%%'>", (a >> 8 & 255) * 100 / 255, c->assetPath);
             else fprintf(f, "'><img src='file://%s' style='width:100%%;height:100%%;object-fit:%s'>", c->assetPath, c->imageFit ? "cover" : "contain");
         } else if (c->kind == UI_NATIVE_MOUSE_AREA) {
             fputs("'>", f);
@@ -447,12 +449,13 @@ int32_t luna_dark(void) { return getenv("LUNA_LIGHT") == NULL; }
 
 /* ---- conversations */
 
-typedef struct { int role; char *text; } Turn;
+typedef struct { int role; char *text, provider[32], model[96]; } Turn;
 typedef struct { char title[256]; int date, turns; Turn turn[400]; } Chat;
 static Chat *chats[64], *current;
 static int chat_count;
 static Chat *asked;
 static int answering;
+static char asked_provider[32], asked_model[96];
 char trouble[512];
 
 static Chat *open_chat(void) {
@@ -491,9 +494,15 @@ void luna_chats_delete(void) { printf("  delete every chat\n"); chat_count = 0, 
 int32_t luna_turns(void) { return open_chat()->turns; }
 int32_t luna_turn_role(int32_t i) { return i >= 0 && i < open_chat()->turns ? current->turn[i].role : 0; }
 const char *luna_turn_text(int32_t i) { return i >= 0 && i < open_chat()->turns ? current->turn[i].text : ""; }
+const char *luna_turn_provider(int32_t i) { return i >= 0 && i < open_chat()->turns ? current->turn[i].provider : ""; }
+const char *luna_turn_model(int32_t i) { return i >= 0 && i < open_chat()->turns ? current->turn[i].model : ""; }
+const char *luna_chat_provider(int32_t i) {
+    for (int j = chats[i]->turns - 1; j >= 0; --j) if (*chats[i]->turn[j].provider) return chats[i]->turn[j].provider;
+    return "";
+}
 static void turn_add(Chat *chat, int role, const char *text) {
     if (chat->turns == 400) abort();
-    chat->turn[chat->turns].role = role;
+    chat->turn[chat->turns] = (Turn){ .role = role };
     chat->turn[chat->turns++].text = copy(text);
     touched(chat);
 }
@@ -504,6 +513,8 @@ void luna_ask(const char *provider, int32_t wire, const char *base, const char *
     printf("  ASK %s %d %s %s [%s] %zu: %s\n", provider, wire, base, model, effort, strlen(system) / 100, current->turn[current->turns - 1].text);
     if (getenv("LUNA_SYSTEM")) printf("  %s\n", system);
     asked = current;
+    snprintf(asked_provider, sizeof asked_provider, "%s", provider);
+    snprintf(asked_model, sizeof asked_model, "%s", model);
     answering = 1;
 }
 void luna_ask_stop(void) { if (asked) printf("  stop asking\n"); asked = NULL; }
@@ -515,8 +526,10 @@ static void model_says(const char *text, int whole) {
     }
     Chat *chat = asked;
     if (*text) {
-        if (answering) turn_add(chat, LUNA_ROLE_LUNA, ""), answering = 0;
+        const int first = answering;
+        if (first) turn_add(chat, LUNA_ROLE_LUNA, ""), answering = 0;
         Turn *turn = &chat->turn[chat->turns - 1];
+        if (first) strcpy(turn->provider, asked_provider), strcpy(turn->model, asked_model);
         char *next = malloc(strlen(turn->text) + strlen(text) + 1);
         strcat(strcpy(next, turn->text), text);
         free(turn->text);

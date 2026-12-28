@@ -239,6 +239,33 @@ const char *luna_turn_text(int32_t index) {
     }
 }
 
+/* Guard held. A file may hold anything. */
+static NSString *part_of(NSDictionary *turn, NSString *name) {
+    return [turn[name] isKindOfClass:NSString.class] ? turn[name] : @"";
+}
+
+const char *luna_turn_provider(int32_t index) {
+    @autoreleasepool {
+        @synchronized(guard) { return luna_lend(part_of(turn_at(index), @"provider")); }
+    }
+}
+
+const char *luna_turn_model(int32_t index) {
+    @autoreleasepool {
+        @synchronized(guard) { return luna_lend(part_of(turn_at(index), @"model")); }
+    }
+}
+
+const char *luna_chat_provider(int32_t index) {
+    @autoreleasepool {
+        @synchronized(guard) {
+            for (NSDictionary *turn in [chat_at(index)[@"turns"] reverseObjectEnumerator])
+                if (part_of(turn, @"provider").length) return luna_lend(part_of(turn, @"provider"));
+            return luna_lend(@"");
+        }
+    }
+}
+
 void luna_turn_add(int32_t role, const char *text) {
     @autoreleasepool {
         @synchronized(guard) {
@@ -416,6 +443,7 @@ static void fail(NSString *kind, NSString *text) {
 
 @interface Answer : NSObject <NSURLSessionDataDelegate>
 @property(nonatomic, strong) Chat *chat;
+@property(nonatomic, copy) NSString *provider, *model;
 @property(nonatomic) int32_t wire;
 @property(nonatomic, strong) NSURLSession *session;
 /* The same question with another effort. */
@@ -569,7 +597,7 @@ static Answer *answering; /* guard */
     @synchronized(guard) {
         if (answering != self) return;
         if (!_turn) {
-            _turn = [@{ @"role": @(LUNA_ROLE_LUNA), @"text": @"" } mutableCopy];
+            _turn = [@{ @"role": @(LUNA_ROLE_LUNA), @"text": @"", @"provider": self.provider, @"model": self.model } mutableCopy];
             [self.chat[@"turns"] addObject:_turn];
         }
         _turn[@"text"] = [_turn[@"text"] stringByAppendingString:text];
@@ -632,6 +660,8 @@ void luna_ask(const char *provider, int32_t wire, const char *base, const char *
             answer.chat = current;
             turns = messages(current);
         }
+        answer.provider = who;
+        answer.model = name;
         answer.wire = wire;
         answer.ask = ^(NSString *tried) { return question(who, wire, where, name, tried, how, turns); };
         if (!answer.ask(level)) {

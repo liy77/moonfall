@@ -113,6 +113,11 @@ void luna_chats_delete(void);
 int32_t luna_turns(void);
 int32_t luna_turn_role(int32_t index);
 const char *luna_turn_text(int32_t index);
+/* The provider and the model that wrote it, "" when it was not a model. */
+const char *luna_turn_provider(int32_t index);
+const char *luna_turn_model(int32_t index);
+/* The provider of the last answer of a conversation in the list. */
+const char *luna_chat_provider(int32_t index);
 void luna_turn_add(int32_t role, const char *text);
 void luna_turns_cut(int32_t count);
 

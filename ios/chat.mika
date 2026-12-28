@@ -144,7 +144,10 @@ func void draw_chats(list: int, wide: int) {
             y += 40
         }
         if i == now { fill(list, bubble(), 12, 8, y, wide - 32, 44) }
-        line(list, chat_title(i), 16, 0, ink(), 0, 20, y + 10, wide - 88)
+        // Who answered last; the phone itself when no model did.
+        who = provider_at(luna_chat_provider(i))
+        if who >= 0 { mark(list, who, ink(), 20, y + 12, 20) } else { icon(list, "iphone", muted(), 20, y + 12, 20) }
+        line(list, chat_title(i), 16, 0, ink(), 0, 50, y + 10, wide - 118)
         area(list, chat_title(i), TAG_CHAT + i, 12, 8, y, wide - 76, 44)
         icon(list, "ellipsis", muted(), wide - 54, y + 14, 16)
         area(list, t("Opções de ", "Options for ") + chat_title(i), TAG_CHAT + 500 + i, 12, wide - 68, y, 44, 44)
@@ -160,6 +163,12 @@ func int draw_answer(turn: int, top: int, x: int, w: int, list: int) {
     text = luna_turn_text(turn)
     touch = area(list, t("Mensagem da Luna", "Message from Luna"), TAG_TURN + turn, 14, x - 6, top, w + 6, 10)
     mut y = top + 4
+    who = provider_at(luna_turn_provider(turn))
+    if who >= 0 {
+        mark(list, who, muted(), x, y + 2, 16)
+        line(list, luna_turn_model(turn), 13, 0, muted(), 0, x + 24, y, w - 24)
+        y += 28
+    }
     mut at = block_start(&text, 0)
     mut index = 0
     while at < text.byte_len() && y < 30000 && index < 120 {
@@ -454,19 +463,21 @@ func void draw_composer(x: int, y: int, w: int) {
     pill = fill(WINDOW, veil(), 21, x + 4, y, 60, 42)
     model = model_label()
     name = label(WINDOW, &model, 15, 0, ink(), 0)
-    most = w - 136
+    index = provider()
+    inset = if index >= 0 { 26 } else { 0 }
+    if index >= 0 { mark(WINDOW, index, ink(), x + 17, y + 12, 18) }
+    most = w - 136 - inset
     natural = UINativeApp_TextWidth(name, most) + 4
     wide = if natural > most { most } else { natural }
-    UINativeApp_Place(name, x + 20, y + 10, wide, 23)
+    UINativeApp_Place(name, x + 20 + inset, y + 10, wide, 23)
     // The effort goes beside the model when there is room.
-    index = provider()
     rest = most - wide - 6
     level = if configured() && effort(index) > 0 { effort_name(index, effort(index)) } else { "" }
     also = label(WINDOW, &level, 15, 0, muted(), 0)
     more = if level == "" { 0 } else { UINativeApp_TextWidth(also, 200) + 4 }
     fits = more > 0 && more <= rest
-    UINativeApp_Place(also, if fits { x + 26 + wide } else { 4000 }, y + 10, if fits { more } else { 1 }, 23)
-    whole = wide + 32 + (if fits { more + 6 } else { 0 })
+    UINativeApp_Place(also, if fits { x + 26 + inset + wide } else { 4000 }, y + 10, if fits { more } else { 1 }, 23)
+    whole = wide + inset + 32 + (if fits { more + 6 } else { 0 })
     UINativeApp_Place(pill, x + 4, y, whole, 42)
     area(WINDOW, t("Modelo: ", "Model: ") + model, TAG_MODEL, 21, x + 4, y, whole, 42)
     fill(WINDOW, veil(), 21, x + w - 94, y, 42, 42)
