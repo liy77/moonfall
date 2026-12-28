@@ -1,11 +1,25 @@
 name: iOS app for AltStore
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: The Mac that builds it
+        type: choice
+        options: [macos-26, macos-15]
+        default: macos-26
+      publish:
+        description: Release this version and offer it in the AltStore source
+        type: boolean
+        default: false
+      notes:
+        description: What is new, for the source
+        type: string
+        default: ""
 permissions:
   contents: read
 jobs:
   app:
-    runs-on: macos-26 # Liquid Glass needs the iOS 26 SDK
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -14,6 +28,11 @@ jobs:
         with: { repository: liy77/mocida, path: Projects/mocida }
       - uses: actions/checkout@v4
         with: { repository: liy77/mikasa, path: Projects/mikasa, submodules: true }
+      - name: Choose the iOS 26 SDK, which has Liquid Glass
+        run: |
+          xcode="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
       - name: Build the package
         run: bash moonfall/tools/build-ios.sh
       - uses: actions/upload-artifact@v4
@@ -39,3 +58,34 @@ jobs:
           name: simulator-screenshot
           path: home.png
           if-no-files-found: ignore
+
+  publish:
+    if: inputs.publish
+    needs: app
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: MoonFall-iOS, path: dist }
+      - name: Release it and write the source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          version="$(python3 -c 'import plistlib; print(plistlib.load(open("ios/Info.plist", "rb"))["CFBundleShortVersionString"])')"
+          tag="ios-v$version"
+          # The newest release stays the one for Windows, which the site and the README point to.
+          gh release create "$tag" dist/MoonFall.ipa --target "$GITHUB_SHA" --latest=false \
+            --title "MoonFall $version for iPhone" --notes "${NOTES:-MoonFall $version for iPhone, for AltStore.}"
+          python3 tools/altstore-source.py dist/MoonFall.ipa \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/MoonFall.ipa" site/altstore.json "$NOTES"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add site/altstore.json
+          git commit -m "Offer MoonFall $version in the AltStore source"
+          git push
+          # A push with this token starts no workflow by itself.
+          gh workflow run pages.yml
