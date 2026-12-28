@@ -78,6 +78,7 @@ func Result<(Vec<String>, usize), String> load_vocab(path: &Path) {
 struct Models {
     dir: PathBuf,
     vocab: Vec<String>,
+    stops: std::sync::Arc<fixer::Stops>,
     blank: usize,
     pre: Session,
     encoder: Session,
@@ -90,6 +91,7 @@ impl Models {
         let (vocab, blank) = load_vocab(&dir.join("vocab.txt"))?
         return Ok(Self {
             dir: dir.to_owned(),
+            stops: std::sync::Arc::new(fixer::Stops::new(&vocab)),
             vocab,
             blank,
             pre: session(&dir.join("nemo128.onnx"), 2)?,
@@ -197,7 +199,7 @@ func usize argmax(values: &[f32]) {
 
 /// The span of `samples` that holds speech, with a short margin; the quiet ends only cost
 /// encoder time.
-func (usize, usize) speech_span(samples: &[i16]) {
+func (usize, usize) speech_span(samples: &[i16], margin: usize) {
     const FRAME: usize = 320
     energy: Vec<f32> = samples
         .chunks(FRAME)
@@ -208,7 +210,7 @@ func (usize, usize) speech_span(samples: &[i16]) {
     first = energy.iter().position(|&e| e >= floor)
     last = energy.iter().rposition(|&e| e >= floor)
     match (first, last) {
-        (Some(a), Some(z)) => ((a * FRAME).saturating_sub(MARGIN), ((z + 1) * FRAME + MARGIN).min(samples.len())),
+        (Some(a), Some(z)) => ((a * FRAME).saturating_sub(margin), ((z + 1) * FRAME + margin).min(samples.len())),
         _ => (0, samples.len()),
     }
 }
@@ -225,7 +227,10 @@ pub func Result<String, String> interrupt(samples: &[i16], dir: &Path) {
 }
 
 func Result<String, String> recognize(samples: &[i16], dir: &Path, interrupting: bool) {
-    let (start, end) = speech_span(samples)
+    // Preserve the consonants around short interruptions. This uses only the
+    // audio we already received, without waiting for more silence.
+    margin = if interrupting { 4_800 } else { MARGIN }
+    let (start, end) = speech_span(samples, margin)
     let samples = &samples[start..end]
     if samples.len() < 1_600 {
         return Ok(String::new())
@@ -363,7 +368,7 @@ func Result<String, String> run(m: &mut Models, samples: &[i16], interrupting: b
         // Do not turn a sentence or a negation into a command. Reuse the encoded
         // frames, never transcribe a second time or send any audio elsewhere.
         if first.split_whitespace().count() <= 2 && !crate::words::plain_words(&first).iter().any(|w| matches!(w.as_str(), "nao" | "no" | "not" | "dont" | "non" | "nein")) {
-            if fixer::stop_likely(m, &enc, frames, &tokens, &steps).unwrap_or(false) {
+            if fixer::stop_likely(m, &enc, frames, &tokens, &steps, &first).unwrap_or(false) {
                 return Ok("Pare".to_owned())
             }
         }
@@ -533,19 +538,62 @@ mod fixer {
         }
     }
 
-    // Conservative bounds for an isolated, ambiguous word. A stop can only
-    // pause existing work, never approve an action or supply dictation text.
-    pub(super) func Result<bool, String> stop_likely(m: &mut Models, enc: &Encoded, frames: usize, tokens: &[Timed], steps: &[Step]) {
+    // TDT may emit " P" + "are" even when " Par" + "e" is the
+    // longest-match spelling. Resolve both paths once for this model.
+    pub(super) struct Stops {
+        pub(super) short: Vec<Vec<usize>>,
+        pub(super) named: Vec<Vec<usize>>,
+        pub(super) urgent: Vec<Vec<usize>>,
+    }
+
+    impl Stops {
+        pub(super) func Self new(vocab: &[String]) {
+            pieces: HashMap<&str, usize> = vocab.iter().enumerate().map(|(i,p)| (p.as_str(),i)).collect()
+            collect = |paths: &[&[&str]]| -> Vec<Vec<usize>> {
+                paths.iter().filter_map(|path| {
+                    path.iter().map(|p| pieces.get(*p).copied()).collect::<Option<Vec<usize>>>()
+                }).collect()
+            }
+            return Self {
+                short: collect(&[
+                    &[" P","are","."], &[" Para","."], &[" Para"], &[" Par","e","."],
+                    &[" pare","."], &[" P","are"], &[" P","ara","."], &[" Stop","."],
+                    &[" St","op","."], &[" P","ARE"],
+                ]),
+                named: collect(&[
+                    &[" L","una"," pare"], &[" L","una"," pare","."],
+                    &[" L","una"," Para","."], &[" L","una"," para"],
+                    &[" Lu","na"," pare","."], &[" Lu","na"," pare"],
+                ]),
+                urgent: collect(&[
+                    &[" Para"," agora"], &[" Para"," agora","."],
+                    &[" P","are"," agora"], &[" P","are"," agora","."],
+                ]),
+            }
+        }
+    }
+
+    // A correction must explain the entire clip, including a possible wake
+    // word. Matching the onset alone never interrupts a confident reading.
+    pub(super) func Result<bool, String> stop_likely(m: &mut Models, enc: &Encoded, frames: usize, tokens: &[Timed], steps: &[Step], raw: &str) {
         was: f32 = steps.iter().map(|s| s.log).sum()
-        if was > -1.0 || was < -8.0 {
+        heard = raw.trim().to_lowercase()
+        named = heard.starts_with("luna")
+        if !named && (was > -1.0 || was < -10.0) {
             return Ok(false)
         }
-        floor = (was - 8.0).max(-10.6)
-        pieces: HashMap<&str, usize> = m.vocab.iter().enumerate().map(|(i, p)| (p.as_str(), i)).collect()
-        options: Vec<_> = ["Para.", "Pare.", "PARE", "Stop."].iter().filter_map(|word| spell(word, &pieces, 12)).collect()
+        stops = m.stops.clone()
+        // Short words are often confused across languages. Allow a wider
+        // search only for uncertain labial onsets or a recognized wake name.
+        weak = was <= -3.0 && heard.starts_with(['p','b'])
+        floor = if named { (was - 12.).max(-14.) }
+            else if weak { (was - 13.).max(-17.) }
+            else { (was - 8.).max(-10.6) }
+        paths = if named { &stops.named } else { &stops.short }
+        extra = if !named && heard.split_whitespace().count() == 2 { stops.urgent.as_slice() } else { &[] }
         mut scorer = Scorer { m, enc, tokens, answers: HashMap::new(), states: HashMap::new(), asks: 0 }
-        for ids in options {
-            if scorer.score(&ids, 0, tokens[0].frame..frames, floor)? > floor {
+        for ids in paths.iter().chain(extra) {
+            if scorer.score(ids, 0, tokens[0].frame..frames, floor)? > floor {
                 return Ok(true)
             }
         }
@@ -706,10 +754,49 @@ mod tests {
         mut s = vec![0i16; 16_000]
         s.extend(std::iter::repeat_n(8_000i16, 8_000))
         s.extend(vec![0i16; 16_000])
-        let (a, z) = super::speech_span(&s)
+        let (a, z) = super::speech_span(&s, super::MARGIN)
         assert!(a > 8_000 && a < 16_000, "{a}")
         assert!(z > 24_000 && z < 32_000, "{z}")
-        assert_eq!(super::speech_span(&[0i16; 4_000]), (0, 4_000));
+        assert_eq!(super::speech_span(&[0i16; 4_000], super::MARGIN), (0, 4_000));
+    }
+
+    #[test]
+    func void alternate_stop_spellings_require_all_pieces() {
+        vocab = [" P","are","."," Para"].map(String::from)
+        paths = super::fixer::Stops::new(&vocab)
+        assert!(paths.short.contains(&vec![0,1,2]))
+        assert!(paths.short.contains(&vec![3,2]))
+        assert!(paths.named.is_empty() && paths.urgent.is_empty())
+    }
+
+    /// A manifest line is a binary expected decision, a tab, then a WAV path.
+    /// The detector receives only PCM. Keep one model warm across all cases.
+    #[test]
+    #[ignore]
+    func void interruption_corpus() {
+        manifest = std::path::PathBuf::from(std::env::var("MOONFALL_STOP_MANIFEST").unwrap())
+        dir = std::path::PathBuf::from(std::env::var("VERSAILLES_ASR_DIR").unwrap())
+        mut counts = [0usize;2]
+        mut errors = 0usize
+        for line in std::fs::read_to_string(&manifest).unwrap().lines() {
+            let (flag,path) = line.split_once('\t').unwrap()
+            assert!(matches!(flag,"0" | "1"))
+            wav = std::fs::read(manifest.parent().unwrap().join(path)).unwrap()
+            assert_eq!(&wav[..4],b"RIFF")
+            assert_eq!(&wav[8..12],b"WAVE")
+            at = wav.windows(4).position(|w| w == b"data").unwrap()
+            length = u32::from_le_bytes(wav[at+4..at+8].try_into().unwrap()) as usize
+            samples: Vec<i16> = wav[at+8..at+8+length].chunks_exact(2).map(|b| i16::from_le_bytes([b[0],b[1]])).collect()
+            started = std::time::Instant::now()
+            said = super::interrupt(&samples,&dir).unwrap()
+            actual = crate::wake::called::stop_command(&said)
+            expected = flag == "1"
+            counts[expected as usize] += 1
+            errors += usize::from(actual != expected)
+            println!("clip={path} expected={expected} stopped={actual} elapsed_ms={}",started.elapsed().as_millis());
+        }
+        assert!(counts[0] > 0 && counts[1] > 0)
+        assert_eq!(errors,0,"stop cases {}, controls {}",counts[1],counts[0])
     }
 
     /// Run with VERSAILLES_ASR_WAV (16 kHz mono 16-bit) and VERSAILLES_ASR_DIR set.
