@@ -1097,6 +1097,19 @@ const NO_SPEECH_TIMEOUT: Duration = Duration::from_secs(8)
 /// listens again; it also bridges the moment between a sent request and the agent starting.
 const RESUME_AFTER: Duration = Duration::from_millis(1200)
 
+/// Shorten only a complete local utterance. A stale live pass must not
+/// swallow a continuation, e.g. "open Excel ... and create a chart".
+func Duration end_pause(text: &str, covers_speech: bool) {
+    if covers_speech && crate::wake::called::stop_command(text) {
+        return Duration::from_millis(260)
+    }
+    if sounds_unfinished(text) { return UNFINISHED_PAUSE }
+    if covers_speech && crate::fastpath::instant_request(text) {
+        return Duration::from_millis(400)
+    }
+    return END_PAUSE
+}
+
 pub struct VoiceHost {
     initialized: bool,
     mic: Option<MicMonitor>,
@@ -1284,9 +1297,10 @@ impl VoiceHost {
                     d.last_pass = now
                 }
 
-                pause = if d.done.as_ref().is_some_and(|(len, text)| *len >= d.speech_until.saturating_sub(SPEECH_SLACK) && crate::wake::called::stop_command(text)) {
-                    Duration::from_millis(260)
-                } else if d.done.as_ref().is_some_and(|(_, text)| sounds_unfinished(text)) { UNFINISHED_PAUSE } else { END_PAUSE }
+                pause = match &d.done {
+                    Some((len, text)) => end_pause(text, *len >= d.speech_until.saturating_sub(SPEECH_SLACK)),
+                    None => END_PAUSE,
+                }
                 paused = d.quiet_since.is_some_and(|q| now - q >= pause)
                 too_long = now - d.started >= MAX_DICTATION
                 if !d.heard_speech && now - d.started >= NO_SPEECH_TIMEOUT {
@@ -1564,6 +1578,15 @@ impl VoiceHost {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    func void only_complete_local_commands_get_a_shorter_pause() {
+        assert_eq!(super::end_pause("abre o youtube", true).as_millis(), 400)
+        assert_eq!(super::end_pause("abre o youtube", false), super::END_PAUSE)
+        assert_eq!(super::end_pause("abre o youtube e", true), super::UNFINISHED_PAUSE)
+        assert_eq!(super::end_pause("explique o youtube", true), super::END_PAUSE)
+        assert_eq!(super::end_pause("pare", true).as_millis(), 260)
+    }
+
     #[test]
     func void unfinished_sentences_wait_longer() {
         assert!(super::sounds_unfinished("Abra o X no"))

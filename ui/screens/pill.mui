@@ -69,9 +69,14 @@
       if pillNoting == 1 {
           Image("${pencilImage}", x: 32, y: 32, width: 26, height: 26, fillMode: fit)
       }
-      Button("", variant: "glass", x: 412, y: 12, width: 36, height: 36, radius: 18,
-             onClick: { pillClose = 1 })
-      Image("assets/close.png", x: 422, y: 22, width: 16, height: 16, fillMode: fit, tint: auto)
+      // One primary control during work. Closing a confirmation still cancels it.
+      if pillAgent == 1 {
+        Button("■", variant: "glassProminent", tint: #ec5869, tintOpacity: 0.90, size: 14,
+               x: 412, y: 12, width: 36, height: 36, radius: 18, onClick: { pillStop = 1; pillEnd = 1 })
+      } else {
+        Button("", variant: "glass", x: 412, y: 12, width: 36, height: 36, radius: 18, onClick: { pillClose = 1 })
+        Image("assets/close.png", x: 422, y: 22, width: 16, height: 16, fillMode: fit, tint: auto)
+      }
       if pillAgent == 0 {
         if pillMic == 1 {
           // Ondas compactas ao lado do ícone (desenhadas pelo app) + transcrição ao vivo ao lado.
@@ -84,7 +89,11 @@
                  onClick: { pillMic = 0; pillEnd = 1 })
         } else {
           TextField(value: pillText, onChange: { |v| pillText = v }, placeholder: "Digite aqui…", size: 15, color: auto, material: "none", focusRingColor: #00000000,
-                    x: 56, y: 10, width: 306, height: 40, radius: 14, onSubmit: { pillSubmit = 1 })
+                    x: 56, y: 10, width: 306 - pillQuick * 68, height: 40, radius: 14, onSubmit: { pillSubmit = 1 })
+          if pillQuick == 1 {
+            Button("Local ↵", variant: "glassProminent", tint: #15846b, tintOpacity: 0.90, size: 12,
+                   x: 296, y: 15, width: 68, height: 30, radius: 15, onClick: { pillSubmit = 1 })
+          }
           if pillConverse == 1 {
             Button("■", variant: "glassProminent", tint: #e5484d, tintOpacity: 0.85, size: 14, x: 370, y: 12, width: 36, height: 36, radius: 18,
                    onClick: { pillEnd = 1 })
@@ -96,17 +105,16 @@
         }
       }
       if pillAgent == 1 {
-        // O pedido fica em cima; o estado ("Pensando…", "Procurando na tela…") fica embaixo, menor.
-        Text("${pillDetail}", x: 58, y: 9, width: 288, height: 22, size: 14, weight: bold, vAlign: center, color: auto, wrap: ellipsis)
-        Text("${pillTitle}", x: 58, y: 31, width: 288, height: 18, size: 12, vAlign: center, color: auto, wrap: ellipsis)
+        // Use the current step in the compact bar, not a copy of the whole request.
+        Rectangle(x: 59, y: 26, width: 8, height: 8, radius: 4, background: #69aaff)
+        Text("${pillTitle}", x: 78, y: 8, width: 324, height: 44, size: 15, weight: bold, vAlign: center, color: auto, wrap: ellipsis)
         if pillLogLines > 0 {
           Text("${pillLog}", x: 58, y: 54, width: 348, height: Window.height - 58, size: 12, color: auto, wrap: word)
         }
-        Button("■", variant: "glassProminent", tint: #e5484d, tintOpacity: 0.85, size: 14, x: 370, y: 12, width: 36, height: 36, radius: 18,
-               onClick: { pillStop = 1; pillEnd = 1 })
       }
       if pillAgent == 2 {
-        Text("${pillDetail}", x: 58, y: 6, width: 200, height: Window.height - 12, size: 13, vAlign: center, color: auto, wrap: word)
+        Rectangle(x: 58, y: 26, width: 8, height: 8, radius: 4, background: #ffb44a)
+        Text("${pillDetail}", x: 74, y: 6, width: 190, height: Window.height - 12, size: 13, vAlign: center, color: auto, wrap: word)
         Button("Cancelar", variant: "glass", color: auto, size: 12, x: 272, y: 14, width: 64, height: 32, radius: 16,
                animateIn: "pop", transition: 220, onClick: { pillDecision = 2 })
         Button("Confirmar", variant: "glassProminent", tint: #1f6feb, tintOpacity: 0.85, size: 12, x: 340, y: 14, width: 66, height: 32, radius: 16,
@@ -119,7 +127,12 @@
                  onClick: { pillEnd = 1; pillAgentReset = 1 })
         } else {
           if pillOptCount == 0 {
-            Text("${pillDetail}", x: 58, y: 6, width: 256, height: Window.height - 12, size: 15, vAlign: center, color: auto, wrap: word)
+            if pillQuick == 2 {
+              Rectangle(x: 59, y: 26, width: 8, height: 8, radius: 4, background: #32ce9b)
+              Text("${pillDetail}", x: 76, y: 8, width: 244, height: 44, size: 15, weight: bold, vAlign: center, color: auto, wrap: ellipsis)
+            } else {
+              Text("${pillDetail}", x: 58, y: 6, width: 256, height: Window.height - 12, size: 15, vAlign: center, color: auto, wrap: word)
+            }
           } else {
             Text("${pillDetail}", x: 58, y: 6, width: 256, height: 48, size: 15, vAlign: center, color: auto, wrap: word)
           }

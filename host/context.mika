@@ -237,12 +237,21 @@ func void condense(old: String) {
 
 /// Remembers what was asked and answered, and the app the request named.
 pub func void record(request: &str, reply: &str) {
+    remember_exchange(request, reply, true)
+}
+
+/// Local requests keep follow-up context without triggering background LLM work.
+pub func void record_local(request: &str, reply: &str) {
+    remember_exchange(request, reply, false)
+}
+
+func void remember_exchange(request: &str, reply: &str, can_condense: bool) {
     mut long = None
     if let Ok(mut s) = STATE.lock() {
         load(&mut s)
         s.exchanges.push((short(request, 400), short(reply, 600), unix_now()))
         compact(&mut s)
-        if s.summary.len() > CONDENSE_AT {
+        if can_condense && s.summary.len() > CONDENSE_AT {
             long = Some(s.summary.clone())
         }
         if let Some(app) = mentioned(request) {
@@ -441,6 +450,20 @@ pub func isize target_window(text: &str) {
         }
     }
     return target
+}
+
+/// Reuse a running desktop app only on an exact, known process match.
+/// Never inspect browser tabs or infer a target from an arbitrary window title.
+#[cfg(target_os = "windows")]
+pub func Option<String> resume_desktop(name: &str) {
+    app = by_name(name)?
+    if app.programs.is_empty() || matches!(app.name, "Terminal" | "Explorador de Arquivos") {
+        return None
+    }
+    window = windows().into_iter().find(|w| app.programs.contains(&w.program.as_str()))?
+    if !activate(&window) { return None }
+    if let Ok(mut s) = STATE.lock() { s.acted = window.id }
+    return Some(app.name.to_owned())
 }
 
 /// Brings `name`'s window forward ("troca pro Chrome"); None when it is not open.

@@ -490,6 +490,8 @@ func Option<(isize, i32)> app_hicon(path: &[u16], size: i32) {
 /// Extracts the shell icon for `target` (an .exe or .lnk path) and shows it in the left slot
 /// of the pill for a few seconds while the app opens.
 pub func void set_app_icon(target: &str) {
+    // With Luna visible the renderer never draws the shell icon.
+    if MASCOT.load(Ordering::Relaxed) { return }
     resolved = if std::path::Path::new(target).is_absolute() {
         target.to_owned()
     } else {
@@ -3257,7 +3259,14 @@ func void update_pill_extra(b: &mut mui_runtime::native::SignalBridge<'_>) {
         return
     }
     agent = b.get_i32("pillAgent")
-    detail = b.get("pillDetail").unwrap_or_default().to_owned()
+    if agent == 0 {
+        typed = b.get("pillText").unwrap_or_default().trim()
+        quick = b.get_i32("pillMic") == 0 && !typed.is_empty() && crate::fastpath::instant_request(typed)
+        if b.get_i32("pillQuick") != i32::from(quick) {
+            b.set_i32("pillQuick", i32::from(quick))
+        }
+    }
+    detail = b.get("pillDetail").unwrap_or_default()
     want = if agent == 1 {
         match b.get_i32("pillLogLines") {
             0 => 0,
@@ -3266,9 +3275,11 @@ func void update_pill_extra(b: &mut mui_runtime::native::SignalBridge<'_>) {
     } else if agent == 0 && b.get_i32("pillMic") == 1 {
         text_extra(b.get("pillText").unwrap_or_default(), 236., 15.)
     } else if agent == 2 {
-        text_extra(&detail, 200., 13.)
+        text_extra(detail, 190., 13.)
+    } else if agent == 3 && b.get_i32("pillQuick") == 2 && b.get_i32("pillConverse") == 0 {
+        0
     } else if agent >= 3 {
-        text_extra(&detail, if b.get_i32("pillConverse") == 1 { 288. } else { 256. }, 15.)
+        text_extra(detail, if b.get_i32("pillConverse") == 1 { 288. } else { 256. }, 15.)
     } else {
         0
     }
@@ -3281,16 +3292,18 @@ func void update_pill_extra(b: &mut mui_runtime::native::SignalBridge<'_>) {
 /// Each exchange goes into the conversation the next request is read with.
 func void route_request(b: &mut mui_runtime::native::SignalBridge<'_>, text: &str) {
     import {fastpath} from crate
+    b.set_i32("pillQuick", 0)
     routed = crate::selfconfig::without_name(text)
     outcome = crate::selfconfig::run(&routed).unwrap_or_else(|| fastpath::run(&routed))
     match outcome {
         fastpath::Outcome::Opened(app) => {
             crate::journal::record(text, crate::journal::Kind::Done, &format!("Abriu {app}"))
-            said = format!("↗ {} {app}…", crate::i18n::tr("Abrindo"))
+            said = format!("{} {app}…", crate::i18n::tr("Abrindo"))
             crate::context::note_app(&app)
-            crate::context::record(text, &said)
-            crate::speech::speak(&said)
+            crate::context::record_local(text, &said)
+            crate::speech::speak_launch(&said)
             crate::cursor::note(&said)
+            b.set_i32("pillQuick", 2)
             b.set("pillDetail", said)
             b.set_i32("pillAgent", 3)
             b.set("pillText", "");
@@ -3301,8 +3314,8 @@ func void route_request(b: &mut mui_runtime::native::SignalBridge<'_>, text: &st
                 app = app.chars().take(27).collect::<String>() + "…"
             }
             let said = format!("Não achei “{app}” neste computador.")
-            crate::context::record(text, &said)
-            crate::speech::speak(&said)
+            crate::context::record_local(text, &said)
+            crate::speech::speak_launch(&said)
             b.set("pillDetail", said)
             b.set_i32("pillAgent", 3);
         }

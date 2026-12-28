@@ -50,7 +50,9 @@ Opens apps and sites, clicks and types, reads whole pages, switches tabs and wor
 <td width="50%" valign="top">
 
 ### ⚡ Instant fast path
-Simple commands (apps, sites, media, volume, math, time) run locally, without waiting for a model.
+Try **“open VS Code”**, **“abre o Excel”** or **“open YouTube”**. The **Local ↵** button appears for recognized launch requests. Press Enter or click it to run. The catalog loads in the background and refreshes after a minute of use. On Windows, Luna can bring a known running app forward. App launches use local Kokoro for spoken feedback when enabled and ready. Otherwise the bar shows the result silently.
+
+Media, volume, math and time also work locally. Multi-step requests still use the planner and its confirmation checks.
 
 </td>
 <td width="50%" valign="top">

@@ -163,6 +163,83 @@ func Option<PathBuf> office_path(display: &str, exe: &str) {
     return None
 }
 
+/// Short forms and common speech transcriptions. Targets always come from
+/// the installed catalog or a fixed system verb, never a user-supplied command.
+func &str app_alias(name: &str) {
+    return match name {
+        "vs code" | "vscode" | "v s code" | "visual studio code" | "visual code" | "vê esse code" => "visual studio code",
+        "obs" | "o b s" => "obs studio",
+        "chrome" | "google cromo" | "crome" => "google chrome",
+        "fire fox" | "mozilla firefox" => "firefox",
+        "spotfy" | "spot fai" | "spot ify" => "spotify",
+        "discórdia" | "dis cord" => "discord",
+        "what's app" | "whats app" | "whats" | "zap" | "wpp" => "whatsapp",
+        "telegram desktop" => "telegram",
+        "github desktop" | "git hub desktop" => "github desktop",
+        "ms teams" | "teams" => "microsoft teams",
+        "chat gpt" | "chat g p t" => "chatgpt",
+        "claude desktop" => "claude",
+        "bloco de nota" | "note pad" => "notepad",
+        "arquivos do windows" | "windows explorer" | "explorer de arquivos" => "explorer",
+        "calculadora do windows" => "calculadora",
+        _ => name,
+    }
+}
+
+func Option<&'static str> known_site(name: &str) {
+    return Some(match name {
+        "youtube" | "you tube" | "yt" => "https://www.youtube.com/",
+        "youtube music" => "https://music.youtube.com/",
+        "gmail" | "g mail" => "https://mail.google.com/",
+        "google" => "https://www.google.com/",
+        "drive" | "google drive" => "https://drive.google.com/",
+        "google docs" => "https://docs.google.com/",
+        "google sheets" | "planilhas google" => "https://sheets.google.com/",
+        "google agenda" | "google calendar" => "https://calendar.google.com/",
+        "github" | "git hub" => "https://github.com/",
+        "whatsapp web" | "whats app web" | "whatsapp" => "https://web.whatsapp.com/",
+        "telegram web" | "telegram" => "https://web.telegram.org/",
+        "discord" => "https://discord.com/app",
+        "spotify" => "https://open.spotify.com/",
+        "notion" => "https://www.notion.so/",
+        "reddit" => "https://www.reddit.com/",
+        "twitch" => "https://www.twitch.tv/",
+        "netflix" => "https://www.netflix.com/",
+        "instagram" => "https://www.instagram.com/",
+        "chatgpt" | "chat gpt" => "https://chatgpt.com/",
+        "claude" => "https://claude.ai/",
+        _ => return None,
+    })
+}
+
+func Option<String> site_url(name: &str) {
+    return known_site(name).map(str::to_owned).or_else(|| crate::history::site(name))
+}
+
+func &str spoken_base(name: &str) {
+    let name = without_possessive(name)
+    if let Some((head, last)) = name.rsplit_once(' ') {
+        if TRAILING_NOISE.contains(&last) {
+            return head.trim()
+        }
+    }
+    return name
+}
+
+/// Look only at the in-memory catalog. A live transcript must never launch
+/// anything, enumerate windows or read browsing history.
+pub func bool instant_request(text: &str) {
+    if text.len() > 144 || touches_secrets(text) { return false }
+    let Some(raw) = app_name(text) else { return false }
+    name = app_alias(spoken_base(&raw))
+    if !simple_name(name) { return false }
+    if known_site(name).is_some() || BROWSER.contains(&name) { return true }
+    #[cfg(target_os = "windows")]
+    if builtin(name).is_some() { return true }
+    key = office(name).map(|pair| pair.0).unwrap_or(name)
+    return APPS.get().and_then(|lock| lock.read().ok()).is_some_and(|index| index.lookup(key, false).is_some())
+}
+
 /// The program to start for a name, with what to show: the default browser, a Windows app, or
 /// a Start menu shortcut. `None` when nothing matches.
 func Option<(String, String)> resolve(name: &str) {
@@ -172,11 +249,8 @@ func Option<(String, String)> resolve(name: &str) {
         }
         return Some(("Microsoft Edge".into(), "microsoft-edge:".into()))
     }
-    if let Some((display, exe)) = office(name) {
-        #[cfg(target_os = "windows")]
-        if let Some(path) = office_path(display, exe) {
-            return Some((display.to_owned(), path.to_string_lossy().into_owned()))
-        }
+    let name = app_alias(name)
+    if let Some((display, _)) = office(name) {
         if let Some((label, path)) = find_installed(&display.to_lowercase()) {
             return Some((label, path.to_string_lossy().into_owned()))
         }
@@ -184,6 +258,7 @@ func Option<(String, String)> resolve(name: &str) {
     if let Some((display, target)) = builtin(name) {
         return Some((display.into(), target.into()))
     }
+    if !simple_name(name) { return None }
     return find_installed(name).map(|(display, path)| (display, path.to_string_lossy().into_owned()))
 }
 
@@ -222,6 +297,10 @@ func Option<(&'static str, &'static str)> builtin(name: &str) {
             ("Configurações", "ms-settings:")
         }
         "terminal" | "prompt de comando" => ("Terminal", "wt.exe"),
+        "ferramenta de captura" | "snipping tool" => ("Captura", "snippingtool.exe"),
+        "camera" | "câmera" => ("Câmera", "microsoft.windows.camera:"),
+        "fotos" | "photos" => ("Fotos", "ms-photos:"),
+        "relogio" | "relógio" | "clock" => ("Relógio", "ms-clock:"),
         "edge" | "microsoft edge" => ("Microsoft Edge", "microsoft-edge:"),
         "gerenciador de tarefas" | "task manager" => ("Gerenciador de Tarefas", "taskmgr.exe"),
         _ => return None,
@@ -243,7 +322,7 @@ func void shortcuts(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return }
     for entry in entries.flatten() {
         path = entry.path()
-        if path.is_dir() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             if depth > 0 {
                 shortcuts(&path, depth - 1, out);
             }
@@ -253,66 +332,197 @@ func void shortcuts(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Best Start menu match: same name, then a name that starts with it, then one with it as whole
-/// words ("code" finds "Visual Studio Code", "dia" never finds "Windows Media Player").
-func Option<(String, PathBuf)> find_installed(name: &str) {
-    #[cfg(target_os = "windows")]
-    let all = {
-        // Reuse a scan across aliases, follow-ups and planner steps.
-        type Links = std::sync::Arc<Vec<(String, PathBuf)>>
-        static INDEX: std::sync::Mutex<Option<(std::time::Instant, Links)>> = std::sync::Mutex::new(None)
-        mut cached = INDEX.lock().ok()?
-        if let Some((_, links)) = cached.as_ref().filter(|(when, _)| when.elapsed() < std::time::Duration::from_secs(20)) {
-            links.clone()
-        } else {
-        stem = |p: &PathBuf| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
-        mut links = Vec::new()
-        for dir in start_menu_dirs() {
-            shortcuts(&dir, 3, &mut links);
+/// A snapshot is read-only once published. No filesystem work under the lock.
+#[derive(Clone)]
+struct AppIndex {
+    entries: Vec<(String, PathBuf, String)>,
+    exact: std::collections::HashMap<String, usize>,
+    compact: std::collections::HashMap<String, Option<usize>>,
+    built: std::time::Instant,
+}
+
+func String app_key(s: &str) {
+    return crate::safety::fold(s).split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+func bool simple_name(name: &str) {
+    return name.len() <= 96 && !name.is_empty()
+        && name.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '+' | '&' | '(' | ')'))
+}
+
+impl AppIndex {
+    func Self new(items: Vec<(String, PathBuf)>) {
+        mut index = Self {
+            entries: Vec::new(), exact: std::collections::HashMap::new(),
+            compact: std::collections::HashMap::new(), built: std::time::Instant::now(),
         }
-        found: Links = std::sync::Arc::new(links.into_iter().map(|p| (stem(&p), p)).collect())
-        *cached = Some((std::time::Instant::now(), found.clone()))
-        found
-        }
+        index.extend(items)
+        return index
     }
-    #[cfg(not(target_os = "windows"))]
-    all: Vec<(String, PathBuf)> = crate::apps::installed()
-    // Shortcuts nobody means by a short name: these open only when asked for by their own words.
-    const ONLY_BY_NAME: [&str; 9] =
-        ["media player", "command prompt for vs", "native tools", "cross tools", "readme", "documentation", "website", "manual", "release notes"]
-    skip = |lower: &str| {
-        lower.contains("uninstall")
-            || lower.contains("desinstalar")
-            || ONLY_BY_NAME.iter().any(|w| lower.contains(w) && !name.contains(w))
-    }
-    words = |s: &str| s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
-    wanted = words(name)
-    if wanted.chars().count() < 2 {
-        return None
-    }
-    for rank in 0..3 {
-        for (display, p) in all.iter() {
-            let lower = display.to_lowercase()
-            if skip(&lower) {
+
+    func void extend(&mut self, items: Vec<(String, PathBuf)>) {
+        for (display, path) in items {
+            key = app_key(&display)
+            if key.is_empty() || ["uninstall", "desinstal", "remove ", "installer", "setup", "instalador"].iter().any(|part| key.contains(part)) {
                 continue
             }
-            spoken = words(&lower)
-            hit = match rank {
-                0 => lower == name || spoken == wanted,
-                1 => wanted.chars().count() >= 3 && (spoken.starts_with(&format!("{wanted} ")) || spoken == wanted),
-                _ => wanted.chars().count() >= 4 && format!(" {spoken} ").contains(&format!(" {wanted} ")),
+            i = self.entries.len()
+            if self.exact.contains_key(&key) {
+                continue
             }
-            if hit {
-                return Some((display.clone(), p.clone()))
+            self.exact.insert(key.clone(), i)
+            self.compact.entry(key.replace(' ', "")).and_modify(|slot| *slot = None).or_insert(Some(i))
+            self.entries.push((display, path, key))
+        }
+    }
+
+    func Option<usize> lookup(&self, name: &str, partial: bool) {
+        if !simple_name(name) { return None }
+        key = app_key(name)
+        n = key.chars().count()
+        if n < 2 { return None }
+        if let Some(i) = self.exact.get(&key) { return Some(*i) }
+        if n < 3 { return None }
+        if let Some(i) = self.compact.get(&key.replace(' ', "")) { return *i }
+        if !partial { return None }
+        // Avoid choosing between several apps with the same prefix. Never
+        // allow a developer shell or help link to win an abbreviated request.
+        prefix = format!("{key} ")
+        needle = format!(" {key} ")
+        suffix = format!(" {key}")
+        mut best = None
+        mut rank = 0
+        for (i, (_, _, candidate)) in self.entries.iter().enumerate() {
+            score = if candidate.starts_with(&prefix) { 2 }
+                else if n >= 4 && (candidate.ends_with(&suffix) || candidate.contains(&needle)) { 1 }
+                else { continue }
+            if ["media player", "command prompt", "native tools", "cross tools", "readme", "documentation", "website", "manual", "release notes", "developer shell", "powershell"].iter().any(|w| candidate.contains(w)) {
+                continue
+            }
+            if score > rank {
+                rank = score
+                best = Some(i)
+            } else if score == rank {
+                best = None
+            }
+        }
+        return best
+    }
+}
+
+/// Packaged apps such as WhatsApp are often absent from both Start-menu
+/// directories. Only trust AUMIDs returned by Windows, never spoken paths.
+#[cfg(target_os = "windows")]
+func void packaged_apps(items: &mut Vec<(String, PathBuf)>) {
+    import { CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED } from windows::Win32::System::Com
+    import { SHGetKnownFolderItem, FOLDERID_AppsFolder, KF_FLAG_DEFAULT, IShellItem, IEnumShellItems, BHID_EnumItems, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING } from windows::Win32::UI::Shell
+
+    func Option<String> shell_name(item: &IShellItem, kind: SIGDN) {
+        unsafe {
+            raw = item.GetDisplayName(kind).ok()?
+            value = raw.to_string().ok()
+            CoTaskMemFree(Some(raw.0 as *const _))
+            return value
+        }
+    }
+
+    unsafe {
+        if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() { return }
+        struct Apartment;
+        impl Drop for Apartment {
+            func void drop(&mut self) { unsafe { CoUninitialize() } }
+        }
+        _apartment = Apartment
+        let Ok(folder) = SHGetKnownFolderItem::<IShellItem>(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None) else { return }
+        let Ok(entries) = folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) else { return }
+        loop {
+            mut next = [None]
+            if entries.Next(&mut next, None).is_err() { break }
+            let Some(item) = next[0].take() else { break }
+            let Some(id) = shell_name(&item, SIGDN_PARENTRELATIVEPARSING) else { continue }
+            let Some((family, app)) = id.split_once('!') else { continue }
+            if !family.contains('_') || app.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '!')) {
+                continue
+            }
+            if let Some(label) = shell_name(&item, SIGDN_NORMALDISPLAY) {
+                items.push((label, PathBuf::from(format!("shell:AppsFolder\\{id}"))))
             }
         }
     }
-    return None
+}
+
+func AppIndex scan_apps() {
+    #[cfg(target_os = "windows")]
+    {
+        mut links = Vec::new()
+        for dir in start_menu_dirs() {
+            shortcuts(&dir, 3, &mut links)
+        }
+        links.sort()
+        mut items: Vec<(String, PathBuf)> = links.into_iter().filter_map(|p| {
+            label = p.file_stem()?.to_string_lossy().into_owned()
+            Some((label, p))
+        }).collect()
+        for key in ["word", "excel", "powerpoint", "outlook", "onenote", "access", "visio", "project", "publisher",
+                    "libreoffice", "writer", "libreoffice calc", "impress", "libreoffice draw", "libreoffice base", "libreoffice math", "onlyoffice"] {
+            if let Some((label, exe)) = office(key) {
+                if let Some(path) = office_path(label, exe) {
+                    items.insert(0, (label.to_owned(), path))
+                }
+            }
+        }
+        return AppIndex::new(items)
+    }
+    #[cfg(not(target_os = "windows"))]
+    return AppIndex::new(crate::apps::installed())
+}
+
+static APPS: std::sync::OnceLock<std::sync::RwLock<std::sync::Arc<AppIndex>>> = std::sync::OnceLock::new()
+static REFRESHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false)
+
+pub func void warm_apps() {
+    import { Ordering } from @atomic
+    if REFRESHING.swap(true, Ordering::AcqRel) { return }
+    if std::thread::Builder::new().name("moonfall-app-index".into()).spawn(|| {
+        // Publish shortcuts first. A cold Windows Shell enumeration can take
+        // a second and should never hold a lock needed by the bar.
+        initial = APPS.get().is_none()
+        lock = APPS.get_or_init(|| std::sync::RwLock::new(std::sync::Arc::new(scan_apps())))
+        mut next = if initial {
+            lock.read().map(|current| (**current).clone()).unwrap_or_else(|_| scan_apps())
+        } else {
+            scan_apps()
+        }
+        #[cfg(target_os = "windows")]
+        {
+            mut packaged = Vec::new()
+            packaged_apps(&mut packaged)
+            next.extend(packaged)
+        }
+        if let Ok(mut current) = lock.write() {
+            *current = std::sync::Arc::new(next)
+        }
+        REFRESHING.store(false, Ordering::Release)
+    }).is_err() {
+        REFRESHING.store(false, Ordering::Release)
+    }
+}
+
+func Option<(String, PathBuf)> find_installed(name: &str) {
+    lock = APPS.get_or_init(|| std::sync::RwLock::new(std::sync::Arc::new(scan_apps())))
+    index = lock.read().ok()?.clone()
+    if index.built.elapsed() >= std::time::Duration::from_secs(60) {
+        warm_apps()
+    }
+    i = index.lookup(name, true)?
+    let (label, path, _) = &index.entries[i]
+    return Some((label.clone(), path.clone()))
 }
 
 func Option<String> app_name(text: &str) {
     mut t = text.trim().trim_end_matches(['.', '!', '?']).to_lowercase()
-    for polite in ["por favor", "de favor", "de favore", "please"] {
+    for polite in ["por favor", "de favor", "de favore", "please", "pra mim", "para mim", "for me"] {
         if let Some(s) = t.strip_suffix(polite) {
             t = s.trim_end_matches([' ', ',']).to_owned()
         }
@@ -321,7 +531,7 @@ func Option<String> app_name(text: &str) {
         }
     }
     let t = t.replace(',', "")
-    rest = ["abre pra mim ", "abra pra mim ", "abre ", "abrir ", "abra ", "inicia ", "iniciar ", "open ", "launch ", "start ", "inicie ", "abra o aplicativo ", "execute ", "abrir la ", "abrir el ", "abre el ", "abre la ", "ouvre ", "ouvrir ", "öffne ", "offne ", "apri ", "открой "]
+    rest = ["pode abrir pra mim ", "pode abrir ", "consegue abrir ", "quero abrir ", "me abre ", "poderia abrir ", "can you open ", "could you open ", "please launch ", "puedes abrir ", "abre pra mim ", "abra pra mim ", "abre ", "abrir ", "abra ", "inicia ", "iniciar ", "open ", "launch ", "start ", "inicie ", "abra o aplicativo ", "execute ", "abrir la ", "abrir el ", "abre el ", "abre la ", "ouvre ", "ouvrir ", "öffne ", "offne ", "apri ", "открой "]
         .iter()
         .find_map(|p| t.strip_prefix(p))?
     let rest = ["o app ", "o aplicativo ", "the app ", "app ", "aplicativo ", "o ", "a ", "os ", "as ", "the ", "el ", "la ", "le ", "il "]
@@ -456,7 +666,7 @@ pub func Outcome run(text: &str) {
     }
     // "abre o X no meu navegador": a site, in the default browser. Handled here, never by the planner.
     if let Some(site) = site_in_browser(&name) {
-        if let Some(url) = crate::history::site(without_possessive(site)) {
+        if let Some(url) = site_url(without_possessive(site)) {
             if open_url(&url) {
                 host = url.split("://").nth(1).unwrap_or(&url).trim_start_matches("www.").to_owned()
                 return Outcome::Opened(host)
@@ -464,11 +674,16 @@ pub func Outcome run(text: &str) {
         }
         return Outcome::NotFound(site.to_owned())
     }
+    padded = format!(" {name} ")
     compound = [" e ", " and ", " então ", " depois ", " no ", " na ", " com ", " para ", " pra "]
         .iter()
-        .any(|w| format!(" {name} ").contains(w))
+        .any(|w| padded.contains(w))
     if (compound && office(&name).is_none()) || name.split_whitespace().count() > 4 {
         return Outcome::Unsupported
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(label) = crate::context::resume_desktop(app_alias(spoken_base(&name))) {
+        return Outcome::Opened(label)
     }
     if let Some((display, target)) = resolve_spoken(&name) {
         if launch(&target) {
@@ -477,12 +692,16 @@ pub func Outcome run(text: &str) {
         }
         return Outcome::NotFound(display)
     }
+    if let Some((display, _)) = office(spoken_base(&name)) {
+        return Outcome::NotFound(display.to_owned())
+    }
     // A name that is no app: the site this PC's browsers visit by that name, as on macOS.
-    if let Some(url) = crate::history::site(without_possessive(&name)) {
+    if let Some(url) = site_url(app_alias(spoken_base(&name))) {
         if open_url(&url) {
             let host = url.split("://").nth(1).unwrap_or(&url).trim_start_matches("www.").to_owned()
             return Outcome::Opened(host)
         }
+        return Outcome::NotFound(name)
     }
     return Outcome::Unsupported
 }
@@ -1352,6 +1571,54 @@ mod actions {
 #[cfg(test)]
 mod action_tests {
     import {parse, Action, Media, Volume} from super::actions
+
+    #[test]
+    func void package_labels_are_searchable_but_ids_are_not_commands() {
+        mut index = super::AppIndex::new(Vec::new())
+        target = std::path::PathBuf::from(r"shell:AppsFolder\Example_Publisher!App")
+        index.extend(vec![("Example Desktop".to_owned(), target.clone())])
+        assert_eq!(index.lookup("ExampleDesktop", false), Some(0))
+        assert_eq!(index.entries[0].1, target)
+        assert_eq!(index.lookup("shell:AppsFolder\\Example_Publisher!App", true), None)
+    }
+
+    #[test]
+    func void installed_index_prefers_real_names_and_rejects_collisions() {
+        entries = ["Visual Studio Code", "Code", "Visual Studio Installer", "Visual Studio Preview",
+                   "Desinstalar o Telegram", "Uninstall Browser", "OBS Studio", "OBS Studio Manual",
+                   "Power Tools", "PowerTools", "Editor de vídeo", "Blender 5.3", "Win Tools Command Prompt"]
+        index = super::AppIndex::new(entries.iter().map(|name| (name.to_string(), std::path::PathBuf::from(*name))).collect())
+        label = |name: &str| index.lookup(name, true).map(|i| index.entries[i].0.as_str())
+        assert_eq!(label("Code"), Some("Code"))
+        assert_eq!(label("visualstudiocode"), Some("Visual Studio Code"))
+        assert_eq!(label("editor de video"), Some("Editor de vídeo"))
+        assert_eq!(label("Power Tools"), Some("Power Tools"))
+        assert_eq!(label("powertools"), Some("PowerTools"))
+        assert_eq!(label("OBS"), Some("OBS Studio"))
+        assert_eq!(label("blender"), Some("Blender 5.3"))
+        for invalid in ["visual studio", "powe rtools", "telegram", "browser", "win tools", "vis", "co", "../code", "Code /x", "Code.exe", "code;calc", "C:\\Code", ""] {
+            assert_eq!(label(invalid), None, "{invalid}")
+        }
+        assert_eq!(index.lookup("blender", false), None)
+    }
+
+    #[test]
+    func void short_commands_do_not_match_compound_requests() {
+        for (request, target) in [("Pode abrir o VS Code pra mim?", "visual studio code"),
+                                  ("Could you open OBS?", "obs studio"), ("Abre o whats app", "whatsapp"),
+                                  ("abre a calculadora do windows", "calculadora"), ("puedes abrir el Chrome", "google chrome")] {
+            raw = super::app_name(request).unwrap()
+            assert_eq!(super::app_alias(&raw), target, "{request}")
+        }
+        for request in ["abre o YouTube", "open Google Drive", "pode abrir o Gmail por favor", "ouvre youtube"] {
+            assert!(super::instant_request(request), "{request}")
+        }
+        for request in ["não abra o youtube", "abre o YouTube e pesquise", "open Gmail and reply", "abre minha senha", "abra o Chrome --incognito", "abra o github.com/script", "apague o Word", "open ../word"] {
+            assert!(!super::instant_request(request), "{request}")
+        }
+        assert_eq!(super::known_site("git hub"), Some("https://github.com/"))
+        assert!(super::known_site("github/evil").is_none())
+    }
 
     #[test]
     func void secrets_are_whole_words() {

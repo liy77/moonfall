@@ -229,7 +229,7 @@ func bool local_ready() {
 
 /// Kokoro on this PC: each sentence plays as soon as it is made while the next one is made.
 /// If the model fails, the reply goes to the xAI voice instead.
-func void say_local(text: &str, on_error: Option<Arc<Mutex<Option<String>>>>) {
+func void say_local(text: &str, on_error: Option<Arc<Mutex<Option<String>>>>, allow_cloud: bool) {
     text: String = text.split_whitespace().collect::<Vec<_>>().join(" ")
     if text.is_empty() {
         return
@@ -277,7 +277,7 @@ func void say_local(text: &str, on_error: Option<Arc<Mutex<Option<String>>>>) {
                 Err(message) => {
                     if !spoke {
                         drop(tx)
-                        if on_error.is_none() && crate::providers::xai_key().is_some() {
+                        if allow_cloud && on_error.is_none() && crate::providers::xai_key().is_some() {
                             voice = VOICE.lock().map(|v| v.clone()).unwrap_or_default()
                             say(&text, voice, on_error);
                         } else if let Some(slot) = on_error {
@@ -302,12 +302,19 @@ func void warm_local() {
     }
 }
 
+/// App launches do not send app names to a cloud voice or use a cloud fallback.
+pub func void speak_launch(text: &str) {
+    if ENABLED.load(Ordering::SeqCst) && local_ready() {
+        say_local(text, None, false)
+    }
+}
+
 /// Reads a reply aloud when the person turned spoken replies on.
 pub func void speak(text: &str) {
     let said = text.trim_start_matches(['✎', '↗', '↓', '↑', '■', ' '])
     if ENABLED.load(Ordering::SeqCst) {
         if local_ready() {
-            say_local(said, None)
+            say_local(said, None, true)
             return
         }
         voice = VOICE.lock().map(|v| v.clone()).unwrap_or_default()
@@ -530,7 +537,7 @@ impl SpeechHost {
                     b.set("ttsNote", "Baixe o Kokoro em Ajustes › Voz.");
                 } else {
                     b.set("ttsNote", "")
-                    say_local("Oi! Eu sou a Luna. O que vamos fazer hoje?", Some(slot));
+                    say_local("Oi! Eu sou a Luna. O que vamos fazer hoje?", Some(slot), false);
                 }
                 return
             }
