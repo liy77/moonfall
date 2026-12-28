@@ -1,0 +1,1641 @@
+  = screen
+    Luna
+    Escolher um modelo
+    Bom dia
+    Em que posso ajudar?
+    Minha agenda de hoje
+    Fotos de praia
+    Timer de 5 minutos
+    O que você faz?
+    Escolha um modelo para conversar sobre qualquer assunto. Sem ele, eu já faço as coisas do iPhone.
+> people Ana Souza|11 91111-1111,Ana Lima|11 92222-2222
+> tap Conversas
+    MoonFall
+    Nova conversa
+    Ajustes
+    Suas conversas aparecem aqui.
+> tap Ajustes
+  = screen
+    MODELO
+    Quem responde
+    Escolher
+    Modo Auto
+    Desligado
+    O que você escreve vai do iPhone direto para quem responde. Sem um modelo, a Luna só faz as coisas do iPhone.
+    LUNA
+    Aprovações
+    No importante
+    Habilidades
+    14
+    Ferramentas MCP
+    Memória
+    Contexto
+    VOZ
+    Atender por “Ei Luna”
+    Falar as respostas
+    Voz
+    Automática
+    Velocidade
+    Com “Ei Luna” o microfone fica ligado, também com outro app aberto ou a tela bloqueada, e gasta mais bateria. A espera pelo nome não sai do iPhone. Abra o MoonFall uma vez depois de reiniciar ou de fechar o app.
+    GERAL
+    Idioma
+    O do iPhone
+    Aparência
+    Permissões
+    Microfone, contatos, calendário, lembretes e fotos, nos Ajustes do iPhone.
+    CONVERSAS
+    Apagar todas as conversas
+    As conversas ficam só neste iPhone, e as chaves, no Keychain dele.
+    MoonFall 0.1.0
+> tap Quem responde, Escolher
+  = screen
+    Auto
+    O Jev escolhe o melhor para cada pergunta
+    NA INTERNET
+    Grok Build
+    ChatGPT (seu plano)
+    Google Gemini
+    Anthropic
+    OpenAI Compatible
+    OpenRouter
+    DeepSeek
+    Groq
+    Moonshot Kimi
+    Fireworks
+    NO SEU COMPUTADOR OU SERVIDOR
+    Ollama
+    LM Studio
+    Outro endereço
+> tap Anthropic
+  set provider = anthropic
+  set auto = 0
+  = screen
+    CHAVE
+    Criar uma chave no site
+    Fica no Keychain deste iPhone e só vai para este endereço.
+    Salvar
+> field 0 chave
+    (secret)
+> tap Salvar
+  keep the key of anthropic
+  = screen
+    Ajustes
+    MODELO
+    Quem responde
+    Chave
+    Salva
+    Modelo
+    claude-haiku-5-5
+    Esforço
+    Padrão do modelo
+    Modo Auto
+    Desligado
+    O que você escreve vai do iPhone direto para quem responde. Sem um modelo, a Luna só faz as coisas do iPhone.
+    LUNA
+    Aprovações
+    No importante
+    Habilidades
+    14
+    Ferramentas MCP
+    Memória
+    Contexto
+    VOZ
+    Atender por “Ei Luna”
+    Falar as respostas
+    Voz
+    Automática
+    Velocidade
+    Com “Ei Luna” o microfone fica ligado, também com outro app aberto ou a tela bloqueada, e gasta mais bateria. A espera pelo nome não sai do iPhone. Abra o MoonFall uma vez depois de reiniciar ou de fechar o app.
+    GERAL
+    Idioma
+    O do iPhone
+    Aparência
+    Permissões
+    Microfone, contatos, calendário, lembretes e fotos, nos Ajustes do iPhone.
+    CONVERSAS
+    Apagar todas as conversas
+    As conversas ficam só neste iPhone, e as chaves, no Keychain dele.
+    MoonFall 0.1.0
+> tap Voltar
+  = screen
+    Luna
+    Bom dia
+    Em que posso ajudar?
+    Minha agenda de hoje
+    Fotos de praia
+    Timer de 5 minutos
+    O que você faz?
+> write me conta como está o meu dia e depois avisa a Ana
+    me conta como está o meu dia e depois avisa a Ana
+> tap Enviar
+  name chat 0: me conta como está o meu dia e depois…
+  ASK anthropic 1 https://api.anthropic.com/v1 claude-haiku-5-5 [] 20: me conta como está o meu dia e depois avisa a Ana
+    me conta como está o meu dia e depois…
+    Pensando…
+> tool read_calendar date=2026-12-28;days=2
+  AGENDA 20261228 2
+  tool read_calendar gave: 2026-12-28 09:00 | Dentista
+2026-12-29 14:30 | Reunião
+
+    Agenda
+> part Você tem dentista.
+    Você tem dentista.
+> tool send_message to=Ana;text=Estou a caminho!;app=whatsapp
+  contacts: Ana
+    Qual deles?
+    Ana Souza
+    11 91111-1111
+    Ana Lima
+    11 92222-2222
+    Nenhum
+> tap Ana Lima, 11 92222-2222
+  MESSAGE 11 92222-2222 [Estou a caminho!] 1
+> idle 30
+  tool send_message gave: The message to Ana Lima (11 92222-2222) is on the screen, ready. The person presses send.
+    Mensagem
+> answer Pronto, é só enviar.
+    Você tem dentista.Pronto, é só enviar.
+> people Pedro Reis|11 93333-3333
+> write preciso falar com o Pedro sobre a festa
+    preciso falar com o Pedro sobre a festa
+> tap Enviar
+  ASK anthropic 1 https://api.anthropic.com/v1 claude-haiku-5-5 [] 20: preciso falar com o Pedro sobre a festa
+    Pensando…
+> tool place_call to=Pedro
+  contacts: Pedro
+    Ligar para Pedro Reis?
+    11 93333-3333
+    Não
+    Permitir
+    Permitir sempre
+> tap Não
+  tool place_call: refused
+    Pensando…
+> answer Tudo bem, não liguei.
+    Tudo bem, não liguei.
+> tap Conversar por voz
+  listen
+  = screen
+    Pode falar
+> heard pode falar com o Pedro sobre a festa agora
+  ASK anthropic 1 https://api.anthropic.com/v1 claude-haiku-5-5 [] 20: pode falar com o Pedro sobre a festa agora
+    Pensando…
+    pode falar com o Pedro sobre a festa agora
+> tool place_call to=Pedro
+  contacts: Pedro
+  say more: Ligar para Pedro Reis?
+  listen
+    Pode falar
+    Ligar para Pedro Reis?
+    11 93333-3333
+    Não
+    Permitir
+    Permitir sempre
+> heard pode sim
+  CALL 11 93333-3333
+    Pensando…
+    pode sim
+> idle 30
+  tool place_call gave: The call to Pedro Reis (11 93333-3333) is on the screen. iOS asks the person to confirm it.
+> answer A ligação está na tela.
+  say more: A ligação está na tela. 
+  listen
+    Pode falar
+    A ligação está na tela. 
+> post 13
+> tap Voltar para a conversa
+  = screen
+    me conta como está o meu dia e depois…
+    claude-haiku-5-5
+    me conta como está o meu dia e depois avisa a Ana
+    Agenda
+    Mensagem
+    Você tem dentista.Pronto, é só enviar.
+    preciso falar com o Pedro sobre a festa
+    Tudo bem, não liguei.
+    pode falar com o Pedro sobre a festa agora
+    Ligação
+    A ligação está na tela.
+> people 
+> write fala com o Zé sobre amanhã
+    fala com o Zé sobre amanhã
+> tap Enviar
+  ASK anthropic 1 https://api.anthropic.com/v1 claude-haiku-5-5 [] 20: fala com o Zé sobre amanhã
+    Pensando…
+> tool send_message to=Zé;text=Oi
+  contacts: Zé
+  tool send_message failed: Nobody in the contacts is called Zé.
+> tool add_event title=Festa;date=amanhã
+  tool add_event failed: date has to be a day as YYYY-MM-DD.
+    Novo compromisso
+> tool fly_away
+  tool fly_away failed: There is no such tool.
+    fly_away
+> tool add_event title=Festa;date=2027-01-02;time=20:00
+  EVENT [Festa] 20270102 1200
+  tool add_event gave: It is in the calendar. The person can undo it below your answer.
+> answer Marquei a festa.
+    Marquei a festa.
+    Desfazer
+> tap Desfazer
+  UNDO
+    Pronto, tirei da agenda.
+> write quero ver o mar e mostrar para a minha mãe
+    quero ver o mar e mostrar para a minha mãe
+> tap Enviar
+  ASK anthropic 1 https://api.anthropic.com/v1 claude-haiku-5-5 [] 20: quero ver o mar e mostrar para a minha mãe
+    Pensando…
+> tool send_photos numbers=1
+  tool send_photos failed: No photos were found in this conversation yet: use find_photos first.
+    Envio de fotos
+> tool find_photos subjects=beach|sea
+  PHOTOS [beach=beach,sand,shore sea=ocean,sea,wave,beach] 0 0
+  tool find_photos gave: 8 photos, numbered from 1, are shown to the person under your answer.
+    Busca de fotos
+> tool send_photos numbers=2|4;text=Olha!
+    Enviar 2 fotos?
+    Olha!
+    Não
+    Permitir
+    Permitir sempre
+> tap Permitir
+  SEND PHOTOS to [] [Olha!]: 2 4
+    Pensando…
+> idle 30
+  tool send_photos gave: The photos are on the screen, ready. The person chooses the app and who gets them.
+> answer Escolha para quem.
+    Escolha para quem.
+    Enviar fotos
+    Ver todas
+> tap Enviar fotos
+  = screen
+    8 fotos
+> tap Foto 3
+    1
+    Enviar 1
+> tap Foto 1
+    2
+    Enviar 2
+> tap Foto 3
+    Enviar 1
+> tap Enviar 1
+  SEND PHOTOS to [] []: 1
+> tap Voltar
+  = screen
+    me conta como está o meu dia e depois…
+    claude-haiku-5-5
+    me conta como está o meu dia e depois avisa a Ana
+    Agenda
+    Mensagem
+    Você tem dentista.Pronto, é só enviar.
+    preciso falar com o Pedro sobre a festa
+    Tudo bem, não liguei.
+    pode falar com o Pedro sobre a festa agora
+    Ligação
+    A ligação está na tela.
+    fala com o Zé sobre amanhã
+    Novo compromisso
+    fly_away
+    Marquei a festa.
+    Pronto, tirei da agenda.
+    quero ver o mar e mostrar para a minha mãe
+    Envio de fotos
+    Busca de fotos
+    Escolha para quem.
+    Enviar fotos
+    Ver todas
+> write manda as 3 primeiras fotos para a mãe
+    manda as 3 primeiras fotos para a mãe
+> tap Enviar
+  ASK anthropic 1 https://api.anthropic.com/v1 claude-haiku-5-5 [] 20: manda as 3 primeiras fotos para a mãe
+    Pensando…
+> answer Não achei a mãe nos contatos.
+    Não achei a mãe nos contatos.
+> write abre a loja e faz a lista de compras para mim
+    abre a loja e faz a lista de compras para mim
+> tap Enviar
+  ASK anthropic 1 https://api.anthropic.com/v1 claude-haiku-5-5 [] 20: abre a loja e faz a lista de compras para mim
+    Pensando…
+> tool open_app name=Foobar
+  tool open_app failed: MoonFall does not know the address of Foobar, and iOS opens apps only by it. Offer its website with open_page.
+    Abrir app
+> tool open_app name=Mercado Livre
+  OPEN meli:// []
+    Abrir app…
+> idle 30
+  tool open_app gave: Mercado Livre is open.
+    Abrir app ×2
+    Pensando…
+> front 0
+> tool open_app name=Shopee
+  tool open_app failed: The person has another app on the screen or the phone is locked, and iOS opens nothing from there. Ask them to open MoonFall, and then try again.
+    Abrir app ×3
+> front 1
+> tool set_timer seconds=300
+  TIMER [Timer] 300
+  tool set_timer gave: Saved.
+    Timer
+> tool flashlight on=1
+  TORCH 1
+  tool flashlight gave: It is on.
+    Lanterna
+> tool copy_text text=pão, leite
+  COPY pão, leite
+  tool copy_text gave: It is in the clipboard.
+    Texto copiado
+> tool remember fact=Prefere leite de aveia
+  memory 0: text = Prefere leite de aveia
+  tool remember gave: Kept.
+    Memória
+> tool use_skill name=Traduzir
+  tool use_skill gave: Translate what the person sends. When they did not say into which language: into Portuguese if it is in another one, otherwise into English. Give the translation first and alone, ready to copy, keeping tone, names, numbers and formatting. Add one short note only when a word has no good equivalent or the tone could be misread.
+    Habilidade
+> tool choose question=Qual mercado?;options=O da esquina|O do shopping
+    Qual mercado?
+    O da esquina
+    O do shopping
+> tap O do shopping
+  ASK anthropic 1 https://api.anthropic.com/v1 claude-haiku-5-5 [] 20: O do shopping
+    Pensando…
+> answer Combinado.
+    Combinado.
+> tap Conversas
+    MoonFall
+    Nova conversa
+    Ajustes
+    Hoje
+> tap Ajustes
+  = screen
+    MODELO
+    Quem responde
+    Anthropic
+    Chave
+    Salva
+    Modelo
+    Esforço
+    Padrão do modelo
+    Modo Auto
+    Desligado
+    O que você escreve vai do iPhone direto para quem responde. Sem um modelo, a Luna só faz as coisas do iPhone.
+    LUNA
+    Aprovações
+    No importante
+    Habilidades
+    14
+    Ferramentas MCP
+    1
+    Contexto
+    0%
+    VOZ
+    Atender por “Ei Luna”
+    Falar as respostas
+    Voz
+    Automática
+    Velocidade
+    Com “Ei Luna” o microfone fica ligado, também com outro app aberto ou a tela bloqueada, e gasta mais bateria. A espera pelo nome não sai do iPhone. Abra o MoonFall uma vez depois de reiniciar ou de fechar o app.
+    GERAL
+    Idioma
+    O do iPhone
+    Aparência
+    Permissões
+    Microfone, contatos, calendário, lembretes e fotos, nos Ajustes do iPhone.
+    CONVERSAS
+    Apagar todas as conversas
+    As conversas ficam só neste iPhone, e as chaves, no Keychain dele.
+    MoonFall 0.1.0
+> tap Ferramentas MCP
+  = screen
+    Servidores MCP dão novas ferramentas aos modelos. Eles recebem só o que o modelo escreve para eles.
+    SEUS SERVIDORES
+    Adicionar pelo endereço
+    PRONTOS, SEM CONTA
+    Exa
+    Pesquisa na web e lê páginas
+    Context7
+    Documentação atual de bibliotecas
+    DeepWiki
+    Responde sobre projetos do GitHub
+    Kiwi
+    Procura passagens de avião
+    Hugging Face
+    Modelos, dados e artigos
+    grep.app
+    Procura código no GitHub
+    Microsoft Learn
+    Documentação da Microsoft
+    AWS Knowledge
+    Documentação da AWS
+    São de outras empresas, com as regras delas.
+> tap Exa
+  servers 0: url = https://mcp.exa.ai/mcp
+  servers 0: name = Exa
+  servers 0: on = 1
+  CHECK https://mcp.exa.ai/mcp
+  = screen
+    ENDEREÇO
+    https://mcp.exa.ai/mcp
+    TOKEN, SE O SERVIDOR PEDIR
+    Fica no Keychain. Servidores que só entram por login no navegador, ou que rodam no computador, não funcionam aqui.
+    Salvar e testar
+    Ligado
+    Usar sem perguntar
+    Remover servidor
+    2 FERRAMENTAS
+    web_search
+    Searches the web
+    web_fetch
+    Reads a page
+> toggle 1 0
+  servers 0: always = 
+> tap Voltar
+  = screen
+    Ferramentas MCP
+    Servidores MCP dão novas ferramentas aos modelos. Eles recebem só o que o modelo escreve para eles.
+    SEUS SERVIDORES
+    Adicionar pelo endereço
+    PRONTOS, SEM CONTA
+    Context7
+    Documentação atual de bibliotecas
+    DeepWiki
+    Responde sobre projetos do GitHub
+    Kiwi
+    Procura passagens de avião
+    Hugging Face
+    Modelos, dados e artigos
+    grep.app
+    Procura código no GitHub
+    Microsoft Learn
+    Documentação da Microsoft
+    AWS Knowledge
+    Documentação da AWS
+    São de outras empresas, com as regras delas.
+> tap Adicionar pelo endereço
+  = screen
+    Novo servidor
+    ENDEREÇO
+    TOKEN, SE O SERVIDOR PEDIR
+    Fica no Keychain. Servidores que só entram por login no navegador, ou que rodam no computador, não funcionam aqui.
+    Salvar e testar
+> field 0 https://mcp.exemplo.com/mcp
+    https://mcp.exemplo.com/mcp
+> field 1 segredo
+    (secret)
+> tap Salvar e testar
+  servers 1: url = https://mcp.exemplo.com/mcp
+  servers 1: name = mcp.exemplo.com
+  servers 1: on = 1
+  token of server 1
+  CHECK https://mcp.exemplo.com/mcp
+    mcp.exemplo.com
+    Ligado
+    Usar sem perguntar
+    Remover servidor
+    2 FERRAMENTAS
+    web_search
+    Searches the web
+    web_fetch
+    Reads a page
+> tap Remover servidor
+  delete servers 1
+  = screen
+    Ferramentas MCP
+    Servidores MCP dão novas ferramentas aos modelos. Eles recebem só o que o modelo escreve para eles.
+    SEUS SERVIDORES
+    Exa
+    Adicionar pelo endereço
+    PRONTOS, SEM CONTA
+    Context7
+    Documentação atual de bibliotecas
+    DeepWiki
+    Responde sobre projetos do GitHub
+    Kiwi
+    Procura passagens de avião
+    Hugging Face
+    Modelos, dados e artigos
+    grep.app
+    Procura código no GitHub
+    Microsoft Learn
+    Documentação da Microsoft
+    AWS Knowledge
+    Documentação da AWS
+    São de outras empresas, com as regras delas.
+> tap Voltar
+  = screen
+    Ajustes
+    MODELO
+    Quem responde
+    Anthropic
+    Chave
+    Salva
+    Modelo
+    claude-haiku-5-5
+    Esforço
+    Padrão do modelo
+    Modo Auto
+    Desligado
+    O que você escreve vai do iPhone direto para quem responde. Sem um modelo, a Luna só faz as coisas do iPhone.
+    LUNA
+    Aprovações
+    No importante
+    Habilidades
+    14
+    1
+    Memória
+    Contexto
+    0%
+    VOZ
+    Atender por “Ei Luna”
+    Falar as respostas
+    Voz
+    Automática
+    Velocidade
+    Com “Ei Luna” o microfone fica ligado, também com outro app aberto ou a tela bloqueada, e gasta mais bateria. A espera pelo nome não sai do iPhone. Abra o MoonFall uma vez depois de reiniciar ou de fechar o app.
+    GERAL
+    Idioma
+    O do iPhone
+    Aparência
+    Permissões
+    Microfone, contatos, calendário, lembretes e fotos, nos Ajustes do iPhone.
+    CONVERSAS
+    Apagar todas as conversas
+    As conversas ficam só neste iPhone, e as chaves, no Keychain dele.
+    MoonFall 0.1.0
+> tap Voltar
+  = screen
+    me conta como está o meu dia e depois…
+    me conta como está o meu dia e depois avisa a Ana
+    Agenda
+    Mensagem
+    Você tem dentista.Pronto, é só enviar.
+    preciso falar com o Pedro sobre a festa
+    Tudo bem, não liguei.
+    pode falar com o Pedro sobre a festa agora
+    Ligação
+    A ligação está na tela.
+    fala com o Zé sobre amanhã
+    Novo compromisso
+    fly_away
+    Marquei a festa.
+    Pronto, tirei da agenda.
+    quero ver o mar e mostrar para a minha mãe
+    Envio de fotos
+    Busca de fotos
+    Escolha para quem.
+    manda as 3 primeiras fotos para a mãe
+    Não achei a mãe nos contatos.
+    abre a loja e faz a lista de compras para mim
+    Abrir app ×3
+    Timer
+    Lanterna
+    Texto copiado
+    Habilidade
+    Qual mercado?
+    O do shopping
+    Combinado.
+> write pesquisa as novidades do iPhone e resume para mim
+    pesquisa as novidades do iPhone e resume para mim
+> tap Enviar
+  ASK anthropic 1 https://api.anthropic.com/v1 claude-haiku-5-5 [] 20: pesquisa as novidades do iPhone e resume para mim
+    Pensando…
+> tool Exa/web_search query=iPhone
+    Usar web_search em Exa?
+    query=iPhone
+    Não
+    Permitir
+    Permitir sempre
+> tap Permitir sempre
+  servers 0: always = 1
+  tool Exa/web_search: allowed
+    Exa/web_search
+    Pensando…
+> tool Exa/web_search query=iPhone 2
+  tool Exa/web_search: allowed
+    Exa/web_search ×2
+> tool read_page url=https://exemplo.com/?q=dentista
+    Ler esta página?
+    https://exemplo.com/?q=dentista
+    Não
+    Permitir
+    Permitir sempre
+> tap Não
+  tool read_page: refused
+    Pensando…
+> answer Não abri a página.
+    Não abri a página.
+> tap Conversas
+    MoonFall
+    Nova conversa
+    Ajustes
+    Hoje
+> tap Ajustes
+  = screen
+    MODELO
+    Quem responde
+    Anthropic
+    Chave
+    Salva
+    Modelo
+    Esforço
+    Padrão do modelo
+    Modo Auto
+    Desligado
+    O que você escreve vai do iPhone direto para quem responde. Sem um modelo, a Luna só faz as coisas do iPhone.
+    LUNA
+    Aprovações
+    No importante
+    Habilidades
+    14
+    Ferramentas MCP
+    1
+    Contexto
+    0%
+    VOZ
+    Atender por “Ei Luna”
+    Falar as respostas
+    Voz
+    Automática
+    Velocidade
+    Com “Ei Luna” o microfone fica ligado, também com outro app aberto ou a tela bloqueada, e gasta mais bateria. A espera pelo nome não sai do iPhone. Abra o MoonFall uma vez depois de reiniciar ou de fechar o app.
+    GERAL
+    Idioma
+    O do iPhone
+    Aparência
+    Permissões
+    Microfone, contatos, calendário, lembretes e fotos, nos Ajustes do iPhone.
+    CONVERSAS
+    Apagar todas as conversas
+    As conversas ficam só neste iPhone, e as chaves, no Keychain dele.
+    MoonFall 0.1.0
+> tap Aprovações, No importante
+  = screen
+    PEDIR A SUA APROVAÇÃO
+    Sempre que mudar algo
+    Ligações, mensagens, agenda, lembretes, timers
+    Só no que é importante
+    Ligações, mensagens, fotos enviadas e servidores MCP
+    Nunca
+    A Luna faz tudo sem perguntar
+    O próprio iPhone ainda confirma ligações, e o toque em enviar nas mensagens é sempre seu: a Apple não deixa nenhum app pular isso.
+> tap Sempre que mudar algo
+  set approve = 0
+> tap Voltar
+  = screen
+    Ajustes
+    MODELO
+    Quem responde
+    Anthropic
+    Chave
+    Salva
+    Modelo
+    claude-haiku-5-5
+    Esforço
+    Padrão do modelo
+    Modo Auto
+    Desligado
+    O que você escreve vai do iPhone direto para quem responde. Sem um modelo, a Luna só faz as coisas do iPhone.
+    LUNA
+    Sempre
+    Habilidades
+    14
+    Ferramentas MCP
+    1
+    Memória
+    Contexto
+    0%
+    VOZ
+    Atender por “Ei Luna”
+    Falar as respostas
+    Voz
+    Automática
+    Velocidade
+    Com “Ei Luna” o microfone fica ligado, também com outro app aberto ou a tela bloqueada, e gasta mais bateria. A espera pelo nome não sai do iPhone. Abra o MoonFall uma vez depois de reiniciar ou de fechar o app.
+    GERAL
+    Idioma
+    O do iPhone
+    Aparência
+    Permissões
+    Microfone, contatos, calendário, lembretes e fotos, nos Ajustes do iPhone.
+    CONVERSAS
+    Apagar todas as conversas
+    As conversas ficam só neste iPhone, e as chaves, no Keychain dele.
+    MoonFall 0.1.0
+> tap Voltar
+  = screen
+    me conta como está o meu dia e depois…
+    me conta como está o meu dia e depois avisa a Ana
+    Agenda
+    Mensagem
+    Você tem dentista.Pronto, é só enviar.
+    preciso falar com o Pedro sobre a festa
+    Tudo bem, não liguei.
+    pode falar com o Pedro sobre a festa agora
+    Ligação
+    A ligação está na tela.
+    fala com o Zé sobre amanhã
+    Novo compromisso
+    fly_away
+    Marquei a festa.
+    Pronto, tirei da agenda.
+    quero ver o mar e mostrar para a minha mãe
+    Envio de fotos
+    Busca de fotos
+    Escolha para quem.
+    manda as 3 primeiras fotos para a mãe
+    Não achei a mãe nos contatos.
+    abre a loja e faz a lista de compras para mim
+    Abrir app ×3
+    Timer
+    Lanterna
+    Texto copiado
+    Habilidade
+    Qual mercado?
+    O do shopping
+    Combinado.
+    pesquisa as novidades do iPhone e resume para mim
+    Exa/web_search ×2
+    Não abri a página.
+> write quero uma pausa de cinco minutos antes de continuar o texto
+    quero uma pausa de cinco minutos antes de continuar o texto
+> tap Enviar
+  ASK anthropic 1 https://api.anthropic.com/v1 claude-haiku-5-5 [] 20: quero uma pausa de cinco minutos antes de continuar o texto
+    Pensando…
+> tool set_timer seconds=300;title=Pausa
+    Começar um timer de 5 minutos?
+    Pausa
+    Não
+    Permitir
+    Permitir sempre
+> heard não
+NOT LISTENING
+  tool set_timer: refused
+    Pensando…
+> answer Sem timer.
+    Sem timer.
+> tap Conversas
+    MoonFall
+    Nova conversa
+    Ajustes
+    Hoje
+> tap Ajustes
+  = screen
+    MODELO
+    Quem responde
+    Anthropic
+    Chave
+    Salva
+    Modelo
+    Esforço
+    Padrão do modelo
+    Modo Auto
+    Desligado
+    O que você escreve vai do iPhone direto para quem responde. Sem um modelo, a Luna só faz as coisas do iPhone.
+    LUNA
+    Aprovações
+    Sempre
+    Habilidades
+    14
+    Ferramentas MCP
+    1
+    Contexto
+    0%
+    VOZ
+    Atender por “Ei Luna”
+    Falar as respostas
+    Voz
+    Automática
+    Velocidade
+    Com “Ei Luna” o microfone fica ligado, também com outro app aberto ou a tela bloqueada, e gasta mais bateria. A espera pelo nome não sai do iPhone. Abra o MoonFall uma vez depois de reiniciar ou de fechar o app.
+    GERAL
+    Idioma
+    O do iPhone
+    Aparência
+    Permissões
+    Microfone, contatos, calendário, lembretes e fotos, nos Ajustes do iPhone.
+    CONVERSAS
+    Apagar todas as conversas
+    As conversas ficam só neste iPhone, e as chaves, no Keychain dele.
+    MoonFall 0.1.0
+> tap Aprovações, Sempre
+  = screen
+    PEDIR A SUA APROVAÇÃO
+    Sempre que mudar algo
+    Ligações, mensagens, agenda, lembretes, timers
+    Só no que é importante
+    Ligações, mensagens, fotos enviadas e servidores MCP
+    Nunca
+    A Luna faz tudo sem perguntar
+    O próprio iPhone ainda confirma ligações, e o toque em enviar nas mensagens é sempre seu: a Apple não deixa nenhum app pular isso.
+> tap Nunca
+  set approve = 2
+> tap Voltar
+  = screen
+    Ajustes
+    MODELO
+    Quem responde
+    Anthropic
+    Chave
+    Salva
+    Modelo
+    claude-haiku-5-5
+    Esforço
+    Padrão do modelo
+    Modo Auto
+    Desligado
+    O que você escreve vai do iPhone direto para quem responde. Sem um modelo, a Luna só faz as coisas do iPhone.
+    LUNA
+    Habilidades
+    14
+    Ferramentas MCP
+    1
+    Memória
+    Contexto
+    0%
+    VOZ
+    Atender por “Ei Luna”
+    Falar as respostas
+    Voz
+    Automática
+    Velocidade
+    Com “Ei Luna” o microfone fica ligado, também com outro app aberto ou a tela bloqueada, e gasta mais bateria. A espera pelo nome não sai do iPhone. Abra o MoonFall uma vez depois de reiniciar ou de fechar o app.
+    GERAL
+    Idioma
+    O do iPhone
+    Aparência
+    Permissões
+    Microfone, contatos, calendário, lembretes e fotos, nos Ajustes do iPhone.
+    CONVERSAS
+    Apagar todas as conversas
+    As conversas ficam só neste iPhone, e as chaves, no Keychain dele.
+    MoonFall 0.1.0
+> tap Voltar
+  = screen
+    me conta como está o meu dia e depois…
+    me conta como está o meu dia e depois avisa a Ana
+    Agenda
+    Mensagem
+    Você tem dentista.Pronto, é só enviar.
+    preciso falar com o Pedro sobre a festa
+    Tudo bem, não liguei.
+    pode falar com o Pedro sobre a festa agora
+    Ligação
+    A ligação está na tela.
+    fala com o Zé sobre amanhã
+    Novo compromisso
+    fly_away
+    Marquei a festa.
+    Pronto, tirei da agenda.
+    quero ver o mar e mostrar para a minha mãe
+    Envio de fotos
+    Busca de fotos
+    Escolha para quem.
+    manda as 3 primeiras fotos para a mãe
+    Não achei a mãe nos contatos.
+    abre a loja e faz a lista de compras para mim
+    Abrir app ×3
+    Timer
+    Lanterna
+    Texto copiado
+    Habilidade
+    Qual mercado?
+    O do shopping
+    Combinado.
+    pesquisa as novidades do iPhone e resume para mim
+    Exa/web_search ×2
+    Não abri a página.
+    quero uma pausa de cinco minutos antes de continuar o texto
+    Sem timer.
+> people Pedro Reis|11 93333-3333
+> write avisa o Pedro que estou chegando e depois me diz
+    avisa o Pedro que estou chegando e depois me diz
+> tap Enviar
+  ASK anthropic 1 https://api.anthropic.com/v1 claude-haiku-5-5 [] 20: avisa o Pedro que estou chegando e depois me diz
+    Pensando…
+> tool send_message to=Pedro;text=Chegando
+  contacts: Pedro
+  MESSAGE 11 93333-3333 [Chegando] 0
+    Mensagem…
+> idle 30
+  tool send_message gave: The message to Pedro Reis (11 93333-3333) is on the screen, ready. The person presses send.
+    Pensando…
+> answer Avisei.
+    Avisei.
+> tap Conversas
+    MoonFall
+    Nova conversa
+    Ajustes
+    Hoje
+> tap Ajustes
+  = screen
+    MODELO
+    Quem responde
+    Anthropic
+    Chave
+    Salva
+    Modelo
+    Esforço
+    Padrão do modelo
+    Modo Auto
+    Desligado
+    O que você escreve vai do iPhone direto para quem responde. Sem um modelo, a Luna só faz as coisas do iPhone.
+    LUNA
+    Aprovações
+    Nunca
+    Habilidades
+    14
+    Ferramentas MCP
+    1
+    Contexto
+    0%
+    VOZ
+    Atender por “Ei Luna”
+    Falar as respostas
+    Voz
+    Automática
+    Velocidade
+    Com “Ei Luna” o microfone fica ligado, também com outro app aberto ou a tela bloqueada, e gasta mais bateria. A espera pelo nome não sai do iPhone. Abra o MoonFall uma vez depois de reiniciar ou de fechar o app.
+    GERAL
+    Idioma
+    O do iPhone
+    Aparência
+    Permissões
+    Microfone, contatos, calendário, lembretes e fotos, nos Ajustes do iPhone.
+    CONVERSAS
+    Apagar todas as conversas
+    As conversas ficam só neste iPhone, e as chaves, no Keychain dele.
+    MoonFall 0.1.0
+> tap Aprovações, Nunca
+  = screen
+    PEDIR A SUA APROVAÇÃO
+    Sempre que mudar algo
+    Ligações, mensagens, agenda, lembretes, timers
+    Só no que é importante
+    Ligações, mensagens, fotos enviadas e servidores MCP
+    A Luna faz tudo sem perguntar
+    O próprio iPhone ainda confirma ligações, e o toque em enviar nas mensagens é sempre seu: a Apple não deixa nenhum app pular isso.
+> tap Só no que é importante
+  set approve = 1
+> tap Voltar
+  = screen
+    Ajustes
+    MODELO
+    Quem responde
+    Anthropic
+    Chave
+    Salva
+    Modelo
+    claude-haiku-5-5
+    Esforço
+    Padrão do modelo
+    Modo Auto
+    Desligado
+    O que você escreve vai do iPhone direto para quem responde. Sem um modelo, a Luna só faz as coisas do iPhone.
+    LUNA
+    No importante
+    Habilidades
+    14
+    Ferramentas MCP
+    1
+    Memória
+    Contexto
+    0%
+    VOZ
+    Atender por “Ei Luna”
+    Falar as respostas
+    Voz
+    Automática
+    Velocidade
+    Com “Ei Luna” o microfone fica ligado, também com outro app aberto ou a tela bloqueada, e gasta mais bateria. A espera pelo nome não sai do iPhone. Abra o MoonFall uma vez depois de reiniciar ou de fechar o app.
+    GERAL
+    Idioma
+    O do iPhone
+    Aparência
+    Permissões
+    Microfone, contatos, calendário, lembretes e fotos, nos Ajustes do iPhone.
+    CONVERSAS
+    Apagar todas as conversas
+    As conversas ficam só neste iPhone, e as chaves, no Keychain dele.
+    MoonFall 0.1.0
+> tap Voltar
+  = screen
+    me conta como está o meu dia e depois…
+    me conta como está o meu dia e depois avisa a Ana
+    Agenda
+    Mensagem
+    Você tem dentista.Pronto, é só enviar.
+    preciso falar com o Pedro sobre a festa
+    Tudo bem, não liguei.
+    pode falar com o Pedro sobre a festa agora
+    Ligação
+    A ligação está na tela.
+    fala com o Zé sobre amanhã
+    Novo compromisso
+    fly_away
+    Marquei a festa.
+    Pronto, tirei da agenda.
+    quero ver o mar e mostrar para a minha mãe
+    Envio de fotos
+    Busca de fotos
+    Escolha para quem.
+    manda as 3 primeiras fotos para a mãe
+    Não achei a mãe nos contatos.
+    abre a loja e faz a lista de compras para mim
+    Abrir app ×3
+    Timer
+    Lanterna
+    Texto copiado
+    Habilidade
+    Qual mercado?
+    O do shopping
+    Combinado.
+    pesquisa as novidades do iPhone e resume para mim
+    Exa/web_search ×2
+    Não abri a página.
+    quero uma pausa de cinco minutos antes de continuar o texto
+    Sem timer.
+    avisa o Pedro que estou chegando e depois me diz
+    Avisei.
+> write fala com o Pedro de novo por favor sobre a festa
+    fala com o Pedro de novo por favor sobre a festa
+> tap Enviar
+  ASK anthropic 1 https://api.anthropic.com/v1 claude-haiku-5-5 [] 20: fala com o Pedro de novo por favor sobre a festa
+    Pensando…
+> tool place_call to=Pedro
+  contacts: Pedro
+    Ligar para Pedro Reis?
+    11 93333-3333
+    Não
+    Permitir
+    Permitir sempre
+> tap Parar
+  stop asking
+> write fala com o Pedro de novo por favor sobre a festa
+> tap Enviar
+  ASK anthropic 1 https://api.anthropic.com/v1 claude-haiku-5-5 [] 20: fala com o Pedro de novo por favor sobre a festa
+    Pensando…
+> tool place_call to=Pedro
+  contacts: Pedro
+    Ligar para Pedro Reis?
+    11 93333-3333
+    Não
+    Permitir
+    Permitir sempre
+> tap Nova conversa
+  tool place_call: refused
+    Luna
+    Bom dia
+    Em que posso ajudar?
+    Minha agenda de hoje
+    Fotos de praia
+    Timer de 5 minutos
+    O que você faz?
+> answer Não liguei.
+> tap Habilidades
+  = screen
+    Habilidades
+    Toque em uma para usar nesta conversa. Os modelos também usam sozinhos a que combina com o pedido.
+    SUAS
+    Criar habilidade
+    PRONTAS
+    Traduzir
+    Entre qualquer idioma, no tom certo
+    Resumir
+    Textos, páginas e conversas
+    Escrever e-mail
+    Pronto para copiar e enviar
+    Corrigir texto
+    Ortografia e clareza, com a sua voz
+    Explicar fácil
+    Coisas difíceis em palavras simples
+    Estudar
+    Perguntas, correção e revisão
+    Programar
+    Escrever, corrigir e entender código
+    Planejar meu dia
+    Com a sua agenda e lembretes
+    Cozinhar
+    Com o que você tem em casa
+    Treino
+    Para o seu tempo e equipamento
+    Ideias
+    Muitas primeiro, depois as melhores
+    Viagem
+    Dia a dia, dentro do orçamento
+    Decidir
+    Compara as opções para você
+    Praticar idioma
+    Conversa com correções leves
+> tap Criar habilidade
+  = screen
+    Habilidade
+    NOME
+    QUANDO USAR
+    O QUE FAZER
+    Salvar
+> field 0 Ata
+    Ata
+> field 1 Quando eu mandar anotações
+    Quando eu mandar anotações
+> field 2 Separe decisões e prazos
+    Separe decisões e prazos
+> tap Salvar
+  skills 0: name = Ata
+  skills 0: about = Quando eu mandar anotações
+  skills 0: steps = Separe decisões e prazos
+  = screen
+    Habilidades
+    Toque em uma para usar nesta conversa. Os modelos também usam sozinhos a que combina com o pedido.
+    SUAS
+    Criar habilidade
+    PRONTAS
+    Traduzir
+    Entre qualquer idioma, no tom certo
+    Resumir
+    Textos, páginas e conversas
+    Escrever e-mail
+    Pronto para copiar e enviar
+    Corrigir texto
+    Ortografia e clareza, com a sua voz
+    Explicar fácil
+    Coisas difíceis em palavras simples
+    Estudar
+    Perguntas, correção e revisão
+    Programar
+    Escrever, corrigir e entender código
+    Planejar meu dia
+    Com a sua agenda e lembretes
+    Cozinhar
+    Com o que você tem em casa
+    Treino
+    Para o seu tempo e equipamento
+    Ideias
+    Muitas primeiro, depois as melhores
+    Viagem
+    Dia a dia, dentro do orçamento
+    Decidir
+    Compara as opções para você
+    Praticar idioma
+    Conversa com correções leves
+> tap Ata
+  = screen
+    Luna
+    claude-haiku-5-5
+    Bom dia
+    Em que posso ajudar?
+    Minha agenda de hoje
+    Fotos de praia
+    Timer de 5 minutos
+    O que você faz?
+> write decidimos lançar em março
+    decidimos lançar em março
+> tap Enviar
+  name chat 0: decidimos lançar em março
+  ASK anthropic 1 https://api.anthropic.com/v1 claude-haiku-5-5 [] 22: decidimos lançar em março
+    Pensando…
+> answer Decisão: lançar em março.
+    Decisão: lançar em março.
+> tap Desligar a habilidade Ata
+> write e quem cuida do lançamento de março
+    e quem cuida do lançamento de março
+> tap Enviar
+  ASK anthropic 1 https://api.anthropic.com/v1 claude-haiku-5-5 [] 21: e quem cuida do lançamento de março
+    Pensando…
+> answer A Júlia.
+    A Júlia.
+> used 120000
+> tap Contexto
+  = screen
+    Contexto
+    12%
+    cerca de 120K de 1M tokens
+    Compactar agora
+    Compactar sozinha
+    Aos 80%, o começo da conversa vira um resumo para o modelo. Você continua vendo tudo.
+    TAMANHO DO CONTEXTO
+    Automático
+    8K tokens
+    32K tokens
+    128K tokens
+    200K tokens
+    1M tokens
+    Escolha um tamanho se o seu servidor usa outro.
+> tap Compactar agora
+  COMPACT anthropic claude-haiku-5-5
+    Compactando a conversa…
+> answer resumo
+    0%
+    cerca de 900 de 1M tokens
+    Compactar agora
+> tap 200K tokens
+  set window = 200000
+    cerca de 900 de 200K tokens
+> tap Voltar
+  = screen
+    decidimos lançar em março
+    Decisão: lançar em março.
+    Conversa compactada até aqui
+    e quem cuida do lançamento de março
+    A Júlia.
+> used 190000
+> write e quando começa a campanha do lançamento
+    e quando começa a campanha do lançamento
+> tap Enviar
+  COMPACT anthropic claude-haiku-5-5
+    Compactando a conversa…
+> answer resumo
+  ASK anthropic 1 https://api.anthropic.com/v1 claude-haiku-5-5 [] 21: e quando começa a campanha do lançamento
+    Pensando…
+> answer Em fevereiro.
+    Em fevereiro.
+> write qual o orçamento total da campanha do lançamento
+    qual o orçamento total da campanha do lançamento
+> tap Enviar
+  ASK anthropic 1 https://api.anthropic.com/v1 claude-haiku-5-5 [] 21: qual o orçamento total da campanha do lançamento
+    Pensando…
+> fail long too long
+    A conversa não cabe mais neste modelo.
+    too long
+    Compactar e tentar de novo
+> tap Compactar e tentar de novo
+  COMPACT anthropic claude-haiku-5-5
+    Compactando a conversa…
+> answer resumo
+  ASK anthropic 1 https://api.anthropic.com/v1 claude-haiku-5-5 [] 21: qual o orçamento total da campanha do lançamento
+    Pensando…
+> answer Dez mil.
+    Dez mil.
+> write vale a pena anunciar no rádio ou na internet
+    vale a pena anunciar no rádio ou na internet
+> tap Enviar
+  ASK anthropic 1 https://api.anthropic.com/v1 claude-haiku-5-5 [] 21: vale a pena anunciar no rádio ou na internet
+    Pensando…
+> step jev
+    Consultou o Jev
+    Consultando o Jev…
+> answer Na internet.
+    Na internet.
+> tap Conversas
+    MoonFall
+    Nova conversa
+    Ajustes
+    Hoje
+    me conta como está o meu dia e depois…
+> tap Ajustes
+  = screen
+    MODELO
+    Quem responde
+    Anthropic
+    Chave
+    Salva
+    Modelo
+    Esforço
+    Padrão do modelo
+    Modo Auto
+    Desligado
+    O que você escreve vai do iPhone direto para quem responde. Sem um modelo, a Luna só faz as coisas do iPhone.
+    LUNA
+    Aprovações
+    No importante
+    Habilidades
+    15
+    Ferramentas MCP
+    1
+    Memória
+    Contexto
+    0%
+    VOZ
+    Atender por “Ei Luna”
+    Falar as respostas
+    Voz
+    Automática
+    Velocidade
+    Com “Ei Luna” o microfone fica ligado, também com outro app aberto ou a tela bloqueada, e gasta mais bateria. A espera pelo nome não sai do iPhone. Abra o MoonFall uma vez depois de reiniciar ou de fechar o app.
+    GERAL
+    Idioma
+    O do iPhone
+    Aparência
+    Permissões
+    Microfone, contatos, calendário, lembretes e fotos, nos Ajustes do iPhone.
+    CONVERSAS
+    Apagar todas as conversas
+    As conversas ficam só neste iPhone, e as chaves, no Keychain dele.
+    MoonFall 0.1.0
+> tap Modo Auto, Desligado
+  = screen
+    O Jev, da TypeSafe, lê cada pergunta e escolhe qual dos seus modelos responde.
+    CHAVE DO JEV
+    Criar uma chave no site
+    Com a chave, os modelos também podem consultar o Jev durante uma conversa.
+    Salvar
+> field 0 chave
+    (secret)
+> tap Salvar
+  keep the key of jev
+  set auto = 1
+    Apagar a chave
+    Escolher o modelo sozinho
+    MODELOS QUE ELE PODE ESCOLHER
+    claude-haiku-5-5
+    claude-sonnet-5-6
+    claude-opus-5-6
+    Cada provedor configurado entra com o modelo que você escolheu nele.
+> tap Voltar
+  = screen
+    Ajustes
+    MODELO
+    Quem responde
+    Auto
+    Chave
+    Salva
+    Modelo
+    Esforço
+    Padrão do modelo
+    Ligado
+    O que você escreve vai do iPhone direto para quem responde. Sem um modelo, a Luna só faz as coisas do iPhone.
+    LUNA
+    Aprovações
+    No importante
+    Habilidades
+    15
+    Ferramentas MCP
+    1
+    Memória
+    Contexto
+    0%
+    VOZ
+    Atender por “Ei Luna”
+    Falar as respostas
+    Voz
+    Automática
+    Velocidade
+    Com “Ei Luna” o microfone fica ligado, também com outro app aberto ou a tela bloqueada, e gasta mais bateria. A espera pelo nome não sai do iPhone. Abra o MoonFall uma vez depois de reiniciar ou de fechar o app.
+    GERAL
+    Idioma
+    O do iPhone
+    Aparência
+    Permissões
+    Microfone, contatos, calendário, lembretes e fotos, nos Ajustes do iPhone.
+    CONVERSAS
+    Apagar todas as conversas
+    As conversas ficam só neste iPhone, e as chaves, no Keychain dele.
+    MoonFall 0.1.0
+> tap Voltar
+  = screen
+    decidimos lançar em março
+    Decisão: lançar em março.
+    e quem cuida do lançamento de março
+    A Júlia.
+    e quando começa a campanha do lançamento
+    Em fevereiro.
+    Conversa compactada até aqui
+    qual o orçamento total da campanha do lançamento
+    Dez mil.
+    vale a pena anunciar no rádio ou na internet
+    Consultou o Jev
+    Na internet.
+> write escreve um plano de três etapas para a campanha
+    escreve um plano de três etapas para a campanha
+> tap Enviar
+  option claude-haiku-5-5 by Anthropic: small, very fast and cheap; for simple talk, facts and short texts
+  option claude-sonnet-5-6 by Anthropic: balanced between speed and strength
+  option claude-opus-5-6 by Anthropic: one of the strongest of its maker, slower and dearer; for hard reasoning, code and careful writing
+  PICK
+    Consultando o Jev…
+> post 32 1
+  ASK anthropic 1 https://api.anthropic.com/v1 claude-sonnet-5-6 [] 21: escreve um plano de três etapas para a campanha
+    Pensando…
+> answer Primeiro, o público.
+    claude-sonnet-5-6 · Auto
+    Primeiro, o público.
+> write e a segunda etapa do plano da campanha
+    e a segunda etapa do plano da campanha
+> tap Enviar
+  option claude-haiku-5-5 by Anthropic: small, very fast and cheap; for simple talk, facts and short texts
+  option claude-sonnet-5-6 by Anthropic: balanced between speed and strength
+  option claude-opus-5-6 by Anthropic: one of the strongest of its maker, slower and dearer; for hard reasoning, code and careful writing
+  PICK
+    Consultando o Jev…
+> post 32 -limit
+  ASK anthropic 1 https://api.anthropic.com/v1 claude-haiku-5-5 [] 21: O limite do Jev acabou; quem responde é claude-haiku-5-5.
+    O limite do Jev acabou; quem responde é claude-haiku-5-5.
+    Pensando…
+> answer Os canais.
+    claude-haiku-5-5 · Auto
+    Os canais.
+> tap Conversas
+    MoonFall
+    Nova conversa
+    Ajustes
+    Hoje
+    me conta como está o meu dia e depois…
+> tap Ajustes
+  = screen
+    MODELO
+    Quem responde
+    Auto
+    Chave
+    Salva
+    Modelo
+    Esforço
+    Padrão do modelo
+    Modo Auto
+    Ligado
+    O que você escreve vai do iPhone direto para quem responde. Sem um modelo, a Luna só faz as coisas do iPhone.
+    LUNA
+    Aprovações
+    No importante
+    Habilidades
+    15
+    Ferramentas MCP
+    1
+    Memória
+    Contexto
+    0%
+    VOZ
+    Atender por “Ei Luna”
+    Falar as respostas
+    Voz
+    Automática
+    Velocidade
+    Com “Ei Luna” o microfone fica ligado, também com outro app aberto ou a tela bloqueada, e gasta mais bateria. A espera pelo nome não sai do iPhone. Abra o MoonFall uma vez depois de reiniciar ou de fechar o app.
+    GERAL
+    Idioma
+    O do iPhone
+    Aparência
+    Permissões
+    Microfone, contatos, calendário, lembretes e fotos, nos Ajustes do iPhone.
+    CONVERSAS
+    Apagar todas as conversas
+    As conversas ficam só neste iPhone, e as chaves, no Keychain dele.
+    MoonFall 0.1.0
+> toggle 0 1
+  set wake = 1
+  stay on 1
+  island 0 [] 0
+> tap Voltar
+  = screen
+    decidimos lançar em março
+    Decisão: lançar em março.
+    e quem cuida do lançamento de março
+    A Júlia.
+    e quando começa a campanha do lançamento
+    Em fevereiro.
+    Conversa compactada até aqui
+    qual o orçamento total da campanha do lançamento
+    Dez mil.
+    vale a pena anunciar no rádio ou na internet
+    Consultou o Jev
+    Na internet.
+    escreve um plano de três etapas para a campanha
+    claude-sonnet-5-6 · Auto
+    Primeiro, o público.
+    e a segunda etapa do plano da campanha
+    O limite do Jev acabou; quem responde é claude-haiku-5-5.
+    claude-haiku-5-5 · Auto
+    Os canais.
+> front 0
+> post 21 here
+  = screen
+  island 1 [] 1
+    Pode falar
+> heard que horas são
+NOT LISTENING
+  say: São 10h.
+  island 3 [São 10h.] 0
+  listen
+  island 1 [] 0
+    que horas são
+    São 10h.
+> post 13
+> front 1
+> tap Voltar para a conversa
+  = screen
+  island 0 [] 0
+    decidimos lançar em março
+    Auto
+    claude-haiku-5-5
+    Decisão: lançar em março.
+    e quem cuida do lançamento de março
+    A Júlia.
+    e quando começa a campanha do lançamento
+    Em fevereiro.
+    Conversa compactada até aqui
+    qual o orçamento total da campanha do lançamento
+    Dez mil.
+    vale a pena anunciar no rádio ou na internet
+    Consultou o Jev
+    Na internet.
+    escreve um plano de três etapas para a campanha
+    claude-sonnet-5-6 · Auto
+    Primeiro, o público.
+    e a segunda etapa do plano da campanha
+    O limite do Jev acabou; quem responde é claude-haiku-5-5.
+    claude-haiku-5-5 · Auto
+    Os canais.
+> tap Conversas
+    MoonFall
+    Nova conversa
+    Ajustes
+    Hoje
+    me conta como está o meu dia e depois…
+> tap Ajustes
+  = screen
+    MODELO
+    Quem responde
+    Auto
+    Chave
+    Salva
+    Modelo
+    Esforço
+    Padrão do modelo
+    Modo Auto
+    Ligado
+    O que você escreve vai do iPhone direto para quem responde. Sem um modelo, a Luna só faz as coisas do iPhone.
+    LUNA
+    Aprovações
+    No importante
+    Habilidades
+    15
+    Ferramentas MCP
+    1
+    Memória
+    Contexto
+    0%
+    VOZ
+    Atender por “Ei Luna”
+    Falar as respostas
+    Voz
+    Automática
+    Velocidade
+    Com “Ei Luna” o microfone fica ligado, também com outro app aberto ou a tela bloqueada, e gasta mais bateria. A espera pelo nome não sai do iPhone. Abra o MoonFall uma vez depois de reiniciar ou de fechar o app.
+    GERAL
+    Idioma
+    O do iPhone
+    Aparência
+    Permissões
+    Microfone, contatos, calendário, lembretes e fotos, nos Ajustes do iPhone.
+    CONVERSAS
+    Apagar todas as conversas
+    As conversas ficam só neste iPhone, e as chaves, no Keychain dele.
+    MoonFall 0.1.0
+> tap Memória, 1
+  = screen
+    O que a Luna guarda sobre você e leva para cada conversa com um modelo. Fica neste iPhone.
+    LEMBRAR DE
+    Guardar
+    Prefere leite de aveia
+> field 0 Moro em Recife
+    Moro em Recife
+> tap Guardar
+  memory 1: text = Moro em Recife
+> tap Esquecer: Prefere leite de aveia
+  delete memory 0
+> tap Voltar
+  = screen
+    Ajustes
+    MODELO
+    Quem responde
+    Auto
+    Chave
+    Salva
+    Modelo
+    claude-haiku-5-5
+    Esforço
+    Padrão do modelo
+    Modo Auto
+    Ligado
+    O que você escreve vai do iPhone direto para quem responde. Sem um modelo, a Luna só faz as coisas do iPhone.
+    LUNA
+    Aprovações
+    No importante
+    Habilidades
+    15
+    Ferramentas MCP
+    1
+    Contexto
+    0%
+    VOZ
+    Atender por “Ei Luna”
+    Falar as respostas
+    Voz
+    Automática
+    Velocidade
+    Com “Ei Luna” o microfone fica ligado, também com outro app aberto ou a tela bloqueada, e gasta mais bateria. A espera pelo nome não sai do iPhone. Abra o MoonFall uma vez depois de reiniciar ou de fechar o app.
+    GERAL
+    Idioma
+    O do iPhone
+    Aparência
+    Permissões
+    Microfone, contatos, calendário, lembretes e fotos, nos Ajustes do iPhone.
+    CONVERSAS
+    Apagar todas as conversas
+    As conversas ficam só neste iPhone, e as chaves, no Keychain dele.
+    MoonFall 0.1.0
+> toggle 0 0
+  set wake = 0
+  stay on 0
+  island -1 [] 0
+> post 16 wake
+  set wake = 0
+    Este iPhone não reconhece a fala neste idioma sem internet, e a Luna só espera o nome dela assim. Baixe o idioma em Ajustes, Geral, Teclado, Ditado.
+> size 320 548
+> size 1024 1300

@@ -1,4 +1,4 @@
-import { block_start, block_end, block_kind, block_text, block_language, action_in, maybe_action, spoken_end, speakable, name_for } from "../blocks.mika"
+import { block_start, block_end, block_kind, block_text, block_language, spoken_end, speakable, name_for } from "../blocks.mika"
 import { kind, sure } from "../commands.mika"
 import { plain, tidy } from "../words.mika"
 import { provider_id, provider_at, provider_name, provider_icon, PROVIDERS } from "../models.mika"
@@ -29,20 +29,13 @@ func main() {
     show("```js\n```")
     show("Antes\n```\na\n```")
     show("| a | b |\n|---|---|\n| 1 | 2 |\nDepois")
-    show("Claro.\n@phone agenda dentista amanhã às 15h\nPronto")
     show("")
     show("\n\n  \n")
-    action = action_in("Já faço.\n@phone liga para a Ana")
-    none = action_in("me@phone x")
-    println("[${action}] [${none}]")
-    a = maybe_action("@pho")
-    b = maybe_action("@pat")
-    println("${a} ${b}")
     text = "Oi. Tudo bem? 1. Primeiro item sem fim"
     end = spoken_end(text, 0)
     said = speakable(text, 0, end)
     println("${end} [${said}]")
-    clean = speakable("## Título\n**negrito** e `code`\n@phone liga\n| x |\nfim", 0, 57)
+    clean = speakable("## Título\n**negrito** e `code`\n| x |\nfim", 0, 45)
     println("[${clean}]")
     for sample in 0..4 {
         name = name_for(if sample == 0 { "Curto" } else if sample == 1 { "Me explica como funciona a fotossíntese nas plantas do deserto" } else if sample == 2 { "ááááááááááááááááááááááááááááááááááááááááááááááááá" } else { "duas\nlinhas" })

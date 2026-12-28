@@ -1,10 +1,8 @@
-// An answer in pieces that the screen can place: paragraphs, code and what Luna is to do on
-// the phone. Offsets are bytes, and always fall between two characters.
+// An answer in pieces that the screen can place: paragraphs and code. Offsets are bytes, and always fall between two characters.
 import { utf8_from_bytes } from @text_data
 
 pub const PROSE: int = 0
 pub const CODE: int = 1
-pub const ACTION: int = 2
 
 const NEW_LINE: int = 10
 const LONG: int = 1400
@@ -51,13 +49,11 @@ pub func int block_start(text: &str, at: int) {
 
 pub func int block_kind(text: &str, at: int) {
     if is_fence(text, at) || is_table(text, at) { return CODE }
-    if starts(text, at, "@phone ") { return ACTION }
     return PROSE
 }
 
 pub func int block_end(text: &str, at: int) {
     size = text.byte_len()
-    if starts(text, at, "@phone ") { return line_end(text, at) }
     if is_fence(text, at) {
         mut i = line_end(text, at) + 1
         while i < size {
@@ -71,7 +67,7 @@ pub func int block_end(text: &str, at: int) {
     while i < size {
         end = line_end(text, i)
         if i > at {
-            if past_spaces(text, i) >= end || is_fence(text, i) || starts(text, i, "@phone ") { return i - 1 }
+            if past_spaces(text, i) >= end || is_fence(text, i) { return i - 1 }
             if is_table(text, i) != table || i - at > LONG { return i - 1 }
         }
         i = end + 1
@@ -85,9 +81,8 @@ pub func int block_end(text: &str, at: int) {
     return size
 }
 
-// Without the fences, or without "@phone".
+// Without the fences.
 pub func str block_text(text: &str, at: int, end: int) {
-    if starts(text, at, "@phone ") { return part(text, at + 7, end) }
     if !is_fence(text, at) { return part(text, at, end) }
     from = line_end(text, at) + 1
     if from >= end { return "" }
@@ -104,23 +99,6 @@ pub func str block_language(text: &str, at: int) {
     if !is_fence(text, at) { return "" }
     from = past_spaces(text, at) + 3
     return part(text, from, line_end(text, from))
-}
-
-// What Luna wants done on the phone, or "".
-pub func str action_in(text: &str) {
-    mut i = 0
-    while i < text.byte_len() {
-        end = line_end(text, i)
-        if starts(text, i, "@phone ") { return part(text, i + 7, end) }
-        i = end + 1
-    }
-    return ""
-}
-
-// Whether what has arrived may still turn out to be "@phone": it is not for the person.
-pub func bool maybe_action(text: &str) {
-    size = text.byte_len()
-    return size > 0 && size < 7 && starts("@phone ", 0, text)
 }
 
 // The end of the last whole sentence after `from`, or `from`.
@@ -140,14 +118,14 @@ pub func int spoken_end(text: &str, from: int) {
     return end
 }
 
-// Without the marks of Markdown, code or actions, for the voice.
+// Without the marks of Markdown or code, for the voice.
 pub func str speakable(text: &str, from: int, to: int) {
     mut out: Vec<int> = []
     mut i = from
     while i < to {
         mut end = line_end(text, i)
         if end > to { end = to }
-        if starts(text, i, "@phone ") || is_table(text, i) {
+        if is_table(text, i) {
             i = end + 1
             continue
         }
@@ -175,4 +153,20 @@ pub func str name_for(text: &str) {
         while end < size && text.byte_at(end) >= 128 && text.byte_at(end) < 192 { end += 1 }
     }
     return if end < size { part(text, 0, end) + "…" } else { part(text, 0, end) }
+}
+
+// The lines of a text: options, numbers, names.
+pub func int line_count(text: &str) {
+    if text.byte_len() == 0 { return 0 }
+    mut out = 1
+    for i in 0..text.byte_len() {
+        if text.byte_at(i) == NEW_LINE { out += 1 }
+    }
+    return out
+}
+
+pub func str line_at(text: &str, index: int) {
+    mut from = 0
+    for i in 0..index { from = line_end(text, from) + 1 }
+    return if from >= text.byte_len() { "" } else { part(text, from, line_end(text, from)) }
 }

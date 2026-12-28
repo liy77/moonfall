@@ -27,6 +27,7 @@ pub const SUM: int = 19
 pub const STOP: int = 20
 pub const HELP: int = 21
 pub const GREETING: int = 22
+pub const SHARE_PHOTOS: int = 23
 
 const POLITE: str = "luna|ei|hey|ok|entao|por|favor|please|voce|pode|poderia|consegue|can|could|you|eu|quero|queria|preciso|gostaria|que|i|want|need|to|me|ai|vai|agora|would|like"
 const PHOTO_WORDS: str = "foto|fotos|fotinha|fotinhas|fotografia|fotografias|imagem|imagens|galeria|photo|photos|picture|pictures|pic|pics|gallery|print|prints|screenshot|screenshots|selfie|selfies"
@@ -63,6 +64,7 @@ pub func int kind(text: &str) {
     if has(text, "lembra|lembre|lembrar|lembrete|remind|reminder") { return REMINDER }
     if has(text, "timer|temporizador|cronometro|alarme|alarm|despertador|acorda|acorde|acordar|wake|countdown") { return TIMER }
     if one_of(verb, "tira|tirar|tire|take|bate|bater|abre|abra|abrir|open") && has(text, "foto|photo|picture|selfie|camera") && !has(text, "fotos|galeria|photos|gallery") { return CAMERA }
+    if has(text, PHOTO_WORDS) && one_of(verb, "manda|mandar|mande|envia|enviar|envie|compartilha|compartilhar|compartilhe|send|share") { return SHARE_PHOTOS }
     if has(text, PHOTO_WORDS) { return PHOTOS }
     if has(text, "mensagem|mensagens|message|sms|whatsapp|zap|whats|text") && one_of(verb, "manda|mandar|mande|envia|enviar|envie|escreve|escrever|escreva|send|text|write|message") { return MESSAGE }
     if one_of(verb, "avisa|avise|avisar|fala|fale|diz|diga|tell") && at + 1 < n { return MESSAGE }
@@ -365,8 +367,10 @@ pub func int choice(text: &str) {
 // Whether a request is clearly for the phone, when a model could answer it instead: "me fala
 // de Roma" is no message and "cria uma história" is no event.
 pub func bool sure(request: int, text: &str) {
-    if request == UNKNOWN || request == SEARCH || request == HELP || request == GREETING { return false }
+    if request == UNKNOWN || request == SEARCH || request == HELP || request == GREETING || request == SHARE_PHOTOS { return false }
     n = word_count(text)
+    // Two things at once are for a model, when there is one.
+    if several(text) { return false }
     verb = word(text, start(text))
     if request == MESSAGE { return one_of(verb, "manda|mandar|mande|envia|enviar|envie|send|text|message|avisa|avise|avisar") }
     if n > 22 { return false }
@@ -378,4 +382,26 @@ pub func bool sure(request: int, text: &str) {
     if request == ROUTE { return n <= 14 }
     if request == TIME || request == DATE || request == SUM { return n <= 8 }
     return n <= 8
+}
+
+func bool several(text: &str) {
+    for i in 1..word_count(text) {
+        w = word(text, i)
+        next = word(text, i + 1)
+        after = one_of(w, "depois|then") || (one_of(w, "e|and") && one_of(next, "depois|then|me|manda|mande|envia|avisa|avise|liga|ligue|agenda|agende|marca|marque|cria|crie|abre|abra|toca|toque|coloca|coloque|procura|procure|poe|send|tell|text|call|add|create|open|play|set|remind|find"))
+        if after { return true }
+    }
+    return false
+}
+
+// What the person says to "may I?": 1 yes, -1 no, 0 something else. Any word against it wins.
+pub func int consent(text: &str) {
+    if word_count(text) > 6 { return 0 }
+    if has(text, "nao|no|nope|cancela|cancelar|cancele|cancel|espera|espere|wait|pare|stop|nunca|never|dont|deixa|esquece") { return 0 - 1 }
+    // "para" is also "to".
+    if word(text, 0) == "para" { return 0 - 1 }
+    if has(text, "sim|pode|confirmo|confirma|confirmar|confirme|claro|continua|continue|yes|yep|yeah|sure|ok|okay|isso|certo|confirm") { return 1 }
+    if has(text, "manda|vai|go") && has(text, "ver|em|frente|ahead|la|logo") { return 1 }
+    if word_count(text) == 1 && has(text, "manda|liga|envia|send|call") { return 1 }
+    return 0
 }

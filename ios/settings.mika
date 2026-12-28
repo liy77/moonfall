@@ -9,6 +9,14 @@ const PAGE_VOICES: int = 5
 const PAGE_LANGUAGE: int = 6
 const PAGE_THEME: int = 7
 const PAGE_RENAME: int = 8
+const PAGE_AUTO: int = 9
+const PAGE_CONTEXT: int = 10
+const PAGE_APPROVALS: int = 11
+const PAGE_SKILLS: int = 12
+const PAGE_SKILL: int = 13   // one that the person wrote
+const PAGE_SERVERS: int = 14
+const PAGE_SERVER: int = 15
+const PAGE_MEMORY: int = 16
 
 const SET_OPEN: int = 40      // + the page
 const SET_SPEAK: int = 60
@@ -24,6 +32,16 @@ const SET_CHOICE: int = 300   // a line of the page
 const SET_TYPED_MODEL: int = 69
 const SET_SIGN_IN: int = 70
 const SET_SIGN_OUT: int = 71
+const SET_THIRD_FIELD: int = 72
+const SET_AUTO: int = 73
+const SET_COMPACT: int = 74
+const SET_AUTO_COMPACT: int = 75
+const SET_ADD: int = 76
+const SET_REMOVE: int = 77
+const SET_ON: int = 78
+const SET_ALWAYS: int = 79
+const SET_WAKE: int = 80
+const SET_EDIT: int = 2000    // + a row that the person wrote
 
 static mut PAGE: int = 0
 static mut LISTED: int = 0    // models: 0 asked for, 1 here, 2 failed
@@ -33,6 +51,8 @@ static mut ROW_WIDTH: int = 0
 static mut ROW_Y: int = 0
 static mut CARD: int = 0
 static mut CARD_TOP: int = 0
+static mut ROW: int = 0             // the skill or the server of the page; one past the last is new
+static mut FROM_CHAT: bool = false  // the page goes back there
 
 // ---- what is chosen
 
@@ -54,17 +74,12 @@ func str model_of(index: int) {
     return if chosen == "" { provider_model(index) } else { chosen }
 }
 
-func bool configured() {
-    index = provider()
-    if index < 0 { return false }
-    if needs_key(index) && luna_has_key(provider_id(index)) == 0 { return false }
-    return base_of(index) != "" && model_of(index) != ""
-}
+func bool configured() { return auto_on() || ready(provider()) }
 
 func str model_label() {
     index = provider()
     if index < 0 { return t("Escolher um modelo", "Choose a model") }
-    if !configured() { return provider_label(index) + t(" · terminar", " · finish setup") }
+    if !ready(index) { return provider_label(index) + t(" · terminar", " · finish setup") }
     return model_of(index)
 }
 
@@ -150,7 +165,7 @@ func void open_row(symbol: &str, color: int, name: &str, value: &str, tag: int) 
     rest = most - wide - 10
     if value != "" && rest > 30 { line(PAGE_LIST, value, 15, 0, muted(), RIGHT, ROW_X + 68 + wide, ROW_Y + 15, rest) }
     icon(PAGE_LIST, "chevron.right", muted(), ROW_X + ROW_WIDTH - 28, ROW_Y + 19, 14)
-    area(PAGE_LIST, name + ", " + value, tag, 12, ROW_X, ROW_Y, ROW_WIDTH, 52)
+    area(PAGE_LIST, if value == "" { "" + name } else { name + ", " + value }, tag, 12, ROW_X, ROW_Y, ROW_WIDTH, 52)
     ROW_Y += 52
 }
 
@@ -191,6 +206,21 @@ func void big_button(name: &str, tag: int) {
     ROW_Y += 78
 }
 
+func void toggle_row(symbol: &str, color: int, name: &str, on: bool, tag: int) {
+    next_row(58)
+    tile(symbol, color)
+    toggle(PAGE_LIST, name, on, tag, ROW_X + 58, ROW_Y + 6, ROW_WIDTH - 72)
+    ROW_Y += 52
+}
+
+// A row of the person's own with a button at its end.
+func void edit_row(name: &str, detail: &str, symbol: &str, says: &str, tag: int, button: int) {
+    choice_row(name, detail, false, tag)
+    tall = if detail == "" { 50 } else { 58 }
+    icon_button(PAGE_LIST, symbol, says + name, muted(), button, ROW_X + ROW_WIDTH - 50, ROW_Y - tall / 2 - 22)
+    return
+}
+
 // ---- pages
 
 func str page_title() {
@@ -202,6 +232,14 @@ func str page_title() {
     if PAGE == PAGE_LANGUAGE { return t("Idioma", "Language") }
     if PAGE == PAGE_THEME { return t("Aparência", "Appearance") }
     if PAGE == PAGE_RENAME { return t("Renomear", "Rename") }
+    if PAGE == PAGE_AUTO { return t("Modo Auto", "Auto mode") }
+    if PAGE == PAGE_CONTEXT { return t("Contexto", "Context") }
+    if PAGE == PAGE_APPROVALS { return t("Aprovações", "Approvals") }
+    if PAGE == PAGE_SKILLS { return t("Habilidades", "Skills") }
+    if PAGE == PAGE_SKILL { return t("Habilidade", "Skill") }
+    if PAGE == PAGE_SERVERS { return t("Ferramentas MCP", "MCP tools") }
+    if PAGE == PAGE_SERVER { return if ROW < luna_rows("servers") { luna_row("servers", ROW, "name") } else { t("Novo servidor", "New server") } }
+    if PAGE == PAGE_MEMORY { return t("Memória", "Memory") }
     return t("Ajustes", "Settings")
 }
 
@@ -225,6 +263,14 @@ func void draw_settings() {
     else if PAGE == PAGE_VOICES { page_voices() }
     else if PAGE == PAGE_LANGUAGE { page_language() }
     else if PAGE == PAGE_THEME { page_theme() }
+    else if PAGE == PAGE_AUTO { page_auto() }
+    else if PAGE == PAGE_CONTEXT { page_context() }
+    else if PAGE == PAGE_APPROVALS { page_approvals() }
+    else if PAGE == PAGE_SKILLS { page_skills() }
+    else if PAGE == PAGE_SKILL { page_skill() }
+    else if PAGE == PAGE_SERVERS { page_servers() }
+    else if PAGE == PAGE_SERVER { page_server() }
+    else if PAGE == PAGE_MEMORY { page_memory() }
     else { page_rename() }
     UINativeApp_Document(PAGE_LIST, if ROW_Y > h { ROW_Y } else { h })
     draw_sheet(w, h)
@@ -234,7 +280,7 @@ func void draw_settings() {
 func void page_main() {
     index = provider()
     open_card(t("MODELO", "MODEL"))
-    open_row("sparkles", BLUE, t("Quem responde", "Who answers"), if index < 0 { t("Escolher", "Choose") } else { provider_label(index) }, SET_OPEN + PAGE_PROVIDERS)
+    open_row("sparkles", BLUE, t("Quem responde", "Who answers"), if auto_on() { "Auto" } else if index < 0 { t("Escolher", "Choose") } else { provider_label(index) }, SET_OPEN + PAGE_PROVIDERS)
     if index >= 0 {
         if has_address(index) {
             open_row("network", GRAY, t("Endereço", "Address"), base_of(index), SET_OPEN + PAGE_PROVIDER)
@@ -246,17 +292,20 @@ func void page_main() {
         open_row("cpu", VIOLET, t("Modelo", "Model"), if model_of(index) == "" { t("Escolher", "Choose") } else { model_of(index) }, SET_OPEN + PAGE_MODELS)
         if efforts(index) > 1 { open_row("gauge", GREEN, t("Esforço", "Effort"), effort_name(index, effort(index)), SET_OPEN + PAGE_EFFORT) }
     }
+    open_row("arrow.triangle.branch", TILE, t("Modo Auto", "Auto mode"), if auto_on() { t("Ligado", "On") } else { t("Desligado", "Off") }, SET_OPEN + PAGE_AUTO)
     close_card(t("O que você escreve vai do iPhone direto para quem responde. Sem um modelo, a Luna só faz as coisas do iPhone.", "What you write goes from the iPhone straight to who answers. Without a model Luna only does things on the iPhone."))
 
+    open_card("LUNA")
+    open_row("checkmark.shield.fill", GREEN, t("Aprovações", "Approvals"), approval_name(luna_number("approve", ASK_IMPORTANT)), SET_OPEN + PAGE_APPROVALS)
+    open_row("wand.and.stars", VIOLET, t("Habilidades", "Skills"), decimal(skill_count()), SET_OPEN + PAGE_SKILLS)
+    open_row("server.rack", BLUE, t("Ferramentas MCP", "MCP tools"), if luna_rows("servers") == 0 { "" } else { decimal(luna_rows("servers")) }, SET_OPEN + PAGE_SERVERS)
+    open_row("brain", ORANGE, t("Memória", "Memory"), if luna_rows("memory") == 0 { "" } else { decimal(luna_rows("memory")) }, SET_OPEN + PAGE_MEMORY)
+    open_row("circle.dashed", GRAY, t("Contexto", "Context"), if luna_turns() == 0 { "" } else { decimal(memory_taken()) + "%" }, SET_OPEN + PAGE_CONTEXT)
+    close_card("")
+
     open_card(t("VOZ", "VOICE"))
-    next_row(58)
-    tile("speaker.wave.2.fill", BLUE)
-    speak = UINativeApp_Add(TOGGLE, PAGE_LIST, t("Falar as respostas", "Speak the answers"))
-    UINativeApp_Value(speak, luna_number("speak", 0))
-    UINativeApp_Font(speak, 16, 0)
-    UINativeApp_Tag(speak, SET_SPEAK)
-    UINativeApp_Place(speak, ROW_X + 58, ROW_Y + 6, ROW_WIDTH - 72, 40)
-    ROW_Y += 52
+    toggle_row("waveform", RED, t("Atender por “Ei Luna”", "Answer to “Hey Luna”"), luna_number("wake", 0) == 1, SET_WAKE)
+    toggle_row("speaker.wave.2.fill", BLUE, t("Falar as respostas", "Speak the answers"), luna_number("speak", 0) == 1, SET_SPEAK)
     open_row("person.wave.2.fill", VIOLET, t("Voz", "Voice"), voice_name(), SET_OPEN + PAGE_VOICES)
     next_row(58)
     tile("hare.fill", GREEN)
@@ -267,7 +316,7 @@ func void page_main() {
     UINativeApp_Tag(speed, SET_SPEED)
     UINativeApp_Place(speed, ROW_X + 160, ROW_Y + 6, ROW_WIDTH - 180, 40)
     ROW_Y += 52
-    close_card(t("No modo de voz a Luna sempre fala.", "In voice mode Luna always speaks."))
+    close_card(if luna_held(FAILED_KIND) == "wake" { t("Este iPhone não reconhece a fala neste idioma sem internet, e a Luna só espera o nome dela assim. Baixe o idioma em Ajustes, Geral, Teclado, Ditado.", "This iPhone cannot recognize speech in this language offline, and Luna only waits for her name that way. Download the language in Settings, General, Keyboard, Dictation.") } else { t("Com “Ei Luna” o microfone fica ligado, também com outro app aberto ou a tela bloqueada, e gasta mais bateria. A espera pelo nome não sai do iPhone. Abra o MoonFall uma vez depois de reiniciar ou de fechar o app.", "With “Hey Luna” the microphone stays on, also over other apps or a locked screen, and takes more battery. Waiting for the name never leaves the iPhone. Open MoonFall once after a restart or after closing the app.") })
 
     open_card(t("GERAL", "GENERAL"))
     language = luna_text("language")
@@ -320,7 +369,17 @@ func void signed(how: str) {
 }
 
 func void page_providers() {
-    now = provider()
+    now = if auto_on() { 0 - 1 } else { provider() }
+    open_card("")
+    next_row(62)
+    fill(PAGE_LIST, TILE, 10, ROW_X + 14, ROW_Y + 9, 36, 36)
+    jev_mark(PAGE_LIST, WHITE, ROW_X + 21, ROW_Y + 16, 22)
+    line(PAGE_LIST, "Auto", 16, 0, ink(), 0, ROW_X + 62, ROW_Y + 6, ROW_WIDTH - 110)
+    line(PAGE_LIST, t("O Jev escolhe o melhor para cada pergunta", "Jev picks the best for each question"), 12, 0, muted(), 0, ROW_X + 62, ROW_Y + 30, ROW_WIDTH - 110)
+    if auto_on() { icon(PAGE_LIST, "checkmark", accent(), ROW_X + ROW_WIDTH - 36, ROW_Y + 18, 18) }
+    area(PAGE_LIST, "Auto", SET_OPEN + PAGE_AUTO, 12, ROW_X, ROW_Y, ROW_WIDTH, 54)
+    ROW_Y += 54
+    close_card("")
     for group in 0..2 {
         open_card(if group == 0 { t("NA INTERNET", "ONLINE") } else { t("NO SEU COMPUTADOR OU SERVIDOR", "ON YOUR COMPUTER OR SERVER") })
         for i in 0..PROVIDERS {
@@ -439,6 +498,230 @@ func void page_rename() {
     big_button(t("Salvar", "Save"), SET_SAVE)
 }
 
+func void page_auto() {
+    ROW_Y = paragraph(PAGE_LIST, t("O Jev, da TypeSafe, lê cada pergunta e escolhe qual dos seus modelos responde.", "Jev, by TypeSafe, reads each question and picks which of your models answers it."), 15, 0, muted(), WRAP, ROW_X + 16, ROW_Y + 4, ROW_WIDTH - 32) + 20
+    saved = luna_has_key("jev") == 1
+    open_card(t("CHAVE DO JEV", "JEV KEY"))
+    field_row(SECOND_FIELD, if saved { t("Salva. Escreva para trocar", "Saved. Type to replace it") } else { t("Cole a sua chave", "Paste your key") }, true, SET_SECOND_FIELD)
+    if saved { action_row("trash.fill", RED, t("Apagar a chave", "Delete the key"), SET_FORGET_KEY) }
+    action_row("safari.fill", BLUE, t("Criar uma chave no site", "Create a key on the website"), SET_GET_KEY)
+    close_card(t("Com a chave, os modelos também podem consultar o Jev durante uma conversa.", "With the key, models may also consult Jev in a conversation."))
+    if !saved {
+        big_button(t("Salvar", "Save"), SET_SAVE)
+        return
+    }
+    open_card("")
+    next_row(16)
+    toggle(PAGE_LIST, t("Escolher o modelo sozinho", "Pick the model by itself"), luna_number("auto", 0) == 1, SET_AUTO, ROW_X + 16, ROW_Y + 6, ROW_WIDTH - 30)
+    ROW_Y += 52
+    close_card(if candidates(false) == 0 { t("Antes, configure um modelo em Quem responde.", "Set up a model in Who answers first.") } else { "" })
+    count = candidates(true)
+    if count == 0 { return }
+    open_card(t("MODELOS QUE ELE PODE ESCOLHER", "MODELS IT MAY PICK"))
+    for n in 0..count {
+        index = candidate(n, 0, true)
+        model = candidate_model(index, candidate(n, 1, true))
+        next_row(52)
+        mark(PAGE_LIST, index, ink(), ROW_X + 16, ROW_Y + 16, 20)
+        toggle(PAGE_LIST, &model, luna_number(auto_switch(index, &model), 0) == 0, SET_CHOICE + n, ROW_X + 52, ROW_Y + 6, ROW_WIDTH - 66)
+        ROW_Y += 52
+    }
+    close_card(t("Cada provedor configurado entra com o modelo que você escolheu nele.", "Each provider that is set up joins with the model you chose for it."))
+}
+
+func str tokens_name(count: int) {
+    if count >= 1000000 { return decimal(count / 1000000) + (if count % 1000000 >= 100000 { t(",", ".") + decimal(count % 1000000 / 100000) } else { "" }) + "M" }
+    if count >= 1000 { return decimal(count / 1000) + "K" }
+    return decimal(count)
+}
+
+func int window_size(index: int) {
+    if index == 1 { return 8000 }
+    if index == 2 { return 32000 }
+    if index == 3 { return 128000 }
+    if index == 4 { return 200000 }
+    if index == 5 { return 1000000 }
+    return 0
+}
+
+func void page_context() {
+    used = luna_context_used()
+    window = memory_window()
+    part = memory_taken()
+    ring(PAGE_LIST, t("Contexto usado", "Context used"), part, if part >= 90 { RED } else if part >= 70 { ORANGE } else { accent() }, ROW_X + ROW_WIDTH / 2 - 60, ROW_Y + 4, 120)
+    line(PAGE_LIST, decimal(part) + "%", 28, 1, ink(), CENTER, ROW_X + ROW_WIDTH / 2 - 60, ROW_Y + 46, 120)
+    line(PAGE_LIST, t("cerca de ", "about ") + tokens_name(used) + t(" de ", " of ") + tokens_name(window) + " tokens", 15, 0, muted(), CENTER, ROW_X, ROW_Y + 136, ROW_WIDTH)
+    line(PAGE_LIST, memory_model(), 13, 0, muted(), CENTER, ROW_X, ROW_Y + 162, ROW_WIDTH)
+    ROW_Y += 200
+    status = luna_held(STATUS)
+    if COMPACTING > 0 {
+        spinner = UINativeApp_Add(SPINNER, PAGE_LIST, t("Compactando a conversa", "Compacting the conversation"))
+        UINativeApp_Place(spinner, ROW_X + ROW_WIDTH / 2 - 14, ROW_Y, 28, 28)
+        line(PAGE_LIST, &status, 15, 0, muted(), CENTER, ROW_X, ROW_Y + 36, ROW_WIDTH)
+        ROW_Y += 78
+    } else {
+        big_button(t("Compactar agora", "Compact now"), SET_COMPACT)
+        said = if luna_held(FAILED_KIND) != "" { failure_text() } else { status }
+        if said != "" { ROW_Y = paragraph(PAGE_LIST, &said, 14, 0, muted(), CENTER + WRAP, ROW_X + 16, ROW_Y - 16, ROW_WIDTH - 32) + 18 }
+    }
+    open_card("")
+    toggle_row("arrow.down.right.and.arrow.up.left", BLUE, t("Compactar sozinha", "Compact by itself"), luna_number("compact", 1) == 1, SET_AUTO_COMPACT)
+    close_card(t("Aos 80%, o começo da conversa vira um resumo para o modelo. Você continua vendo tudo.", "At 80% the start of the conversation becomes a summary for the model. You still see all of it."))
+    open_card(t("TAMANHO DO CONTEXTO", "CONTEXT SIZE"))
+    chosen = luna_number("window", 0)
+    for i in 0..6 { choice_row(if i == 0 { t("Automático", "Automatic") } else { tokens_name(window_size(i)) + " tokens" }, "", chosen == window_size(i), SET_CHOICE + i) }
+    close_card(t("Escolha um tamanho se o seu servidor usa outro.", "Choose a size if your server uses another one."))
+}
+
+func str approval_name(mode: int) {
+    if mode == ASK_CHANGES { return t("Sempre", "Always") }
+    if mode == ASK_NEVER { return t("Nunca", "Never") }
+    return t("No importante", "When it matters")
+}
+
+func void page_approvals() {
+    mode = luna_number("approve", ASK_IMPORTANT)
+    open_card(t("PEDIR A SUA APROVAÇÃO", "ASK FOR YOUR APPROVAL"))
+    choice_row(t("Sempre que mudar algo", "Whenever something changes"), t("Ligações, mensagens, agenda, lembretes, timers", "Calls, messages, calendar, reminders, timers"), mode == ASK_CHANGES, SET_CHOICE)
+    choice_row(t("Só no que é importante", "Only when it matters"), t("Ligações, mensagens, fotos enviadas e servidores MCP", "Calls, messages, photos sent and MCP servers"), mode == ASK_IMPORTANT, SET_CHOICE + 1)
+    choice_row(t("Nunca", "Never"), t("A Luna faz tudo sem perguntar", "Luna does everything without asking"), mode == ASK_NEVER, SET_CHOICE + 2)
+    close_card(t("O próprio iPhone ainda confirma ligações, e o toque em enviar nas mensagens é sempre seu: a Apple não deixa nenhum app pular isso.", "The iPhone itself still confirms calls, and pressing send in a message is always yours: Apple lets no app skip that."))
+    if mode == ASK_NEVER { return }
+    mut shown = 0
+    for i in 0..TOOLS {
+        if luna_number("allow." + tool_name(i), 0) == 0 { continue }
+        if shown == 0 { open_card(t("SEMPRE PERMITIDAS", "ALWAYS ALLOWED")) }
+        shown += 1
+        edit_row(tool_label(i, ENGLISH), "", "xmark", t("Voltar a perguntar: ", "Ask again: "), 0, SET_EDIT + i)
+    }
+    if shown > 0 { close_card("") }
+}
+
+func void page_skills() {
+    on = skill_now()
+    ROW_Y = paragraph(PAGE_LIST, t("Toque em uma para usar nesta conversa. Os modelos também usam sozinhos a que combina com o pedido.", "Touch one to use it in this conversation. Models also use the one that fits a request by themselves."), 15, 0, muted(), WRAP, ROW_X + 16, ROW_Y + 4, ROW_WIDTH - 32) + 20
+    open_card(t("SUAS", "YOURS"))
+    for i in SKILLS..skill_count() { edit_row(skill_label(i), skill_note(i), "pencil", t("Editar ", "Edit "), SET_CHOICE + i, SET_EDIT + i - SKILLS) }
+    action_row("plus", BLUE, t("Criar habilidade", "Create a skill"), SET_ADD)
+    close_card("")
+    open_card(t("PRONTAS", "READY TO USE"))
+    for i in 0..SKILLS {
+        next_row(58)
+        tile(skill_icon(i), if i % 5 == 0 { BLUE } else if i % 5 == 1 { VIOLET } else if i % 5 == 2 { GREEN } else if i % 5 == 3 { ORANGE } else { GRAY })
+        line(PAGE_LIST, skill_label(i), 16, 0, ink(), 0, ROW_X + 58, ROW_Y + 7, ROW_WIDTH - 104)
+        line(PAGE_LIST, skill_note(i), 12, 0, muted(), 0, ROW_X + 58, ROW_Y + 31, ROW_WIDTH - 104)
+        if i == on { icon(PAGE_LIST, "checkmark", accent(), ROW_X + ROW_WIDTH - 36, ROW_Y + 18, 18) }
+        area(PAGE_LIST, skill_label(i), SET_CHOICE + i, 12, ROW_X, ROW_Y, ROW_WIDTH, 56)
+        ROW_Y += 56
+    }
+    close_card("")
+}
+
+func void page_skill() {
+    open_card(t("NOME", "NAME"))
+    field_row(FIELD, t("Resumo da reunião", "Meeting summary"), false, SET_FIELD)
+    close_card("")
+    open_card(t("QUANDO USAR", "WHEN TO USE IT"))
+    field_row(SECOND_FIELD, t("Quando eu mandar anotações de reunião", "When I send meeting notes"), false, SET_SECOND_FIELD)
+    close_card("")
+    open_card(t("O QUE FAZER", "WHAT TO DO"))
+    field_row(THIRD_FIELD, t("Separe decisões, tarefas e prazos", "List decisions, tasks and dates"), false, SET_THIRD_FIELD)
+    close_card("")
+    big_button(t("Salvar", "Save"), SET_SAVE)
+    if ROW < luna_rows("skills") {
+        open_card("")
+        action_row("trash.fill", RED, t("Apagar habilidade", "Delete the skill"), SET_REMOVE)
+        close_card("")
+    }
+}
+
+func bool has_server(url: &str) {
+    for i in 0..luna_rows("servers") {
+        if luna_row("servers", i, "url") == url { return true }
+    }
+    return false
+}
+
+func void page_servers() {
+    ROW_Y = paragraph(PAGE_LIST, t("Servidores MCP dão novas ferramentas aos modelos. Eles recebem só o que o modelo escreve para eles.", "MCP servers give models new tools. They get only what the model writes to them."), 15, 0, muted(), WRAP, ROW_X + 16, ROW_Y + 4, ROW_WIDTH - 32) + 20
+    open_card(t("SEUS SERVIDORES", "YOUR SERVERS"))
+    for i in 0..luna_rows("servers") { open_row("server.rack", if luna_row("servers", i, "on") == "1" { GREEN } else { GRAY }, luna_row("servers", i, "name"), if luna_row("servers", i, "on") == "1" { t("Ligado", "On") } else { t("Desligado", "Off") }, SET_EDIT + i) }
+    action_row("plus", BLUE, t("Adicionar pelo endereço", "Add by address"), SET_ADD)
+    close_card("")
+    open_card(t("PRONTOS, SEM CONTA", "READY, NO ACCOUNT NEEDED"))
+    mut shown = 0
+    for i in 0..PRESETS {
+        if has_server(preset_url(i)) { continue }
+        shown += 1
+        choice_row(preset_name(i), preset_about(i, ENGLISH), false, SET_CHOICE + i)
+    }
+    close_card(if shown == 0 { t("Todos já estão na sua lista.", "All of them are in your list.") } else { t("São de outras empresas, com as regras delas.", "They belong to other companies, with their own terms.") })
+}
+
+func void page_server() {
+    saved = ROW < luna_rows("servers")
+    open_card(t("ENDEREÇO", "ADDRESS"))
+    field_row(FIELD, "https://mcp.exemplo.com/mcp", false, SET_FIELD)
+    close_card("")
+    open_card(t("TOKEN, SE O SERVIDOR PEDIR", "TOKEN, IF THE SERVER ASKS FOR ONE"))
+    field_row(SECOND_FIELD, if saved && luna_server_key(ROW, "") == 1 { t("Salvo. Escreva para trocar", "Saved. Type to replace it") } else { t("Cole o token", "Paste the token") }, true, SET_SECOND_FIELD)
+    close_card(t("Fica no Keychain. Servidores que só entram por login no navegador, ou que rodam no computador, não funcionam aqui.", "It stays in the Keychain. Servers that only sign in through a browser, or that run on a computer, do not work here."))
+    big_button(t("Salvar e testar", "Save and test"), SET_SAVE)
+    if !saved { return }
+    open_card("")
+    next_row(16)
+    toggle(PAGE_LIST, t("Ligado", "On"), luna_row("servers", ROW, "on") == "1", SET_ON, ROW_X + 16, ROW_Y + 6, ROW_WIDTH - 30)
+    ROW_Y += 52
+    next_row(16)
+    toggle(PAGE_LIST, t("Usar sem perguntar", "Use without asking"), luna_row("servers", ROW, "always") == "1", SET_ALWAYS, ROW_X + 16, ROW_Y + 6, ROW_WIDTH - 30)
+    ROW_Y += 52
+    action_row("trash.fill", RED, t("Remover servidor", "Remove the server"), SET_REMOVE)
+    close_card("")
+    if LISTED == 0 {
+        spinner = UINativeApp_Add(SPINNER, PAGE_LIST, t("Carregando", "Loading"))
+        UINativeApp_Place(spinner, ROW_X + ROW_WIDTH / 2 - 14, ROW_Y, 28, 28)
+        ROW_Y += 50
+        return
+    }
+    if LISTED == 2 {
+        ROW_Y = paragraph(PAGE_LIST, server_failure(), 15, 0, RED, CENTER + WRAP, ROW_X + 16, ROW_Y, ROW_WIDTH - 32) + 24
+        return
+    }
+    open_card(decimal(luna_count()) + (if luna_count() == 1 { t(" FERRAMENTA", " TOOL") } else { t(" FERRAMENTAS", " TOOLS") }))
+    for i in 0..luna_count() {
+        if i >= 60 { break }
+        choice_row(luna_line(i, 0), luna_line(i, 1), false, 0)
+    }
+    close_card("")
+}
+
+func str server_failure() {
+    what = luna_held(FAILED_KIND)
+    if what == "key" { return t("O servidor pede um token que ainda não tem ou não aceitou.", "The server wants a token that is missing or was not accepted.") }
+    if what == "address" { return t("Não há um servidor MCP neste endereço. Fora da sua rede ele precisa ser https.", "There is no MCP server at this address. Outside of your network it has to be https.") }
+    if what == "network" { return t("Não consegui falar com o servidor.", "I could not reach the server.") }
+    return t("O servidor respondeu com um erro.", "The server answered with an error.")
+}
+
+func void page_memory() {
+    ROW_Y = paragraph(PAGE_LIST, t("O que a Luna guarda sobre você e leva para cada conversa com um modelo. Fica neste iPhone.", "What Luna keeps about you and takes to every conversation with a model. It stays on this iPhone."), 15, 0, muted(), WRAP, ROW_X + 16, ROW_Y + 4, ROW_WIDTH - 32) + 20
+    open_card(t("LEMBRAR DE", "REMEMBER THAT"))
+    field_row(FIELD, t("Prefiro respostas curtas", "I prefer short answers"), false, SET_FIELD)
+    close_card("")
+    big_button(t("Guardar", "Keep"), SET_SAVE)
+    count = luna_rows("memory")
+    if count == 0 { return }
+    open_card("")
+    for i in 0..count {
+        next_row(16)
+        fact = luna_row("memory", i, "text")
+        bottom = paragraph(PAGE_LIST, &fact, 16, 0, ink(), WRAP, ROW_X + 16, ROW_Y + 13, ROW_WIDTH - 76) + 13
+        icon_button(PAGE_LIST, "xmark", t("Esquecer: ", "Forget: ") + fact, muted(), SET_EDIT + i, ROW_X + ROW_WIDTH - 50, ROW_Y + (bottom - ROW_Y - 44) / 2)
+        ROW_Y = bottom
+    }
+    close_card("")
+}
+
 // ---- what a touch does
 
 func void open_page(page: int) {
@@ -448,11 +731,29 @@ func void open_page(page: int) {
     if page == PAGE_PROVIDER {
         luna_hold(FIELD, base_of(provider()))
         luna_hold(SECOND_FIELD, "")
+    } else if page == PAGE_AUTO {
+        luna_hold(SECOND_FIELD, "")
+    } else if page == PAGE_MEMORY {
+        luna_hold(FIELD, "")
+    } else if page == PAGE_SKILL {
+        luna_hold(FIELD, luna_row("skills", ROW, "name"))
+        luna_hold(SECOND_FIELD, luna_row("skills", ROW, "about"))
+        luna_hold(THIRD_FIELD, luna_row("skills", ROW, "steps"))
+    } else if page == PAGE_SERVER {
+        luna_hold(FIELD, luna_row("servers", ROW, "url"))
+        luna_hold(SECOND_FIELD, "")
+        check_server()
     } else if page == PAGE_MODELS {
         luna_hold(FIELD, "")
         ask_models()
     }
     draw()
+}
+
+func void check_server() {
+    LISTED = 0
+    luna_hold(FAILED_KIND, "")
+    if ROW < luna_rows("servers") { luna_server_check(ROW) }
 }
 
 func void ask_models() {
@@ -474,10 +775,15 @@ func void ask_models() {
 
 func void settings_back() {
     luna_hold(FAILED_KIND, "")
-    if PAGE == PAGE_MAIN || PAGE == PAGE_RENAME {
+    if PAGE == PAGE_SKILL {
+        PAGE = PAGE_SKILLS
+    } else if PAGE == PAGE_SERVER {
+        PAGE = PAGE_SERVERS
+    } else if PAGE == PAGE_MAIN || PAGE == PAGE_RENAME || (FROM_CHAT && (PAGE == PAGE_SKILLS || PAGE == PAGE_CONTEXT)) {
+        FROM_CHAT = false
         SCREEN = CHAT
         PAGE = PAGE_MAIN
-    } else if PAGE == PAGE_PROVIDER && !configured() {
+    } else if PAGE == PAGE_PROVIDER && !ready(provider()) {
         PAGE = PAGE_PROVIDERS
     } else {
         PAGE = PAGE_MAIN
@@ -492,7 +798,74 @@ func void choose_model(name: &str) {
     settings_back()
 }
 
+func void save_skill() {
+    if luna_held(FIELD) == "" || luna_held(THIRD_FIELD) == "" { return }
+    luna_row_set("skills", ROW, "name", luna_held(FIELD))
+    luna_row_set("skills", ROW, "about", luna_held(SECOND_FIELD))
+    luna_row_set("skills", ROW, "steps", luna_held(THIRD_FIELD))
+    luna_tap()
+    settings_back()
+}
+
+func void add_server(name: &str, url: &str) {
+    ROW = luna_rows("servers")
+    luna_row_set("servers", ROW, "url", url)
+    luna_row_set("servers", ROW, "name", name)
+    luna_row_set("servers", ROW, "on", "1")
+}
+
+// "https://mcp.exa.ai/mcp" is "mcp.exa.ai".
+func str host_of(url: &str) {
+    mut from = 0
+    for i in 0..url.byte_len() {
+        if i + 1 < url.byte_len() && url.byte_at(i) == 47 && url.byte_at(i + 1) == 47 {
+            from = i + 2
+            break
+        }
+    }
+    mut to = from
+    while to < url.byte_len() && url.byte_at(to) != 47 { to += 1 }
+    return if to > from { part(url, from, to) } else { "" + url }
+}
+
+func void save_server() {
+    url = tidy(luna_held(FIELD))
+    if url == "" { return }
+    if ROW >= luna_rows("servers") { add_server(host_of(&url), &url) }
+    // Another address is another server: what was allowed to the old one does not pass on.
+    if luna_row("servers", ROW, "url") != url {
+        luna_row_set("servers", ROW, "url", url)
+        luna_row_set("servers", ROW, "name", host_of(&url))
+        luna_row_set("servers", ROW, "always", "")
+    }
+    if luna_held(SECOND_FIELD) != "" { luna_server_key(ROW, luna_held(SECOND_FIELD)) }
+    luna_tap()
+    open_page(PAGE_SERVER)
+}
+
 func void save_page() {
+    if PAGE == PAGE_SKILL {
+        save_skill()
+        return
+    }
+    if PAGE == PAGE_SERVER {
+        save_server()
+        return
+    }
+    if PAGE == PAGE_MEMORY {
+        if tidy(luna_held(FIELD)) != "" { remember(luna_held(FIELD)) }
+        open_page(PAGE_MEMORY)
+        return
+    }
+    if PAGE == PAGE_AUTO {
+        if luna_held(SECOND_FIELD) != "" {
+            luna_set_key("jev", luna_held(SECOND_FIELD))
+            luna_set_number("auto", 1)
+            luna_tap()
+        }
+        open_page(PAGE_AUTO)
+        return
+    }
     if PAGE == PAGE_RENAME {
         if luna_held(FIELD) != "" { luna_chat_rename(CHOSEN, luna_held(FIELD)) }
         settings_back()
@@ -514,7 +887,8 @@ func void choose(index: int) {
     luna_tap()
     if PAGE == PAGE_PROVIDERS {
         luna_set_text("provider", provider_id(index))
-        open_page(if configured() { PAGE_MAIN } else { PAGE_PROVIDER })
+        luna_set_number("auto", 0)
+        open_page(if ready(index) { PAGE_MAIN } else { PAGE_PROVIDER })
         return
     }
     if PAGE == PAGE_MODELS {
@@ -536,10 +910,89 @@ func void choose(index: int) {
         luna_set_text("voice", "")
     }
     if PAGE == PAGE_THEME { luna_set_number("theme", index) }
+    if PAGE == PAGE_APPROVALS { luna_set_number("approve", index) }
+    if PAGE == PAGE_CONTEXT { luna_set_number("window", window_size(index)) }
+    if PAGE == PAGE_SKILLS {
+        luna_chat_set_text("skill", if index == skill_now() { "" } else { skill_key(index) })
+        FROM_CHAT = false
+        PAGE = PAGE_MAIN
+        SCREEN = CHAT
+    }
+    if PAGE == PAGE_SERVERS {
+        add_server(preset_name(index), preset_url(index))
+        open_page(PAGE_SERVER)
+        return
+    }
     draw()
 }
 
+// The button at the end of a row, or a row that opens.
+func void edit(index: int) {
+    if PAGE == PAGE_APPROVALS { luna_set_number("allow." + tool_name(index), 0) }
+    if PAGE == PAGE_MEMORY { luna_row_delete("memory", index) }
+    ROW = index
+    if PAGE == PAGE_SKILLS {
+        open_page(PAGE_SKILL)
+        return
+    }
+    if PAGE == PAGE_SERVERS {
+        open_page(PAGE_SERVER)
+        return
+    }
+    draw()
+}
+
+func void add_row() {
+    ROW = luna_rows(if PAGE == PAGE_SKILLS { "skills" } else { "servers" })
+    open_page(if PAGE == PAGE_SKILLS { PAGE_SKILL } else { PAGE_SERVER })
+}
+
+func void remove_row() {
+    luna_row_delete(if PAGE == PAGE_SKILL { "skills" } else { "servers" }, ROW)
+    settings_back()
+}
+
 func void touch_settings(tag: int, value: int, text: str) {
+    if tag == SET_AUTO || tag == SET_WAKE || tag == SET_AUTO_COMPACT || tag == SET_ON || tag == SET_ALWAYS {
+        if tag == SET_AUTO { luna_set_number("auto", value) }
+        if tag == SET_AUTO_COMPACT { luna_set_number("compact", value) }
+        if tag == SET_ON { luna_row_set("servers", ROW, "on", if value == 1 { "1" } else { "" }) }
+        if tag == SET_ALWAYS { luna_row_set("servers", ROW, "always", if value == 1 { "1" } else { "" }) }
+        if tag == SET_WAKE {
+            luna_hold(FAILED_KIND, "")
+            luna_set_number("wake", value)
+        }
+        draw()
+        return
+    }
+    if PAGE == PAGE_AUTO && tag >= SET_CHOICE && tag < SET_EDIT {
+        index = candidate(tag - SET_CHOICE, 0, true)
+        model = candidate_model(index, candidate(tag - SET_CHOICE, 1, true))
+        luna_set_number(auto_switch(index, &model), 1 - value)
+        draw()
+        return
+    }
+    if tag == SET_COMPACT {
+        compact(false)
+        draw()
+        return
+    }
+    if tag == SET_ADD {
+        add_row()
+        return
+    }
+    if tag == SET_REMOVE {
+        remove_row()
+        return
+    }
+    if tag == SET_THIRD_FIELD {
+        if value == 1 { save_page() } else { luna_hold(THIRD_FIELD, text) }
+        return
+    }
+    if tag >= SET_EDIT {
+        edit(tag - SET_EDIT)
+        return
+    }
     if tag == TAG_BACK { settings_back() }
     else if tag == SET_SPEAK { luna_set_number("speak", value) }
     else if tag == SET_SPEED { luna_set_number("speed", value) }
@@ -561,7 +1014,7 @@ func void touch_settings(tag: int, value: int, text: str) {
     }
     else if tag == SET_SAVE { save_page() }
     else if tag == SET_FORGET_KEY {
-        luna_set_key(provider_id(provider()), "")
+        luna_set_key(if PAGE == PAGE_AUTO { "jev" } else { provider_id(provider()) }, "")
         draw()
     }
     else if tag == SET_SIGN_IN {
@@ -573,7 +1026,7 @@ func void touch_settings(tag: int, value: int, text: str) {
         luna_sign_out()
         draw()
     }
-    else if tag == SET_GET_KEY { luna_open(provider_keys(provider()), "") }
+    else if tag == SET_GET_KEY { luna_open(if PAGE == PAGE_AUTO { "https://console.typesafe.ai/keys" } else { provider_keys(provider()) }, "") }
     else if tag >= SET_CHOICE { choose(tag - SET_CHOICE) }
     else if tag >= SET_OPEN && tag < SET_OPEN + 20 { open_page(tag - SET_OPEN) }
 }

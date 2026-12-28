@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 mikasa="${1:-mikasa}"
-for name in when commands blocks; do
+for name in when commands blocks tools; do
   if [[ "${2:-}" == --update ]]; then
     "$mikasa" run "${name}_test.mika" | tr -d '\r' > "$name.expected"
   else

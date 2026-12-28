@@ -138,3 +138,45 @@ pub func str example_address(index: int) {
     if index == 11 { return "http://192.168.0.10:1234/v1" }
     return "https://servidor/v1"
 }
+
+// ---- the Auto mode and the size of a conversation
+
+// Other models of a provider that Auto may pick besides the chosen one.
+pub func str known_model(index: int, which: int) {
+    if which == 0 { return provider_model(index) }
+    if index == 3 && which == 1 { return "claude-sonnet-5-6" }
+    if index == 3 && which == 2 { return "claude-opus-5-6" }
+    return ""
+}
+
+func bool holds(text: &str, part: &str) {
+    mut at = 0
+    while at + part.byte_len() <= text.byte_len() {
+        mut same = 0
+        while same < part.byte_len() && text.byte_at(at + same) == part.byte_at(same) { same += 1 }
+        if same == part.byte_len() { return true }
+        at += 1
+    }
+    return false
+}
+
+// What the name of a model tells about it, for Jev.
+pub func str model_strength(model: &str) {
+    for i in 0..9 {
+        small = if i == 0 { "haiku" } else if i == 1 { "flash" } else if i == 2 { "mini" } else if i == 3 { "lite" } else if i == 4 { "nano" } else if i == 5 { "luna" } else if i == 6 { "small" } else if i == 7 { "instant" } else { "8b" }
+        if holds(model, small) { return "small, very fast and cheap; for simple talk, facts and short texts" }
+    }
+    for i in 0..5 {
+        big = if i == 0 { "opus" } else if i == 1 { "fable" } else if i == 2 { "-pro" } else if i == 3 { "sol" } else { "max" }
+        if holds(model, big) { return "one of the strongest of its maker, slower and dearer; for hard reasoning, code and careful writing" }
+    }
+    return "balanced between speed and strength"
+}
+
+// How many tokens a model takes, when its server did not say. Low rather than wrong.
+pub func int model_window(index: int, model: &str) {
+    if holds(model, "claude") { return if holds(model, "haiku-4") { 200000 } else { 1000000 } }
+    if holds(model, "gemini") { return 1000000 }
+    if index == 10 || index == 11 { return 32000 }
+    return 128000
+}

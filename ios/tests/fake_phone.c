@@ -6,13 +6,20 @@
  *     tap NAME         the control in front with that name was touched
  *     write TEXT       typed in the message field
  *     field N TEXT     typed in the Nth field of a page; `done N` sends it
- *     slide N          the slider or the switch in front changed
+ *     slide N          the slider or the switch in front changed; `toggle N V` for the Nth switch
  *     answer TEXT      the model said this (\n is a line) and finished; `part` for a piece
+ *     tool NAME ARGS   the model uses a tool: ARGS is name=value;name=value, with | between the
+ *                      items of a list. NAME of a server's tool is SERVER/TOOL
+ *     step TEXT        a tool that runs without the program, like Jev, starts or ends
+ *     used N           how many tokens the conversation takes
+ *     idle N           nothing happens for N turns of the animation
+ *     front N          whether the app is on the screen
  *     fail KIND TEXT   the model could not answer
  *     post CODE TEXT   anything else of bridge/luna.h
  *     size W H         the window changed
  *     people A|1,B|2   who the contacts have
  *     shot NAME        writes the screen as HTML to the folder LUNA_SHOTS */
+#define _GNU_SOURCE
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,7 +34,7 @@ enum { MOST = 1024, LONG_TEXT = 16384 };
 typedef struct { int control, value, tag; char text[LONG_TEXT]; } Event;
 static Event queue[64], now;
 static int queued;
-static char people[512], lines[200][2][512];
+static char people[512], lines[200][3][512];
 static int count, width = 390, height = 760, listening;
 
 static void add(int control, int value, int tag, const char *text) {
@@ -209,6 +216,10 @@ static void draw_html(FILE *f, const View *v, int parent) {
         const unsigned a = c->textColor, b = (unsigned)c->value;
         const int size = c->fontSize ? c->fontSize : 16;
         if (c->kind == UI_NATIVE_RECTANGLE) {
+            if (c->imageFit == UI_NATIVE_FILL_GLOW) {
+                fprintf(f, "border-radius:%dpx' class=glow data-depth=%d></div>\n", c->minimum, c->textColor);
+                continue;
+            }
             fprintf(f, "border-radius:%dpx;background:", c->minimum);
             if (c->imageFit == 2) fprintf(f, "linear-gradient(#%06x%02x,#%06x%02x)'>", a & 0xffffff, a >> 24, b & 0xffffff, b >> 24);
             else fprintf(f, "#%06x%02x'>", a & 0xffffff, a >> 24);
@@ -229,6 +240,10 @@ static void draw_html(FILE *f, const View *v, int parent) {
             fputs("'>", f);
         } else if (c->kind == UI_NATIVE_TOGGLE) {
             fprintf(f, "color:%s;font-size:%dpx;line-height:%dpx'>%s<i class='switch %s'></i>", ink, size, c->height, c->text, c->value ? "on" : "");
+        } else if (c->kind == UI_NATIVE_PROGRESS) {
+            const int line = c->width / 8 > 2 ? c->width / 8 : 2;
+            fprintf(f, "border-radius:50%%;background:conic-gradient(#%06x %d%%,#%06x38 0);mask:radial-gradient(closest-side,transparent calc(100%% - %dpx),#000 0)'>",
+                    a & 0xffffff, c->value, a & 0xffffff, line);
         } else if (c->kind == UI_NATIVE_SLIDER) {
             fprintf(f, "'><input type=range style='width:100%%;margin-top:12px' value=%d>", c->value);
         } else if (c->kind == UI_NATIVE_SPINNER) {
@@ -291,15 +306,20 @@ static int event(int control, int value, const char *text) {
     return control;
 }
 static void model_says(const char *text, int whole);
+static void model_uses(char *name);
+static void step(const char *name);
+static void in_front_is(int front);
+static int used, waits, compacting;
 
 int UINativeApp_Next(int ms) {
-    static int idle;
+    static int idle, wait;
     check();
     if (queued) {
         now = queue[0];
         memmove(queue, queue + 1, sizeof(Event) * --queued);
         return now.control;
     }
+    if (wait) return --wait, event(-1, 0, "");
     /* The animation also runs between two events. */
     if (ms >= 0 && ++idle % 3) return event(-1, 0, "");
     tell_screen();
@@ -324,6 +344,11 @@ int UINativeApp_Next(int ms) {
     if (!strcmp(line, "done")) return event(nth(UI_NATIVE_INPUT, atoi(rest)), 1, "");
     if (!strcmp(line, "slide")) return event(nth(UI_NATIVE_SLIDER, 0), atoi(rest), "");
     if (!strcmp(line, "switch")) return event(nth(UI_NATIVE_TOGGLE, 0), atoi(rest), "");
+    if (!strcmp(line, "toggle")) return event(nth(UI_NATIVE_TOGGLE, atoi(rest)), atoi(strchr(rest, ' ')), "");
+    if (!strcmp(line, "tool")) return model_uses(rest), UINativeApp_Next(ms);
+    if (!strcmp(line, "step")) return step(rest), event(-4, LUNA_STEP, rest);
+    if (!strcmp(line, "idle")) return wait = atoi(rest), event(-1, 0, "");
+    if (!strcmp(line, "used")) return used = atoi(rest), event(-2, 0, "");
     if (!strcmp(line, "answer")) return model_says(rest, 1), UINativeApp_Next(ms);
     if (!strcmp(line, "part")) return model_says(rest, 0), UINativeApp_Next(ms);
     if (!strcmp(line, "post")) {
@@ -333,6 +358,7 @@ int UINativeApp_Next(int ms) {
         return event(-4, code, rest ? rest + 1 : "");
     }
     if (!strcmp(line, "size")) return sscanf(rest, "%d %d", &width, &height), event(-2, 0, "");
+    if (!strcmp(line, "front")) return in_front_is(atoi(rest)), event(-1, 0, "");
     if (!strcmp(line, "people")) return snprintf(people, sizeof people, "%s", rest), event(-1, 0, "");
     if (!strcmp(line, "shot")) return shot(rest), event(-1, 0, "");
     if (!strcmp(line, "fail")) {
@@ -352,8 +378,8 @@ int UINativeApp_Next(int ms) {
 static void fill(const char *list) {
     count = 0;
     while (*list && count < 200) {
-        lines[count][0][0] = lines[count][1][0] = 0;
-        sscanf(list, "%127[^|]|%127[^,]", lines[count][0], lines[count][1]);
+        lines[count][0][0] = lines[count][1][0] = lines[count][2][0] = 0;
+        sscanf(list, "%127[^|]|%127[^,|]|%127[^,]", lines[count][0], lines[count][1], lines[count][2]);
         ++count;
         list = strchr(list, ',');
         if (!list) break;
@@ -390,7 +416,29 @@ void luna_call(const char *number) { printf("  CALL %s\n", number); }
 void luna_message(const char *number, const char *text, int32_t whatsapp) { printf("  MESSAGE %s [%s] %d\n", number, text, whatsapp); }
 void luna_event(const char *title, int32_t date, int32_t minute) { printf("  EVENT [%s] %d %d\n", title, date, minute); post(LUNA_SAVED, "event"); }
 void luna_event_undo(void) { printf("  UNDO\n"); post(LUNA_SAVED, "undone"); }
-void luna_agenda(int32_t date) { printf("  AGENDA %d\n", date); fill("09:00|Dentista,14:30|Reunião"); post(LUNA_EVENTS, ""); }
+void luna_agenda(int32_t date, int32_t days) { printf("  AGENDA %d %d\n", date, days); fill("09:00|Dentista|2026-12-28,14:30|Reunião|2026-12-29"); post(LUNA_EVENTS, ""); }
+void luna_reminders(void) { printf("  REMINDERS\n"); fill("2026-12-29 09:00|Pagar a luz,|Ligar para o banco"); post(LUNA_EVENTS, ""); }
+static int marked[200];
+static int marks(void) { int n = 0; for (int i = 0; i < 200; ++i) if (marked[i] > n) n = marked[i]; return n; }
+int32_t luna_photo_marked(int32_t index) { return marked[index]; }
+void luna_photo_mark(int32_t index) {
+    if (index < 0) { memset(marked, 0, sizeof marked); return; }
+    const int was = marked[index];
+    if (!was) { marked[index] = marks() + 1; return; }
+    marked[index] = 0;
+    for (int i = 0; i < 200; ++i) if (marked[i] > was) --marked[i];
+}
+void luna_photos_send(const char *number, const char *text) {
+    printf("  SEND PHOTOS to [%s] [%s]:", number, text);
+    for (int n = 1; n <= marks(); ++n) for (int i = 0; i < 200; ++i) if (marked[i] == n) printf(" %d", i + 1);
+    printf("\n");
+    luna_photo_mark(-1);
+}
+static int in_front = 1;
+void luna_stay_on(int32_t on) { printf("  stay on %d\n", on); }
+int32_t luna_in_front(void) { return in_front; }
+static void in_front_is(int front) { in_front = front; }
+void luna_island(int32_t state, const char *text, int32_t alert) { printf("  island %d [%s] %d\n", state, text, alert); }
 void luna_remind(const char *title, int32_t date, int32_t minute) { printf("  REMIND [%s] %d %d\n", title, date, minute); post(LUNA_SAVED, "reminder"); }
 void luna_timer(const char *title, int32_t seconds) { printf("  TIMER [%s] %d\n", title, seconds); post(LUNA_SAVED, "timer"); }
 void luna_alarm(const char *title, int32_t date, int32_t minute) { printf("  ALARM [%s] %d %d\n", title, date, minute); post(LUNA_SAVED, "timer"); }
@@ -413,7 +461,7 @@ void luna_brightness(int32_t percent) { printf("  BRIGHTNESS %d\n", percent); }
 void luna_open(const char *address, const char *text) { printf("  OPEN %s [%s]\n", address, text); }
 int32_t luna_count(void) { return count; }
 const char *luna_line(int32_t index, int32_t part) {
-    if (index < 0 || index >= count || part < 0 || part > 1) {
+    if (index < 0 || index >= count || part < 0 || part > 2) {
         printf("NO LINE %d\n", index);
         exit(3);
     }
@@ -422,13 +470,13 @@ const char *luna_line(int32_t index, int32_t part) {
 
 /* ---- settings and keys */
 
-static struct { char name[64], value[512]; } settings[64];
+static struct { char name[64], value[512]; } settings[128];
 static int setting_count;
 static char *setting(const char *name) {
     for (int i = 0; i < setting_count; ++i)
         if (!strcmp(settings[i].name, name)) return settings[i].value;
-    if (setting_count == 64) abort();
-    snprintf(settings[setting_count].name, 64, "%s", name);
+    if (setting_count == 128) abort();
+    snprintf(settings[setting_count].name, 64, "%.63s", name);
     return settings[setting_count++].value;
 }
 const char *luna_text(const char *name) { return setting(name); }
@@ -449,8 +497,8 @@ int32_t luna_dark(void) { return getenv("LUNA_LIGHT") == NULL; }
 
 /* ---- conversations */
 
-typedef struct { int role; char *text, provider[32], model[96]; } Turn;
-typedef struct { char title[256]; int date, turns; Turn turn[400]; } Chat;
+typedef struct { int role, steps, outside; char *text, provider[32], model[96], step[16][96]; } Turn;
+typedef struct { char title[256], own[4][2][1024]; int date, turns, from, owns; Turn turn[400]; } Chat;
 static Chat *chats[64], *current;
 static int chat_count;
 static Chat *asked;
@@ -507,29 +555,64 @@ static void turn_add(Chat *chat, int role, const char *text) {
     touched(chat);
 }
 void luna_turn_add(int32_t role, const char *text) { turn_add(open_chat(), role, text); }
+int32_t luna_turn_steps(int32_t i) { return i >= 0 && i < open_chat()->turns ? current->turn[i].steps : 0; }
+const char *luna_turn_step(int32_t i, int32_t s) { return s >= 0 && s < luna_turn_steps(i) ? current->turn[i].step[s] : ""; }
+int32_t luna_turn_outside(int32_t i) { return i >= 0 && i < open_chat()->turns && current->turn[i].outside; }
+static char *own(const char *name) {
+    Chat *chat = open_chat();
+    for (int i = 0; i < chat->owns; ++i) if (!strcmp(chat->own[i][0], name)) return chat->own[i][1];
+    if (chat->owns == 4) abort();
+    strcpy(chat->own[chat->owns][0], name);
+    return chat->own[chat->owns++][1];
+}
+const char *luna_chat_text(const char *name) { return own(name); }
+void luna_chat_set_text(const char *name, const char *value) { snprintf(own(name), 1024, "%s", value); }
 void luna_turns_cut(int32_t n) { printf("  cut at %d\n", n); if (n < open_chat()->turns) current->turns = n; }
 
 void luna_ask(const char *provider, int32_t wire, const char *base, const char *model, const char *effort, const char *system) {
     printf("  ASK %s %d %s %s [%s] %zu: %s\n", provider, wire, base, model, effort, strlen(system) / 100, current->turn[current->turns - 1].text);
     if (getenv("LUNA_SYSTEM")) printf("  %s\n", system);
     asked = current;
+    waits = 0;
     snprintf(asked_provider, sizeof asked_provider, "%s", provider);
     snprintf(asked_model, sizeof asked_model, "%s", model);
     answering = 1;
 }
-void luna_ask_stop(void) { if (asked) printf("  stop asking\n"); asked = NULL; }
+void luna_ask_stop(void) { if (asked) printf("  stop asking\n"); asked = NULL; waits = compacting = 0; }
 int32_t luna_asking(void) { return !asked ? 0 : asked == current ? 1 : 2; }
+static Turn *answer_turn(void) {
+    if (!asked) {
+        printf("NOBODY ASKED\n");
+        exit(3);
+    }
+    Turn *turn;
+    if (answering) turn_add(asked, LUNA_ROLE_LUNA, "");
+    turn = &asked->turn[asked->turns - 1];
+    if (answering) strcpy(turn->provider, asked_provider), strcpy(turn->model, asked_model);
+    answering = 0;
+    return turn;
+}
+static void step(const char *name) {
+    if (!*name) return;
+    Turn *turn = answer_turn();
+    if (turn->steps < 16) snprintf(turn->step[turn->steps++], 96, "%s", name);
+}
 static void model_says(const char *text, int whole) {
+    if (compacting && whole > 0) {
+        compacting = 0;
+        for (int i = 0; i < asked->turns; ++i) if (asked->turn[i].role == LUNA_ROLE_PERSON) asked->from = i;
+        asked = NULL;
+        used = 900;
+        post(LUNA_COMPACTED, "");
+        return;
+    }
     if (!asked) {
         printf("NOBODY ASKED\n");
         exit(3);
     }
     Chat *chat = asked;
     if (*text) {
-        const int first = answering;
-        if (first) turn_add(chat, LUNA_ROLE_LUNA, ""), answering = 0;
-        Turn *turn = &chat->turn[chat->turns - 1];
-        if (first) strcpy(turn->provider, asked_provider), strcpy(turn->model, asked_model);
+        Turn *turn = answer_turn();
         char *next = malloc(strlen(turn->text) + strlen(text) + 1);
         strcat(strcpy(next, turn->text), text);
         free(turn->text);
@@ -540,6 +623,138 @@ static void model_says(const char *text, int whole) {
     asked = NULL;
     if (whole > 0) post(chat == current ? LUNA_ANSWERED : LUNA_ANSWER, "");
 }
+/* ---- the tools */
+
+static char uses[128], told_args[4096];
+static int offered;
+void luna_tool(const char *name, const char *about, const char *schema) {
+    if (!*name || !*about || *schema != '{' || strlen(name) > 64) printf("BAD TOOL %s\n", name), exit(3);
+    if (getenv("LUNA_SYSTEM")) printf("  tool %s %s\n", name, schema);
+    ++offered;
+}
+static void model_uses(char *name) {
+    char *args = strchr(name, ' ');
+    if (args) *args++ = 0;
+    answer_turn();
+    if (!offered) printf("NO TOOLS WERE OFFERED\n"), exit(3);
+    if (waits) printf("A TOOL STILL WAITS\n"), exit(3);
+    snprintf(uses, sizeof uses, "%s", name);
+    snprintf(told_args, sizeof told_args, "%s", args ? args : "");
+    waits = 1;
+    post(LUNA_TOOL_ASKS, "");
+}
+const char *luna_tool_arg(const char *name) {
+    static char value[4096];
+    const size_t size = strlen(name);
+    for (const char *s = told_args; waits && *s; ) {
+        const char *end = strchrnul(s, ';');
+        if (!strncmp(s, name, size) && s[size] == '=') {
+            snprintf(value, sizeof value, "%.*s", (int)(end - s - size - 1), s + size + 1);
+            for (char *c = value; *c; ++c) if (*c == '|') *c = '\n';
+            return value;
+        }
+        s = *end ? end + 1 : end;
+    }
+    return "";
+}
+const char *luna_row(const char *list, int32_t index, const char *field);
+int32_t luna_rows(const char *list);
+const char *luna_tool_asked(int32_t part) {
+    static char name[128];
+    char *slash = strchr(uses, '/');
+    if (!waits) return "";
+    if (part == 2) return told_args;
+    if (!slash) return part == 1 ? uses : "";
+    if (part == 1) return slash + 1;
+    snprintf(name, sizeof name, "%.*s", (int)(slash - uses), uses);
+    if (part == 0) return name;
+    for (int i = 0; i < luna_rows("servers"); ++i) if (!strcmp(luna_row("servers", i, "name"), name)) return luna_row("servers", i, "id");
+    return "";
+}
+static int answered_tool(void) {
+    if (!waits) printf("NO TOOL WAITS\n");
+    const int was = waits && asked;
+    waits = 0;
+    return was;
+}
+void luna_tool_answer(int32_t yes) {
+    if (!answered_tool()) return;
+    printf("  tool %s: %s\n", uses, yes ? "allowed" : "refused");
+    if (yes) step(uses), asked->turn[asked->turns - 1].outside = 1;
+}
+void luna_tool_result(const char *text, int32_t failed) {
+    if (!answered_tool()) return;
+    printf("  tool %s %s: %s\n", uses, failed ? "failed" : "gave", text);
+    char name[140];
+    snprintf(name, sizeof name, "phone/%s", uses);
+    step(name);
+}
+void luna_tool_end(const char *question) { if (answered_tool()) model_says(question, 1); }
+void luna_tool_page(const char *address) {
+    if (!answered_tool()) return;
+    printf("  READ %s\n", address);
+    step("phone/read_page");
+    asked->turn[asked->turns - 1].outside = 1;
+}
+int32_t luna_context_used(void) { return used ? used : 3500 + 40 * open_chat()->turns; }
+int32_t luna_window(const char *provider, const char *model) { (void)provider, (void)model; return 0; }
+int32_t luna_compacted(void) { return open_chat()->from; }
+int32_t luna_compact(const char *provider, int32_t wire, const char *base, const char *model) {
+    int last = 0;
+    (void)wire, (void)base;
+    for (int i = 0; i < open_chat()->turns; ++i) if (current->turn[i].role == LUNA_ROLE_PERSON) last = i;
+    if (last <= current->from) return 0;
+    printf("  COMPACT %s %s\n", provider, model);
+    asked = current, compacting = 1;
+    return 1;
+}
+void luna_option(const char *about) { printf("  option %s\n", about); }
+void luna_pick(void) { printf("  PICK\n"); }
+void luna_pick_stop(void) { printf("  stop picking\n"); }
+
+/* ---- lists that the person edits */
+
+static struct { char list[16], id[16], field[8][16], value[8][512]; } rows[64];
+static int row_count;
+static int row_at(const char *list, int index) {
+    for (int i = 0; i < row_count; ++i) if (!strcmp(rows[i].list, list) && index-- == 0) return i;
+    return -1;
+}
+int32_t luna_rows(const char *list) { int n = 0; while (row_at(list, n) >= 0) ++n; return n; }
+const char *luna_row(const char *list, int32_t index, const char *field) {
+    const int at = row_at(list, index);
+    if (at < 0) return "";
+    if (!strcmp(field, "id")) return rows[at].id;
+    for (int i = 0; i < 8; ++i) if (!strcmp(rows[at].field[i], field)) return rows[at].value[i];
+    return "";
+}
+void luna_row_set(const char *list, int32_t index, const char *field, const char *value) {
+    static int ids;
+    printf("  %s %d: %s = %s\n", list, index, field, value);
+    int at = row_at(list, index), i = 0;
+    if (at < 0) {
+        if (index != luna_rows(list) || row_count == 64) abort();
+        at = row_count++;
+        memset(&rows[at], 0, sizeof rows[at]);
+        snprintf(rows[at].list, 16, "%s", list);
+        snprintf(rows[at].id, 16, "id%d", ++ids);
+    }
+    while (i < 7 && *rows[at].field[i] && strcmp(rows[at].field[i], field)) ++i;
+    snprintf(rows[at].field[i], 16, "%s", field);
+    snprintf(rows[at].value[i], 512, "%s", value);
+}
+void luna_row_delete(const char *list, int32_t index) {
+    const int at = row_at(list, index);
+    printf("  delete %s %d\n", list, index);
+    if (at >= 0) memmove(rows + at, rows + at + 1, sizeof *rows * (--row_count - at));
+}
+int32_t luna_server_key(int32_t index, const char *token) { if (*token) printf("  token of server %d\n", index); return 0; }
+void luna_server_check(int32_t index) {
+    printf("  CHECK %s\n", luna_row("servers", index, "url"));
+    fill("web_search|Searches the web,web_fetch|Reads a page");
+    post(LUNA_TOOLS, "");
+}
+
 void luna_models(const char *provider, int32_t wire, const char *base) {
     printf("  MODELS %s %d %s\n", provider, wire, base);
     fill("claude-opus-5-6|Claude Opus 5.6,claude-sonnet-5-6|Claude Sonnet 5.6,claude-haiku-5-5|Claude Haiku 5.5");

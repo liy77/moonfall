@@ -266,6 +266,43 @@ const char *luna_chat_provider(int32_t index) {
     }
 }
 
+int32_t luna_turn_steps(int32_t index) {
+    @synchronized(guard) {
+        NSArray *steps = turn_at(index)[@"steps"];
+        return [steps isKindOfClass:NSArray.class] ? (int32_t)steps.count : 0;
+    }
+}
+
+const char *luna_turn_step(int32_t index, int32_t step) {
+    @autoreleasepool {
+        @synchronized(guard) {
+            NSArray *steps = turn_at(index)[@"steps"];
+            const BOOL there = [steps isKindOfClass:NSArray.class] && step >= 0 && step < (int32_t)steps.count;
+            return luna_lend(there && [steps[step] isKindOfClass:NSString.class] ? steps[step] : @"");
+        }
+    }
+}
+
+int32_t luna_turn_outside(int32_t index) {
+    @synchronized(guard) { return turn_at(index)[@"outside"] != nil; }
+}
+
+const char *luna_chat_text(const char *name) {
+    @autoreleasepool {
+        @synchronized(guard) { return luna_lend(part_of(current, [@"own." stringByAppendingString:luna_string(name)])); }
+    }
+}
+
+void luna_chat_set_text(const char *name, const char *value) {
+    @autoreleasepool {
+        @synchronized(guard) {
+            current[[@"own." stringByAppendingString:luna_string(name)]] = luna_string(value);
+            /* One without turns is not kept yet. */
+            if ([chats indexOfObjectIdenticalTo:current] != NSNotFound) save(current);
+        }
+    }
+}
+
 void luna_turn_add(int32_t role, const char *text) {
     @autoreleasepool {
         @synchronized(guard) {
@@ -281,6 +318,11 @@ void luna_turns_cut(int32_t count) {
             NSMutableArray *turns = current[@"turns"];
             if (count < 0 || count >= (int32_t)turns.count) return;
             [turns removeObjectsInRange:NSMakeRange(count, turns.count - count)];
+            /* The summary tells what is no longer there. */
+            if ([current[@"from"] isKindOfClass:NSNumber.class] && [current[@"from"] integerValue] > count)
+                [current removeObjectsForKeys:@[ @"summary", @"from" ]];
+            if ([current[@"counted"] isKindOfClass:NSNumber.class] && [current[@"counted"] integerValue] > count)
+                [current removeObjectsForKeys:@[ @"used", @"counted" ]];
             touched(current);
         }
     }
@@ -323,6 +365,15 @@ static NSURL *url_of(NSString *base, NSString *path) {
     return [scheme isEqualToString:@"https"] || ([scheme isEqualToString:@"http"] && is_near(url.host)) ? url : nil;
 }
 
+NSURL *luna_safe_url(NSString *address) {
+    address = [address stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (![address containsString:@"://"]) address = [@"https://" stringByAppendingString:address];
+    NSURL *url = [NSURL URLWithString:address];
+    if (!url.host.length || url.user) return nil;
+    NSString *scheme = url.scheme.lowercaseString;
+    return [scheme isEqualToString:@"https"] || ([scheme isEqualToString:@"http"] && is_near(url.host)) ? url : nil;
+}
+
 static NSMutableURLRequest *request_to(NSString *provider, NSString *base, NSString *path, int32_t wire) {
     NSString *key = luna_secret(provider);
     /* An OpenRouter key goes to OpenRouter. */
@@ -346,11 +397,77 @@ static BOOL has_fallback(NSString *model) {
     return NO;
 }
 
-/* The person and Luna, taking turns from the person on. Guard held. */
-static NSArray *messages(Chat *chat) {
+/* ---- how much of a model's memory a conversation takes. Guard held. */
+
+/* About three and a half bytes a token, in the languages that people use here. */
+static NSInteger tokens_in(NSString *text) {
+    return (NSInteger)([text lengthOfBytesUsingEncoding:NSUTF8StringEncoding] * 10 / 35);
+}
+
+enum { INSTRUCTIONS = 3500, MOST_ROUNDS = 60 }; /* the tokens of Luna's own and her tools; as on the desktop */
+
+/* The turns before this one went into the summary. */
+static NSUInteger first_sent(Chat *chat) {
+    NSNumber *from = chat[@"from"];
+    const NSInteger at = [from isKindOfClass:NSNumber.class] && part_of(chat, @"summary").length ? from.integerValue : 0;
+    return at > 0 && at <= (NSInteger)[chat[@"turns"] count] ? (NSUInteger)at : 0;
+}
+
+static void forget_count(Chat *chat) { [chat removeObjectsForKeys:@[ @"used", @"counted" ]]; }
+
+int32_t luna_context_used(void) {
+    @autoreleasepool {
+        @synchronized(guard) {
+            NSArray *turns = current[@"turns"];
+            if (!turns.count) return 0;
+            NSNumber *used = current[@"used"], *counted = current[@"counted"];
+            NSUInteger at = first_sent(current);
+            NSInteger total = INSTRUCTIONS + tokens_in(part_of(current, @"summary"));
+            /* The server counted everything up to here. */
+            if ([used isKindOfClass:NSNumber.class] && [counted isKindOfClass:NSNumber.class] &&
+                counted.unsignedIntegerValue <= turns.count && counted.unsignedIntegerValue >= at) {
+                total = used.integerValue;
+                at = counted.unsignedIntegerValue;
+            }
+            for (; at < turns.count; ++at)
+                if ([turns[at][@"role"] intValue] != LUNA_ROLE_NOTE) total += tokens_in(turns[at][@"text"]) + 4;
+            return (int32_t)MIN(total, INT32_MAX);
+        }
+    }
+}
+
+int32_t luna_compacted(void) {
+    @synchronized(guard) { return (int32_t)first_sent(current); }
+}
+
+/* What the list of models of a provider said, by "provider/model". */
+int32_t luna_window(const char *provider, const char *model) {
+    @autoreleasepool {
+        NSDictionary *all = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"luna.windows"];
+        return [all[[NSString stringWithFormat:@"%@/%@", luna_string(provider), luna_string(model)]] intValue];
+    }
+}
+
+static void keep_windows(NSString *provider, NSArray *models) {
+    NSMutableDictionary *all = [[NSUserDefaults.standardUserDefaults dictionaryForKey:@"luna.windows"] mutableCopy]
+        ?: [NSMutableDictionary dictionary];
+    for (NSDictionary *model in models) {
+        if (![model isKindOfClass:NSDictionary.class] || ![model[@"id"] isKindOfClass:NSString.class]) continue;
+        NSString *name = [model[@"id"] hasPrefix:@"models/"] ? [model[@"id"] substringFromIndex:7] : model[@"id"];
+        for (NSString *field in @[ @"max_input_tokens", @"context_length", @"context_window", @"max_context_length" ])
+            if ([model[field] isKindOfClass:NSNumber.class] && [model[field] intValue] > 0) {
+                all[[NSString stringWithFormat:@"%@/%@", provider, name]] = @([model[field] intValue]);
+                break;
+            }
+    }
+    [NSUserDefaults.standardUserDefaults setObject:all forKey:@"luna.windows"];
+}
+
+/* The person and Luna, taking turns from the person on, up to a turn. Guard held. */
+static NSArray *messages(Chat *chat, NSUInteger end) {
     NSMutableArray<NSMutableDictionary *> *out = [NSMutableArray array];
     NSArray *turns = chat[@"turns"];
-    for (NSUInteger i = turns.count > 60 ? turns.count - 60 : 0; i < turns.count; ++i) {
+    for (NSUInteger i = first_sent(chat); i < end; ++i) {
         const int role = [turns[i][@"role"] intValue];
         NSString *text = turns[i][@"text"];
         if (role > LUNA_ROLE_LUNA || !text.length || (!out.count && role != LUNA_ROLE_PERSON)) continue;
@@ -360,12 +477,24 @@ static NSArray *messages(Chat *chat) {
         else
             [out addObject:[@{ @"role": name, @"content": text } mutableCopy]];
     }
-    /* No model goes on from its own words. */
-    while (out.count && ![out.lastObject[@"role"] isEqualToString:@"user"]) [out removeLastObject];
     return out;
 }
 
-static NSString *failure_kind(NSInteger status) {
+/* What Jev knows when it picks a model: the last question and a little of what came before. */
+NSDictionary *luna_chat_state(void) {
+    @synchronized(guard) {
+        NSArray<NSDictionary *> *all = messages(current, [current[@"turns"] count]);
+        NSMutableString *before = [NSMutableString string];
+        for (NSUInteger i = all.count > 5 ? all.count - 5 : 0; i + 1 < all.count; ++i) {
+            NSString *text = all[i][@"content"];
+            [before appendFormat:@"%@: %@\n", all[i][@"role"], text.length > 1200 ? [text substringToIndex:1200] : text];
+        }
+        NSString *last = all.lastObject[@"content"] ?: @"";
+        return @{ @"request": last.length > 12000 ? [last substringToIndex:12000] : last, @"before": before };
+    }
+}
+
+NSString *luna_failure_kind(NSInteger status) {
     if (status == 401 || status == 403) return @"key";
     if (status == 404) return @"model";
     if (status == 402 || status == 429) return @"limit";
@@ -374,12 +503,12 @@ static NSString *failure_kind(NSInteger status) {
 }
 
 /* {"error":{"message":"..."}}, {"error":"..."} or [{"error":...}] */
-static NSString *failure_text(id json) {
+NSString *luna_failure_text(id json) {
     if ([json isKindOfClass:NSArray.class]) json = [json firstObject];
     if (![json isKindOfClass:NSDictionary.class]) return @"";
     id error = json[@"error"];
     if ([error isKindOfClass:NSDictionary.class]) error = error[@"message"];
-    if (![error isKindOfClass:NSString.class]) error = json[@"message"];
+    if (![error isKindOfClass:NSString.class]) error = json[@"message"] ?: json[@"detail"];
     return [error isKindOfClass:NSString.class] ? error : @"";
 }
 
@@ -394,19 +523,39 @@ static void tune(NSMutableDictionary *body, NSMutableURLRequest *request, NSStri
     } else if (effort.length) {
         body[@"reasoning_effort"] = effort;
     }
+    /* A server of someone's own may refuse a field that it does not know. */
+    if (![provider isEqualToString:@"custom"]) body[@"stream_options"] = @{ @"include_usage": @YES };
 }
 
-/* Nil for an address that is not right. */
+/* The tools in the words of each format. */
+static NSArray *tools_for(int32_t wire, NSArray<NSDictionary *> *tools) {
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSDictionary *tool in tools) {
+        NSString *name = tool[@"name"], *about = tool[@"description"];
+        if (is_claude(wire)) {
+            [out addObject:@{ @"name": name, @"description": about, @"input_schema": tool[@"schema"] }];
+        } else if (wire == LUNA_WIRE_RESPONSES) {
+            [out addObject:@{ @"type": @"function", @"name": name, @"description": about, @"parameters": tool[@"schema"], @"strict": @NO }];
+        } else {
+            [out addObject:@{ @"type": @"function", @"function": @{ @"name": name, @"description": about, @"parameters": tool[@"schema"] } }];
+        }
+    }
+    return out;
+}
+
+/* Nil for an address that is not right. `steps` is what the model did with its tools since the
+ * last turn, in the words of the format. */
 static NSURLRequest *question(NSString *provider, int32_t wire, NSString *base, NSString *model, NSString *effort,
-                              NSString *system, NSArray<NSDictionary *> *turns) {
+                              NSString *system, NSArray<NSDictionary *> *turns, NSArray *steps, NSArray *tools) {
     NSMutableURLRequest *request = request_to(provider, base, is_claude(wire) ? @"/messages"
         : wire == LUNA_WIRE_RESPONSES ? @"/responses" : @"/chat/completions", wire);
     if (!request) return nil;
     NSMutableDictionary *body = [@{ @"model": model, @"stream": @YES } mutableCopy];
+    if (tools.count) body[@"tools"] = tools_for(wire, tools);
     if (is_claude(wire)) {
         body[@"max_tokens"] = @32000;
         body[@"system"] = system;
-        body[@"messages"] = turns;
+        body[@"messages"] = [turns arrayByAddingObjectsFromArray:steps];
         body[@"cache_control"] = @{ @"type": @"ephemeral" };
         if (effort.length) body[@"output_config"] = @{ @"effort": effort };
         /* The quickest answer, unless the person chose an effort. */
@@ -421,11 +570,13 @@ static NSURLRequest *question(NSString *provider, int32_t wire, NSString *base, 
             [input addObject:@{ @"role": turn[@"role"], @"content": @[ @{
                 @"type": [turn[@"role"] isEqualToString:@"user"] ? @"input_text" : @"output_text", @"text": turn[@"content"] } ] }];
         body[@"instructions"] = system;
-        body[@"input"] = input;
+        body[@"input"] = [input arrayByAddingObjectsFromArray:steps];
         body[@"store"] = @NO;
+        if (tools.count) body[@"include"] = @[ @"reasoning.encrypted_content" ];
         if (effort.length) body[@"reasoning"] = @{ @"effort": effort };
     } else {
-        body[@"messages"] = [@[ @{ @"role": @"system", @"content": system } ] arrayByAddingObjectsFromArray:turns];
+        body[@"messages"] = [[@[ @{ @"role": @"system", @"content": system } ] arrayByAddingObjectsFromArray:turns]
+            arrayByAddingObjectsFromArray:steps];
         tune(body, request, provider, effort);
     }
     request.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
@@ -435,9 +586,17 @@ static NSURLRequest *question(NSString *provider, int32_t wire, NSString *base, 
     return request;
 }
 
-static void fail(NSString *kind, NSString *text) {
+void luna_set_problem(NSString *text) {
     if (!text) text = @"";
     @synchronized(guard) { problem = text.length > 400 ? [text substringToIndex:400] : text; }
+}
+
+static void fail(NSString *kind, NSString *text) {
+    luna_set_problem(text);
+    /* The conversation no longer fits in the model: compacting it helps. */
+    NSString *said = text.lowercaseString;
+    for (NSString *sign in @[ @"context length", @"context_length", @"context window", @"maximum context", @"prompt is too long", @"too many tokens" ])
+        if ([said containsString:sign]) kind = @"long";
     luna_post(LUNA_ASK_FAILED, kind);
 }
 
@@ -446,9 +605,15 @@ static void fail(NSString *kind, NSString *text) {
 @property(nonatomic, copy) NSString *provider, *model;
 @property(nonatomic) int32_t wire;
 @property(nonatomic, strong) NSURLSession *session;
-/* The same question with another effort. */
-@property(nonatomic, copy) NSURLRequest *(^ask)(NSString *effort);
+/* The same question with another effort, more steps or other tools. */
+@property(nonatomic, copy) NSURLRequest *(^ask)(NSString *effort, NSArray *steps, NSArray *tools);
 @property(nonatomic, strong) NSMutableArray<NSString *> *efforts; /* the ones still to try */
+/* The turn before which everything becomes the summary; 0 for an answer to the person. */
+@property(nonatomic) NSUInteger compacting;
+@property(nonatomic, strong) NSArray<NSDictionary *> *phone; /* the tools of the program */
+/* The call that the program decides about, and meanwhile what it was asked with. */
+@property(nonatomic, strong) NSDictionary *wanted, *given;
+@property(nonatomic, copy) NSString *arguments;
 @end
 
 static Answer *answering; /* guard */
@@ -456,23 +621,47 @@ static Answer *answering; /* guard */
 @implementation Answer {
     NSMutableData *_line, *_body;
     NSMutableDictionary *_turn;
+    NSMutableString *_summary;
     NSInteger _status;
     NSString *_stop, *_failure;
     BOOL _told, _refreshed;
     UIBackgroundTaskIdentifier _task;
+    /* Tools. Each entry of _calls has "id", "name" and "arguments". */
+    NSArray<NSDictionary *> *_tools;
+    NSMutableArray *_steps, *_calls, *_results;
+    NSMutableArray<NSMutableDictionary *> *_blocks; /* Claude: the message; Responses: its items */
+    NSMutableDictionary *_message;                  /* chat completions: the message */
+    NSInteger _first, _rounds;                      /* the tokens of the first request */
+    NSUInteger _begun;                              /* where the text of this round starts */
 }
 
 - (void)start {
     /* Leaving the app does not cut the answer. */
     _task = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"answer" expirationHandler:^{ [self stop]; }];
-    [self send];
+    _steps = [NSMutableArray array];
+    if (self.compacting) {
+        _summary = [NSMutableString string];
+        [self send];
+        return;
+    }
+    luna_tools_gather([self.phone valueForKey:@"name"], ^(NSArray<NSDictionary *> *tools) {
+        if (![self running]) return;
+        self->_tools = [self.phone arrayByAddingObjectsFromArray:tools];
+        if (luna_secret(@"jev").length) self->_tools = [self->_tools arrayByAddingObject:luna_jev_tool()];
+        [self send];
+    });
 }
 
 - (void)send {
-    NSURLRequest *request = self.ask(self.efforts.firstObject);
+    NSURLRequest *request = self.ask(self.efforts.firstObject, _steps, _tools);
     _status = 0;
     _line = [NSMutableData data];
     _body = [NSMutableData data];
+    _calls = [NSMutableArray array];
+    _blocks = [NSMutableArray array];
+    _message = [NSMutableDictionary dictionary];
+    _stop = nil;
+    @synchronized(guard) { _begun = [_turn[@"text"] length]; }
     NSURLSessionConfiguration *how = NSURLSessionConfiguration.ephemeralSessionConfiguration;
     how.timeoutIntervalForRequest = 180; /* a model may think for a while before the first word */
     how.waitsForConnectivity = NO;
@@ -480,10 +669,10 @@ static Answer *answering; /* guard */
     [[self.session dataTaskWithRequest:request] resume];
 }
 
-/* Whether a refusal has another try: without an effort that the model does not take, or with a
- * new token for the ChatGPT account. */
+/* Whether a refusal has another try: without tools or an effort that the model does not take, or
+ * with a new token for the ChatGPT account. */
 - (BOOL)again {
-    if (_turn || ![self running]) return NO;
+    if (![self running]) return NO;
     if (self.wire == LUNA_WIRE_RESPONSES && _status == 401 && !_refreshed) {
         _refreshed = YES;
         luna_chatgpt_refresh(^(BOOL renewed) {
@@ -492,8 +681,14 @@ static Answer *answering; /* guard */
         });
         return YES;
     }
-    if ((_status != 400 && _status != 422) || self.efforts.count < 2) return NO;
+    if (_turn || _steps.count || (_status != 400 && _status != 404 && _status != 422)) return NO;
     NSString *said = [[NSString alloc] initWithData:_body encoding:NSUTF8StringEncoding].lowercaseString ?: @"";
+    if (_tools.count && ([said containsString:@"tool"] || [said containsString:@"function"])) {
+        _tools = @[];
+        [self send];
+        return YES;
+    }
+    if (_status == 404 || self.efforts.count < 2) return NO;
     if (self.wire != LUNA_WIRE_RESPONSES && ![said containsString:@"effort"] && ![said containsString:@"reasoning"] &&
         ![said containsString:@"thinking"]) return NO;
     [self.efforts removeObjectAtIndex:0];
@@ -516,6 +711,7 @@ static Answer *answering; /* guard */
     @synchronized(guard) {
         if (answering != self) return;
         answering = nil;
+        self.wanted = nil;
         if (_turn) touched(self.chat);
     }
     [self.session invalidateAndCancel];
@@ -558,49 +754,130 @@ static Answer *answering; /* guard */
     }];
 }
 
+static NSDictionary *dictionary(id value) { return [value isKindOfClass:NSDictionary.class] ? value : nil; }
+static NSString *text_in(id value) { return [value isKindOfClass:NSString.class] ? value : @""; }
+
+/* The tokens that went in, added over the names that each format uses. */
+- (void)count:(NSDictionary *)usage {
+    if (_first || !usage) return;
+    NSInteger all = 0;
+    for (NSString *name in @[ @"input_tokens", @"cache_creation_input_tokens", @"cache_read_input_tokens", @"prompt_tokens" ]) {
+        if (self.wire == LUNA_WIRE_RESPONSES && [name hasPrefix:@"cache"]) continue;
+        if ([usage[name] isKindOfClass:NSNumber.class]) all += [usage[name] integerValue];
+    }
+    _first = all;
+}
+
 - (void)event:(NSData *)line {
     if (line.length < 7 || memcmp(line.bytes, "data:", 5)) return;
     NSDictionary *json = [NSJSONSerialization JSONObjectWithData:[line subdataWithRange:NSMakeRange(5, line.length - 5)]
                                                          options:0 error:nil];
     if (![json isKindOfClass:NSDictionary.class]) return; /* [DONE] */
     if (json[@"error"] && json[@"error"] != NSNull.null) {
-        _failure = failure_text(json);
+        _failure = luna_failure_text(json);
         return;
     }
     id text = nil, stop = nil;
     if (is_claude(self.wire)) {
-        NSDictionary *delta = json[@"delta"];
-        if ([json[@"type"] isEqual:@"content_block_delta"] && [delta[@"type"] isEqual:@"text_delta"]) text = delta[@"text"];
-        if ([json[@"type"] isEqual:@"message_delta"]) stop = delta[@"stop_reason"];
+        NSDictionary *delta = dictionary(json[@"delta"]);
+        NSString *type = text_in(json[@"type"]), *kind = text_in(delta[@"type"]);
+        if ([type isEqualToString:@"message_start"]) [self count:dictionary(dictionary(json[@"message"])[@"usage"])];
+        if ([type isEqualToString:@"content_block_start"] && dictionary(json[@"content_block"]))
+            [_blocks addObject:[json[@"content_block"] mutableCopy]];
+        if ([type isEqualToString:@"content_block_delta"]) {
+            /* What the block is made of; it goes back to the model as it came. */
+            NSString *field = @{ @"text_delta": @"text", @"thinking_delta": @"thinking", @"signature_delta": @"signature",
+                                 @"input_json_delta": @"partial_json" }[kind];
+            NSMutableDictionary *block = _blocks.lastObject;
+            if (field) block[field] = [text_in(block[field]) stringByAppendingString:text_in(delta[field])];
+            if ([kind isEqualToString:@"text_delta"]) text = delta[@"text"];
+        }
+        if ([type isEqualToString:@"content_block_stop"] && [_blocks.lastObject[@"type"] isEqual:@"tool_use"]) {
+            NSMutableDictionary *block = _blocks.lastObject;
+            [_calls addObject:@{ @"id": text_in(block[@"id"]), @"name": text_in(block[@"name"]), @"arguments": text_in(block[@"partial_json"]) }];
+            NSData *input = [text_in(block[@"partial_json"]) dataUsingEncoding:NSUTF8StringEncoding];
+            block[@"input"] = dictionary(input.length ? [NSJSONSerialization JSONObjectWithData:input options:0 error:nil] : nil) ?: @{};
+            [block removeObjectForKey:@"partial_json"];
+        }
+        if ([type isEqualToString:@"message_delta"]) stop = delta[@"stop_reason"];
     } else if (self.wire == LUNA_WIRE_RESPONSES) {
-        NSDictionary *response = [json[@"response"] isKindOfClass:NSDictionary.class] ? json[@"response"] : @{};
-        if ([json[@"type"] isEqual:@"response.output_text.delta"]) text = json[@"delta"];
-        if ([json[@"type"] isEqual:@"response.failed"]) _failure = failure_text(response);
-        if ([json[@"type"] isEqual:@"error"]) _failure = failure_text(json);
-        if ([json[@"type"] isEqual:@"response.incomplete"] && [response[@"incomplete_details"] isKindOfClass:NSDictionary.class]) {
+        NSDictionary *response = dictionary(json[@"response"]) ?: @{};
+        NSString *type = text_in(json[@"type"]);
+        if ([type isEqualToString:@"response.output_text.delta"]) text = json[@"delta"];
+        if ([type isEqualToString:@"response.output_item.done"] && dictionary(json[@"item"])) {
+            /* Nothing is stored there, so its ids mean nothing. */
+            NSMutableDictionary *item = [json[@"item"] mutableCopy];
+            [item removeObjectsForKeys:@[ @"id", @"status" ]];
+            [_blocks addObject:item];
+            if ([item[@"type"] isEqual:@"function_call"])
+                [_calls addObject:@{ @"id": text_in(item[@"call_id"]), @"name": text_in(item[@"name"]), @"arguments": text_in(item[@"arguments"]) }];
+        }
+        if ([type isEqualToString:@"response.completed"]) [self count:dictionary(response[@"usage"])];
+        if ([type isEqualToString:@"response.failed"]) _failure = luna_failure_text(response);
+        if ([type isEqualToString:@"error"]) _failure = luna_failure_text(json);
+        if ([type isEqualToString:@"response.incomplete"] && dictionary(response[@"incomplete_details"])) {
             stop = response[@"incomplete_details"][@"reason"];
             if ([stop isEqual:@"max_output_tokens"]) stop = @"length";
         }
     } else {
+        [self count:dictionary(json[@"usage"])];
         NSArray *choices = json[@"choices"];
-        NSDictionary *choice = [choices isKindOfClass:NSArray.class] ? choices.firstObject : nil;
-        if (![choice isKindOfClass:NSDictionary.class]) return;
-        NSDictionary *delta = choice[@"delta"];
-        if ([delta isKindOfClass:NSDictionary.class]) text = delta[@"content"];
+        NSDictionary *choice = [choices isKindOfClass:NSArray.class] ? dictionary(choices.firstObject) : nil;
+        if (!choice) return;
+        NSDictionary *delta = dictionary(choice[@"delta"]);
+        text = delta[@"content"];
+        /* DeepSeek, Kimi and OpenRouter want the reasoning back with the results of the tools. */
+        if (text_in(delta[@"reasoning_content"]).length)
+            _message[@"reasoning_content"] = [text_in(_message[@"reasoning_content"]) stringByAppendingString:delta[@"reasoning_content"]];
+        if ([delta[@"reasoning_details"] isKindOfClass:NSArray.class])
+            _message[@"reasoning_details"] = [_message[@"reasoning_details"] ?: @[] arrayByAddingObjectsFromArray:delta[@"reasoning_details"]];
+        for (NSDictionary *piece in [delta[@"tool_calls"] isKindOfClass:NSArray.class] ? delta[@"tool_calls"] : @[])
+            if (dictionary(piece)) [self piece:piece];
         stop = choice[@"finish_reason"];
     }
     if ([stop isKindOfClass:NSString.class]) _stop = stop;
     if ([text isKindOfClass:NSString.class] && [text length]) [self add:text];
 }
 
+/* A part of a call of chat completions. Some servers send whole calls without an index. */
+- (void)piece:(NSDictionary *)piece {
+    NSNumber *index = [piece[@"index"] isKindOfClass:NSNumber.class] ? piece[@"index"] : nil;
+    NSMutableDictionary *call = nil;
+    for (NSMutableDictionary *one in _blocks)
+        if (index && [one[@"index"] isEqual:index]) call = one;
+    NSDictionary *function = dictionary(piece[@"function"]);
+    if (!call || (text_in(piece[@"id"]).length && text_in(call[@"id"]).length && ![piece[@"id"] isEqual:call[@"id"]])) {
+        call = [piece mutableCopy];
+        call[@"function"] = [@{ @"name": text_in(function[@"name"]), @"arguments": text_in(function[@"arguments"]) } mutableCopy];
+        if (!text_in(call[@"id"]).length) call[@"id"] = [@"call_" stringByAppendingString:[NSUUID.UUID.UUIDString substringToIndex:8]];
+        call[@"type"] = @"function";
+        [_blocks addObject:call];
+        return;
+    }
+    call[@"function"][@"arguments"] = [call[@"function"][@"arguments"] stringByAppendingString:text_in(function[@"arguments"])];
+}
+
+/* Guard held. */
+- (NSMutableDictionary *)turn {
+    if (!_turn) {
+        _turn = [@{ @"role": @(LUNA_ROLE_LUNA), @"text": @"", @"provider": self.provider, @"model": self.model } mutableCopy];
+        [self.chat[@"turns"] addObject:_turn];
+    }
+    return _turn;
+}
+
 - (void)add:(NSString *)text {
+    if (_summary) {
+        [_summary appendString:text];
+        return;
+    }
     @synchronized(guard) {
         if (answering != self) return;
-        if (!_turn) {
-            _turn = [@{ @"role": @(LUNA_ROLE_LUNA), @"text": @"", @"provider": self.provider, @"model": self.model } mutableCopy];
-            [self.chat[@"turns"] addObject:_turn];
-        }
-        _turn[@"text"] = [_turn[@"text"] stringByAppendingString:text];
+        NSMutableDictionary *turn = [self turn];
+        NSString *before = turn[@"text"];
+        /* What comes after a tool is another paragraph. */
+        if (_steps.count && before.length && before.length == _begun && ![before hasSuffix:@"\n"]) before = [before stringByAppendingString:@"\n\n"];
+        turn[@"text"] = [before stringByAppendingString:text];
         if (_told) return;
         _told = YES;
     }
@@ -615,7 +892,182 @@ static Answer *answering; /* guard */
     (void)task;
     if (_status == 200 && _line.length) [self event:_line];
     [session finishTasksAndInvalidate];
+    if (_status == 200 && !error && !_failure && [self usesTools]) return;
     if (![self again]) [self over:error];
+}
+
+/* ---- tools: the model asks, the person allows, the results go back and the model goes on */
+
+- (BOOL)usesTools {
+    if (!is_claude(self.wire) && self.wire != LUNA_WIRE_RESPONSES)
+        for (NSDictionary *call in _blocks)
+            [_calls addObject:@{ @"id": call[@"id"], @"name": call[@"function"][@"name"], @"arguments": call[@"function"][@"arguments"] }];
+    /* A call that was cut in the middle does not run. */
+    if (!_calls.count || ![self running] || [_stop isEqualToString:@"max_tokens"] || [_stop isEqualToString:@"length"] ||
+        (is_claude(self.wire) && ![_stop isEqualToString:@"tool_use"])) return NO;
+    if (is_claude(self.wire)) {
+        NSMutableArray *content = [NSMutableArray array];
+        for (NSDictionary *block in _blocks)
+            if (![block[@"type"] isEqual:@"text"] || text_in(block[@"text"]).length) [content addObject:block];
+        [_steps addObject:@{ @"role": @"assistant", @"content": content }];
+    } else if (self.wire == LUNA_WIRE_RESPONSES) {
+        [_steps addObjectsFromArray:_blocks];
+    } else {
+        NSString *said;
+        @synchronized(guard) { said = [text_in(_turn[@"text"]) substringFromIndex:MIN(_begun, [_turn[@"text"] length])]; }
+        for (NSMutableDictionary *call in _blocks) [call removeObjectForKey:@"index"];
+        _message[@"role"] = @"assistant";
+        _message[@"content"] = said ?: @"";
+        _message[@"tool_calls"] = _blocks;
+        [_steps addObject:_message];
+    }
+    _results = [NSMutableArray array];
+    ++_rounds;
+    [self next];
+    return YES;
+}
+
+- (void)next {
+    if (![self running]) return;
+    if (_results.count == _calls.count) {
+        if (is_claude(self.wire)) [_steps addObject:@{ @"role": @"user", @"content": _results }];
+        else [_steps addObjectsFromArray:_results];
+        luna_post(LUNA_STEP, @"");
+        [self send];
+        return;
+    }
+    BOOL here = NO;
+    NSDictionary *call = _calls[_results.count];
+    NSDictionary *tool = nil;
+    for (NSDictionary *one in _tools)
+        if ([one[@"name"] isEqual:call[@"name"]]) tool = one;
+    NSData *data = [call[@"arguments"] dataUsingEncoding:NSUTF8StringEncoding];
+    NSDictionary *arguments = data.length ? dictionary([NSJSONSerialization JSONObjectWithData:data options:0 error:nil]) : @{};
+    if (!tool || !arguments) {
+        [self result:tool ? @"The arguments are not valid JSON." : @"There is no such tool." failed:YES];
+        return;
+    }
+    if (_rounds > MOST_ROUNDS) {
+        [self result:@"Too many tools in one answer. Answer with what you have." failed:YES];
+        return;
+    }
+    if (tool[@"jev"]) {
+        [self run:tool with:arguments];
+        return;
+    }
+    @synchronized(guard) {
+        if (answering != self) return;
+        self.wanted = tool;
+        self.given = arguments;
+        self.arguments = call[@"arguments"];
+        here = self.chat == current;
+    }
+    /* Another conversation is open: nobody there can decide about this one. */
+    if (here) luna_post(LUNA_TOOL_ASKS, @"");
+    else [self decided:0];
+}
+
+/* Guard held. */
+- (void)log:(NSString *)name {
+    NSMutableDictionary *turn = [self turn];
+    turn[@"steps"] = [turn[@"steps"] ?: @[] arrayByAddingObject:name];
+}
+
+- (NSDictionary *)take {
+    @synchronized(guard) {
+        NSDictionary *tool = answering == self ? self.wanted : nil;
+        self.wanted = nil;
+        return tool;
+    }
+}
+
+- (void)decided:(int32_t)yes {
+    NSDictionary *tool = [self take];
+    if (!tool) return;
+    if (yes) [self run:tool with:self.given];
+    else [self result:@"The person did not allow this. Do not try it again in another way; go on without it." failed:YES];
+}
+
+/* What the program did itself. */
+- (void)done:(NSString *)text failed:(BOOL)failed {
+    NSDictionary *tool = [self take];
+    if (!tool) return;
+    @synchronized(guard) { [self log:[@"phone/" stringByAppendingString:tool[@"name"]]]; }
+    [self result:text failed:failed];
+}
+
+/* The question is the end of the answer. */
+- (void)endWith:(NSString *)question {
+    if (![self take]) return;
+    @synchronized(guard) {
+        if (![text_in([self turn][@"text"]) containsString:question]) {
+            _begun = [_turn[@"text"] length];
+            if (_begun && _steps.count == 0) question = [@"\n\n" stringByAppendingString:question];
+        } else {
+            question = @"";
+        }
+    }
+    if (question.length) [self add:question];
+    _status = 200;
+    _stop = nil;
+    [self over:nil];
+}
+
+- (void)page:(NSString *)address {
+    NSDictionary *tool = [self take];
+    if (!tool) return;
+    @synchronized(guard) {
+        [self log:[@"phone/" stringByAppendingString:tool[@"name"]]];
+        [self turn][@"outside"] = @YES;
+    }
+    luna_page(address, ^(NSString *text, BOOL failed) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self result:text failed:failed]; });
+    });
+}
+
+- (void)run:(NSDictionary *)tool with:(NSDictionary *)arguments {
+    NSString *name = tool[@"jev"] ? @"jev" : [NSString stringWithFormat:@"%@ \u00b7 %@", tool[@"label"], tool[@"tool"]];
+    @synchronized(guard) {
+        if (answering != self) return;
+        [self log:name];
+        if (!tool[@"jev"]) [self turn][@"outside"] = @YES;
+    }
+    luna_post(LUNA_STEP, name);
+    LunaTold told = ^(NSString *text, BOOL failed) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self result:text failed:failed]; });
+    };
+    if (tool[@"jev"]) luna_jev_run(arguments, told);
+    else luna_tool_run(tool, arguments, told);
+}
+
+- (void)result:(NSString *)text failed:(BOOL)failed {
+    if (![self running]) return;
+    NSString *number = _calls[_results.count][@"id"];
+    if (text.length > 24000) text = [[text substringToIndex:24000] stringByAppendingString:@"\n[cut here]"];
+    if (!text.length) text = @"(nothing)";
+    if (is_claude(self.wire))
+        [_results addObject:@{ @"type": @"tool_result", @"tool_use_id": number, @"content": text, @"is_error": @(failed) }];
+    else if (self.wire == LUNA_WIRE_RESPONSES)
+        [_results addObject:@{ @"type": @"function_call_output", @"call_id": number, @"output": text }];
+    else
+        [_results addObject:@{ @"role": @"tool", @"tool_call_id": number, @"content": text }];
+    [self next];
+}
+
+/* ---- the end */
+
+/* Whether the summary was kept. */
+- (BOOL)summarized {
+    NSString *summary = [_summary stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!summary.length) return NO;
+    @synchronized(guard) {
+        self.chat[@"summary"] = summary;
+        self.chat[@"from"] = @(self.compacting);
+        forget_count(self.chat);
+        save(self.chat);
+    }
+    luna_post(LUNA_COMPACTED, @"");
+    return YES;
 }
 
 - (void)over:(NSError *)error {
@@ -627,13 +1079,27 @@ static Answer *answering; /* guard */
         answering = nil;
         /* Half of an answer that was declined is not an answer. */
         if (refused && _turn) [self.chat[@"turns"] removeObjectIdenticalTo:_turn];
+        /* A model may have nothing to add to what its tools did. */
+        if (_turn && ![_turn[@"text"] length] && !refused) {
+            if (_status == 200 && !error && !_failure) {
+                _turn[@"text"] = luna_language() == 1 ? @"Done." : @"Pronto.";
+            } else {
+                [self.chat[@"turns"] removeObjectIdenticalTo:_turn];
+                _turn = nil;
+            }
+        }
+        if (_turn && _first && !refused) {
+            self.chat[@"used"] = @(_first + tokens_in(_turn[@"text"]));
+            self.chat[@"counted"] = @([self.chat[@"turns"] count]);
+        }
         if (_turn) touched(self.chat);
         here = self.chat == current;
     }
+    if (_summary && _status == 200 && !error && !_failure && !refused && [self summarized]) return;
     if (!here) {
         luna_post(LUNA_ANSWER, @"");
     } else if (_status && _status != 200) {
-        fail(failure_kind(_status), failure_text([NSJSONSerialization JSONObjectWithData:_body options:0 error:nil]));
+        fail(luna_failure_kind(_status), luna_failure_text([NSJSONSerialization JSONObjectWithData:_body options:0 error:nil]));
     } else if (error) {
         fail(@"network", error.localizedDescription);
     } else if (_failure) {
@@ -648,34 +1114,151 @@ static Answer *answering; /* guard */
 }
 @end
 
+static Answer *asked_by(void) {
+    @synchronized(guard) { return answering; }
+}
+
+const char *luna_tool_asked(int32_t part) {
+    @autoreleasepool {
+        @synchronized(guard) {
+            NSDictionary *tool = answering.wanted;
+            NSString *name = part == 0 ? tool[@"label"] : part == 1 ? tool[@"tool"] : part == 2 ? answering.arguments : tool[@"server"];
+            return luna_lend(name ?: @"");
+        }
+    }
+}
+
+const char *luna_tool_arg(const char *name) {
+    @autoreleasepool {
+        id value;
+        @synchronized(guard) { value = answering.wanted ? answering.given[luna_string(name)] : nil; }
+        if ([value isKindOfClass:NSArray.class]) {
+            NSMutableArray *lines = [NSMutableArray array];
+            for (id one in value)
+                [lines addObject:[[one description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "]];
+            value = [lines componentsJoinedByString:@"\n"];
+        }
+        if ([value isKindOfClass:NSNumber.class]) value = [value stringValue];
+        return luna_lend([value isKindOfClass:NSString.class] ? value : @"");
+    }
+}
+
+void luna_tool_answer(int32_t yes) {
+    Answer *answer = asked_by();
+    dispatch_async(dispatch_get_main_queue(), ^{ [answer decided:yes]; });
+}
+
+void luna_tool_result(const char *text, int32_t failed) {
+    @autoreleasepool {
+        Answer *answer = asked_by();
+        NSString *said = luna_string(text);
+        dispatch_async(dispatch_get_main_queue(), ^{ [answer done:said failed:failed != 0]; });
+    }
+}
+
+void luna_tool_end(const char *question) {
+    @autoreleasepool {
+        Answer *answer = asked_by();
+        NSString *said = luna_string(question);
+        dispatch_async(dispatch_get_main_queue(), ^{ [answer endWith:said]; });
+    }
+}
+
+void luna_tool_page(const char *address) {
+    @autoreleasepool {
+        Answer *answer = asked_by();
+        NSString *where = luna_string(address);
+        dispatch_async(dispatch_get_main_queue(), ^{ [answer page:where]; });
+    }
+}
+
+static NSMutableArray<NSDictionary *> *offered; /* for the next question; the program's thread */
+
+void luna_tool(const char *name, const char *about, const char *schema) {
+    @autoreleasepool {
+        if (!offered) offered = [NSMutableArray array];
+        NSData *data = [luna_string(schema) dataUsingEncoding:NSUTF8StringEncoding];
+        NSString *called = luna_string(name);
+        [offered addObject:@{ @"name": called, @"tool": called, @"label": @"", @"description": luna_string(about),
+                              @"schema": [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] ?: @{ @"type": @"object" } }];
+    }
+}
+
+/* Guard held. */
+static NSString *remembered(Chat *chat, NSString *system) {
+    NSString *summary = part_of(chat, @"summary");
+    return !first_sent(chat) ? system
+        : [system stringByAppendingFormat:@"\n\nThe conversation so far was long. This is its summary, for you to go on from:\n%@", summary];
+}
+
+static void begin(NSString *who, int32_t wire, NSString *where, NSString *name, NSString *level, NSString *how,
+                  NSArray *turns, NSUInteger compacting) {
+    Answer *answer = [[Answer alloc] init];
+    @synchronized(guard) { answer.chat = current; }
+    answer.provider = who;
+    answer.model = name;
+    answer.wire = wire;
+    answer.compacting = compacting;
+    answer.phone = compacting || !offered ? @[] : offered;
+    offered = nil;
+    answer.ask = ^(NSString *tried, NSArray *steps, NSArray *tools) {
+        return question(who, wire, where, name, tried, how, turns, steps, tools);
+    };
+    if (!answer.ask(level, @[], @[])) {
+        fail(@"address", @"");
+        return;
+    }
+    /* The ChatGPT plan steps down through "low". */
+    answer.efforts = [NSMutableArray arrayWithObject:level];
+    if (wire == LUNA_WIRE_RESPONSES && level.length && ![level isEqualToString:@"low"]) [answer.efforts addObject:@"low"];
+    if (level.length) [answer.efforts addObject:@""];
+    @synchronized(guard) { answering = answer; }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if ([answer running]) [answer start];
+    });
+}
+
 void luna_ask(const char *provider, int32_t wire, const char *base, const char *model, const char *effort,
               const char *system) {
     @autoreleasepool {
         luna_ask_stop();
-        NSString *who = luna_string(provider), *where = luna_string(base), *name = luna_string(model);
-        NSString *level = luna_string(effort), *how = luna_string(system);
-        Answer *answer = [[Answer alloc] init];
-        NSArray *turns;
+        NSMutableArray *turns;
+        NSString *how;
         @synchronized(guard) {
-            answer.chat = current;
-            turns = messages(current);
+            turns = [messages(current, [current[@"turns"] count]) mutableCopy];
+            how = remembered(current, luna_string(system));
         }
-        answer.provider = who;
-        answer.model = name;
-        answer.wire = wire;
-        answer.ask = ^(NSString *tried) { return question(who, wire, where, name, tried, how, turns); };
-        if (!answer.ask(level)) {
-            fail(@"address", @"");
-            return;
+        /* No model goes on from its own words. */
+        while (turns.count && ![turns.lastObject[@"role"] isEqualToString:@"user"]) [turns removeLastObject];
+        begin(luna_string(provider), wire, luna_string(base), luna_string(model), luna_string(effort), how, turns, 0);
+    }
+}
+
+int32_t luna_compact(const char *provider, int32_t wire, const char *base, const char *model) {
+    @autoreleasepool {
+        luna_ask_stop();
+        NSMutableArray *turns;
+        NSString *how;
+        NSUInteger keep = 0;
+        @synchronized(guard) {
+            NSArray *all = current[@"turns"];
+            /* The last question and what follows it stay as they are. */
+            for (NSUInteger i = 0; i < all.count; ++i)
+                if ([all[i][@"role"] intValue] == LUNA_ROLE_PERSON) keep = i;
+            if (keep <= first_sent(current)) return 0;
+            turns = [messages(current, keep) mutableCopy];
+            how = remembered(current, @"You summarize conversations between a person and Luna, their assistant, so that Luna can go on "
+                                       @"without the original text.");
         }
-        /* The ChatGPT plan steps down through "low". */
-        answer.efforts = [NSMutableArray arrayWithObject:level];
-        if (wire == LUNA_WIRE_RESPONSES && level.length && ![level isEqualToString:@"low"]) [answer.efforts addObject:@"low"];
-        if (level.length) [answer.efforts addObject:@""];
-        @synchronized(guard) { answering = answer; }
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if ([answer running]) [answer start];
-        });
+        NSString *please = @"Summarize the whole conversation so far for yourself, in the language it is in. Keep every fact about the "
+                           @"person, names, dates, numbers, decisions, preferences, what was tried, the exact text or code that is still "
+                           @"in use, and what is still open. Leave out small talk. Write only the summary.";
+        if ([turns.lastObject[@"role"] isEqualToString:@"user"])
+            turns[turns.count - 1] = @{ @"role": @"user", @"content": [NSString stringWithFormat:@"%@\n\n%@", turns.lastObject[@"content"], please] };
+        else
+            [turns addObject:@{ @"role": @"user", @"content": please }];
+        begin(luna_string(provider), wire, luna_string(base), luna_string(model), @"", how, turns, keep);
+        return 1;
     }
 }
 
@@ -697,6 +1280,7 @@ static _Atomic(int) listing;
 void luna_models(const char *provider, int32_t wire, const char *base) {
     @autoreleasepool {
         const int turn = ++listing;
+        NSString *who = luna_string(provider);
         NSMutableURLRequest *request = request_to(luna_string(provider), luna_string(base),
                                                   is_claude(wire) ? @"/models?limit=100" : @"/models", wire);
         if (!request) {
@@ -715,12 +1299,13 @@ void luna_models(const char *provider, int32_t wire, const char *base) {
                 return;
             }
             if (status != 200) {
-                fail(failure_kind(status), failure_text(json));
+                fail(luna_failure_kind(status), luna_failure_text(json));
                 return;
             }
             NSMutableArray<NSArray<NSString *> *> *lines = [NSMutableArray array];
             NSArray *all = [json isKindOfClass:NSDictionary.class] ? json[@"data"] : nil;
-            for (NSDictionary *model in [all isKindOfClass:NSArray.class] ? all : @[]) {
+            if (![all isKindOfClass:NSArray.class]) all = @[];
+            for (NSDictionary *model in all) {
                 NSString *name = [model isKindOfClass:NSDictionary.class] ? model[@"id"] : nil;
                 if (![name isKindOfClass:NSString.class] || !name.length) continue;
                 if ([name hasPrefix:@"models/"]) name = [name substringFromIndex:7]; /* Gemini */
@@ -730,6 +1315,7 @@ void luna_models(const char *provider, int32_t wire, const char *base) {
             /* Anthropic lists the newest first; the others have no order that means something. */
             if (!is_claude(wire))
                 [lines sortUsingComparator:^NSComparisonResult(NSArray *a, NSArray *b) { return [a[0] compare:b[0]]; }];
+            keep_windows(who, all);
             luna_keep(lines);
             luna_post(LUNA_MODELS, @"");
         }] resume];

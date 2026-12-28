@@ -14,6 +14,8 @@ const GLASS: int = 64
 const RECTANGLE: int = 70
 const MOUSE_AREA: int = 71
 const SPINNER: int = 92
+const PROGRESS: int = 7
+const GLOW: int = 8 // of UINativeApp_Fill
 const CENTER: int = 1
 const RIGHT: int = 2
 const WRAP: int = 4
@@ -74,6 +76,25 @@ func void begin_view(material: int) {
     read_look()
     UINativeApp_Begin("MoonFall", 390, 760, if DARK { 2 } else { 0 })
     UINativeApp_Material(material)
+}
+
+// How much of something is done, as a ring.
+func int ring(parent: int, name: &str, part: int, color: int, x: int, y: int, size: int) {
+    id = UINativeApp_Add(PROGRESS, parent, name)
+    UINativeApp_Range(id, 0, 100)
+    UINativeApp_Value(id, part)
+    UINativeApp_Color(id, color)
+    UINativeApp_Place(id, x, y, size, size)
+    return id
+}
+
+func int toggle(parent: int, name: &str, on: bool, tag: int, x: int, y: int, w: int) {
+    id = UINativeApp_Add(TOGGLE, parent, name)
+    UINativeApp_Value(id, if on { 1 } else { 0 })
+    UINativeApp_Font(id, 16, 0)
+    UINativeApp_Tag(id, tag)
+    UINativeApp_Place(id, x, y, w, 40)
+    return id
 }
 
 // The next state of the same screen keeps its fields and lists; another one fades in.

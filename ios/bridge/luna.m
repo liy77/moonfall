@@ -130,22 +130,75 @@ int32_t luna_minute(void) {
 - (void)stopListening;
 - (void)say:(NSString *)text after:(BOOL)after;
 - (void)hush;
+- (void)stayOn:(BOOL)on;
 @end
 
+/* What follows "Ei Luna", or nil when nobody called. */
+static NSString *called(NSString *text) {
+    static NSRegularExpression *name;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        name = [NSRegularExpression regularExpressionWithPattern:@"\\b(ei|hei|hey|ey|oi|ola|ok|okay|e ai)[ ,.!]+luna\\b[ ,.!?]*"
+                                                         options:NSRegularExpressionCaseInsensitive error:nil];
+    });
+    /* As long as the text itself, so that the place in one is the place in the other. */
+    NSString *folded = [text stringByFoldingWithOptions:NSDiacriticInsensitiveSearch locale:nil];
+    if (folded.length != text.length) text = folded;
+    NSTextCheckingResult *last = [name matchesInString:folded options:0 range:NSMakeRange(0, folded.length)].lastObject;
+    return last ? [text substringFromIndex:NSMaxRange(last.range)] : nil;
+}
+
+/* One engine for both kinds of listening. While Luna stays on it never stops, because iOS lets an
+ * app go on with the microphone in the background but not start it there. */
 @implementation Voice {
     AVAudioEngine *_engine;
-    SFSpeechAudioBufferRecognitionRequest *_request;
+    SFSpeechAudioBufferRecognitionRequest *_request; /* read by the audio thread under @synchronized */
     SFSpeechRecognitionTask *_task;
-    NSTimer *_silence;
+    NSTimer *_silence, *_renewal;
     NSString *_heard;
+    NSDate *_heardAt;
     NSUInteger _turn; /* answers for an older one are ignored */
-    BOOL _tapped;
+    BOOL _always, _waiting; /* for the name, not for a sentence */
+    BOOL _named;            /* the sentence began with the name */
     AVSpeechSynthesizer *_synthesizer;
     AVSpeechUtterance *_utterance;
 }
 
-- (void)listen {
-    [self hush];
+- (instancetype)init {
+    if (!(self = [super init])) return nil;
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(interrupted:) name:AVAudioSessionInterruptionNotification object:nil];
+    [center addObserver:self selector:@selector(rebuilt:) name:AVAudioSessionMediaServicesWereResetNotification object:nil];
+    [center addObserver:self selector:@selector(rebuilt:) name:AVAudioEngineConfigurationChangeNotification object:nil];
+    [center addObserver:self selector:@selector(rebuilt:) name:UIApplicationDidBecomeActiveNotification object:nil];
+    return self;
+}
+
+/* A call, or another app that wants the microphone alone. */
+- (void)interrupted:(NSNotification *)note {
+    const BOOL began = [note.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue] == AVAudioSessionInterruptionTypeBegan;
+    onMain(^{
+        const BOOL sentence = self->_request && !self->_waiting;
+        [self end];
+        [self closeEngine];
+        if (began && sentence) post(LUNA_SILENCE, @"");
+        if (!began) [self settle];
+    });
+}
+
+- (void)rebuilt:(NSNotification *)note {
+    const BOOL active = [note.name isEqualToString:UIApplicationDidBecomeActiveNotification];
+    onMain(^{
+        if (self->_engine.isRunning || (active && !self->_always)) return;
+        const BOOL sentence = self->_request && !self->_waiting;
+        [self end];
+        [self closeEngine];
+        if (sentence) post(LUNA_SILENCE, @"");
+        [self settle];
+    });
+}
+
+- (void)allowed:(dispatch_block_t)then {
     const NSUInteger turn = ++_turn;
     [SFSpeechRecognizer requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus status) {
         onMain(^{
@@ -157,7 +210,7 @@ int32_t luna_minute(void) {
             [AVAudioSession.sharedInstance requestRecordPermission:^(BOOL granted) {
                 onMain(^{
                     if (turn != self->_turn) return;
-                    if (granted) [self start:turn];
+                    if (granted) then();
                     else post(LUNA_FAILED, @"microphone");
                 });
             }];
@@ -165,95 +218,187 @@ int32_t luna_minute(void) {
     }];
 }
 
-- (void)start:(NSUInteger)turn {
+- (void)listen {
+    [self hush];
+    [self allowed:^{
+        if (![self recognize:NO]) post(LUNA_FAILED, @"listen");
+    }];
+}
+
+- (void)stayOn:(BOOL)on {
+    if (on == _always) return;
+    _always = on;
+    if (!on) {
+        if (_waiting) [self end];
+        if (!_request && !_utterance) [self closeEngine];
+        return;
+    }
+    if (_request || _utterance) return;
+    [self allowed:^{ [self settle]; }];
+}
+
+/* Back to waiting for the name, once nothing else is going on. */
+- (void)settle {
+    if (!_always || _request || _utterance) {
+        if (!_always && !_request && !_utterance) [self closeEngine];
+        return;
+    }
+    const NSUInteger turn = ++_turn;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (turn != self->_turn || !self->_always || self->_request || self->_utterance) return;
+        if ([self recognize:YES]) return;
+        /* Another app has the microphone: ask again later. */
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            if (turn == self->_turn) [self settle];
+        });
+    });
+}
+
+- (SFSpeechRecognizer *)recognizer {
     NSString *language = NSLocale.preferredLanguages.firstObject ?: @"pt-BR";
     if ([language hasPrefix:@"pt"] == english()) language = english() ? @"en-US" : @"pt-BR";
     if (![language hasPrefix:@"pt"] && ![language hasPrefix:@"en"]) language = @"en-US";
-    SFSpeechRecognizer *recognizer =
-        [[SFSpeechRecognizer alloc] initWithLocale:[NSLocale localeWithLocaleIdentifier:language]] ?:
+    return [[SFSpeechRecognizer alloc] initWithLocale:[NSLocale localeWithLocaleIdentifier:language]] ?:
         [[SFSpeechRecognizer alloc] initWithLocale:[NSLocale localeWithLocaleIdentifier:english() ? @"en-US" : @"pt-BR"]];
+}
+
+- (BOOL)openEngine {
+    if (_engine.isRunning) return YES;
+    [self closeEngine];
     AVAudioSession *session = AVAudioSession.sharedInstance;
-    if (!recognizer.available ||
-        ![session setCategory:AVAudioSessionCategoryPlayAndRecord mode:AVAudioSessionModeDefault
-                      options:AVAudioSessionCategoryOptionDefaultToSpeaker | AVAudioSessionCategoryOptionDuckOthers
-                        error:nil] ||
-        ![session setActive:YES error:nil]) {
-        post(LUNA_FAILED, @"listen");
-        return;
-    }
-    _heard = @"";
-    _request = [[SFSpeechAudioBufferRecognitionRequest alloc] init];
-    _request.shouldReportPartialResults = YES;
-    _request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition;
-    _engine = [[AVAudioEngine alloc] init];
-    AVAudioInputNode *input = _engine.inputNode;
-    AVAudioFormat *format = [input outputFormatForBus:0];
-    if (format.sampleRate <= 0 || format.channelCount == 0) {
-        [self end];
-        post(LUNA_FAILED, @"listen");
-        return;
-    }
-    SFSpeechAudioBufferRecognitionRequest *request = _request;
-    [input installTapOnBus:0 bufferSize:1024 format:format block:^(AVAudioPCMBuffer *buffer, AVAudioTime *time) {
+    /* Music goes on while she only waits for her name. */
+    const AVAudioSessionCategoryOptions options = AVAudioSessionCategoryOptionDefaultToSpeaker | AVAudioSessionCategoryOptionAllowBluetoothHFP |
+        (_always ? AVAudioSessionCategoryOptionMixWithOthers : AVAudioSessionCategoryOptionDuckOthers);
+    if (![session setCategory:AVAudioSessionCategoryPlayAndRecord mode:AVAudioSessionModeDefault options:options error:nil] ||
+        ![session setActive:YES error:nil]) return NO;
+    AVAudioEngine *engine = [[AVAudioEngine alloc] init];
+    AVAudioFormat *format = [engine.inputNode outputFormatForBus:0];
+    if (format.sampleRate <= 0 || format.channelCount == 0) return NO;
+    [engine.inputNode installTapOnBus:0 bufferSize:1024 format:format block:^(AVAudioPCMBuffer *buffer, AVAudioTime *time) {
         (void)time;
+        SFSpeechAudioBufferRecognitionRequest *request;
+        @synchronized(self) { request = self->_request; }
         [request appendAudioPCMBuffer:buffer];
     }];
-    _tapped = YES;
-    [_engine prepare];
-    if (![_engine startAndReturnError:nil]) {
-        [self end];
-        post(LUNA_FAILED, @"listen");
-        return;
+    [engine prepare];
+    if (![engine startAndReturnError:nil]) {
+        [engine.inputNode removeTapOnBus:0];
+        return NO;
     }
-    [self wait:7];
-    _task = [recognizer recognitionTaskWithRequest:request
-                                     resultHandler:^(SFSpeechRecognitionResult *result, NSError *error) {
+    _engine = engine;
+    return YES;
+}
+
+- (void)closeEngine {
+    if (!_engine) return;
+    [_engine.inputNode removeTapOnBus:0];
+    [_engine stop];
+    _engine = nil;
+}
+
+- (BOOL)recognize:(BOOL)waiting {
+    SFSpeechRecognizer *recognizer = [self recognizer];
+    if (!recognizer.available) return NO;
+    /* What is said all day long never leaves the phone. */
+    if (waiting && !recognizer.supportsOnDeviceRecognition) {
+        _always = NO;
+        post(LUNA_FAILED, @"wake");
+        return YES;
+    }
+    if (![self openEngine]) return NO;
+    SFSpeechAudioBufferRecognitionRequest *request = [[SFSpeechAudioBufferRecognitionRequest alloc] init];
+    request.shouldReportPartialResults = YES;
+    request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition;
+    if (waiting) request.contextualStrings = @[ @"Ei Luna", @"Hey Luna", @"Oi Luna", @"Luna" ];
+    const NSUInteger turn = ++_turn;
+    _heard = @"";
+    _heardAt = NSDate.date;
+    _waiting = waiting;
+    _named = NO;
+    @synchronized(self) { _request = request; }
+    if (waiting) _renewal = [NSTimer scheduledTimerWithTimeInterval:50 target:self selector:@selector(renew) userInfo:nil repeats:YES];
+    else [self wait:7];
+    _task = [recognizer recognitionTaskWithRequest:request resultHandler:^(SFSpeechRecognitionResult *result, NSError *error) {
         onMain(^{
             if (turn != self->_turn) return;
-            NSString *text = result.bestTranscription.formattedString;
-            if (text.length && ![text isEqualToString:self->_heard]) {
-                self->_heard = text;
-                post(LUNA_HEARING, text);
-                [self wait:1.4];
+            [self hears:result.bestTranscription.formattedString ?: @""];
+            if (turn != self->_turn || (!error && !result.final)) return;
+            if (!self->_waiting) {
+                [self finish];
+                return;
             }
-            if (error || result.final) [self finish];
+            [self end];
+            [self settle];
         });
     }];
+    return YES;
 }
+
+/* A recognition gets slower the longer it lasts. Not while someone speaks. */
+- (void)renew {
+    if (!_waiting || -_heardAt.timeIntervalSinceNow < 3) return;
+    [self end];
+    [self settle];
+}
+
+- (void)hears:(NSString *)text {
+    if (!text.length || [text isEqualToString:_heard]) return;
+    _heard = text;
+    _heardAt = NSDate.date;
+    if (_waiting) {
+        if (!called(text)) return;
+        _waiting = NO;
+        _named = YES;
+        [_renewal invalidate];
+        _renewal = nil;
+        [[[UINotificationFeedbackGenerator alloc] init] notificationOccurred:UINotificationFeedbackTypeSuccess];
+        post(LUNA_WAKE, @"here");
+        [self wait:6];
+    }
+    NSString *sentence = [self sentence];
+    if (!sentence.length) return;
+    post(LUNA_HEARING, sentence);
+    [self wait:1.4];
+}
+
+- (NSString *)sentence { return _named ? called(_heard) ?: @"" : _heard; }
 
 - (void)wait:(NSTimeInterval)seconds {
     [_silence invalidate];
-    _silence = [NSTimer scheduledTimerWithTimeInterval:seconds target:self selector:@selector(finish)
-                                              userInfo:nil repeats:NO];
+    _silence = [NSTimer scheduledTimerWithTimeInterval:seconds target:self selector:@selector(finish) userInfo:nil repeats:NO];
 }
 
 - (void)finish {
-    if (!_request) return;
-    NSString *text = _heard;
+    if (!_request || _waiting) return;
+    NSString *text = [self sentence];
     [self end];
     post(text.length ? LUNA_HEARD : LUNA_SILENCE, text);
+    [self settle];
 }
 
-/* Nothing that is still on its way is delivered. */
+/* Nothing that is still on its way is delivered. The engine goes on while Luna stays on. */
 - (void)end {
     ++_turn;
     [_silence invalidate];
-    _silence = nil;
-    if (_tapped) [_engine.inputNode removeTapOnBus:0];
-    _tapped = NO;
-    [_engine stop];
-    [_request endAudio];
+    [_renewal invalidate];
+    _silence = _renewal = nil;
+    SFSpeechAudioBufferRecognitionRequest *request;
+    @synchronized(self) {
+        request = _request;
+        _request = nil;
+    }
+    [request endAudio];
     [_task cancel];
-    _engine = nil;
-    _request = nil;
     _task = nil;
+    _waiting = NO;
+    if (!_always) [self closeEngine];
 }
 
 - (void)stopListening {
-    if (_request) {
+    if (_request && !_waiting) {
         [self finish];
     } else {
-        ++_turn;
+        if (!_waiting) ++_turn;
         post(LUNA_SILENCE, @"");
     }
 }
@@ -275,10 +420,15 @@ int32_t luna_minute(void) {
         if (!_utterance) post(LUNA_SPOKEN, @"");
         return;
     }
-    AVAudioSession *session = AVAudioSession.sharedInstance;
-    [session setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeSpokenAudio
-                 options:AVAudioSessionCategoryOptionDuckOthers error:nil];
-    [session setActive:YES error:nil];
+    /* She does not answer to her own voice. */
+    if (_request) [self end];
+    ++_turn;
+    if (!_always) {
+        AVAudioSession *session = AVAudioSession.sharedInstance;
+        [session setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeSpokenAudio
+                     options:AVAudioSessionCategoryOptionDuckOthers error:nil];
+        [session setActive:YES error:nil];
+    }
     if (!_synthesizer) {
         _synthesizer = [[AVSpeechSynthesizer alloc] init];
         _synthesizer.delegate = self;
@@ -294,8 +444,9 @@ int32_t luna_minute(void) {
 - (void)hush {
     _utterance = nil;
     [_synthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
-    if (_request) [self end];
-    else ++_turn;
+    if (_request && !_waiting) [self end];
+    else if (!_waiting) ++_turn;
+    [self settle];
 }
 
 - (void)speechSynthesizer:(AVSpeechSynthesizer *)synthesizer
@@ -304,14 +455,24 @@ int32_t luna_minute(void) {
     onMain(^{
         if (utterance != self->_utterance) return;
         self->_utterance = nil;
-        [AVAudioSession.sharedInstance setActive:NO
-                                     withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
+        if (!self->_always)
+            [AVAudioSession.sharedInstance setActive:NO
+                                         withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
         post(LUNA_SPOKEN, @"");
+        [self settle];
     });
 }
 @end
 
 static Voice *voice;
+
+void luna_stay_on(int32_t on) { onMain(^{ [voice stayOn:on != 0]; }); }
+
+int32_t luna_in_front(void) {
+    __block BOOL front = YES;
+    dispatch_sync(dispatch_get_main_queue(), ^{ front = UIApplication.sharedApplication.applicationState == UIApplicationStateActive; });
+    return front;
+}
 
 void luna_listen(void) { onMain(^{ [voice listen]; }); }
 void luna_listen_stop(void) { onMain(^{ [voice stopListening]; }); }
@@ -593,20 +754,38 @@ void luna_event_undo(void) {
     });
 }
 
-void luna_agenda(int32_t date) {
+void luna_reminders(void) {
+    with_access(EKEntityTypeReminder, ^{
+        NSPredicate *open = [events() predicateForIncompleteRemindersWithDueDateStarting:nil ending:nil calendars:nil];
+        [events() fetchRemindersMatchingPredicate:open completion:^(NSArray<EKReminder *> *reminders) {
+            NSDateFormatter *when = [[NSDateFormatter alloc] init];
+            when.dateFormat = @"yyyy-MM-dd HH:mm";
+            NSMutableArray *lines = [NSMutableArray array];
+            for (EKReminder *reminder in reminders) {
+                NSDate *due = reminder.dueDateComponents ? [calendar() dateFromComponents:reminder.dueDateComponents] : nil;
+                [lines addObject:@[ due ? [when stringFromDate:due] : @"", reminder.title ?: @"", @"" ]];
+            }
+            deliver(lines, LUNA_EVENTS);
+        }];
+    });
+}
+
+void luna_agenda(int32_t date, int32_t days) {
     with_access(EKEntityTypeEvent, ^{
         NSDate *start = [calendar() dateFromComponents:components(date, 0)];
-        NSDate *end = [calendar() dateByAddingUnit:NSCalendarUnitDay value:1 toDate:start options:0];
+        NSDate *end = [calendar() dateByAddingUnit:NSCalendarUnitDay value:MIN(MAX(days, 1), 366) toDate:start options:0];
         NSArray<EKEvent *> *day = [events() eventsMatchingPredicate:
             [events() predicateForEventsWithStartDate:start endDate:end calendars:nil]];
         day = [day sortedArrayUsingSelector:@selector(compareStartDateWithEvent:)];
         NSDateFormatter *time = [[NSDateFormatter alloc] init];
         time.dateStyle = NSDateFormatterNoStyle;
         time.timeStyle = NSDateFormatterShortStyle;
+        NSDateFormatter *name = [[NSDateFormatter alloc] init];
+        name.dateFormat = @"yyyy-MM-dd";
         NSMutableArray *lines = [NSMutableArray array];
         for (EKEvent *event in day)
             [lines addObject:@[ event.allDay ? (english() ? @"All day" : @"Dia todo") : [time stringFromDate:event.startDate],
-                                event.title ?: @"" ]];
+                                event.title ?: @"", [name stringFromDate:event.startDate] ]];
         deliver(lines, LUNA_EVENTS);
     });
 }
@@ -889,6 +1068,62 @@ void luna_photo_share(void) {
     });
 }
 
+static NSMutableArray<NSNumber *> *marked; /* the program's thread */
+
+int32_t luna_photo_marked(int32_t index) {
+    @autoreleasepool {
+        const NSUInteger at = [marked indexOfObject:@(index)];
+        return !marked || at == NSNotFound ? 0 : (int32_t)at + 1;
+    }
+}
+
+void luna_photo_mark(int32_t index) {
+    @autoreleasepool {
+        if (!marked || index < 0) marked = [NSMutableArray array];
+        if (index < 0) return;
+        if ([marked containsObject:@(index)]) [marked removeObject:@(index)];
+        else [marked addObject:@(index)];
+    }
+}
+
+void luna_photos_send(const char *number, const char *text) {
+    @autoreleasepool {
+        NSString *to = string(number), *body = string(text);
+        NSArray<NSNumber *> *these = [marked copy];
+        marked = [NSMutableArray array];
+        dispatch_async(work(), ^{
+            NSMutableArray<NSURL *> *files = [NSMutableArray array];
+            for (NSNumber *index in these) {
+                if (index.intValue >= (int32_t)shownPhotos.count) continue;
+                NSString *path = copy_photo(shownPhotos[index.unsignedIntegerValue], LARGE, PHImageContentModeAspectFit);
+                if (path) [files addObject:[NSURL fileURLWithPath:path]];
+            }
+            onMain(^{
+                UIViewController *from = top();
+                if (!files.count || !from) {
+                    post(LUNA_FAILED, @"send");
+                    return;
+                }
+                if (to.length && MFMessageComposeViewController.canSendText && MFMessageComposeViewController.canSendAttachments) {
+                    MFMessageComposeViewController *sheet = [[MFMessageComposeViewController alloc] init];
+                    sheet.messageComposeDelegate = presenter;
+                    sheet.recipients = @[ dialed(to) ];
+                    sheet.body = body;
+                    for (NSURL *file in files) [sheet addAttachmentURL:file withAlternateFilename:nil];
+                    [from presentViewController:sheet animated:YES completion:nil];
+                    return;
+                }
+                /* No app lets another one choose the person for a photo: the sheet has them all. */
+                NSArray *items = body.length ? [files arrayByAddingObject:(id)body] : files;
+                UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:items applicationActivities:nil];
+                sheet.popoverPresentationController.sourceView = from.view;
+                sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(from.view.bounds), 80, 1, 1);
+                [from presentViewController:sheet animated:YES completion:nil];
+            });
+        });
+    }
+}
+
 /* ---- the device */
 
 void luna_camera(void) {
@@ -957,7 +1192,9 @@ int main(void) {
         /* From a shortcut, the Action button or a tap on the back of the phone. */
         [NSNotificationCenter.defaultCenter addObserverForName:@"MocidaOpenURL" object:nil queue:nil
                                                     usingBlock:^(NSNotification *note) {
-            if ([((NSURL *)note.object).scheme isEqualToString:@"moonfall"]) post(LUNA_WAKE, @"");
+            NSURL *url = note.object;
+            /* moonfall://show, from the Dynamic Island, only brings the app back. */
+            if ([url.scheme isEqualToString:@"moonfall"] && ![url.host isEqualToString:@"show"]) post(LUNA_WAKE, @"");
         }];
     }
     return UINativeApp_Main(mikasa_run);

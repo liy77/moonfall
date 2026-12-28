@@ -208,9 +208,9 @@ Luna for iPhone lives in `ios/`: a Mikasa program compiled ahead of time to arm6
 
 **Install it with AltStore.** Run the manual **iOS app for AltStore** workflow, or `bash tools/build-ios.sh` on a Mac with Xcode, Rust, CMake and the same checkout layout. Both give an unsigned `MoonFall.ipa` for iOS 16 or later. In AltStore open **My Apps → +** and choose it. With a free Apple ID AltStore has to renew the app every 7 days.
 
-What iOS decides: it asks before each call, and you press send on each message. No app may listen in the background, so there is no wake word: open `moonfall://listen` from the Shortcuts app, the Action button or Back Tap to start talking at once. An alarm is a set of notifications, which silent mode mutes. The first photo search reads the whole library and can take minutes; the next ones reuse what it found. Speech is recognized on the phone when iOS has the language there, and otherwise by Apple.
+What iOS decides: it asks before each call, and you press send on each message. "Ei Luna" is off until you turn it on in Settings: the microphone then stays on, with its orange dot, also over other apps and a locked screen, which takes battery, and the app has to be opened once after a restart. No app may draw over another one, so there Luna shows in the Dynamic Island and the lock screen. `moonfall://listen` from the Shortcuts app, the Action button or Back Tap also starts a conversation. An alarm is a set of notifications, which silent mode mutes. The first photo search reads the whole library and can take minutes; the next ones reuse what it found. Speech is recognized on the phone when iOS has the language there, and otherwise by Apple.
 
-`ios/tests/run.sh` runs the whole program on Linux with a fake phone and compares two long conversations. `ios/tests/understanding.sh` checks how dates, requests and answers are read.
+`ios/tests/run.sh` runs the whole program on Linux with a fake phone and compares three long conversations. `ios/tests/understanding.sh` checks how dates, requests and answers are read.
 
 ## 🗂️ Project layout
 

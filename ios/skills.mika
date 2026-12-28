@@ -1,0 +1,75 @@
+// Ready-made skills: how Luna goes about a kind of task. The person picks one for a
+// conversation, or the model loads one by its name. The ones of the person are in the list
+// "skills" of luna_row, with the same three texts.
+pub const SKILLS: int = 14
+
+pub func str skill_name(index: int, english: bool) {
+    if index == 0 { return if english { "Translate" } else { "Traduzir" } }
+    if index == 1 { return if english { "Summarize" } else { "Resumir" } }
+    if index == 2 { return if english { "Write an email" } else { "Escrever e-mail" } }
+    if index == 3 { return if english { "Fix my text" } else { "Corrigir texto" } }
+    if index == 4 { return if english { "Explain simply" } else { "Explicar fácil" } }
+    if index == 5 { return if english { "Study" } else { "Estudar" } }
+    if index == 6 { return if english { "Code" } else { "Programar" } }
+    if index == 7 { return if english { "Plan my day" } else { "Planejar meu dia" } }
+    if index == 8 { return if english { "Cook" } else { "Cozinhar" } }
+    if index == 9 { return if english { "Workout" } else { "Treino" } }
+    if index == 10 { return if english { "Ideas" } else { "Ideias" } }
+    if index == 11 { return if english { "Trip" } else { "Viagem" } }
+    if index == 12 { return if english { "Decide" } else { "Decidir" } }
+    if index == 13 { return if english { "Practice a language" } else { "Praticar idioma" } }
+    return ""
+}
+
+pub func str skill_about(index: int, english: bool) {
+    if index == 0 { return if english { "Between any languages, with the right tone" } else { "Entre qualquer idioma, no tom certo" } }
+    if index == 1 { return if english { "Texts, pages and conversations" } else { "Textos, páginas e conversas" } }
+    if index == 2 { return if english { "Ready to copy and send" } else { "Pronto para copiar e enviar" } }
+    if index == 3 { return if english { "Spelling and clarity, in your voice" } else { "Ortografia e clareza, com a sua voz" } }
+    if index == 4 { return if english { "Hard things in plain words" } else { "Coisas difíceis em palavras simples" } }
+    if index == 5 { return if english { "Questions, corrections and review" } else { "Perguntas, correção e revisão" } }
+    if index == 6 { return if english { "Write, fix and understand code" } else { "Escrever, corrigir e entender código" } }
+    if index == 7 { return if english { "With your calendar and reminders" } else { "Com a sua agenda e lembretes" } }
+    if index == 8 { return if english { "With what you have at home" } else { "Com o que você tem em casa" } }
+    if index == 9 { return if english { "For your time and equipment" } else { "Para o seu tempo e equipamento" } }
+    if index == 10 { return if english { "Many first, then the best" } else { "Muitas primeiro, depois as melhores" } }
+    if index == 11 { return if english { "Day by day, within your budget" } else { "Dia a dia, dentro do orçamento" } }
+    if index == 12 { return if english { "Compares the options for you" } else { "Compara as opções para você" } }
+    if index == 13 { return if english { "A chat with gentle corrections" } else { "Conversa com correções leves" } }
+    return ""
+}
+
+pub func str skill_icon(index: int) {
+    if index == 0 { return "globe" }
+    if index == 1 { return "text.alignleft" }
+    if index == 2 { return "envelope.fill" }
+    if index == 3 { return "pencil" }
+    if index == 4 { return "lightbulb.fill" }
+    if index == 5 { return "book.fill" }
+    if index == 6 { return "chevron.left.forwardslash.chevron.right" }
+    if index == 7 { return "calendar" }
+    if index == 8 { return "fork.knife" }
+    if index == 9 { return "figure.run" }
+    if index == 10 { return "sparkles" }
+    if index == 11 { return "airplane" }
+    if index == 12 { return "scale.3d" }
+    return "text.bubble.fill"
+}
+
+pub func str skill_steps(index: int) {
+    if index == 0 { return "Translate what the person sends. When they did not say into which language: into Portuguese if it is in another one, otherwise into English. Give the translation first and alone, ready to copy, keeping tone, names, numbers and formatting. Add one short note only when a word has no good equivalent or the tone could be misread." }
+    if index == 1 { return "Summarize what the person sends; read the page first when it is an address. Start with the point in one sentence, then the 3 to 6 facts that matter, with numbers and names as in the source. Say what is missing or doubtful. Add nothing that is not there." }
+    if index == 2 { return "Write the email, with a subject line, in the person's voice and as short as the matter allows. If who it is for or what they want from it is missing, ask only that. Put the text in one block, ready to copy, with no invented facts; leave [brackets] where something is missing. Offer one other tone in a line." }
+    if index == 3 { return "Return the person's text with spelling, grammar, punctuation and unclear sentences fixed, keeping their voice, meaning and language. The corrected text first, then at most four short lines on what changed and why." }
+    if index == 4 { return "Explain it as to a bright friend who knows nothing of the subject: one plain sentence with the idea, an everyday comparison, then how it really works in a few steps. Say where the comparison fails. End by offering to go deeper in one named direction." }
+    if index == 5 { return "Be a tutor. Find out the subject and level in one question if needed. Teach in small pieces, then ask one question at a time and wait. When the person errs, give a hint before the answer. Every few questions say what they already master and what to review, and offer a reminder for the review." }
+    if index == 6 { return "Help with code. Read what is given before proposing anything. Give the smallest change that solves it, in a fenced block with its language, complete enough to paste. State what you assumed and what you could not test. For an error, name the cause first, then the fix." }
+    if index == 7 { return "Read the calendar and the open reminders of the day before anything else. Then propose a day with times: what is fixed first, the hard things when there is a long free stretch, pauses, and room for the unexpected. Point out clashes. Add events or reminders only for what the person accepts." }
+    if index == 8 { return "Ask what they have, for how many people, how much time, and allergies, in a single message, unless they already said. Give one recipe that fits: ingredients with amounts, numbered short steps with times, and a swap for what may be missing. Offer a timer for the steps that wait." }
+    if index == 9 { return "Ask about level, time, equipment and injuries in a single message, unless they already said. Give a warm-up, the main part with sets, repetitions and rest, and a cool-down, with an easier version of the hard moves. Tell them to stop at pain and to see a professional for injuries or illness. Offer a timer." }
+    if index == 10 { return "First at least ten different ideas, one line each, some safe, some unusual. Then name the best two for this person and why, with the first step of each. Ask which one to develop." }
+    if index == 11 { return "Find out dates, where from, budget and pace in a single message, unless they already said. Plan day by day, grouping what is near, with travel times and rough costs, marking what has to be booked or checked because prices and hours change. Use the tools for flights or pages when there are some. Offer to add it to the calendar." }
+    if index == 12 { return "Help the person decide. Name the options and what matters to them, asking only what would change the outcome. Compare them in a small table, then recommend one, with the reason and what would change your mind. When ask_jev is available, consult it with the facts and say what it picked and how sure it was." }
+    if index == 13 { return "Talk with the person in the language they want to practice, at their level, one short message at a time ending in a question. After each of their messages, correct at most two mistakes in one line each, in Portuguese or their own language, and go on. Introduce one new expression now and then." }
+    return ""
+}

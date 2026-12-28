@@ -40,17 +40,31 @@ cc=(xcrun --sdk "$sdk" clang -target "$triple" -O2 -Wall -Wextra -Werror=objc-me
     -Werror=incompatible-pointer-types -I "$mocida/src/headers")
 "${cc[@]}" -c "$runtime" -o "$out/obj/runtime.o"
 bridge=()
-for name in luna chat chatgpt; do
+for name in luna chat chatgpt mcp jev; do
   "${cc[@]}" -fobjc-arc -c "$root/ios/bridge/$name.m" -o "$out/obj/$name.o"
   bridge+=("$out/obj/$name.o")
 done
+# The Live Activity: a part of the app that starts it, and an extension that draws it.
+swift() { xcrun --sdk "$sdk" swiftc -target "$1" -O -wmo -parse-as-library -swift-version 5 "${@:2}"; }
+swift "$triple" -import-objc-header "$root/ios/bridge/luna.h" -module-name LunaBridge \
+  -emit-object "$root/ios/island/activity.swift" "$root/ios/bridge/island.swift" -o "$out/obj/island.o"
+bridge+=("$out/obj/island.o")
+island="$app/PlugIns/LunaIsland.appex"
+mkdir -p "$island"
+swift "${triple/ios16.0/ios16.2}" -application-extension -module-name LunaIsland \
+  "$root/ios/island/activity.swift" "$root/ios/island/widget.swift" \
+  -framework SwiftUI -framework WidgetKit -Xlinker -e -Xlinker _NSExtensionMain -Xlinker -dead_strip -o "$island/LunaIsland"
+xcrun strip -x "$island/LunaIsland"
+cp "$root/ios/island/Info.plist" "$island/Info.plist"
 frameworks=()
 for name in AVFoundation Contacts CoreGraphics CoreText EventKit Foundation ImageIO MessageUI Photos \
             QuartzCore SafariServices Security Speech UIKit UserNotifications Vision; do
   frameworks+=(-framework "$name")
 done
 xcrun --sdk "$sdk" clang++ -target "$triple" -fobjc-arc "$out/obj/app.o" "$out/obj/runtime.o" "${bridge[@]}" \
-  "$out/mocida/libmocida_native.a" "${frameworks[@]}" -Wl,-dead_strip -o "$app/MoonFall"
+  "$out/mocida/libmocida_native.a" "${frameworks[@]}" -weak_framework ActivityKit \
+  -L "$(xcrun --sdk "$sdk" --show-sdk-path)/usr/lib/swift" -L "$(dirname "$(xcrun --find swiftc)")/../lib/swift/$sdk" \
+  -Wl,-rpath,/usr/lib/swift -Wl,-dead_strip -o "$app/MoonFall"
 xcrun strip -x "$app/MoonFall"
 
 cp "$root/ios/Info.plist" "$app/Info.plist"
@@ -63,7 +77,7 @@ for ((i = 0; i < 96; i++)); do
 done
 cp "${frames[@]}" "$root/ui/assets/luna/"talk-{0..7}.png "$app/luna/"
 # The marks of the providers in ios/models.mika.
-for name in grok openai gemini anthropic openrouter deepseek groq moonshot fireworks ollama lmstudio server; do
+for name in grok openai gemini anthropic openrouter deepseek groq moonshot fireworks ollama lmstudio server jev; do
   cp "$root/ui/assets/providers/$name.png" "$app/providers/"
 done
 icon() { sips -z "$1" "$1" "$root/ios/icon.png" --out "$app/$2.png" >/dev/null; }
@@ -71,8 +85,9 @@ icon 120 "AppIcon60x60@2x"
 icon 180 "AppIcon60x60@3x"
 icon 152 "AppIcon76x76@2x~ipad"
 icon 167 "AppIcon83.5x83.5@2x~ipad"
-plutil -lint "$app/Info.plist" "$app"/*.lproj/*.strings
+plutil -lint "$app/Info.plist" "$island/Info.plist" "$app"/*.lproj/*.strings
 # Signed for nobody. AltStore and Xcode replace this with the owner's certificate.
+codesign --force --sign - "$island"
 codesign --force --sign - "$app"
 
 if [[ "$sdk" == iphoneos ]]; then

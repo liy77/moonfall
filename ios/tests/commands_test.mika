@@ -1,6 +1,9 @@
 import { tidy, plain } from "../words.mika"
 import { day_number } from "../when.mika"
-import { kind, person, message, subject, object, photo_words, photo_labels, sum_part, by_whatsapp } from "../commands.mika"
+import { kind, person, message, subject, object, photo_words, photo_labels, sum_part, by_whatsapp, sure, consent } from "../commands.mika"
+
+func bool certain(text: &str) { return sure(kind(text), text) }
+func void yes(a: int, b: int, c: int, d: int) { println("${a} ${b} ${c} ${d}") }
 
 func void show(text: &str) {
     t = tidy(text)
@@ -84,5 +87,14 @@ func main() {
     show("oi Luna")
     show("Luna")
     show("qual a capital da França")
+    show("manda as 3 primeiras fotos para a Ana")
     println(photo_labels("cachorro"))
+    // One thing is done at once; two, or photos to send, are for a model.
+    one = certain("liga para a ana")
+    two = certain("liga para a ana e depois me lembra de pagar a luz")
+    photos = certain("manda essa foto para a ana")
+    println("${one} ${two} ${photos}")
+    yes(consent("sim"), consent("pode sim"), consent("manda ver"), consent("go ahead"))
+    yes(consent("nao"), consent("nao pode"), consent("espera"), consent("para"))
+    yes(consent("qual o numero dele"), consent("manda para o pedro"), consent("sim mas troca o texto antes de mandar"), consent(""))
 }

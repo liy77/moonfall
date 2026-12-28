@@ -1,0 +1,25 @@
+import { tool_name, tool_at, tool_about, tool_schema, tool_label, tool_icon, read_date, read_time, read_number, TOOLS } from "../tools.mika"
+import { SKILLS, skill_name, skill_about, skill_icon, skill_steps } from "../skills.mika"
+
+func void dates(a: &str, b: &str, c: &str, d: &str) { println("${read_date(a)} ${read_date(b)} ${read_date(c)} ${read_date(d)}") }
+func void times(a: &str, b: &str, c: &str, d: &str) { println("${read_time(a)} ${read_time(b)} ${read_time(c)} ${read_time(d)}") }
+func void numbers(a: &str, b: &str, c: &str, d: &str) { println("${read_number(a, 7)} ${read_number(b, 7)} ${read_number(c, 7)} ${read_number(d, 7)}") }
+
+func main() {
+    for i in 0..TOOLS {
+        name = tool_name(i)
+        println("${name} ${tool_at(&name) == i} ${tool_icon(i)} ${tool_label(i, true)} | ${tool_label(i, false)}")
+        println("${tool_schema(i)}")
+        if tool_about(i) == "" { println("NO WORDS") }
+    }
+    unknown = tool_at("fly_away")
+    println("${unknown}")
+    dates("2026-12-28", "2027-02-29", "2028-02-29", "amanhã")
+    times("00:00", "9:05", "23:59", "24:00")
+    times("12h", "", "7:5", "12:60")
+    numbers("300", "", "x", "-limit")
+    for i in 0..SKILLS {
+        if skill_name(i, true) == "" || skill_about(i, true) == "" || skill_about(i, false) == "" || skill_icon(i) == "" || skill_steps(i) == "" { println("NO WORDS") }
+        println(skill_name(i, false))
+    }
+}

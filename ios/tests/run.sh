@@ -21,13 +21,16 @@ fi
   "$here/fake_phone.c" "$mocida/src/native/native.c" "$mocida/src/native/material_region.c" "$object" -lm -o "$work/app"
 export LUNA_ASSETS="$(cd "$here/../../ui/assets" && pwd)"
 play() { "${run[@]}" "$work/app" < "$here/$1.txt" > "$work/$1" || { tail -40 "$work/$1"; return 1; }; }
-play conversation & first=$!
-LUNA_ENGLISH=1 play conversation.en & second=$!
-wait "$first"
-wait "$second"
+names=(conversation conversation.en harness)
+jobs=()
+for name in "${names[@]}"; do
+  if [[ $name == *.en ]]; then export LUNA_ENGLISH=1; else unset LUNA_ENGLISH; fi
+  play "$name" & jobs+=($!)
+done
+for job in "${jobs[@]}"; do wait "$job"; done
 if [[ "${2:-}" == --update ]]; then
-  for name in conversation conversation.en; do cp "$work/$name" "$here/$name.expected"; done
+  for name in "${names[@]}"; do cp "$work/$name" "$here/$name.expected"; done
 else
-  for name in conversation conversation.en; do diff -u "$here/$name.expected" "$work/$name"; done
-  echo "both conversations went as expected"
+  for name in "${names[@]}"; do diff -u "$here/$name.expected" "$work/$name"; done
+  echo "every conversation went as expected"
 fi

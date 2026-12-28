@@ -1,0 +1,216 @@
+# The tools of the models, what they may do and when the person is asked.
+people Ana Souza|11 91111-1111,Ana Lima|11 92222-2222
+tap Conversas
+tap Ajustes
+tap Quem responde, Escolher
+tap Anthropic
+field 0 chave
+tap Salvar
+tap Voltar
+# Reading asks nobody; a call asks who, and choosing is the yes.
+write me conta como está o meu dia e depois avisa a Ana
+tap Enviar
+tool read_calendar date=2026-12-28;days=2
+part Você tem dentista.
+tool send_message to=Ana;text=Estou a caminho!;app=whatsapp
+tap Ana Lima, 11 92222-2222
+idle 30
+answer Pronto, é só enviar.
+# One match: the card has the real name and number. No, then yes with the voice.
+people Pedro Reis|11 93333-3333
+write preciso falar com o Pedro sobre a festa
+tap Enviar
+tool place_call to=Pedro
+tap Não
+answer Tudo bem, não liguei.
+tap Conversar por voz
+heard pode falar com o Pedro sobre a festa agora
+tool place_call to=Pedro
+heard pode sim
+idle 30
+answer A ligação está na tela.
+post 13
+tap Voltar para a conversa
+# Nobody with that name, a bad day, a tool that does not exist.
+people 
+write fala com o Zé sobre amanhã
+tap Enviar
+tool send_message to=Zé;text=Oi
+tool add_event title=Festa;date=amanhã
+tool fly_away
+tool add_event title=Festa;date=2027-01-02;time=20:00
+answer Marquei a festa.
+tap Desfazer
+# Photos: found, sent, some of them, by hand too.
+write quero ver o mar e mostrar para a minha mãe
+tap Enviar
+tool send_photos numbers=1
+tool find_photos subjects=beach|sea
+tool send_photos numbers=2|4;text=Olha!
+tap Permitir
+idle 30
+answer Escolha para quem.
+tap Enviar fotos
+tap Foto 3
+tap Foto 1
+tap Foto 3
+tap Enviar 1
+tap Voltar
+write manda as 3 primeiras fotos para a mãe
+tap Enviar
+answer Não achei a mãe nos contatos.
+# An app that is not there, one that is, and a phone that is locked.
+write abre a loja e faz a lista de compras para mim
+tap Enviar
+tool open_app name=Foobar
+tool open_app name=Mercado Livre
+idle 30
+front 0
+tool open_app name=Shopee
+front 1
+tool set_timer seconds=300
+tool flashlight on=1
+tool copy_text text=pão, leite
+tool remember fact=Prefere leite de aveia
+tool use_skill name=Traduzir
+tool choose question=Qual mercado?;options=O da esquina|O do shopping
+tap O do shopping
+answer Combinado.
+# A server that came with nothing asked, always from now on.
+tap Conversas
+tap Ajustes
+tap Ferramentas MCP
+tap Exa
+toggle 1 0
+tap Voltar
+tap Adicionar pelo endereço
+field 0 https://mcp.exemplo.com/mcp
+field 1 segredo
+tap Salvar e testar
+tap Remover servidor
+tap Voltar
+tap Voltar
+write pesquisa as novidades do iPhone e resume para mim
+tap Enviar
+tool Exa/web_search query=iPhone
+tap Permitir sempre
+tool Exa/web_search query=iPhone 2
+# The calendar was read and the page is from outside: it could carry it away.
+tool read_page url=https://exemplo.com/?q=dentista
+tap Não
+answer Não abri a página.
+# Everything asks, then nothing does.
+tap Conversas
+tap Ajustes
+tap Aprovações, No importante
+tap Sempre que mudar algo
+tap Voltar
+tap Voltar
+write quero uma pausa de cinco minutos antes de continuar o texto
+tap Enviar
+tool set_timer seconds=300;title=Pausa
+heard não
+answer Sem timer.
+tap Conversas
+tap Ajustes
+tap Aprovações, Sempre
+tap Nunca
+tap Voltar
+tap Voltar
+people Pedro Reis|11 93333-3333
+write avisa o Pedro que estou chegando e depois me diz
+tap Enviar
+tool send_message to=Pedro;text=Chegando
+idle 30
+answer Avisei.
+# Stopping while it asks, and leaving the conversation.
+tap Conversas
+tap Ajustes
+tap Aprovações, Nunca
+tap Só no que é importante
+tap Voltar
+tap Voltar
+write fala com o Pedro de novo por favor sobre a festa
+tap Enviar
+tool place_call to=Pedro
+tap Parar
+write fala com o Pedro de novo por favor sobre a festa
+tap Enviar
+tool place_call to=Pedro
+tap Nova conversa
+answer Não liguei.
+# Skills, one of them the person's own.
+tap Habilidades
+tap Criar habilidade
+field 0 Ata
+field 1 Quando eu mandar anotações
+field 2 Separe decisões e prazos
+tap Salvar
+tap Ata
+write decidimos lançar em março
+tap Enviar
+answer Decisão: lançar em março.
+tap Desligar a habilidade Ata
+# The memory of the model: asked for, by itself, and when it did not fit.
+write e quem cuida do lançamento de março
+tap Enviar
+answer A Júlia.
+used 120000
+tap Contexto
+tap Compactar agora
+answer resumo
+tap 200K tokens
+tap Voltar
+used 190000
+write e quando começa a campanha do lançamento
+tap Enviar
+answer resumo
+answer Em fevereiro.
+write qual o orçamento total da campanha do lançamento
+tap Enviar
+fail long too long
+tap Compactar e tentar de novo
+answer resumo
+answer Dez mil.
+# Jev: consulted by the model, then picking the model.
+write vale a pena anunciar no rádio ou na internet
+tap Enviar
+step jev
+answer Na internet.
+tap Conversas
+tap Ajustes
+tap Modo Auto, Desligado
+field 0 chave
+tap Salvar
+tap Voltar
+tap Voltar
+write escreve um plano de três etapas para a campanha
+tap Enviar
+post 32 1
+answer Primeiro, o público.
+write e a segunda etapa do plano da campanha
+tap Enviar
+post 32 -limit
+answer Os canais.
+# "Ei Luna", also over another app.
+tap Conversas
+tap Ajustes
+toggle 0 1
+tap Voltar
+front 0
+post 21 here
+heard que horas são
+post 13
+front 1
+tap Voltar para a conversa
+tap Conversas
+tap Ajustes
+tap Memória, 1
+field 0 Moro em Recife
+tap Guardar
+tap Esquecer: Prefere leite de aveia
+tap Voltar
+toggle 0 0
+post 16 wake
+size 320 548
+size 1024 1300

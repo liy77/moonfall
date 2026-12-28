@@ -40,6 +40,19 @@ func int reach(request: int, text: &str, said: &str) {
     name = person(text, said)
     body = if request == MESSAGE { message(text, said) } else { "" }
     WHATSAPP = by_whatsapp(text)
+    if request == SHARE_PHOTOS {
+        if PHOTO_COUNT == 0 {
+            tell(t("Primeiro me peça as fotos, por exemplo: fotos de praia. Depois eu envio.", "Ask me for the photos first, for example: photos of the beach. Then I send them."))
+            return DONE
+        }
+        mark_said(text)
+        // The person of a WhatsApp photo is chosen in WhatsApp.
+        if name == "" || WHATSAPP {
+            note(t("Escolha para quem enviar.", "Choose who to send them to."))
+            luna_photos_send("", "")
+            return LEFT
+        }
+    }
     luna_hold(NAME, name)
     luna_hold(BODY, body)
     if name == "" {
@@ -60,10 +73,30 @@ func int reach(request: int, text: &str, said: &str) {
     return LATER
 }
 
+// "as 3 primeiras", "todas", "a segunda", or the one that was opened last.
+func void mark_said(text: &str) {
+    luna_photo_mark(0 - 1)
+    mut count = 0
+    for i in 0..word_count(text) {
+        n = number_at(text, i)
+        if n > 1 && n <= PHOTO_COUNT { count = n }
+    }
+    if one_of_words(text, "todas|todos|all") { count = PHOTO_COUNT }
+    if count > 0 {
+        for i in 0..count { luna_photo_mark(i) }
+        return
+    }
+    place = if one_of_words(text, "primeira|first") { 0 } else if one_of_words(text, "segunda|second") { 1 } else if one_of_words(text, "terceira|third") { 2 } else { VIEWED }
+    luna_photo_mark(if place < PHOTO_COUNT { place } else { 0 })
+}
+
 func void connect(request: int, name: &str, number: &str) {
     if request == CALL {
         note(t("Ligando para ", "Calling ") + name)
         luna_call(number)
+    } else if request == SHARE_PHOTOS {
+        note(t("Fotos para ", "Photos for ") + name)
+        luna_photos_send(number, "")
     } else {
         note(t("Mensagem para ", "Message to ") + name)
         luna_message(number, luna_held(BODY), if WHATSAPP { 1 } else { 0 })
@@ -215,7 +248,7 @@ func int act(request: int, text: &str, said: &str) {
     if request == SUM { return calculate(text) }
     if request == AGENDA {
         day = when(text, 0)
-        luna_agenda(calendar_date(if day < 0 { today() } else { day }))
+        luna_agenda(calendar_date(if day < 0 { today() } else { day }), 1)
         return LATER
     }
     if request == PHOTOS {
@@ -331,6 +364,7 @@ func str failure(what: &str) {
     if what == "listen" { return t("Não consegui ouvir agora. Tente de novo ou escreva.", "I could not listen just now. Try again or type.") }
     if what == "save" { return t("Não consegui salvar.", "I could not save it.") }
     if what == "message" { return t("Este aparelho não envia mensagens.", "This device cannot send messages.") }
+    if what == "send" { return t("Não consegui preparar as fotos.", "I could not prepare the photos.") }
     if what == "camera" { return t("A câmera não está disponível.", "The camera is not available.") }
     name = permission(what)
     return t("Preciso de acesso ", "I need access to ") + name + t(". Libere em Ajustes, MoonFall.", ". Allow it in Settings, MoonFall.")
