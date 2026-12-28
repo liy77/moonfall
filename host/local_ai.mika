@@ -297,9 +297,12 @@ impl LocalAiHost {
         }
 
         for (i, spec) in SPECS.iter().enumerate() {
-            let dir = models_root().join(spec.folder)
             action = b.get_i32(spec.sig_action)
+            if action == 0 && self.downloaders[i].is_none() {
+                continue
+            }
             if action != 0 {
+                let dir = models_root().join(spec.folder)
                 b.set_i32(spec.sig_action, 0)
                 match action {
                     1 => {
@@ -352,7 +355,7 @@ impl LocalAiHost {
                 if dl.state.done.load(Ordering::SeqCst) {
                     ok = !dl.state.failed.load(Ordering::SeqCst)
                         && !dl.state.cancelled.load(Ordering::SeqCst)
-                        && is_ready(spec, &dir)
+                        && is_ready(spec, &models_root().join(spec.folder))
                     self.downloaders[i] = None
                     b.set_i32(spec.sig_downloading, 0)
                     if ok {

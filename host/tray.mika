@@ -1968,6 +1968,7 @@ pub struct TrayHost {
     screen_before_pill: i32,
     hotkey: Option<(String, String)>,
     launch: i32,
+    last_request_check: Option<std::time::Instant>,
 }
 
 impl TrayHost {
@@ -1987,11 +1988,16 @@ impl TrayHost {
         if main != 0 && !PILL.load(Ordering::SeqCst) {
             hook_drag_strip(main);
         }
-        pill_request = data_dir().join("pill-request")
-        if pill_request.is_file() {
-            let _ = std::fs::remove_file(&pill_request)
-            if !PILL.load(Ordering::SeqCst) {
-                open_pill();
+        // Only the external file request needs polling. Native hotkeys and
+        // tray events below must still be handled on the very next tick.
+        if self.last_request_check.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(50)) {
+            self.last_request_check = Some(std::time::Instant::now())
+            pill_request = data_dir().join("pill-request")
+            if pill_request.is_file() {
+                let _ = std::fs::remove_file(&pill_request)
+                if !PILL.load(Ordering::SeqCst) {
+                    open_pill();
+                }
             }
         }
         match REQUEST.swap(0, Ordering::SeqCst) {
@@ -2960,6 +2966,7 @@ mod imp {
         hotkey: Option<(String, String)>,
         escape_down: bool,
         last_displays: Option<Instant>,
+        last_request_check: Option<Instant>,
     }
 
     impl TrayHost {
@@ -3018,15 +3025,19 @@ mod imp {
             }
             self.sample()
             super::app_icon_signal(b)
-            show_request = data_dir().join("show-request")
-            if show_request.is_file() {
-                let _ = std::fs::remove_file(&show_request)
-                let _ = REQUEST.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
-            }
-            pill_request = data_dir().join("pill-request")
-            if pill_request.is_file() {
-                let _ = std::fs::remove_file(&pill_request)
-                open_pill();
+            if self.last_request_check.is_none_or(|t| t.elapsed() >= Duration::from_millis(50)) {
+                self.last_request_check = Some(Instant::now())
+                dir = data_dir()
+                show_request = dir.join("show-request")
+                if show_request.is_file() {
+                    let _ = std::fs::remove_file(&show_request)
+                    let _ = REQUEST.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                }
+                pill_request = dir.join("pill-request")
+                if pill_request.is_file() {
+                    let _ = std::fs::remove_file(&pill_request)
+                    open_pill();
+                }
             }
             if hotkey::pressed() {
                 if PILL.load(Ordering::SeqCst) { close_pill() } else { open_pill() }
