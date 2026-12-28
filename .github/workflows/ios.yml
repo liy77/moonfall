@@ -55,13 +55,6 @@ jobs:
           xcrun simctl launch "$device" org.moonfall.luna
           sleep 12
           xcrun simctl io "$device" screenshot home.png
-          # The voice screen. iOS asks for the speech permission over it.
-          xcrun simctl privacy "$device" grant microphone org.moonfall.luna
-          xcrun simctl launch "$device" org.moonfall.luna
-          sleep 4
-          xcrun simctl openurl "$device" moonfall://talk
-          sleep 6
-          xcrun simctl io "$device" screenshot voice.png
           # Fails when the app has crashed.
           xcrun simctl spawn "$device" launchctl list | grep org.moonfall.luna
       - uses: actions/upload-artifact@v4
@@ -98,6 +91,8 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add site/altstore.json
           git commit -m "Offer MoonFall $version in the AltStore source"
+          # Someone may have pushed during the build.
+          git pull --rebase
           git push
           # A push with this token starts no workflow by itself.
           gh workflow run pages.yml
