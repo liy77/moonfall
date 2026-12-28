@@ -26,6 +26,7 @@ const PARTS: &[(&str, &str)] = &[
     ("tabs/tab_11_safeguards.mui", include_str!("../ui/tabs/tab_11_safeguards.mui")),
     ("tabs/tab_12_privacy.mui", include_str!("../ui/tabs/tab_12_privacy.mui")),
     ("tabs/tab_13_history.mui", include_str!("../ui/tabs/tab_13_history.mui")),
+    ("tabs/tab_15_chat.mui", include_str!("../ui/tabs/tab_15_chat.mui")),
     ("tabs/tab_14_mascot.mui", include_str!("../ui/tabs/tab_14_mascot.mui")),
 ]
 
@@ -36,4 +37,15 @@ pub func String source() {
         out = out.replace(&marker, content.trim_end_matches('\n'))
     }
     return out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    func void complete_view_has_valid_bindings() {
+        source = super::source()
+        assert!(!source.contains("// @include"))
+        assert!(source.contains("if tab == 15"))
+        mui_runtime::validate_source(&source).unwrap()
+    }
 }

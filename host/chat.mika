@@ -180,6 +180,24 @@ impl Chat {
 #[cfg(test)]
 mod tests {
     #[test]
+    #[ignore]
+    func void answer_via_auto() {
+        assert_eq!(std::env::var("MOONFALL_TEST_CHAT").as_deref(), Ok("yes"))
+        pending = super::send("Quanto é 18 + 24? Responda apenas com o número.".into(), None)
+        mut full = String::new()
+        loop {
+            match pending.updates.recv_timeout(std::time::Duration::from_secs(90)).unwrap() {
+                super::Update::Delta(s) => full.push_str(&s),
+                super::Update::Done(ok) => {
+                    assert!(ok && full.contains("42"))
+                    break
+                }
+                super::Update::Provider(name) => println!("provider={name}"),
+            }
+        }
+    }
+
+    #[test]
     func void only_complete_recent_turns_reach_the_model() {
         turns = vec![super::Pair { question: "old".into(), answer: "ignored".into(), ..Default::default() },
             super::Pair { question: "hello".into(), answer: "world".into(), complete: true, ..Default::default() }]

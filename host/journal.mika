@@ -209,7 +209,9 @@ impl JournalHost {
         if repeat != 0 {
             b.set_i32("jRepeat", 0)
             if let Some(e) = self.entries.get(start + repeat as usize - 1) {
-                crate::tray::open_pill_with(e.request.clone());
+                if !e.request.starts_with("API · ") {
+                    crate::tray::open_pill_with(e.request.clone());
+                }
             }
         }
         if b.get_i32("journalClear") == 1 {

@@ -198,6 +198,22 @@ func bool mismatched_grid(cells: &[u8;9], frame: &Frame, grid: &Grid) {
 mod tests {
     import { * } from super
 
+    // Opt-in smoke test for an isolated single-player world. No title matching
+    // alone, no window activation, no inventory clicks, no server interaction.
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore]
+    func void local_game_movement() {
+        pid = std::env::var("MOONFALL_TEST_JAVA_PID").unwrap().parse::<u32>().unwrap()
+        hwnd = uia::foreground()
+        assert!(game(hwnd))
+        assert_eq!(uia::window_process(hwnd) as u32, pid)
+        assert!(uia::window_title(hwnd).ends_with(" - Um jogador"))
+        task = parse("Minecraft avance").unwrap()
+        assert!(matches!(task, Task::Move("w", 550)))
+        assert!(perform(hwnd, task, &AtomicBool::new(false)).is_ok())
+    }
+
     #[test]
     func void only_explicit_game_commands_are_actions() {
         assert!(matches!(parse("craftar uma picareta de madeira no Minecraft"), Some(Task::Recipe(5, false))))
