@@ -2013,7 +2013,7 @@ impl TrayHost {
                     b.set_i32("screen", 1);
                 }
                 tab = PENDING_TAB.swap(-1, Ordering::SeqCst)
-                if request == 1 && (0..=14).contains(&tab) {
+                if request == 1 && (0..=15).contains(&tab) {
                     b.set_i32("tab", tab);
                 }
             }
@@ -3058,7 +3058,7 @@ mod imp {
                     IDLE.store(false, Ordering::SeqCst)
                     b.set_i32("screen", 1)
                     tab = PENDING_TAB.swap(-1, Ordering::SeqCst)
-                    if (0..=14).contains(&tab) {
+                    if (0..=15).contains(&tab) {
                         b.set_i32("tab", tab);
                     }
                     desktop::show_window(true, true);

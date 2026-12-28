@@ -1,4 +1,4 @@
-// Text-only conversation. Messages live only for this session. No screen capture,
+// Text-only conversation. Local history is opt-in. No screen capture,
 // tool invocation, or instruction parsing is performed on model answers here.
 import {llm, roster, models} from crate
 import {SignalBridge} from mui_runtime::native
@@ -29,15 +29,6 @@ struct Pending {
 
 impl Drop for Pending {
     func void drop(&mut self) { self.cancel.store(true, Ordering::Relaxed); }
-}
-
-#[derive(Default)]
-pub struct Chat {
-    turns: Vec<Pair>,
-    page: usize,
-    pending: Option<Pending>,
-    choice: Option<&'static str>,
-    visible: bool,
 }
 
 func String context(turns: &[Pair], next: &str) {
@@ -86,70 +77,321 @@ func Pending send(prompt: String, choice: Option<&'static str>) {
     return Pending { cancel, updates }
 }
 
+// Each conversation keeps its own provider and unsent draft. Only the user can
+// opt into keeping completed chats on disk. Never serialize pending requests.
+const THREADS: usize = 16
+const PROVIDERS: usize = 14
+
+#[derive(Default)]
+struct Conversation {
+    turns: Vec<Pair>,
+    draft: String,
+    choice: Option<&'static str>,
+}
+
+impl Conversation {
+    func String title(&self) {
+        return self.turns.first().map_or_else(|| "Nova conversa".into(), |p| {
+            p.question.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect()
+        })
+    }
+}
+
+func String asset(path: &str) {
+    return crate::platform::data_dir().join("app/assets").join(path).to_string_lossy().replace('\\', "/")
+}
+
+func String icon(name: &str) {
+    if name.is_empty() || name == "Luna" { return asset("luna/0.png") }
+    if name == "Auto" { return asset("ui/chat_auto.png") }
+    return asset(&format!("providers/{}.png", crate::roster::chat_icon(name)))
+}
+
+func std::path::PathBuf saved_path() {
+    return crate::platform::data_dir().join("chats.json")
+}
+
+func serde_json::Value archive(all: &[Conversation]) {
+    return serde_json::Value::Array(all.iter().filter_map(|thread| {
+        messages: Vec<_> = thread.turns.iter().filter(|p| p.complete).map(|p| {
+            serde_json::json!([p.question, p.answer, p.who])
+        }).collect()
+        if messages.is_empty() { return None }
+        return Some(serde_json::json!({"messages":messages, "provider":thread.choice}))
+    }).collect())
+}
+
+func Vec<Conversation> restore(data: &serde_json::Value) {
+    mut chats = Vec::new()
+    for row in data.as_array().into_iter().flatten().take(THREADS) {
+        mut thread = Conversation::default()
+        thread.choice = row["provider"].as_str().and_then(crate::roster::chat_name)
+        for turn in row["messages"].as_array().into_iter().flatten().take(HISTORY) {
+            let Some(question) = turn.get(0).and_then(|s| s.as_str()) else { continue }
+            let Some(answer) = turn.get(1).and_then(|s| s.as_str()) else { continue }
+            who = turn.get(2).and_then(|s| s.as_str()).and_then(crate::roster::chat_name).unwrap_or("Luna")
+            thread.turns.push(Pair { question: question.into(), answer: answer.into(), who: who.into(), complete: true });
+        }
+        if !thread.turns.is_empty() { chats.push(thread); }
+    }
+    return chats
+}
+
+#[derive(Default)]
+pub struct Chat {
+    threads: Vec<Conversation>,
+    active: usize,
+    pending: Option<Pending>,
+    visible: bool,
+    remember: bool,
+    search: String,
+    shown: Vec<usize>,
+    providers: Vec<(&'static str, bool)>,
+    loading: Option<mpsc::Receiver<Vec<(&'static str, bool)>>>,
+    last_count: usize,
+    greeting: String,
+}
+
+func String greeting() {
+    stamp = crate::journal::now_text()
+    hour = stamp.split_whitespace().last().and_then(|v| v.split(':').next()).and_then(|v| v.parse::<u8>().ok()).unwrap_or(12)
+    return crate::i18n::tr(match hour {
+        5..=11 => "Bom dia",
+        12..=17 => "Boa tarde",
+        _ => "Boa noite",
+    })
+}
+
+func i32 lines(text: &str, max: usize) {
+    // Reserve a line for hard breaks and wrap words before drawing the next turn.
+    mut count = 0
+    for line in text.split('\n') {
+        count += 1
+        mut width = 0
+        for word in line.split_whitespace() {
+            n = word.chars().map(|v| if v as u32 >= 0x2E80 { 2usize } else { 1 }).sum::<usize>()
+            if width > 0 && width + n > max {
+                count += 1
+                width = 0
+            }
+            count += n.saturating_sub(1) / max
+            width += (n - 1) % max + 2
+        }
+    }
+    return count as i32
+}
+
 impl Chat {
-    func void show(&self, b: &mut SignalBridge<'_>) {
-        b.set_i32("chatBusy", i32::from(self.pending.is_some()))
-        b.set_i32("chatCount", self.turns.len() as i32)
-        b.set("chatModel", self.choice.unwrap_or("Auto"))
-        if let Some(pair) = self.turns.get(self.page) {
-            b.set("chatPage", format!("{} / {}", self.page + 1, self.turns.len()))
-            b.set("chatQuestion", pair.question.as_str())
-            b.set("chatReply", pair.answer.as_str())
-            b.set("chatWho", pair.who.as_str())
-            rows = |s: &str| s.lines().map(|l| 1 + l.chars().count() / 64).sum::<usize>().max(1)
-            b.set_i32("chatTop", 32 + 23 * rows(&pair.question) as i32)
-            b.set_i32("chatBody", 96 + 24 * rows(&pair.answer) as i32);
-        } else {
-            b.set("chatQuestion", "")
-            b.set("chatReply", "")
-            b.set("chatWho", "");
+    func void save(&self) {
+        if !self.remember { return }
+        path = saved_path()
+        tmp = path.with_extension("part")
+        let Ok(bytes) = serde_json::to_vec(&archive(&self.threads)) else { return }
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::rename(tmp, path)
         }
     }
 
+    func void sidebar(&mut self, b: &mut SignalBridge<'_>) {
+        self.shown.clear()
+        for (i, thread) in self.threads.iter().enumerate() {
+            let Some(turn) = thread.turns.last() else { continue }
+            title = thread.title()
+            if !self.search.is_empty() && !title.to_lowercase().contains(&self.search) { continue }
+            n = self.shown.len()
+            self.shown.push(i)
+            b.set(&format!("recentName{n}"), title.as_str())
+            b.set(&format!("recentIcon{n}"), icon(&turn.who))
+            b.set_i32(&format!("recentSelected{n}"), i32::from(i == self.active));
+        }
+        b.set_i32("recentCount", self.shown.len() as i32);
+    }
+
+    func void menu(&mut self, b: &mut SignalBridge<'_>) {
+        b.set_i32("chatPicker", 1)
+        b.set_i32("menuCount", 0)
+        b.set_i32("menuLoading", 1)
+        let (tx, rx) = mpsc::channel()
+        self.loading = Some(rx)
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::roster::chat_providers())
+        });
+    }
+
+    func void draw_turns(&mut self, b: &mut SignalBridge<'_>, full: bool) {
+        thread = &self.threads[self.active]
+        b.set_i32("chatBusy", i32::from(self.pending.is_some()))
+        b.set_i32("chatCount", thread.turns.len() as i32)
+        if full {
+            name = thread.choice.unwrap_or("Auto")
+            b.set("chatModel", name)
+            b.set("chatModelIcon", icon(name))
+            b.set("chatTitle", thread.title())
+            b.set("chatGreeting", self.greeting.as_str());
+        }
+        mut top = 0
+        for (n, pair) in thread.turns.iter().enumerate() {
+            q = 24 + 21 * lines(&pair.question, 53)
+            a = 28 + 22 * lines(&pair.answer, 68)
+            if full || n + 1 == thread.turns.len() {
+                b.set(&format!("turnQuestion{n}"), pair.question.as_str())
+                b.set(&format!("turnReply{n}"), pair.answer.as_str())
+                b.set(&format!("turnIcon{n}"), icon(&pair.who))
+                b.set(&format!("turnName{n}"), pair.who.as_str())
+                b.set_i32(&format!("turnTop{n}"), top)
+                b.set_i32(&format!("turnQH{n}"), q)
+                b.set_i32(&format!("turnAH{n}"), a);
+            }
+            top += q + a + 80
+        }
+        for n in thread.turns.len()..self.last_count {
+            b.set(&format!("turnQuestion{n}"), "")
+            b.set(&format!("turnReply{n}"), "");
+        }
+        self.last_count = thread.turns.len()
+        b.set_i32("chatBody", top);
+    }
+
+    func void switch(&mut self, b: &mut SignalBridge<'_>, index: usize) {
+        self.active = index
+        b.set("chatDraft", self.threads[index].draft.as_str())
+        b.set_i32("chatPicker", 0)
+        b.set_i32("deleteChat", 0)
+        b.set("chatSearch", "")
+        self.search.clear()
+        focus = b.get_i32("chatFocus").wrapping_add(1)
+        b.set_i32("chatFocus", focus);
+    }
+
     pub func void tick(&mut self, b: &mut SignalBridge<'_>) {
+        if self.threads.is_empty() {
+            if let Ok(bytes) = std::fs::read(saved_path()) {
+                if let Ok(data) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    self.remember = true
+                    self.threads = restore(&data)
+                }
+            }
+            if self.threads.len() < THREADS { self.threads.insert(0, Conversation::default()); }
+            b.set_i32("chatRemember", i32::from(self.remember));
+        }
+        remember = b.get_i32("chatRemember") == 1
+        if remember != self.remember {
+            self.remember = remember
+            if remember { self.save(); } else {
+                let _ = std::fs::remove_file(saved_path())
+                let _ = std::fs::remove_file(saved_path().with_extension("part"))
+            }
+        }
         active = b.get_i32("screen") == 1 && b.get_i32("tab") == 15
+        if !active && self.visible {
+            b.set_i32("chatPicker", 0)
+            b.set_i32("deleteChat", 0);
+        }
         mut dirty = active && !self.visible
         self.visible = active
+        if dirty { self.greeting = greeting() }
+        if !active && self.pending.is_none() && self.loading.is_none() { return }
+        mut partial = false
         action = b.get_i32("chatAction")
         if action != 0 {
             b.set_i32("chatAction", 0)
             dirty = true
         }
+        if active {
+            search = b.get("chatSearch").unwrap_or("").trim().to_lowercase()
+            if search != self.search {
+                self.search = search
+                self.sidebar(b);
+            }
+        }
+        if let Some(rx) = &self.loading {
+            match rx.try_recv() {
+                Ok(items) => {
+                    self.providers = items.into_iter().take(PROVIDERS).collect()
+                    for (n, (name, ready)) in self.providers.iter().enumerate() {
+                        b.set(&format!("menuLabel{n}"), *name)
+                        b.set(&format!("menuIcon{n}"), icon(name))
+                        model = models::choice(name).0
+                        b.set(&format!("menuModel{n}"), if *ready { model.as_str() } else { "Configurar" })
+
+                    }
+                    b.set_i32("menuCount", self.providers.len() as i32)
+                    b.set_i32("menuLoading", 0)
+                    self.loading = None
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.loading = None
+                    b.set_i32("menuLoading", 0);
+                }
+                Err(_) => b.keep_animating(),
+            }
+        }
         if action == 2 && self.pending.is_some() {
             self.pending = None
-            if let Some(last) = self.turns.last_mut() {
-                last.who.push_str("  ·  Interrompido")
+            if let Some(last) = self.threads[self.active].turns.last_mut() {
                 if last.answer.is_empty() { last.answer = "Resposta cancelada.".into() }
             }
         }
-        if self.pending.is_none() {
+        // Navigation or a new conversation cancels this reply before changing its owner.
+        if self.pending.is_some() && (action == 3 || (10..=25).contains(&action)) {
+            self.pending = None
+            if let Some(last) = self.threads[self.active].turns.last_mut() {
+                if last.answer.is_empty() { last.answer = "Resposta cancelada.".into() }
+            }
+        }
+        if self.pending.is_none() && action != 0 {
+            self.threads[self.active].draft = b.get("chatDraft").unwrap_or("").to_owned()
             match action {
                 1 => {
-                    text = b.get("chatDraft").unwrap_or("").trim().to_owned()
+                    text = self.threads[self.active].draft.trim().to_owned()
                     if !text.is_empty() {
-                        self.pending = Some(send(context(&self.turns, &text), self.choice))
-                        if self.turns.len() == HISTORY { self.turns.remove(0); }
-                        self.page = self.turns.len()
-                        self.turns.push(Pair { question: text, who: "Luna".into(), ..Pair::default() })
-                        b.set("chatDraft", "");
+                        mut thread = self.threads.remove(self.active)
+                        thread.draft.clear()
+                        self.pending = Some(send(context(&thread.turns, &text), thread.choice))
+                        if thread.turns.len() == HISTORY { thread.turns.remove(0); }
+                        thread.turns.push(Pair { question: text, who: "Luna".into(), ..Pair::default() })
+                        self.threads.insert(0, thread)
+                        self.switch(b, 0);
                     }
                 }
                 3 => {
-                    self.turns.clear()
-                    self.page = 0
-                    b.set("chatDraft", "");
-                }
-                4 => {
-                    chain = roster::text_chain()
-                    self.choice = match self.choice {
-                        None => chain.first().map(|e| e.1),
-                        Some(now) => chain.iter().position(|e| e.1 == now).and_then(|i| chain.get(i + 1)).map(|e| e.1),
+                    if let Some(empty) = self.threads.iter().position(|t| t.turns.is_empty()) {
+                        self.switch(b, empty);
+                    } else if self.threads.len() < THREADS {
+                        self.threads.insert(0, Conversation::default())
+                        self.switch(b, 0);
+                    } else {
+                        b.set_i32("chatFull", 1);
                     }
                 }
-                5 => self.page = self.page.saturating_sub(1),
-                6 => self.page = (self.page + 1).min(self.turns.len().saturating_sub(1)),
-                7 => {
-                    if let Some(pair) = self.turns.get(self.page) {
+                4 => self.menu(b),
+                5 => {
+                    self.threads[self.active].choice = None
+                    b.set_i32("chatPicker", 0);
+                }
+                6 => {
+                    self.threads.remove(self.active)
+                    if self.threads.is_empty() { self.threads.push(Conversation::default()); }
+                    b.set_i32("chatFull", 0)
+                    self.switch(b, 0)
+                    self.save();
+                }
+                10..=25 => {
+                    if let Some(&index) = self.shown.get((action - 10) as usize) {
+                        self.switch(b, index);
+                    }
+                }
+                30..=43 => {
+                    if let Some(&(name, ready)) = self.providers.get((action - 30) as usize) {
+                        if ready { self.threads[self.active].choice = Some(name) } else {
+                            b.set_i32("provGroup", 1)
+                            b.set_i32("tab", 0);
+                        }
+                        b.set_i32("chatPicker", 0);
+                    }
+                }
+                50..=65 => {
+                    if let Some(pair) = self.threads[self.active].turns.get((action - 50) as usize) {
                         crate::desk::copy_text(&pair.answer);
                     }
                 }
@@ -158,25 +400,35 @@ impl Chat {
         }
         if let Some(job) = &self.pending {
             mut finished = false
-            if let Some(turn) = self.turns.last_mut() {
-                for msg in job.updates.try_iter() {
-                    dirty = true
-                    match msg {
-                        Update::Provider(name) => turn.who = name,
-                        Update::Delta(piece) => turn.answer.push_str(&piece),
-                        Update::Done(ok) => {
+            if let Some(turn) = self.threads[self.active].turns.last_mut() {
+                loop {
+                    match job.updates.try_recv() {
+                        Ok(Update::Provider(name)) => { turn.who = name; dirty = true }
+                        Ok(Update::Delta(piece)) => { turn.answer.push_str(&piece); partial = true }
+                        Ok(Update::Done(ok)) => {
                             turn.complete = ok
                             finished = true
+                            break
+                        }
+                        Err(mpsc::TryRecvError::Empty) => break,
+                        Err(_) => {
+                            if turn.answer.is_empty() { turn.answer = "A conexão foi interrompida.".into() }
+                            finished = true
+                            break
                         }
                     }
                 }
             }
-            if finished { self.pending = None } else { b.keep_animating(); }
+            if finished {
+                self.pending = None
+                dirty = true
+                self.save();
+            } else { b.keep_animating(); }
         }
-        if dirty { self.show(b); }
+        if dirty || partial { self.draw_turns(b, dirty); }
+        if dirty { self.sidebar(b); }
     }
 }
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -195,6 +447,22 @@ mod tests {
                 super::Update::Provider(name) => println!("provider={name}"),
             }
         }
+    }
+
+    #[test]
+    func void archive_skips_drafts_and_incomplete_turns() {
+        mut thread = super::Conversation::default()
+        thread.draft = "not submitted".into()
+        thread.turns.push(super::Pair { question: "skip".into(), ..Default::default() })
+        thread.turns.push(super::Pair { question: "keep".into(), answer: "reply".into(), complete: true, ..Default::default() })
+        saved = super::archive(&[thread])
+        assert!(!saved.to_string().contains("not submitted"))
+        restored = super::restore(&saved)
+        assert_eq!(restored.len(), 1)
+        assert_eq!(restored[0].turns.len(), 1)
+        assert_eq!(restored[0].title(), "keep")
+        assert_eq!(restored[0].turns[0].answer, "reply")
+        assert!(super::restore(&serde_json::Value::Null).is_empty())
     }
 
     #[test]

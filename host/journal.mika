@@ -50,14 +50,14 @@ extern "system" {
 }
 
 #[cfg(target_os = "windows")]
-func String now_text() {
+pub(crate) func String now_text() {
     mut t = SystemTime::default()
     unsafe { GetLocalTime(&mut t) };
     return format!("{:02}/{:02} {:02}:{:02}", t.day, t.month, t.hour, t.minute)
 }
 
 #[cfg(not(target_os = "windows"))]
-func String now_text() {
+pub(crate) func String now_text() {
     return std::process::Command::new("date")
         .arg("+%d/%m %H:%M")
         .output()

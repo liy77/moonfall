@@ -212,10 +212,11 @@ impl PrefsHost {
             }
         }
         pill = b.get_i32("screen") == 2 && shown[4]
-        if pill || (b.get_i32("screen") == 1 && b.get_i32("tab") == 14) {
+        welcome = b.get_i32("screen") == 1 && b.get_i32("tab") == 15 && b.get_i32("chatCount") == 0 && shown[4]
+        if pill || welcome || (b.get_i32("screen") == 1 && b.get_i32("tab") == 14) {
             static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new()
             auto tick = (START.get_or_init(std::time::Instant::now).elapsed().as_millis() / 83) as usize
-            mood = if !pill { b.get_i32("demoFace") }
+            mood = if welcome { 0 } else if !pill { b.get_i32("demoFace") }
                 else if b.get_i32("pillMic") == 1 { 1 }
                 else { match b.get_i32("pillAgent") {
                     1 if b.get("pillTitle") == Some(crate::i18n::tr("Pensando…").as_str()) => 2,

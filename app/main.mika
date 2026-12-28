@@ -188,7 +188,7 @@ func Result<(), String> run() {
     mut args = std::env::args().skip_while(|a| a != "--tab").skip(1)
     let source = match args.next().and_then(|t| t.parse::<u8>().ok()).filter(|t| *t <= 15) {
         Some(tab) => source.replacen("mut tab = signal(0)", &format!("mut tab = signal({tab})"), 1),
-        None => source,
+        None => source.replacen("mut tab = signal(0)", "mut tab = signal(15)", 1),
     }
     let source = i18n::localize_mui(&source)
     mui_runtime::validate_source(&source)?
