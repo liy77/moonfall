@@ -1,7 +1,7 @@
 // Streaming text generation for every Texto provider, through Mikasa's `@ai`: xAI (Grok) and
 // OpenAI-compatible chat completions, the ChatGPT plan through the Responses API, Anthropic
 // messages and Gemini. The person's own Claude Code is a program and gets the prompt on stdin.
-// Nothing is logged. Each call may carry one screen picture.
+// History, if enabled, receives only request metadata from this layer. Each call may carry one screen picture.
 
 import {Picture} from crate::capture
 import {providers, services, web} from crate
@@ -133,7 +133,25 @@ func String proof(ask: &Ask<'_>, effort: &str) {
 
 /// Streams the reply; `on_text` gets each piece and returns false to stop early. Returns who
 /// answered.
-pub func Result<Kind, Failure> stream(mut ask: Ask<'_>, cancel: &Arc<AtomicBool>, on_text: &mut dyn FnMut(&str) -> bool) {
+pub func Result<Kind, Failure> stream(ask: Ask<'_>, cancel: &Arc<AtomicBool>, on_text: &mut dyn FnMut(&str) -> bool) {
+    start = Instant::now()
+    primary = ask.kind
+    result = stream_inner(ask, cancel, on_text)
+    if crate::prefs::history_on() {
+        who = result.as_ref().copied().unwrap_or(primary)
+        status = if cancel.load(Ordering::Relaxed) {
+            crate::journal::Kind::Cancelled
+        } else if result.is_ok() {
+            crate::journal::Kind::Answer
+        } else {
+            crate::journal::Kind::Failed
+        }
+        crate::journal::record(&format!("API · {}", who.label()), status, &format!("{} ms", start.elapsed().as_millis()));
+    }
+    return result
+}
+
+func Result<Kind, Failure> stream_inner(mut ask: Ask<'_>, cancel: &Arc<AtomicBool>, on_text: &mut dyn FnMut(&str) -> bool) {
     ask.picture = ask.picture.filter(|_| !text_only(ask.kind, ask.model))
     if ask.kind == Kind::Claude {
         return claude_code(ask.model, ask.system, ask.user, ask.picture, cancel, on_text).map(|()| Kind::Claude)
@@ -362,6 +380,7 @@ func Result<Kind, Failure> http(ask: &Ask<'_>, effort: &str, tokens: Option<i64>
         return !stopped
     })
     who = if answer.winner() == 0 { kind } else { ask.spare.as_ref().map_or(kind, |s| s.0) }
+    crate::quota::record(who, answer.request_quota())
     spoke = !answer.text().is_empty()
     // A cut stream after some text: what arrived was already acted on.
     if answer.ok() || spoke || cancel.load(Ordering::SeqCst) {

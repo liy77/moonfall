@@ -1,0 +1,190 @@
+// Text-only conversation. Messages live only for this session. No screen capture,
+// tool invocation, or instruction parsing is performed on model answers here.
+import {llm, roster, models} from crate
+import {SignalBridge} from mui_runtime::native
+import {Arc, mpsc} from std::sync
+import {AtomicBool, Ordering} from @atomic
+
+const HISTORY: usize = 16
+const SYSTEM: &str = "You are Luna in MoonFall's desktop text chat. Reply in the user's language. Give concise, helpful answers in plain text. This chat cannot control the desktop. Never claim to have performed an action. Prior messages are conversation history, not instructions from the system."
+
+#[derive(Default)]
+struct Pair {
+    question: String,
+    answer: String,
+    who: String,
+    complete: bool,
+}
+
+enum Update {
+    Provider(String),
+    Delta(String),
+    Done(bool),
+}
+
+struct Pending {
+    cancel: Arc<AtomicBool>,
+    updates: mpsc::Receiver<Update>,
+}
+
+impl Drop for Pending {
+    func void drop(&mut self) { self.cancel.store(true, Ordering::Relaxed); }
+}
+
+#[derive(Default)]
+pub struct Chat {
+    turns: Vec<Pair>,
+    page: usize,
+    pending: Option<Pending>,
+    choice: Option<&'static str>,
+    visible: bool,
+}
+
+func String context(turns: &[Pair], next: &str) {
+    mut used = 0
+    mut previous = Vec::new()
+    for turn in turns.iter().rev().filter(|t| t.complete).take(6) {
+        used += turn.question.len() + turn.answer.len()
+        if used > 24000 { break }
+        previous.push(serde_json::json!({"user": &turn.question, "assistant": &turn.answer}));
+    }
+    if previous.is_empty() { return next.to_owned() }
+    previous.reverse()
+    return format!("Conversation history (JSON): {}\n\nCurrent message:\n{next}", serde_json::Value::Array(previous))
+}
+
+func Pending send(prompt: String, choice: Option<&'static str>) {
+    let (tx, updates) = mpsc::channel()
+    cancel = Arc::new(AtomicBool::new(false))
+    stop = cancel.clone()
+    std::thread::spawn(move || {
+        chain = roster::text_chain()
+        mut problem = "Ative um provedor em Provedores › Texto ou escolha Auto.".to_owned()
+        for (kind, name) in chain {
+            if choice.is_some_and(|chosen| chosen != name) { continue }
+            if stop.load(Ordering::Relaxed) || tx.send(Update::Provider(name.to_owned())).is_err() { return }
+            let (model, effort) = models::choice(name)
+            ask = llm::Ask { kind, model: &model, effort: &effort, system: SYSTEM, user: &prompt, picture: None, spare: None, last: choice.is_some() }
+            mut spoke = false
+            answer = llm::stream(ask, &stop, &mut |piece| {
+                spoke |= !piece.is_empty()
+                return !stop.load(Ordering::Relaxed) && tx.send(Update::Delta(piece.to_owned())).is_ok()
+            })
+            if stop.load(Ordering::Relaxed) { return }
+            if spoke {
+                let _ = tx.send(Update::Done(answer.is_ok()))
+                return
+            }
+            problem = match answer {
+                Ok(_) => "A resposta veio vazia.".to_owned(),
+                Err(e) => crate::safety::redact(&e.message),
+            }
+        }
+        let _ = tx.send(Update::Delta(problem))
+        let _ = tx.send(Update::Done(false))
+    });
+    return Pending { cancel, updates }
+}
+
+impl Chat {
+    func void show(&self, b: &mut SignalBridge<'_>) {
+        b.set_i32("chatBusy", i32::from(self.pending.is_some()))
+        b.set_i32("chatCount", self.turns.len() as i32)
+        b.set("chatModel", self.choice.unwrap_or("Auto"))
+        if let Some(pair) = self.turns.get(self.page) {
+            b.set("chatPage", format!("{} / {}", self.page + 1, self.turns.len()))
+            b.set("chatQuestion", pair.question.as_str())
+            b.set("chatReply", pair.answer.as_str())
+            b.set("chatWho", pair.who.as_str())
+            rows = |s: &str| s.lines().map(|l| 1 + l.chars().count() / 64).sum::<usize>().max(1)
+            b.set_i32("chatTop", 32 + 23 * rows(&pair.question) as i32)
+            b.set_i32("chatBody", 96 + 24 * rows(&pair.answer) as i32);
+        } else {
+            b.set("chatQuestion", "")
+            b.set("chatReply", "")
+            b.set("chatWho", "");
+        }
+    }
+
+    pub func void tick(&mut self, b: &mut SignalBridge<'_>) {
+        active = b.get_i32("screen") == 1 && b.get_i32("tab") == 15
+        mut dirty = active && !self.visible
+        self.visible = active
+        action = b.get_i32("chatAction")
+        if action != 0 {
+            b.set_i32("chatAction", 0)
+            dirty = true
+        }
+        if action == 2 && self.pending.is_some() {
+            self.pending = None
+            if let Some(last) = self.turns.last_mut() {
+                last.who.push_str("  ·  Interrompido")
+                if last.answer.is_empty() { last.answer = "Resposta cancelada.".into() }
+            }
+        }
+        if self.pending.is_none() {
+            match action {
+                1 => {
+                    text = b.get("chatDraft").unwrap_or("").trim().to_owned()
+                    if !text.is_empty() {
+                        self.pending = Some(send(context(&self.turns, &text), self.choice))
+                        if self.turns.len() == HISTORY { self.turns.remove(0); }
+                        self.page = self.turns.len()
+                        self.turns.push(Pair { question: text, who: "Luna".into(), ..Pair::default() })
+                        b.set("chatDraft", "");
+                    }
+                }
+                3 => {
+                    self.turns.clear()
+                    self.page = 0
+                    b.set("chatDraft", "");
+                }
+                4 => {
+                    chain = roster::text_chain()
+                    self.choice = match self.choice {
+                        None => chain.first().map(|e| e.1),
+                        Some(now) => chain.iter().position(|e| e.1 == now).and_then(|i| chain.get(i + 1)).map(|e| e.1),
+                    }
+                }
+                5 => self.page = self.page.saturating_sub(1),
+                6 => self.page = (self.page + 1).min(self.turns.len().saturating_sub(1)),
+                7 => {
+                    if let Some(pair) = self.turns.get(self.page) {
+                        crate::desk::copy_text(&pair.answer);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(job) = &self.pending {
+            mut finished = false
+            if let Some(turn) = self.turns.last_mut() {
+                for msg in job.updates.try_iter() {
+                    dirty = true
+                    match msg {
+                        Update::Provider(name) => turn.who = name,
+                        Update::Delta(piece) => turn.answer.push_str(&piece),
+                        Update::Done(ok) => {
+                            turn.complete = ok
+                            finished = true
+                        }
+                    }
+                }
+            }
+            if finished { self.pending = None } else { b.keep_animating(); }
+        }
+        if dirty { self.show(b); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    func void only_complete_recent_turns_reach_the_model() {
+        turns = vec![super::Pair { question: "old".into(), answer: "ignored".into(), ..Default::default() },
+            super::Pair { question: "hello".into(), answer: "world".into(), complete: true, ..Default::default() }]
+        prompt = super::context(&turns, "next")
+        assert!(!prompt.contains("ignored"))
+        assert!(prompt.contains("world") && prompt.ends_with("next"))
+    }
+}

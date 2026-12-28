@@ -971,6 +971,7 @@ func void set_status(slot: &Mutex<String>, msg: &str) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct VoiceSettings {
     voice: i32,
+    local_asr: i32,
     silent: i32,
     lower_sound: i32,
     reduce_noise: i32,
@@ -983,6 +984,7 @@ impl Default for VoiceSettings {
     func Self default() {
         return Self {
             voice: 9,
+            local_asr: 0,
             silent: 0,
             lower_sound: 1,
             reduce_noise: 0,
@@ -1036,6 +1038,7 @@ func VoiceSettings load_settings() {
         let Some(n) = val else { continue }
         match key {
             "voice" => s.voice = n,
+            "localAsr" => s.local_asr = i32::from(n == 1),
             "silent" => s.silent = n,
             "lowerSound" => s.lower_sound = n,
             "reduceNoise" => s.reduce_noise = n,
@@ -1054,8 +1057,8 @@ func void save_settings(s: VoiceSettings) {
         let _ = fs::create_dir_all(parent)
     }
     json = format!(
-        "{{\n  \"voice\": {},\n  \"silent\": {},\n  \"lowerSound\": {},\n  \"reduceNoise\": {},\n  \"keepLoaded\": {},\n  \"echoCancel\": {},\n  \"musicFilter\": {}\n}}\n",
-        s.voice, s.silent, s.lower_sound, s.reduce_noise, s.keep_loaded, s.echo_cancel, s.music_filter
+        "{{\n  \"voice\": {},\n  \"localAsr\": {},\n  \"silent\": {},\n  \"lowerSound\": {},\n  \"reduceNoise\": {},\n  \"keepLoaded\": {},\n  \"echoCancel\": {},\n  \"musicFilter\": {}\n}}\n",
+        s.voice, s.local_asr, s.silent, s.lower_sound, s.reduce_noise, s.keep_loaded, s.echo_cancel, s.music_filter
     )
     let _ = fs::write(path, json)
 }
@@ -1074,6 +1077,7 @@ struct Dictation {
     /// Samples recorded when speech was last heard; a pass that covers them is final.
     speech_until: usize,
     /// The pass running now and the last one finished, each with how many samples it read.
+    live: Option<crate::nemotron::Turn>,
     inflight: Option<(usize, Slot)>,
     done: Option<(usize, String)>,
     last_pass: Instant,
@@ -1227,7 +1231,7 @@ impl VoiceHost {
             }
             crate::speech::stop()
             #[cfg(feature = "versailles-asr")]
-            crate::asr::warm(&parakeet_dir())
+            if self.saved.local_asr != 1 { crate::asr::warm(&parakeet_dir()) }
             samples = Arc::new(Mutex::new(Vec::with_capacity(16_000 * 10)))
             self.dictation = Some(Dictation {
                 mic: MicMonitor::start(self.mic_choice, Some(samples.clone()), mic_options(false)),
@@ -1236,6 +1240,7 @@ impl VoiceHost {
                 heard_speech: false,
                 quiet_since: None,
                 speech_until: 0,
+                live: if self.saved.voice == 0 && self.saved.local_asr == 1 { crate::nemotron::Turn::begin() } else { None },
                 inflight: None,
                 done: None,
                 last_pass: Instant::now(),
@@ -1272,6 +1277,22 @@ impl VoiceHost {
                     pause_began = true
                 }
 
+                if let Some(live) = &mut d.live {
+                    update = d.samples.lock().map_err(|_| ()).and_then(|pcm| live.update(&pcm))
+                    match update {
+                        Ok(Some(text)) => {
+                            b.set("pillText", text.as_str())
+                            d.done = Some((recorded, text))
+                        }
+                        Ok(None) => {}
+                        Err(_) => {
+                            d.live = None
+                            d.done = None
+                            b.set_i32("localAsr", 0)
+                            b.set("pillTitle", "Usando Parakeet…");
+                        }
+                    }
+                }
                 // Live pass: collect a finished one, start the next on new speech.
                 if let Some((len, slot)) = &d.inflight {
                     if let Some(result) = slot.lock().ok().and_then(|mut g| g.take()) {
@@ -1288,6 +1309,7 @@ impl VoiceHost {
                 }
                 covered = d.done.as_ref().map_or(0, |(len, _)| *len)
                 if d.heard_speech
+                    && d.live.is_none()
                     && d.inflight.is_none()
                     && recorded > covered + 16_000 / 5
                     && (pause_began || now - d.last_pass >= LIVE_EVERY)
@@ -1319,6 +1341,9 @@ impl VoiceHost {
                     b.set_i32("pillMic", 0)
                     if audio.len() < 16_000 * 3 / 10 || !d.heard_speech {
                         crate::tray::notice(b, "Não ouvi nada. Tente de novo.");
+                    } else if let Some(live) = d.live {
+                        b.set("pillTitle", "Transcrevendo…"); b.set_i32("pillAgent", 1)
+                        self.transcribing = Some(live.finish(audio))
                     } else if let Some((_, text)) = d.done.filter(|(len, text)| *len >= needed && !text.is_empty()) {
                         // The live pass already heard everything that was said.
                         slot: Slot = Arc::new(Mutex::new(Some(Ok(text))))
@@ -1371,6 +1396,10 @@ impl VoiceHost {
             ready = is_parakeet_ready(&parakeet_dir())
             b.set_i32("parakeetReady", i32::from(ready))
             self.saved = load_settings()
+            available = crate::nemotron::installed()
+            if !available { self.saved.local_asr = 0 }
+            b.set_i32("nemotronReady", i32::from(available))
+            b.set_i32("localAsr", self.saved.local_asr)
             if self.saved.voice == 0 && !ready {
                 self.saved.voice = 9
             }
@@ -1545,6 +1574,7 @@ impl VoiceHost {
         // Persist voice settings whenever they change.
         let current = VoiceSettings {
             voice: b.get_i32("voice"),
+            local_asr: b.get_i32("localAsr"),
             silent: b.get_i32("silent"),
             lower_sound: b.get_i32("lowerSound"),
             reduce_noise: b.get_i32("reduceNoise"),

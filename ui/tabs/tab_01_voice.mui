@@ -25,10 +25,20 @@
             Radio("", selected: voice == 0, group: "voice1", material: "liquid-glass", onClick: { voice = 0 },
                   x: 36, y: 136, width: 24, height: 24)
             Image("assets/icons/nvidia.png", x: 68, y: 138, width: 18, height: 18, fillMode: fit)
-            Text("Parakeet", x: 94, y: 137, size: 14, weight: bold, color: #ffffff)
-            Text("recomendado para o seu PC", x: 664, y: 139, size: 11, weight: bold, color: #c8d6ff)
-            Text("Transcrição local com ONNX Runtime, sem chave e sem nuvem. O modelo é baixado uma vez e fica neste PC.",
-                 x: 68, y: 159, width: 756, size: 13, color: #ffffffcc, wrap: word)
+            Text("Reconhecimento local", x: 94, y: 137, size: 14, weight: bold, color: #ffffff)
+            if nemotronReady == 1 {
+              if localAsr == 0 {
+                Button("Parakeet v3", variant: "glassProminent", size: 12, x: 476, y: 130, width: 134, height: 30, onClick: { voice = 0 })
+                Button("Nemotron 3.5 · 160 ms", variant: "glass", size: 12, x: 618, y: 130, width: 210, height: 30, onClick: { localAsr = 1; voice = 0 })
+                Text("Parakeet v3 · Padrão para pedidos por voz. O áudio fica neste PC.", x: 68, y: 165, size: 13, color: #ffffffcc)
+              } else {
+                Button("Parakeet v3", variant: "glass", size: 12, x: 476, y: 130, width: 134, height: 30, onClick: { localAsr = 0; voice = 0 })
+                Button("Nemotron 3.5 · 160 ms", variant: "glassProminent", size: 12, x: 618, y: 130, width: 210, height: 30, onClick: { voice = 0 })
+                Text("Nemotron transcreve enquanto você fala. O comando “pare” continua com o Parakeet.", x: 68, y: 165, size: 13, color: #ffffffcc)
+              }
+            } else {
+              Text("Parakeet v3 · Transcrição local, sem chave e sem nuvem.", x: 68, y: 165, size: 13, color: #ffffffcc)
+            }
             if parakeetDownloading == 1 {
               ProgressBar(value: parakeetProgress, max: 100, x: 68, y: 202, width: 620, height: 6, tint: #c8d6ff)
               Text("${parakeetStatus}", x: 68, y: 212, width: 620, size: 11, color: #ffffffcc)
@@ -36,7 +46,7 @@
                      onClick: { parakeetAction = 2 })
             } else {
               if parakeetReady == 1 {
-                Text("Já está neste PC (640 MB).", x: 68, y: 204, size: 12, color: #ffffffcc)
+                Text("Parakeet v3 instalado · 640 MB", x: 68, y: 204, size: 12, color: #ffffffcc)
                 Button("Remover", variant: "glass", size: 13, x: 736, y: 196, width: 92, height: 32,
                        onClick: { parakeetAction = 3 })
               } else {

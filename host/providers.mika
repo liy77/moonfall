@@ -82,7 +82,7 @@ func Option<[u8; N]> random_bytes<const N: usize>() {
 }
 
 #[cfg(target_os = "windows")]
-func Option<[u8; 32]> sha256(input: &[u8]) {
+pub(crate) func Option<[u8; 32]> sha256(input: &[u8]) {
     mut out = [0u8; 32]
     status = unsafe {
         BCryptHash(BCRYPT_SHA256_ALG_HANDLE, std::ptr::null(), 0, input.as_ptr(), input.len() as u32, out.as_mut_ptr(), 32)
@@ -91,7 +91,7 @@ func Option<[u8; 32]> sha256(input: &[u8]) {
 }
 
 #[cfg(not(target_os = "windows"))]
-func Option<[u8; 32]> sha256(input: &[u8]) {
+pub(crate) func Option<[u8; 32]> sha256(input: &[u8]) {
     mut child = Command::new(if cfg!(target_os = "macos") { "shasum" } else { "sha256sum" })
         .args(if cfg!(target_os = "macos") { &["-a", "256"][..] } else { &[][..] })
         .stdin(Stdio::piped())
@@ -905,6 +905,7 @@ struct TestResult {
 
 #[derive(Default)]
 pub struct ProviderHost {
+    quota: crate::quota::Panel,
     initialized: bool,
     pending: Option<Arc<Mutex<Option<TestResult>>>>,
     login: Option<GrokLogin>,
@@ -913,6 +914,7 @@ pub struct ProviderHost {
 
 impl ProviderHost {
     pub func void tick(&mut self, b: &mut SignalBridge<'_>) {
+        self.quota.tick(b)
         if !self.initialized {
             self.initialized = true
             for &(host, sig) in KNOWN_HOSTS {

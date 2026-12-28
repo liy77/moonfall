@@ -1,0 +1,184 @@
+// Local pill dictation. The microphone owns the recording until release.
+// Only a completed utterance can reach the agent. Partials are display-only.
+import {Arc, Mutex, OnceLock, mpsc} from std::sync
+import {Duration} from std::time
+import {PathBuf} from @path
+
+const BLOCK: usize = 2560
+type Slot = Arc<Mutex<Option<Result<String, String>>>>
+
+func PathBuf directory() {
+    return crate::platform::data_dir().join("models").join("nemotron-3.5-streaming-160ms")
+}
+
+pub func bool installed() {
+    if !cfg!(all(target_os = "windows", target_arch = "x86_64")) { return false }
+    dir = directory()
+    return [
+        ("encoder.int8.onnx", 657601518), ("decoder.int8.onnx", 14978075),
+        ("joiner.int8.onnx", 9504438), ("tokens.txt", 131440),
+        ("sherpa-onnx-c-api.dll", 5864960), ("onnxruntime.dll", 17799168),
+    ].iter().all(|(name, bytes)| dir.join(name).metadata().is_ok_and(|m| m.len() == *bytes))
+}
+
+struct Job {
+    audio: mpsc::Receiver<(Vec<i16>, bool)>,
+    text: mpsc::Sender<String>,
+    result: Slot,
+}
+
+pub struct Turn {
+    audio: mpsc::Sender<(Vec<i16>, bool)>,
+    text: mpsc::Receiver<String>,
+    result: Slot,
+    sent: usize,
+}
+
+#[cfg(target_os = "windows")]
+func void listen(jobs: mpsc::Receiver<Job>) {
+    mut engine = None
+    loop {
+        match jobs.recv_timeout(Duration::from_secs(90)) {
+            Ok(job) => {
+                if engine.is_none() {
+                    engine = crate::nemotron_native::Engine::open(&directory()).ok()
+                }
+                let Some(model) = engine.as_ref() else { continue }
+                let Ok(stream) = model.stream() else { continue }
+                mut last_text = String::new()
+                while let Ok((pcm, last)) = job.audio.recv() {
+                    let Ok(text) = stream.push(&pcm, last) else { break }
+                    if last {
+                        if let Ok(mut result) = job.result.lock() {
+                            *result = Some(Ok(text))
+                        }
+                        break
+                    }
+                    if !text.is_empty() && text != last_text {
+                        if job.text.send(text.clone()).is_err() { break }
+                        last_text = text
+                    }
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => engine = None,
+            Err(_) => break,
+        }
+    }
+}
+
+impl Turn {
+    #[cfg(not(target_os = "windows"))]
+    pub func Option<Self> begin() { return None }
+
+    #[cfg(target_os = "windows")]
+    pub func Option<Self> begin() {
+        static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new()
+        if !installed() { return None }
+        jobs = JOBS.get_or_init(|| {
+            let (tx, rx) = mpsc::channel()
+            std::thread::spawn(move || listen(rx));
+            tx
+        })
+        let (audio, rx) = mpsc::channel()
+        let (tx, text) = mpsc::channel()
+        result: Slot = Arc::new(Mutex::new(None))
+        jobs.send(Job { audio: rx, text: tx, result: result.clone() }).ok()?
+        return Some(Self { audio, text, result, sent: 0 })
+    }
+
+    pub func Result<Option<String>, ()> update(&mut self, samples: &[i16]) {
+        while self.sent + BLOCK <= samples.len() {
+            end = self.sent + BLOCK
+            self.audio.send((samples[self.sent..end].to_vec(), false)).map_err(|_| ())?
+            self.sent = end
+        }
+        return match self.text.try_recv() {
+            Ok(text) => Ok(Some(self.text.try_iter().last().unwrap_or(text))),
+            Err(mpsc::TryRecvError::Empty) => Ok(None),
+            Err(_) => Err(()),
+        }
+    }
+
+    pub func Slot finish(self, audio: Vec<i16>) {
+        // A runtime that disconnects after release must never strand the pill.
+        slot: Slot = Arc::new(Mutex::new(None))
+        out = slot.clone()
+        std::thread::spawn(move || {
+            let _ = self.audio.send((audio[self.sent..].to_vec(), true))
+            drop(self.audio)
+            while self.text.recv().is_ok() {}
+            value = self.result.lock().ok().and_then(|mut g| g.take())
+                .unwrap_or_else(|| crate::voice::transcribe_now(&audio))
+            if let Ok(mut dest) = out.lock() { *dest = Some(value) }
+        });
+        return slot
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    import {Instant} from std::time
+    import {PathBuf} from @path
+
+    // Compare the installed engines on exactly the same local mono PCM16 clips.
+    // The manifest contains one filename per line. Transcripts are local test output.
+    #[test]
+    #[ignore]
+    func void compare_local_asr() {
+        path = PathBuf::from(std::env::var("MOONFALL_ASR_MANIFEST").unwrap())
+        list = std::fs::read_to_string(&path).unwrap()
+        start = Instant::now()
+        assert!(super::installed())
+        model = crate::nemotron_native::Engine::open(&super::directory()).unwrap()
+        println!("nemotron_start_ms={}", start.elapsed().as_millis());
+        for name in list.lines() {
+            wav = std::fs::read(path.parent().unwrap().join(name)).unwrap()
+            assert_eq!(&wav[20..36], &[1, 0, 1, 0, 128, 62, 0, 0, 0, 125, 0, 0, 2, 0, 16, 0])
+            offset = wav.windows(4).position(|w| w == b"data").unwrap() + 8
+            audio: Vec<i16> = wav[offset..].chunks_exact(2).map(|x| i16::from_le_bytes([x[0], x[1]])).collect()
+            before = Instant::now()
+            stream = model.stream().unwrap()
+            mut first = 0usize
+            for (index, chunk) in audio.chunks_exact(super::BLOCK).enumerate() {
+                partial = stream.push(chunk, false).unwrap()
+                if first == 0 && !partial.is_empty() { first = (index + 1) * 160 }
+            }
+            flush = Instant::now()
+            text = stream.push(audio.chunks_exact(super::BLOCK).remainder(), true).unwrap()
+            println!("nem\t{name}\t{}\t{}\t{first}\t{}\t{text}", audio.len()/16, before.elapsed().as_millis(), flush.elapsed().as_millis());
+            t = Instant::now()
+            parakeet = crate::voice::transcribe_now(&audio).unwrap()
+            println!("para\t{name}\t{}\t{}\t0\t0\t{parakeet}", audio.len()/16, t.elapsed().as_millis());
+        }
+    }
+
+    #[test]
+    #[ignore]
+    func void live_turn() {
+        wav = std::fs::read(std::env::var("VERSAILLES_ASR_WAV").unwrap()).unwrap()
+        offset = wav.windows(4).position(|w| w == b"data").unwrap() + 8
+        audio: Vec<i16> = wav[offset..].chunks_exact(2).map(|x| i16::from_le_bytes([x[0], x[1]])).collect()
+        mut turn = super::Turn::begin().unwrap()
+        turn.update(&audio).unwrap()
+        start = Instant::now()
+        loop {
+            if let Some(partial) = turn.update(&audio).unwrap() {
+                println!("partial={partial}");
+                break
+            }
+            assert!(start.elapsed().as_secs() < 60)
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        slot = turn.finish(audio)
+        loop {
+            if let Some(result) = slot.lock().unwrap().take() {
+                text = result.unwrap()
+                println!("final={text}");
+                assert!(!text.is_empty())
+                break
+            }
+            assert!(start.elapsed().as_secs() < 90)
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}

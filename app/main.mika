@@ -17,6 +17,11 @@ mod approval
 mod apps
 #[path = "../host/asr.mika"]
 mod asr
+#[path = "../host/nemotron.mika"]
+mod nemotron
+#[cfg(target_os = "windows")]
+#[path = "../host/nemotron_native.mika"]
+mod nemotron_native
 #[path = "../host/kokoro.mika"]
 mod kokoro
 #[path = "../host/border.mika"]
@@ -52,6 +57,8 @@ mod ui
 mod fastpath
 #[path = "../host/history.mika"]
 mod history
+#[path = "../host/chat.mika"]
+mod chat
 #[path = "../host/i18n.mika"]
 mod i18n
 #[path = "../host/journal.mika"]
@@ -81,6 +88,8 @@ mod prefs
 mod mascot_frame
 #[path = "../host/providers.mika"]
 mod providers
+#[path = "../host/quota.mika"]
+mod quota
 #[path = "../host/rhythm.mika"]
 mod rhythm
 #[path = "../host/play.mika"]
@@ -177,7 +186,7 @@ func Result<(), String> run() {
         raw
     }
     mut args = std::env::args().skip_while(|a| a != "--tab").skip(1)
-    let source = match args.next().and_then(|t| t.parse::<u8>().ok()).filter(|t| *t <= 14) {
+    let source = match args.next().and_then(|t| t.parse::<u8>().ok()).filter(|t| *t <= 15) {
         Some(tab) => source.replacen("mut tab = signal(0)", &format!("mut tab = signal({tab})"), 1),
         None => source,
     }
@@ -192,6 +201,7 @@ func Result<(), String> run() {
     mut demo_host = demo::DemoHost::default()
     mut tray_host = tray::TrayHost::default()
     mut agent_host = agent::AgentHost::default()
+    mut chat_host = chat::Chat::default()
     mut history_host = history::HistoryHost::default()
     mut model_host = models::ModelHost::default()
     mut safeguard_host = safeguards::SafeguardHost::default()
@@ -214,6 +224,7 @@ func Result<(), String> run() {
         journal_host.tick(b)
         connections_host.tick(b)
         mcp_host.tick(b)
+        chat_host.tick(b)
         history_host.tick(b)
         voice_host.tick(b)
         wake_host.tick(b)

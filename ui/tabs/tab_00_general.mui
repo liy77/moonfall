@@ -1,4 +1,16 @@
       if tab == 0 {
+        if quotaOpen == 1 {
+          Button("‹  Provedor", variant: "glass", x: 24, y: 79, width: 132, height: 36, size: 13, onClick: { quotaOpen = 0 })
+          Button("Atualizar", variant: "glassProminent", x: Window.width - 358, y: 79, width: 134, height: 36, size: 13, onClick: { quotaRefresh = 1 })
+          Text("Limites e saldo", x: 24, y: 146, size: 23, weight: bold, color: #ffffff)
+          Rectangle(x: 24, y: 198, width: Window.width - 248, height: 142, radius: 19, background: #ffffff0c, borderColor: #ffffff20, borderWidth: 1)
+          Text("${editName}", x: 48, y: 216, width: Window.width - 300, size: 16, weight: bold, color: #ffffff)
+          Text("${quotaLabel}", x: 48, y: 254, width: Window.width - 300, size: 14, color: #ffffffdf, wrap: word)
+          if quotaPct >= 0 {
+            ProgressBar(value: quotaPct, max: 100, x: 48, y: 304, width: Window.width - 296, height: 9, tint: #89bcff)
+          }
+          Text("A cota de requisições é a da última resposta do modelo. Ela pode mudar a cada janela de uso.", x: 28, y: 362, width: Window.width - 270, size: 12, color: #ffffffad, wrap: word)
+        } else {
         SegmentedControl(material: "liquid-glass", selected: provGroup, x: 24, y: 78, width: 336, height: 38,
                          size: 13, fillColor: #ffffff1c, transition: 320, blur: 5, radius: 19) {
           Segment("Decisão")
@@ -800,6 +812,7 @@
           }
         } else {
           Button("←  Lista", variant: "glass", size: 13, x: 24, y: 130, width: 96, height: 32, onClick: { editing = 0 })
+          Button("Limites e saldo", variant: "glass", size: 13, x: 135, y: 130, width: 158, height: 32, onClick: { quotaRefresh = 1; quotaOpen = 1 })
           if provGroup < 2 {
             Button("Remover da lista", variant: "glassProminent", tint: #5a1a1a, tintOpacity: 0.55, size: 13, x: 526, y: 130, width: 190, height: 32, onClick: { serviceRemove = 1 })
           }
@@ -1035,4 +1048,5 @@
         }
         }
         Text("Provedores de decisão e geração podem receber seu comando, textos e imagens da tela.", x: 24, y: Window.height - 130, width: 656, size: 13, color: #ffffffcc, wrap: word)
+        }
       }

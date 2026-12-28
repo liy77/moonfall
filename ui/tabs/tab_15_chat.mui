@@ -1,0 +1,39 @@
+      if tab == 15 {
+        Text("Conversa", x: 28, y: 77, size: 22, weight: bold, color: #ffffff)
+        if chatBusy == 0 {
+          Button("${chatModel}", variant: "glass", size: 13, x: 168, y: 74, width: 195, height: 34, radius: 17, onClick: { chatAction = 4 })
+          Button("+  Nova conversa", variant: "glass", size: 13, x: Window.width - 398, y: 74, width: 171, height: 34, radius: 17, onClick: { chatAction = 3 })
+        } else {
+          Text("Respondendo…", x: 170, y: 82, size: 13, color: #a5c9ff)
+        }
+        if chatCount == 0 {
+          Image("assets/luna/0.png", x: Window.width / 2 - 138, y: Window.height / 2 - 114, width: 76, height: 76, fillMode: fit)
+          Text("Como posso ajudar?", x: 24, y: Window.height / 2 - 18, width: Window.width - 248, align: center, size: 26, weight: bold, color: #ffffff)
+          Text("Em Auto, a Luna tenta os provedores de Texto na ordem que você definiu.", x: 24, y: Window.height / 2 + 31, width: Window.width - 248, align: center, size: 13, color: #d2dcf1cb)
+          Button("Planejar meu dia", variant: "glass", x: Window.width / 2 - 380, y: Window.height / 2 + 89, width: 174, height: 37, radius: 18, size: 13, onClick: { chatDraft = "Ajude-me a organizar meu dia. " })
+          Button("Revisar um texto", variant: "glass", x: Window.width / 2 - 187, y: Window.height / 2 + 89, width: 174, height: 37, radius: 18, size: 13, onClick: { chatDraft = "Revise este texto e preserve meu estilo. " })
+          Button("Explicar um tema", variant: "glass", x: Window.width / 2 + 6, y: Window.height / 2 + 89, width: 174, height: 37, radius: 18, size: 13, onClick: { chatDraft = "Explique com exemplos simples como funciona " })
+        } else {
+          Scroll(x: 26, y: 134, width: Window.width - 252, height: Window.height - 266, fadeEdges: 8) {
+            Stack(freeLayout: true, width: Window.width - 262, height: chatTop + chatBody) {
+              Rectangle(x: 116, y: 6, width: Window.width - 396, height: chatTop, radius: 19, background: #679fff25, borderWidth: 1, borderColor: #96baff24)
+              Text("${chatQuestion}", x: 134, y: 20, width: Window.width - 436, size: 15, color: #f4f8ff, wrap: word)
+              Image("assets/luna/0.png", x: 4, y: chatTop + 32, width: 32, height: 32, fillMode: fit)
+              Text("Luna  ·  ${chatWho}", x: 49, y: chatTop + 38, size: 13, weight: bold, color: #b9d5ff)
+              Text("${chatReply}", x: 49, y: chatTop + 72, width: Window.width - 347, size: 15, color: #ffffffee, wrap: word)
+            }
+          }
+          if chatBusy == 0 {
+            Button("‹", variant: "glass", x: 30, y: Window.height - 124, width: 30, height: 30, radius: 15, size: 18, onClick: { chatAction = 5 })
+            Text("${chatPage}", x: 63, y: Window.height - 117, width: 72, align: center, size: 12, color: #ffffffcc)
+            Button("›", variant: "glass", x: 139, y: Window.height - 124, width: 30, height: 30, radius: 15, size: 18, onClick: { chatAction = 6 })
+            Button("Copiar resposta", variant: "glass", x: 184, y: Window.height - 124, width: 154, height: 30, radius: 15, size: 12, onClick: { chatAction = 7 })
+          }
+        }
+        TextField(value: chatDraft, onChange: { |v| chatDraft = v }, placeholder: "Mensagem para a Luna", material: "liquid-glass", x: 26, y: Window.height - 80, width: Window.width - 384, height: 47, radius: 23, onSubmit: { chatAction = 1 })
+        if chatBusy == 1 {
+          Button("Parar", variant: "glass", size: 14, x: Window.width - 346, y: Window.height - 80, width: 116, height: 47, radius: 23, onClick: { chatAction = 2 })
+        } else {
+          Button("Enviar  ↑", variant: "glassProminent", tint: #3563c6, tintOpacity: 0.83, size: 14, x: Window.width - 346, y: Window.height - 80, width: 116, height: 47, radius: 23, onClick: { chatAction = 1 })
+        }
+      }

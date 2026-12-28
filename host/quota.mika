@@ -1,0 +1,155 @@
+// Quotas are snapshots, never an estimate of a monthly subscription.
+// Keep rate headers in memory only. Never forward a key to a custom URL.
+import {Arc, Mutex} from @sync
+import {Instant} from @time
+import {SignalBridge} from mui_runtime::native
+import {Value} from serde_json
+import {Kind} from crate::llm
+
+struct Reading {
+    label: String,
+    percent: i32,
+}
+
+func Reading note(label: &str) {
+    return Reading { label: label.to_owned(), percent: -1 }
+}
+
+func Reading ratio(left: f64, total: f64, unit: &str) {
+    if !total.is_finite() || total <= 0.0 || !(0.0..=total).contains(&left) {
+        return note("O provedor não informou uma cota válida.")
+    }
+    percent = (100.0 * (left / total)).round() as i32
+    return Reading { label: format!("{percent}% disponíveis  ·  {left} de {total} {unit}"), percent }
+}
+
+static RATES: Mutex<Vec<(&'static str, u64, u64, Instant)>> = Mutex::new(Vec::new())
+
+pub func void record(who: Kind, quota: Option<(u64, u64)>) {
+    let Some((left, total)) = quota else { return }
+    host = match who {
+        Kind::Anthropic => "api.anthropic.com",
+        Kind::OpenAI => "api.openai.com",
+        Kind::Grok => "api.cursor.sh",
+        Kind::Gemini => "generativelanguage.googleapis.com",
+        Kind::ChatGPT => "chatgpt.com",
+        Kind::Claude => "claude.ai",
+        Kind::Service(id) => crate::services::by_id(id).map_or("", |s| s.host),
+    }
+    if let Ok(mut rates) = RATES.lock() {
+        rates.retain(|r| r.0 != host)
+        rates.push((host, left, total, Instant::now()));
+    }
+}
+
+func Reading parse(host: &str, json: &Value) {
+    if host == "openrouter.ai" {
+        d = &json["data"]
+        if let (Some(left), Some(total)) = (d["limit_remaining"].as_f64(), d["limit"].as_f64()) {
+            return ratio(left, total, "créditos da chave")
+        }
+        if d["limit"].is_null() && d["usage"].is_number() {
+            return note("Chave sem teto de gastos definido.")
+        }
+    }
+    if host == "api.deepseek.com" {
+        if let Some(items) = json["balance_infos"].as_array() {
+            mut parts = Vec::new()
+            for item in items {
+                code = item["currency"].as_str().unwrap_or("")
+                if matches!(code, "CNY" | "USD") {
+                    if let Some(n) = item["total_balance"].as_str().and_then(|s| s.parse::<f64>().ok()).filter(|n| n.is_finite()) {
+                        parts.push(format!("{code} {n:.2}"));
+                    }
+                }
+            }
+            if !parts.is_empty() { return note(&format!("Saldo disponível  ·  {}", parts.join("  ·  "))) }
+        }
+    }
+    return note("A resposta não inclui uma cota.")
+}
+
+func Reading fetch(host: &str) {
+    url = match host {
+        "openrouter.ai" => "https://openrouter.ai/api/v1/key",
+        "api.deepseek.com" => "https://api.deepseek.com/user/balance",
+        _ => "",
+    }
+    if !url.is_empty() {
+        let Some(key) = crate::providers::cred_read(host).filter(|s| !s.trim().is_empty()) else {
+            return note("Salve a chave deste provedor para consultar.")
+        }
+        mut request = crate::web::get(url, &[format!("Authorization: Bearer {}", key.trim())], 8)
+        request.redirects(0);
+        reply = request.send()
+        if reply.status() != 200 { return note("Não foi possível consultar. Confira a conexão e a chave.") }
+        if let Ok(json) = serde_json::from_str::<Value>(&reply.text()) {
+            return parse(host, &json)
+        }
+        return note("Resposta do provedor indisponível.")
+    }
+    if let Ok(rates) = RATES.lock() {
+        if let Some((_, left, total, time)) = rates.iter().find(|r| r.0 == host) {
+            age = time.elapsed().as_secs()
+            return ratio(*left as f64, *total as f64, &format!("requisições  ·  há {age} s"))
+        }
+    }
+    return match host {
+        "local.ollama" | "local.lmstudio" => note("Servidor local  ·  sem cota de API do MoonFall."),
+        "api.openai.com" | "api.anthropic.com" | "api.groq.com" => note("Aguardando uma resposta com os limites de requisições."),
+        _ => note("Cota não informada. Consulte o painel do provedor."),
+    }
+}
+
+#[derive(Default)]
+pub struct Panel {
+    pending: Option<Arc<Mutex<Option<Reading>>>>,
+}
+
+impl Panel {
+    pub func void tick(&mut self, b: &mut SignalBridge<'_>) {
+        if b.get_i32("quotaOpen") == 0 || b.get_i32("editing") == 0 || b.get_i32("tab") != 0 {
+            self.pending = None
+            if b.get_i32("quotaOpen") != 0 { b.set_i32("quotaOpen", 0); }
+            return
+        }
+        if b.get_i32("quotaRefresh") == 1 && self.pending.is_none() {
+            b.set_i32("quotaRefresh", 0)
+            b.set_i32("quotaPct", -1)
+            b.set("quotaLabel", "Consultando…")
+            host = b.get("editHost").unwrap_or("").trim().to_owned()
+            slot = Arc::new(Mutex::new(None))
+            self.pending = Some(slot.clone())
+            std::thread::spawn(move || {
+                result = fetch(&host)
+                if let Ok(mut target) = slot.lock() { *target = Some(result) }
+            });
+        }
+        if let Some(slot) = &self.pending {
+            value = slot.lock().ok().and_then(|mut g| g.take())
+            if let Some(reading) = value {
+                b.set("quotaLabel", reading.label.as_str())
+                b.set_i32("quotaPct", reading.percent)
+                self.pending = None
+            } else {
+                b.keep_animating();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    func void remaining_uses_only_valid_denominators() {
+        assert_eq!(super::ratio(0.0, 20.0, "").percent, 0)
+        assert_eq!(super::ratio(20.0, 0.0, "").percent, -1)
+        assert_eq!(super::ratio(21.0, 20.0, "").percent, -1)
+        data = serde_json::json!({"data":{"limit":8,"limit_remaining":6}})
+        assert_eq!(super::parse("openrouter.ai", &data).percent, 75)
+        money = serde_json::json!({"balance_infos":[{"currency":"USD","total_balance":"12.50"}]})
+        reading = super::parse("api.deepseek.com", &money)
+        assert_eq!(reading.percent, -1)
+        assert!(reading.label.contains("12.50"))
+    }
+}

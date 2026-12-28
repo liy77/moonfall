@@ -1,0 +1,168 @@
+// sherpa-onnx v2.0.4 C ABI. Keep the optional runtime out of default builds.
+// The recognizer belongs to one worker. A stream is never reused between commands.
+import {CString, CStr, c_char} from std::ffi
+import {Path} from @path
+import {fs} from std
+
+type Str = *const c_char
+type Handle = *mut std::ffi::c_void
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn LoadLibraryExW(path: *const u16, file: Handle, flags: u32) -> Handle;
+    fn GetProcAddress(lib: Handle, name: Str) -> Handle;
+    fn FreeLibrary(lib: Handle) -> i32;
+}
+
+#[repr(C)]
+struct Models {
+    encoder: Str, decoder: Str, joiner: Str,
+    paraformer: [Str; 2], zipformer: Str,
+    tokens: Str, threads: i32, provider: Str, debug: i32,
+    model_type: Str, unit: Str, vocab: Str, buffer: Str, size: i32,
+    nemo_ctc: Str, tone_ctc: Str, kaldi: Str,
+}
+
+#[repr(C)]
+struct Fst { graph: Str, max_active: i32 }
+
+#[repr(C)]
+struct Config {
+    rate: i32, bins: i32, models: Models,
+    method: Str, paths: i32, endpoint: i32, rules: [f32; 3],
+    hotwords: Str, score: f32, fst: Fst, rule_fsts: Str, rule_fars: Str,
+    blank: f32, hotwords_buf: Str, size: i32, homophones: [Str; 3],
+}
+
+struct Library(Handle)
+impl Drop for Library {
+    func void drop(&mut self) {
+        unsafe { FreeLibrary(self.0); }
+    }
+}
+
+impl Library {
+    func Result<Self, String> load(dir: &Path, name: &str, hash: &str) {
+        import {OsStrExt} from std::os::windows::ffi
+        path = dir.join(name)
+        bytes = fs::read(&path).map_err(|_| "Componente ausente")?
+        digest = crate::providers::sha256(&bytes).ok_or("Erro de verificação")?
+        actual: String = digest.iter().map(|v| format!("{v:02X}")).collect()
+        if actual != hash { return Err(format!("Componente incorreto: {name}")) }
+        wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect()
+        // Only search the verified model directory and System32.
+        lib = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), 0x900) }
+        if lib.is_null() { return Err(format!("Falha ao carregar {name}")) }
+        return Ok(Self(lib))
+    }
+
+    func Result<Handle, String> symbol(&self, name: &str) {
+        key = CString::new(format!("SherpaOnnx{name}")).unwrap()
+        addr = unsafe { GetProcAddress(self.0, key.as_ptr()) }
+        if addr.is_null() { return Err(format!("Símbolo ausente: {name}")) }
+        return Ok(addr)
+    }
+}
+
+pub struct Engine {
+    recognizer: Handle,
+    destroy: unsafe extern "C" fn(Handle),
+    create: unsafe extern "C" fn(Handle) -> Handle,
+    release: unsafe extern "C" fn(Handle),
+    feed: unsafe extern "C" fn(Handle, i32, *const f32, i32),
+    ready: unsafe extern "C" fn(Handle, Handle) -> i32,
+    decode: unsafe extern "C" fn(Handle, Handle),
+    finish: unsafe extern "C" fn(Handle),
+    result: unsafe extern "C" fn(Handle, Handle) -> Str,
+    free_json: unsafe extern "C" fn(Str),
+    _api: Library,
+    _runtime: Library,
+}
+
+impl Drop for Engine {
+    func void drop(&mut self) {
+        if !self.recognizer.is_null() { unsafe { (self.destroy)(self.recognizer); } }
+    }
+}
+
+impl Engine {
+    pub func Result<Self, String> open(dir: &Path) {
+        rt = Library::load(dir, "onnxruntime.dll", "7F66F939A881BAF4F46A2216496798EDF4A1429878B646D12674AA62F27D8A25")?
+        api = Library::load(dir, "sherpa-onnx-c-api.dll", "ED3560D8ABD22766F97C873C00E51701FA92BE2A2B9A20646E21A8CDE681FB6A")?
+        names = ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"]
+        files: Vec<CString> = names.iter().map(|n| CString::new(dir.join(n).to_string_lossy().as_bytes()).unwrap()).collect()
+        // All optional fields in this ABI accept null or zero for their default.
+        mut cfg: Config = unsafe { std::mem::zeroed() }
+        cfg.rate = 16000
+        cfg.bins = 128
+        cfg.models.encoder = files[0].as_ptr()
+        cfg.models.decoder = files[1].as_ptr()
+        cfg.models.joiner = files[2].as_ptr()
+        cfg.models.tokens = files[3].as_ptr()
+        cfg.models.threads = 4
+        cfg.models.provider = b"cpu\0".as_ptr().cast()
+        cfg.method = b"greedy_search\0".as_ptr().cast()
+        unsafe {
+            open: unsafe extern "C" fn(*const Config) -> Handle = std::mem::transmute(api.symbol("CreateOnlineRecognizer")?)
+            mut engine = Self {
+                recognizer: std::ptr::null_mut(),
+                destroy: std::mem::transmute(api.symbol("DestroyOnlineRecognizer")?),
+                create: std::mem::transmute(api.symbol("CreateOnlineStream")?),
+                release: std::mem::transmute(api.symbol("DestroyOnlineStream")?),
+                feed: std::mem::transmute(api.symbol("OnlineStreamAcceptWaveform")?),
+                ready: std::mem::transmute(api.symbol("IsOnlineStreamReady")?),
+                decode: std::mem::transmute(api.symbol("DecodeOnlineStream")?),
+                finish: std::mem::transmute(api.symbol("OnlineStreamInputFinished")?),
+                result: std::mem::transmute(api.symbol("GetOnlineStreamResultAsJson")?),
+                free_json: std::mem::transmute(api.symbol("DestroyOnlineStreamResultJson")?),
+                _api: api,
+                _runtime: rt,
+            }
+            engine.recognizer = open(&cfg)
+            if engine.recognizer.is_null() { return Err("Nemotron indisponível".into()) }
+            return Ok(engine)
+        }
+    }
+
+    pub func Result<Stream<'_>, String> stream(&self) {
+        id = unsafe { (self.create)(self.recognizer) }
+        if id.is_null() { return Err("Falha ao iniciar ditado".into()) }
+        return Ok(Stream { id, engine: self })
+    }
+}
+
+pub struct Stream<'a> {
+    id: Handle,
+    engine: &'a Engine,
+}
+
+impl Drop for Stream<'_> {
+    func void drop(&mut self) {
+        unsafe { (self.engine.release)(self.id); }
+    }
+}
+
+impl Stream<'_> {
+    pub func Result<String, String> push(&self, samples: &[i16], last: bool) {
+        e = self.engine
+        pcm: Vec<f32> = samples.iter().map(|v| *v as f32 / 32768.0).collect()
+        unsafe {
+            if !pcm.is_empty() {
+                (e.feed)(self.id, 16000, pcm.as_ptr(), pcm.len() as i32);
+            }
+            if last {
+                // Flush lookahead and the remaining partial window.
+                (e.feed)(self.id, 16000, [0.0f32; 5120].as_ptr(), 5120);
+                (e.finish)(self.id);
+            }
+            while (e.ready)(e.recognizer, self.id) != 0 {
+                (e.decode)(e.recognizer, self.id);
+            }
+            ptr = (e.result)(e.recognizer, self.id)
+            if ptr.is_null() { return Err("Sem resultado de voz".into()) }
+            parsed = serde_json::from_slice::<serde_json::Value>(CStr::from_ptr(ptr).to_bytes())
+            (e.free_json)(ptr);
+            return parsed.ok().and_then(|v| v["text"].as_str().map(|s| s.trim().to_owned())).ok_or_else(|| "Resposta inválida".into())
+        }
+    }
+}
