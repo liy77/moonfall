@@ -1,0 +1,89 @@
+#!/bin/bash
+# Builds MoonFall for iPhone on a Mac with Xcode and CMake.
+#
+#   tools/build-ios.sh            dist/ios/MoonFall.ipa, for AltStore to sign and install
+#   tools/build-ios.sh simulator  dist/ios/simulator/MoonFall.app
+#
+# Needs the Mocida and Mikasa checkouts next to this one, as in the README. MIKASA chooses
+# another compiler.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+projects="$(dirname "$root")/Projects"
+mocida="$projects/mocida/mocida"
+runtime="$projects/mikasa/crates/astra-vm/runtime/mikasa_aot_rt.c"
+case "${1:-device}" in
+  device) sdk=iphoneos; target=ios-arm64; triple=arm64-apple-ios16.0 ;;
+  simulator) sdk=iphonesimulator; target=ios-simulator-arm64; triple=arm64-apple-ios16.0-simulator ;;
+  *) echo "usage: tools/build-ios.sh [device|simulator]" >&2; exit 2 ;;
+esac
+[[ "$(uname -s)" == Darwin ]] || { echo "The iOS SDK needs macOS. ios/tests/run.sh tests the app on Linux." >&2; exit 1; }
+mikasa="${MIKASA:-$projects/mikasa/target/release/mikasa}"
+if [[ ! -x "$mikasa" ]]; then
+  cargo build --release --locked --manifest-path "$projects/mikasa/Cargo.toml" -p mikasa
+fi
+
+out="$root/dist/ios/${1:-device}"
+app="$out/MoonFall.app"
+mkdir -p "$out/obj"
+rm -rf "$app"
+mkdir -p "$app/luna" "$app/providers"
+
+"$mikasa" check --backend native "$root/ios/app.mika" --target "$target"
+rm -f "$out/obj/app.o" # the compiler does not replace a file
+"$mikasa" build "$root/ios/app.mika" --target "$target" -o "$out/obj/app.o"
+
+cmake -S "$mocida/src/native" -B "$out/mocida" -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$sdk" \
+  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 -DCMAKE_BUILD_TYPE=Release
+cmake --build "$out/mocida" --target mocida_native --parallel
+
+cc=(xcrun --sdk "$sdk" clang -target "$triple" -O2 -Wall -Wextra -Werror=objc-method-access
+    -Werror=incompatible-pointer-types -I "$mocida/src/headers")
+"${cc[@]}" -c "$runtime" -o "$out/obj/runtime.o"
+bridge=()
+for name in luna chat chatgpt; do
+  "${cc[@]}" -fobjc-arc -c "$root/ios/bridge/$name.m" -o "$out/obj/$name.o"
+  bridge+=("$out/obj/$name.o")
+done
+frameworks=()
+for name in AVFoundation Contacts CoreGraphics CoreText EventKit Foundation ImageIO MessageUI Photos \
+            QuartzCore SafariServices Security Speech UIKit UserNotifications Vision; do
+  frameworks+=(-framework "$name")
+done
+xcrun --sdk "$sdk" clang++ -target "$triple" -fobjc-arc "$out/obj/app.o" "$out/obj/runtime.o" "${bridge[@]}" \
+  "$out/mocida/libmocida_native.a" "${frameworks[@]}" -Wl,-dead_strip -o "$app/MoonFall"
+xcrun strip -x "$app/MoonFall"
+
+cp "$root/ios/Info.plist" "$app/Info.plist"
+cp -R "$root/ios/en.lproj" "$root/ios/pt-BR.lproj" "$app/"
+# draw_luna uses three 32-frame moods and eight speech frames.
+frames=()
+for ((i = 0; i < 96; i++)); do
+  printf -v frame 'motion-%03d.png' "$i"
+  frames+=("$root/ui/assets/luna/$frame")
+done
+cp "${frames[@]}" "$root/ui/assets/luna/"talk-{0..7}.png "$app/luna/"
+# The marks of the providers in ios/models.mika.
+for name in grok openai gemini anthropic openrouter deepseek groq moonshot fireworks ollama lmstudio server; do
+  cp "$root/ui/assets/providers/$name.png" "$app/providers/"
+done
+icon() { sips -z "$1" "$1" "$root/ios/icon.png" --out "$app/$2.png" >/dev/null; }
+icon 120 "AppIcon60x60@2x"
+icon 180 "AppIcon60x60@3x"
+icon 152 "AppIcon76x76@2x~ipad"
+icon 167 "AppIcon83.5x83.5@2x~ipad"
+plutil -lint "$app/Info.plist" "$app"/*.lproj/*.strings
+# Signed for nobody. AltStore and Xcode replace this with the owner's certificate.
+codesign --force --sign - "$app"
+
+if [[ "$sdk" == iphoneos ]]; then
+  package="$out/package"
+  rm -rf "$package"
+  mkdir -p "$package/Payload"
+  cp -R "$app" "$package/Payload/"
+  rm -f "$root/dist/ios/MoonFall.ipa"
+  (cd "$package" && zip -qry "$root/dist/ios/MoonFall.ipa" Payload)
+  rm -rf "$package"
+  ls -l "$root/dist/ios/MoonFall.ipa"
+else
+  echo "$app"
+fi

@@ -1,0 +1,404 @@
+// Dates and times said in Portuguese or English. A day is a count of days, so that adding
+// one is tomorrow; a time is a count of minutes since midnight.
+import { word, word_count, one_of, number_at, number_length, leading_number, after_digits, find_word, decimal, two_digits } from "./words.mika"
+
+pub func int day_number(year: int, month: int, day: int) {
+    y = if month <= 2 { year - 1 } else { year }
+    era = y / 400
+    yoe = y - era * 400
+    shifted = if month > 2 { month - 3 } else { month + 9 }
+    doy = (153 * shifted + 2) / 5 + day - 1
+    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+
+// year * 10000 + month * 100 + day
+pub func int calendar_date(day: int) {
+    z = day + 719468
+    era = z / 146097
+    doe = z - era * 146097
+    yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    mp = (5 * doy + 2) / 153
+    month = if mp < 10 { mp + 3 } else { mp - 9 }
+    mut year = yoe + era * 400
+    if month <= 2 { year += 1 }
+    return year * 10000 + month * 100 + doy - (153 * mp + 2) / 5 + 1
+}
+
+// Sunday is 0.
+pub func int weekday(day: int) { return (day + 4) % 7 }
+
+func int weekday_word(w: &str) {
+    if one_of(w, "domingo|sunday") { return 0 }
+    if one_of(w, "segunda|segundafeira|monday") { return 1 }
+    if one_of(w, "terca|tercafeira|tuesday") { return 2 }
+    if one_of(w, "quarta|quartafeira|wednesday") { return 3 }
+    if one_of(w, "quinta|quintafeira|thursday") { return 4 }
+    if one_of(w, "sexta|sextafeira|friday") { return 5 }
+    if one_of(w, "sabado|saturday") { return 6 }
+    return 0 - 1
+}
+
+pub func int month_word(w: &str) {
+    if one_of(w, "janeiro|january") { return 1 }
+    if one_of(w, "fevereiro|february") { return 2 }
+    if one_of(w, "marco|march") { return 3 }
+    if one_of(w, "abril|april") { return 4 }
+    if one_of(w, "maio|may") { return 5 }
+    if one_of(w, "junho|june") { return 6 }
+    if one_of(w, "julho|july") { return 7 }
+    if one_of(w, "agosto|august") { return 8 }
+    if one_of(w, "setembro|september") { return 9 }
+    if one_of(w, "outubro|october") { return 10 }
+    if one_of(w, "novembro|november") { return 11 }
+    if one_of(w, "dezembro|december") { return 12 }
+    return 0 - 1
+}
+
+pub func int days_in_month(year: int, month: int) {
+    next = if month == 12 { day_number(year + 1, 1, 1) } else { day_number(year, month + 1, 1) }
+    return next - day_number(year, month, 1)
+}
+
+// The next time that this day of the month comes; month 0 is this one or the next.
+func int coming(day: int, month: int, today: int) {
+    date = calendar_date(today)
+    mut year = date / 10000
+    mut m = if month > 0 { month } else { date / 100 % 100 }
+    if day < 1 || m > 12 { return 0 - 1 }
+    mut tries = 0
+    while tries < 9 {
+        if day <= days_in_month(year, m) {
+            found = day_number(year, m, day)
+            if found >= today { return found }
+        }
+        if month > 0 {
+            year += 1
+        } else {
+            m += 1
+            if m > 12 {
+                m = 1
+                year += 1
+            }
+        }
+        tries += 1
+    }
+    return 0 - 1
+}
+
+// "15th" as well as "15".
+func int day_of_month(text: &str, i: int) {
+    w = word(text, i)
+    n = leading_number(w)
+    if n >= 1 && n <= 31 && one_of(after_digits(w), "th|st|nd|rd|o") { return n }
+    m = number_at(text, i)
+    if m >= 1 && m <= 31 { return m }
+    if one_of(w, "primeiro|first") { return 1 }
+    return 0 - 1
+}
+
+func void mark(used: &mut Vec<int>, from: int, to: int) {
+    for i in from..to {
+        if i >= 0 && i < used.len() { used[i] = 1 }
+    }
+}
+
+// Where the word for the part of the day is, in "da tarde" or "in the morning" from word i.
+func int half_word(text: &str, i: int) {
+    mut at = i
+    if one_of(word(text, at), "da|de|a|in|at|por") { at += 1 }
+    if word(text, at) == "the" { at += 1 }
+    return at
+}
+
+// 1 for the afternoon or the night, 0 for the morning, -1 when it was not said.
+func int half_of_day(text: &str, i: int) {
+    w = word(text, half_word(text, i))
+    if one_of(w, "tarde|noite|afternoon|evening|night|pm|tardinha") { return 1 }
+    if one_of(w, "manha|madrugada|morning|am") { return 0 }
+    return 0 - 1
+}
+
+// Fills `used` with one number for each word, 1 when it is part of a date or a time: the
+// rest is what the request is about. Three more follow: the day, the minute and the seconds
+// from now, each -1 when it was not said.
+pub func void find_when(text: str, today: int, now: int, used: &mut Vec<int>) {
+    n = word_count(text)
+    used.clear()
+    for i in 0..n { used.push(0) }
+    mut day = 0 - 1
+    mut minute = 0 - 1
+    mut seconds = 0 - 1
+    mut half = 0 - 1
+    mut said_half = false
+    mut i = 0
+    while i < n {
+        w = word(text, i)
+        next = word(text, i + 1)
+        before = if i > 0 { word(text, i - 1) } else { "" }
+        mut length = 0
+        mut number = number_at(text, i)
+        span = number_length(text, i)
+        unit = if number >= 0 { word(text, i + span) } else { "" }
+
+        if one_of(w, "hoje|today") {
+            day = today
+            length = 1
+        } else if one_of(w, "tonight") {
+            day = today
+            said_half = true
+            half = 1
+            length = 1
+        } else if one_of(w, "amanha|tomorrow") {
+            day = today + 1
+            length = 1
+            if one_of(before, "de|after") && i > 1 && one_of(word(text, i - 2), "depois|day") {
+                day = today + 2
+                mark(used, i - 2, i)
+            }
+            if before == "after" && i > 3 && word(text, i - 2) == "day" { mark(used, i - 3, i) }
+        } else if weekday_word(w) >= 0 {
+            ahead = (weekday_word(w) - weekday(today) + 7) % 7
+            day = today + if ahead == 0 { 7 } else { ahead }
+            length = 1
+            if next == "feira" { length = 2 }
+            if word(text, i + length) == "que" && word(text, i + length + 1) == "vem" { length += 2 }
+        } else if one_of(w, "dia|the") && day_of_month(text, i + 1) > 0 {
+            number = day_of_month(text, i + 1)
+            length = 1 + number_length(text, i + 1)
+            mut month = 0
+            if one_of(word(text, i + length), "de|of") && month_word(word(text, i + length + 1)) > 0 {
+                month = month_word(word(text, i + length + 1))
+                length += 2
+            }
+            day = coming(number, month, today)
+        } else if day_of_month(text, i) > 0 && one_of(unit, "de|of") && month_word(word(text, i + span + 1)) > 0 {
+            day = coming(day_of_month(text, i), month_word(word(text, i + span + 1)), today)
+            length = span + 2
+        } else if month_word(w) > 0 && day_of_month(text, i + 1) > 0 {
+            day = coming(day_of_month(text, i + 1), month_word(w), today)
+            length = 1 + number_length(text, i + 1)
+        } else if leading_number(w) >= 0 && find_byte_of(w, 47) > 0 {
+            split = find_byte_of(w, 47)
+            month = number_after(w, split)
+            if leading_number(w) >= 1 && leading_number(w) <= 31 && month >= 1 && month <= 12 {
+                day = coming(leading_number(w), month, today)
+                length = 1
+            }
+        } else if leading_number(w) >= 0 && find_byte_of(w, 58) > 0 {
+            number = leading_number(w)
+            minutes = number_after(w, find_byte_of(w, 58))
+            if number < 24 && minutes < 60 {
+                minute = number * 60 + minutes
+                length = 1
+                if one_of(next, "h|horas|hora") { length = 2 }
+            }
+        } else if leading_number(w) >= 0 && leading_number(w) < 24 && one_of(only_letters(w), "h|hs|am|pm|hmin") {
+            minute = leading_number(w) * 60
+            rest = after_digits(w)
+            if rest.byte_len() > 1 && rest.byte_at(0) == 104 && leading_number(tail_of(rest)) >= 0 {
+                minute += leading_number(tail_of(rest)) % 60
+            }
+            if rest == "pm" { half = 1 }
+            if rest == "am" { half = 0 }
+            said_half = said_half || rest == "pm" || rest == "am"
+            length = 1
+        } else if (w == "meio" && next == "dia") || one_of(w, "meiodia|noon") {
+            // plain keeps hyphenated words in one slot, removing the hyphen.
+            minute = 720
+            length = if w == "meio" { 2 } else { 1 }
+            if before == "ao" { mark(used, i - 1, i) }
+        } else if (w == "meia" && next == "noite") || one_of(w, "meianoite|midnight") {
+            minute = 0
+            length = if w == "meia" { 2 } else { 1 }
+            if day < 0 { day = today + 1 }
+        } else if number >= 0 && one_of(unit, "minuto|minutos|min|mins|minute|minutes|segundo|segundos|second|seconds|hora|horas|hour|hours") {
+            ahead = one_of(before, "em|in|for|por") || (before == "a" && i > 1 && word(text, i - 2) == "daqui")
+            in_hours = one_of(unit, "hora|horas|hour|hours")
+            clock = in_hours && one_of(before, "as|a|at|das") && !ahead
+            length = span + 1
+            if clock {
+                minute = (number % 24) * 60
+            } else {
+                scale = if in_hours { 3600 } else if one_of(unit, "segundo|segundos|second|seconds") { 1 } else { 60 }
+                if seconds < 0 { seconds = 0 }
+                seconds += number * scale
+                if ahead && before == "a" { mark(used, i - 2, i) }
+                if ahead { mark(used, i - 1, i) }
+            }
+            // "e meia", "e 15", "and a half"
+            after = i + length
+            if one_of(word(text, after), "e|and") {
+                extra = number_at(text, after + 1)
+                if word(text, after + 1) == "meia" || (word(text, after + 1) == "a" && word(text, after + 2) == "half") {
+                    if clock { minute += 30 } else { seconds += if in_hours { 1800 } else { 30 } }
+                    length += if word(text, after + 1) == "meia" { 2 } else { 3 }
+                } else if clock && extra > 0 && extra < 60 {
+                    minute += extra
+                    length += 1 + number_length(text, after + 1)
+                    if one_of(word(text, i + length), "minutos|minutes") { length += 1 }
+                } else if !clock && extra > 0 {
+                    length += 1
+                }
+            }
+        } else if number >= 0 && number < 24 && one_of(before, "as|at|a") {
+            minute = number * 60
+            length = span
+            if number_word_minutes(text, i) > 0 {
+                minute += number_word_minutes(text, i)
+                length = 1 + if word(text, i + 1) == "e" { 1 + number_length(text, i + 2) } else { number_length(text, i + 1) }
+            } else if word(text, i + length) == "e" && word(text, i + length + 1) == "meia" {
+                minute += 30
+                length += 2
+            }
+            if word(text, i + length) == "oclock" { length += 1 }
+        } else if one_of(w, "da|de|a|in") || one_of(w, "pm|am") {
+            // "amanha de manha", "sexta a noite"
+            if half_of_day(text, i) >= 0 {
+                half = half_of_day(text, i)
+                said_half = true
+                length = half_word(text, i) + 1 - i
+            }
+        }
+        if length > 0 {
+            mark(used, i, i + length)
+            // The little words that lead to it.
+            if i > 0 && one_of(before, "as|at|on|na|no|para|pra|a|nesta|nessa|neste|proxima|proximo|next|this|das|the|esta|essa") {
+                mark(used, i - 1, i)
+            }
+            i += length
+        } else {
+            i += 1
+        }
+    }
+    if minute >= 0 {
+        if said_half && half == 1 && minute < 720 { minute += 720 }
+        if said_half && half == 0 && minute >= 720 && minute < 780 { minute -= 720 }
+        // "às 3" for an appointment is in the afternoon.
+        if !said_half && minute >= 60 && minute < 420 { minute += 720 }
+        if day < 0 { day = if minute > now { today } else { today + 1 } }
+    }
+    used.push(day)
+    used.push(minute)
+    used.push(seconds)
+}
+
+func int find_byte_of(w: &str, c: int) {
+    for i in 0..w.byte_len() {
+        if w.byte_at(i) == c { return i }
+    }
+    return 0 - 1
+}
+
+func int number_after(w: &str, at: int) {
+    mut n = 0
+    mut i = at + 1
+    while i < w.byte_len() && w.byte_at(i) >= 48 && w.byte_at(i) <= 57 && i < at + 5 {
+        n = n * 10 + w.byte_at(i) - 48
+        i += 1
+    }
+    return n
+}
+
+// "h" for "h30".
+func str only_letters(w: &str) {
+    rest = after_digits(w)
+    if rest.byte_len() > 1 && rest.byte_at(0) == 104 && rest.byte_at(1) >= 48 && rest.byte_at(1) <= 57 { return "h" }
+    return rest
+}
+
+func str tail_of(w: &str) {
+    if w.byte_len() < 2 { return "" }
+    if w.byte_len() == 2 { return digits_text(w.byte_at(1) - 48, 0 - 1) }
+    return digits_text(w.byte_at(1) - 48, w.byte_at(2) - 48)
+}
+
+func str digits_text(a: int, b: int) {
+    if a < 0 || a > 9 { return "" }
+    if b < 0 || b > 9 { return decimal(a) }
+    return decimal(a) + decimal(b)
+}
+
+// Minutes said after the hour: "3 e 15", "three thirty". 0 when there are none.
+func int number_word_minutes(text: &str, i: int) {
+    if leading_number(word(text, i)) < 0 && number_length(text, i) > 1 { return 0 }
+    at = if word(text, i + 1) == "e" { i + 2 } else { i + 1 }
+    n = number_at(text, at)
+    if n >= 5 && n < 60 { return n }
+    return 0
+}
+
+// "hoje", "amanhã", "sexta" or "3 de março".
+pub func str say_day(day: int, today: int, lang: int) {
+    if day == today { return if lang == 0 { "hoje" } else { "today" } }
+    if day == today + 1 { return if lang == 0 { "amanhã" } else { "tomorrow" } }
+    if day > today && day < today + 7 {
+        return weekday_name(weekday(day), lang)
+    }
+    date = calendar_date(day)
+    month = month_name(date / 100 % 100, lang)
+    if lang == 0 { return "dia " + decimal(date % 100) + " de " + month }
+    return month + " " + decimal(date % 100)
+}
+
+pub func str say_time(minute: int, lang: int) {
+    hour = minute / 60
+    rest = minute % 60
+    if lang == 0 {
+        if rest == 0 { return decimal(hour) + "h" }
+        return decimal(hour) + "h" + two_digits(rest)
+    }
+    twelve = if hour % 12 == 0 { 12 } else { hour % 12 }
+    half = if hour < 12 { " AM" } else { " PM" }
+    if rest == 0 { return decimal(twelve) + half }
+    return decimal(twelve) + ":" + two_digits(rest) + half
+}
+
+pub func str weekday_name(index: int, lang: int) {
+    if index == 0 { return if lang == 0 { "domingo" } else { "Sunday" } }
+    if index == 1 { return if lang == 0 { "segunda" } else { "Monday" } }
+    if index == 2 { return if lang == 0 { "terça" } else { "Tuesday" } }
+    if index == 3 { return if lang == 0 { "quarta" } else { "Wednesday" } }
+    if index == 4 { return if lang == 0 { "quinta" } else { "Thursday" } }
+    if index == 5 { return if lang == 0 { "sexta" } else { "Friday" } }
+    return if lang == 0 { "sábado" } else { "Saturday" }
+}
+
+pub func str month_name(month: int, lang: int) {
+    if month == 1 { return if lang == 0 { "janeiro" } else { "January" } }
+    if month == 2 { return if lang == 0 { "fevereiro" } else { "February" } }
+    if month == 3 { return if lang == 0 { "março" } else { "March" } }
+    if month == 4 { return if lang == 0 { "abril" } else { "April" } }
+    if month == 5 { return if lang == 0 { "maio" } else { "May" } }
+    if month == 6 { return if lang == 0 { "junho" } else { "June" } }
+    if month == 7 { return if lang == 0 { "julho" } else { "July" } }
+    if month == 8 { return if lang == 0 { "agosto" } else { "August" } }
+    if month == 9 { return if lang == 0 { "setembro" } else { "September" } }
+    if month == 10 { return if lang == 0 { "outubro" } else { "October" } }
+    if month == 11 { return if lang == 0 { "novembro" } else { "November" } }
+    return if lang == 0 { "dezembro" } else { "December" }
+}
+
+// "1h30", "10 minutos".
+pub func str say_length(seconds: int, lang: int) {
+    hours = seconds / 3600
+    minutes = seconds % 3600 / 60
+    rest = seconds % 60
+    mut out = ""
+    if hours > 0 { out = decimal(hours) + plural(hours, " hora", " hour", lang) }
+    if minutes > 0 { out = joined(out, decimal(minutes) + plural(minutes, " minuto", " minute", lang), lang) }
+    if rest > 0 { out = joined(out, decimal(rest) + plural(rest, " segundo", " second", lang), lang) }
+    return out
+}
+
+func str plural(n: int, pt: &str, en: &str, lang: int) {
+    one = if lang == 0 { "" + pt } else { "" + en }
+    if n == 1 { return one }
+    return one + "s"
+}
+
+func str joined(a: &str, b: &str, lang: int) {
+    if a == "" { return "" + b }
+    if lang == 0 { return a + " e " + b }
+    return a + " and " + b
+}

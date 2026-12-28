@@ -1,0 +1,190 @@
+// The colors, the texts in two languages and the small pieces that every screen is made of.
+// Included by app.mika, which has the functions of host.mika.
+
+// uikit/native.h
+const TEXT: int = 1
+const BUTTON: int = 2
+const TOGGLE: int = 3
+const SLIDER: int = 4
+const INPUT: int = 5
+const IMAGE: int = 6
+const SCROLL: int = 9
+const TEXTAREA: int = 32
+const GLASS: int = 64
+const RECTANGLE: int = 70
+const MOUSE_AREA: int = 71
+const SPINNER: int = 92
+const CENTER: int = 1
+const RIGHT: int = 2
+const WRAP: int = 4
+const MARKDOWN: int = 12
+const CONTAIN: int = 0
+const COVER: int = 1
+const WINDOW: int = 0 - 1
+
+const WHITE: int = 0xFFFFFFFF
+const BLUE: int = 0xFF4C62FF
+const RED: int = 0xFFE5484D
+const GREEN: int = 0xFF2E9E6B
+const ORANGE: int = 0xFFE08A2E
+const VIOLET: int = 0xFF7C5CE0
+const GRAY: int = 0xFF6B7690
+const TILE: int = 0xFF2A3350
+
+static mut ENGLISH: bool = false
+static mut DARK: bool = true
+static mut SHOWN: int = 0 - 1 // the screen that the phone has now
+
+func str t(pt: &str, en: &str) {
+    if ENGLISH { return "" + en }
+    return "" + pt
+}
+
+func int paper() { return if DARK { 0xFF0E1220 } else { 0xFFF5F7FA } }
+func int side_paper() { return if DARK { 0xFF090C16 } else { 0xFFE9EDF4 } }
+// What Mocida paints fields with, so that a field in a card of this color has no edges.
+func int surface() { return if DARK { 0xFF202C40 } else { 0xFFFFFFFF } }
+func int bubble() { return if DARK { 0xFF26314A } else { 0xFFE1E7F5 } }
+func int code_paper() { return if DARK { 0xFF090C16 } else { 0xFFE9EDF4 } }
+func int ink() { return if DARK { 0xFFF1F5FB } else { 0xFF182436 } }
+func int muted() { return if DARK { 0xFF9AA8C2 } else { 0xFF52627A } }
+func int hairline() { return if DARK { 0xFF33415C } else { 0xFFDDE3EC } }
+// A tone of the ink over glass.
+func int veil() { return if DARK { 0x24F1F5FB } else { 0x16182436 } }
+func int accent() { return if DARK { 0xFF9FB0FF } else { BLUE } }
+
+func int width() {
+    w = UINativeApp_Width()
+    return if w > 0 { w } else { 390 }
+}
+
+func int height() {
+    h = UINativeApp_Height()
+    return if h > 0 { h } else { 760 }
+}
+
+// The language and the theme may have changed in the settings or in the phone.
+func void read_look() {
+    ENGLISH = luna_language() == 1
+    theme = luna_number("theme", 0)
+    DARK = theme == 1 || (theme == 0 && luna_dark() == 1)
+}
+
+func void begin_view(material: int) {
+    read_look()
+    UINativeApp_Begin("MoonFall", 390, 760, if DARK { 2 } else { 0 })
+    UINativeApp_Material(material)
+}
+
+// The next state of the same screen keeps its fields and lists; another one fades in.
+func void end_view(screen: int) {
+    if SHOWN == screen {
+        UINativeApp_Renew()
+        return
+    }
+    SHOWN = screen
+    UINativeApp_Animate(180)
+    UINativeApp_Show()
+    return
+}
+
+func int fill(parent: int, color: int, radius: int, x: int, y: int, w: int, h: int) {
+    id = UINativeApp_Add(RECTANGLE, parent, "")
+    UINativeApp_Fill(id, 1, color, 0, radius)
+    UINativeApp_Place(id, x, y, w, h)
+    return id
+}
+
+func int label(parent: int, text: &str, size: int, bold: int, color: int, style: int) {
+    id = UINativeApp_Add(TEXT, parent, text)
+    UINativeApp_Font(id, size, bold)
+    UINativeApp_Color(id, color)
+    UINativeApp_Value(id, style)
+    return id
+}
+
+func int line(parent: int, text: &str, size: int, bold: int, color: int, style: int, x: int, y: int, w: int) {
+    id = label(parent, text, size, bold, color, style)
+    UINativeApp_Place(id, x, y, if w > 0 { w } else { 1 }, size + 8)
+    return id
+}
+
+// Text that wraps, and where what comes under it starts.
+func int paragraph(parent: int, text: &str, size: int, bold: int, color: int, style: int, x: int, y: int, w: int) {
+    id = label(parent, text, size, bold, color, style)
+    h = UINativeApp_TextHeight(id, w)
+    UINativeApp_Place(id, x, y, w, h)
+    return y + h
+}
+
+// An SF Symbol.
+func int icon(parent: int, name: &str, color: int, x: int, y: int, size: int) {
+    id = UINativeApp_Add(IMAGE, parent, "")
+    UINativeApp_Asset(id, "system:" + name, CONTAIN)
+    UINativeApp_Color(id, color)
+    UINativeApp_Place(id, x, y, size, size)
+    return id
+}
+
+func int picture(parent: int, name: &str, x: int, y: int, size: int) {
+    id = UINativeApp_Add(IMAGE, parent, "")
+    UINativeApp_Asset(id, luna_asset(name), CONTAIN)
+    UINativeApp_Place(id, x, y, size, size)
+    return id
+}
+
+// A place to touch; name is what VoiceOver says.
+func int area(parent: int, name: &str, tag: int, radius: int, x: int, y: int, w: int, h: int) {
+    id = UINativeApp_Add(MOUSE_AREA, parent, name)
+    UINativeApp_Range(id, radius, 0)
+    UINativeApp_Tag(id, tag)
+    UINativeApp_Place(id, x, y, w, h)
+    return id
+}
+
+func int icon_button(parent: int, name: &str, says: &str, color: int, tag: int, x: int, y: int) {
+    icon(parent, name, color, x + 12, y + 12, 20)
+    return area(parent, says, tag, 22, x, y, 44, 44)
+}
+
+// Liquid Glass over what was added before it.
+func int glass(radius: int, x: int, y: int, w: int, h: int) {
+    id = UINativeApp_Add(GLASS, WINDOW, "")
+    UINativeApp_Glass(id, radius, 0)
+    UINativeApp_Place(id, x, y, w, h)
+    return id
+}
+
+func int glass_button(name: &str, says: &str, tag: int, x: int, y: int) {
+    glass(22, x, y, 44, 44)
+    return icon_button(WINDOW, name, says, ink(), tag, x, y)
+}
+
+// What scrolls goes out of sight on its way under the bars.
+func void fade(x: int, y: int, w: int, h: int, up: bool) {
+    id = UINativeApp_Add(RECTANGLE, WINDOW, "")
+    clear = paper() - 0xFF000000
+    UINativeApp_Fill(id, 2, if up { paper() } else { clear }, if up { clear } else { paper() }, 0)
+    UINativeApp_Place(id, x, y, w, h)
+}
+
+// The ground of a title: the text that passes under it does not mix with it.
+func void top_bar(x: int, y: int, w: int) {
+    fill(WINDOW, paper(), 0, x, y, w, 34)
+    fade(x, y + 34, w, 34, true)
+}
+
+func int scroll(parent: int, x: int, y: int, w: int, h: int) {
+    id = UINativeApp_Add(SCROLL, parent, "")
+    UINativeApp_Place(id, x, y, w, if h > 0 { h } else { 1 })
+    UINativeApp_Document(id, 1)
+    return id
+}
+
+// mood * 32 + tick are the frames that the desktop app also draws.
+func str luna_frame(mood: int, speaking: bool, tick: int) {
+    if speaking { return "luna/talk-" + decimal(tick % 8) + ".png" }
+    frame = mood * 32 + tick % 32
+    zeros = if frame < 10 { "00" } else if frame < 100 { "0" } else { "" }
+    return "luna/motion-" + zeros + decimal(frame) + ".png"
+}

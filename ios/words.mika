@@ -1,0 +1,257 @@
+// Text as a list of words. Speech arrives as one line; every function counts words from 0.
+// `plain` is for recognizing: lower case, without accents or punctuation. `tidy` is for
+// showing. Both keep the same number of words, so an index is good for either.
+import { utf8_from_bytes } from @text_data
+
+func bool is_space(c: int) { return c == 32 || c == 10 || c == 9 || c == 13 }
+func bool is_digit(c: int) { return c >= 48 && c <= 57 }
+
+pub func str tidy(text: &str) {
+    mut out: Vec<int> = []
+    mut gap = false
+    for i in 0..text.byte_len() {
+        c = text.byte_at(i)
+        if is_space(c) {
+            gap = out.len() > 0
+        } else {
+            if gap { out.push(32) }
+            gap = false
+            out.push(c)
+        }
+    }
+    return utf8_from_bytes(out).unwrap()
+}
+
+// The second byte of a Latin letter with an accent, in UTF-8 after 0xC3; 0 for the others.
+func int base_letter(second: int) {
+    c = if second >= 160 { second - 32 } else { second }
+    if c >= 128 && c <= 133 { return 97 }
+    if c == 135 { return 99 }
+    if c >= 136 && c <= 139 { return 101 }
+    if c >= 140 && c <= 143 { return 105 }
+    if c == 145 { return 110 }
+    if c >= 146 && c <= 150 { return 111 }
+    if c >= 153 && c <= 156 { return 117 }
+    return 0
+}
+
+pub func str plain(tidied: &str) {
+    mut out: Vec<int> = []
+    size = tidied.byte_len()
+    mut letters = 0
+    mut i = 0
+    while i < size {
+        c = tidied.byte_at(i)
+        mut keep = 0
+        if c == 32 {
+            // A word made only of punctuation still counts.
+            if letters == 0 { out.push(95) }
+            out.push(32)
+            letters = 0
+        } else if c >= 65 && c <= 90 {
+            keep = c + 32
+        } else if (c >= 97 && c <= 122) || is_digit(c) {
+            keep = c
+        } else if c == 195 && i + 1 < size {
+            keep = base_letter(tidied.byte_at(i + 1))
+            i += 1
+        } else if (c == 58 || c == 47) && i > 0 && i + 1 < size {
+            // 15:30 and 3/12
+            if is_digit(tidied.byte_at(i - 1)) && is_digit(tidied.byte_at(i + 1)) { keep = c }
+        }
+        if keep > 0 {
+            out.push(keep)
+            letters += 1
+        }
+        i += 1
+    }
+    if letters == 0 && size > 0 { out.push(95) }
+    return utf8_from_bytes(out).unwrap()
+}
+
+pub func int word_count(text: &str) {
+    if text.byte_len() == 0 { return 0 }
+    mut n = 1
+    for i in 0..text.byte_len() {
+        if text.byte_at(i) == 32 { n += 1 }
+    }
+    return n
+}
+
+// Words from..to, without `to`.
+pub func str words(text: &str, from: int, to: int) {
+    mut out: Vec<int> = []
+    mut at = 0
+    for i in 0..text.byte_len() {
+        c = text.byte_at(i)
+        if c == 32 { at += 1 }
+        if at >= from && at < to && !(c == 32 && at == from) { out.push(c) }
+    }
+    return utf8_from_bytes(out).unwrap()
+}
+
+pub func str word(text: &str, index: int) {
+    return words(text, index, index + 1)
+}
+
+// Is `text` one of the choices in "a|b|c"?
+pub func bool one_of(text: &str, choices: &str) {
+    n = text.byte_len()
+    size = choices.byte_len()
+    if n == 0 { return false }
+    mut start = 0
+    mut i = 0
+    while i <= size {
+        if i == size || choices.byte_at(i) == 124 {
+            if i - start == n {
+                mut k = 0
+                while k < n && text.byte_at(k) == choices.byte_at(start + k) { k += 1 }
+                if k == n { return true }
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    return false
+}
+
+// The first word from `from` on that is one of the choices, or -1.
+pub func int find_word(text: &str, choices: &str, from: int) {
+    n = word_count(text)
+    mut i = from
+    while i < n {
+        if one_of(word(text, i), choices) { return i }
+        i += 1
+    }
+    return 0 - 1
+}
+
+pub func bool has(text: &str, choices: &str) { return find_word(text, choices, 0) >= 0 }
+
+// Drops the punctuation that dictation leaves at the end.
+pub func str clean(text: &str) {
+    mut end = text.byte_len()
+    while end > 0 {
+        c = text.byte_at(end - 1)
+        if !(c == 46 || c == 44 || c == 33 || c == 63 || c == 59 || c == 58 || c == 32) { break }
+        end -= 1
+    }
+    mut out: Vec<int> = []
+    for i in 0..end { out.push(text.byte_at(i)) }
+    return utf8_from_bytes(out).unwrap()
+}
+
+// First letter in capitals, for a title.
+pub func str title(text: &str) {
+    mut out: Vec<int> = []
+    for i in 0..text.byte_len() {
+        c = text.byte_at(i)
+        first = i == 0 && c >= 97 && c <= 122
+        accent = i == 1 && text.byte_at(0) == 195 && c >= 160
+        out.push(if first || accent { c - 32 } else { c })
+    }
+    return utf8_from_bytes(out).unwrap()
+}
+
+func void push_digits(out: &mut Vec<int>, value: int) {
+    if value > 9 { push_digits(out, value / 10) }
+    out.push(value % 10 + 48)
+}
+
+pub func str decimal(value: int) {
+    mut out: Vec<int> = []
+    if value < 0 {
+        out.push(45)
+        push_digits(&mut out, 0 - value)
+    } else {
+        push_digits(&mut out, value)
+    }
+    return utf8_from_bytes(out).unwrap()
+}
+
+pub func str two_digits(value: int) {
+    if value < 10 { return "0" + decimal(value) }
+    return decimal(value)
+}
+
+// The digits at the start of a word, or -1.
+pub func int leading_number(text: &str) {
+    mut n = 0
+    mut i = 0
+    while i < text.byte_len() && i < 9 && is_digit(text.byte_at(i)) {
+        n = n * 10 + text.byte_at(i) - 48
+        i += 1
+    }
+    if i == 0 { return 0 - 1 }
+    return n
+}
+
+pub func int digit_count(text: &str) {
+    mut n = 0
+    for i in 0..text.byte_len() {
+        if is_digit(text.byte_at(i)) { n += 1 }
+    }
+    return n
+}
+
+// What follows the leading digits: "h30" in "15h30".
+pub func str after_digits(text: &str) {
+    mut out: Vec<int> = []
+    mut in_digits = true
+    for i in 0..text.byte_len() {
+        c = text.byte_at(i)
+        if !is_digit(c) { in_digits = false }
+        if !in_digits { out.push(c) }
+    }
+    return utf8_from_bytes(out).unwrap()
+}
+
+func int number_word(w: &str) {
+    if one_of(w, "um|uma|one|an") { return 1 }
+    if one_of(w, "dois|duas|two") { return 2 }
+    if one_of(w, "tres|three") { return 3 }
+    if one_of(w, "quatro|four") { return 4 }
+    if one_of(w, "cinco|five") { return 5 }
+    if one_of(w, "seis|six") { return 6 }
+    if one_of(w, "sete|seven") { return 7 }
+    if one_of(w, "oito|eight") { return 8 }
+    if one_of(w, "nove|nine") { return 9 }
+    if one_of(w, "dez|ten") { return 10 }
+    if one_of(w, "onze|eleven") { return 11 }
+    if one_of(w, "doze|twelve") { return 12 }
+    if one_of(w, "treze|thirteen") { return 13 }
+    if one_of(w, "quatorze|catorze|fourteen") { return 14 }
+    if one_of(w, "quinze|fifteen") { return 15 }
+    if one_of(w, "dezesseis|sixteen") { return 16 }
+    if one_of(w, "dezessete|seventeen") { return 17 }
+    if one_of(w, "dezoito|eighteen") { return 18 }
+    if one_of(w, "dezenove|nineteen") { return 19 }
+    if one_of(w, "vinte|twenty") { return 20 }
+    if one_of(w, "trinta|thirty") { return 30 }
+    if one_of(w, "quarenta|forty") { return 40 }
+    if one_of(w, "cinquenta|fifty") { return 50 }
+    return 0 - 1
+}
+
+// The number that starts at word i, in digits or in full, or -1.
+pub func int number_at(text: &str, i: int) {
+    w = word(text, i)
+    n = leading_number(w)
+    if n >= 0 { return if after_digits(w) == "" { n } else { 0 - 1 } }
+    tens = number_word(w)
+    if tens >= 20 {
+        joined = if word(text, i + 1) == "e" { i + 2 } else { i + 1 }
+        unit = number_word(word(text, joined))
+        if unit > 0 && unit < 10 { return tens + unit }
+    }
+    return tens
+}
+
+// How many words number_at used.
+pub func int number_length(text: &str, i: int) {
+    if leading_number(word(text, i)) >= 0 { return 1 }
+    tens = number_word(word(text, i))
+    if tens < 20 { return 1 }
+    if number_at(text, i) == tens { return 1 }
+    return if word(text, i + 1) == "e" { 3 } else { 2 }
+}

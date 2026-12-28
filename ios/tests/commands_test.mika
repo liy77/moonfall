@@ -1,0 +1,88 @@
+import { tidy, plain } from "../words.mika"
+import { day_number } from "../when.mika"
+import { kind, person, message, subject, object, photo_words, photo_labels, sum_part, by_whatsapp } from "../commands.mika"
+
+func void show(text: &str) {
+    t = tidy(text)
+    p = plain(&t)
+    today = day_number(2026, 12, 28)
+    k = kind(&p)
+    if k == 1 {
+        println("${text} => CALL [${person(&p, &t)}]")
+        return
+    }
+    if k == 2 {
+        println("${text} => MESSAGE [${person(&p, &t)}] [${message(&p, &t)}] ${by_whatsapp(&p)}")
+        return
+    }
+    if k == 3 || k == 5 {
+        println("${text} => ${k} [${subject(&p, &t, today, 600)}]")
+        return
+    }
+    if k == 7 {
+        println("${text} => PHOTOS [${photo_words(&p, today, 600)}]")
+        return
+    }
+    if k == 19 {
+        println("${text} => SUM ${sum_part(&p, 0)} ${sum_part(&p, 1)} ${sum_part(&p, 2)}")
+        return
+    }
+    if k >= 11 && k <= 14 {
+        println("${text} => ${k} [${object(&p, &t)}]")
+        return
+    }
+    println("${text} => ${k}")
+}
+
+func main() {
+    show("Luna, liga para a minha mãe por favor.")
+    show("Ligue pro João da Silva")
+    show("liga para 11 98765-4321")
+    show("faz uma ligação para o Pedro")
+    show("make a call to Anna")
+    show("call Dr. Smith now")
+    show("liga")
+    show("liga a lanterna")
+    show("apaga a lanterna")
+    show("manda mensagem para a Ana dizendo que vou chegar atrasado.")
+    show("manda um WhatsApp pro Pedro dizendo cheguei")
+    show("avisa a Maria que o jantar é às oito")
+    show("text Bob saying I'm on my way")
+    show("send a message to Bob saying hello there")
+    show("manda mensagem para o Carlos")
+    show("agenda dentista amanhã às 3 da tarde")
+    show("marca uma reunião com o João na sexta às 15h30 na minha agenda")
+    show("cria um evento jantar com a Júlia dia 15 às oito da noite")
+    show("schedule lunch with Kate tomorrow at noon")
+    show("o que eu tenho amanhã?")
+    show("mostra minha agenda de hoje")
+    show("what do I have tomorrow")
+    show("me lembra de comprar pão amanhã às 9")
+    show("lembrete tomar remédio daqui a 20 minutos")
+    show("remind me to call the bank tomorrow at 10")
+    show("timer de 10 minutos")
+    show("me acorda às 7 da manhã")
+    show("procura fotos do meu cachorro na praia")
+    show("me mostra as fotos de dezembro de 2024")
+    show("acha a foto da nota fiscal")
+    show("show me pictures of my cat")
+    show("tira uma foto")
+    show("como chego no Parque Ibirapuera?")
+    show("me leva para a Avenida Paulista")
+    show("abre o YouTube")
+    show("toca Legião Urbana")
+    show("pesquisa receita de bolo de cenoura")
+    show("que horas são?")
+    show("que dia é hoje?")
+    show("quanto tem de bateria")
+    show("coloca o brilho em 50")
+    show("quanto é 12 vezes 8?")
+    show("quanto é vinte e cinco mais dez")
+    show("para")
+    show("tchau Luna")
+    show("o que você sabe fazer?")
+    show("oi Luna")
+    show("Luna")
+    show("qual a capital da França")
+    println(photo_labels("cachorro"))
+}

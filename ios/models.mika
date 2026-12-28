@@ -1,0 +1,140 @@
+// The models that Luna can ask: the text providers of the desktop app (host/roster.mika,
+// host/services.mika and host/models.mika), in the same order, with the same default models and
+// efforts. The ones that need a program or another app's screen, "Claude (sua assinatura)" and
+// the Decisão group, cannot exist on a phone. What is saved is the id.
+pub const PROVIDERS: int = 13
+pub const CHATGPT: int = 1
+pub const CUSTOM: int = 12
+
+pub func str provider_id(index: int) {
+    if index == 0 { return "grok" }
+    if index == 1 { return "chatgpt" }
+    if index == 2 { return "gemini" }
+    if index == 3 { return "anthropic" }
+    if index == 4 { return "openai" }
+    if index == 5 { return "openrouter" }
+    if index == 6 { return "deepseek" }
+    if index == 7 { return "groq" }
+    if index == 8 { return "moonshot" }
+    if index == 9 { return "fireworks" }
+    if index == 10 { return "ollama" }
+    if index == 11 { return "lmstudio" }
+    if index == 12 { return "custom" }
+    return ""
+}
+
+pub func int provider_at(id: &str) {
+    for i in 0..PROVIDERS {
+        if provider_id(i) == id { return i }
+    }
+    return 0 - 1
+}
+
+// ChatGPT and the custom address have a name in each language.
+pub func str provider_name(index: int) {
+    if index == 0 { return "Grok Build" }
+    if index == 2 { return "Google Gemini" }
+    if index == 3 { return "Anthropic" }
+    if index == 4 { return "OpenAI Compatible" }
+    if index == 5 { return "OpenRouter" }
+    if index == 6 { return "DeepSeek" }
+    if index == 7 { return "Groq" }
+    if index == 8 { return "Moonshot Kimi" }
+    if index == 9 { return "Fireworks" }
+    if index == 10 { return "Ollama" }
+    if index == 11 { return "LM Studio" }
+    return ""
+}
+
+pub func str provider_icon(index: int) {
+    if index == 1 { return "providers/openai.png" }
+    if index == 12 { return "providers/server.png" }
+    return "providers/" + provider_id(index) + ".png"
+}
+
+pub func str provider_base(index: int) {
+    if index == 0 { return "https://api.x.ai/v1" }
+    if index == 1 { return "https://api.openai.com/v1" }
+    if index == 2 { return "https://generativelanguage.googleapis.com/v1beta/openai" }
+    if index == 3 { return "https://api.anthropic.com/v1" }
+    if index == 4 { return "https://api.openai.com/v1" }
+    if index == 5 { return "https://openrouter.ai/api/v1" }
+    if index == 6 { return "https://api.deepseek.com" }
+    if index == 7 { return "https://api.groq.com/openai/v1" }
+    if index == 8 { return "https://api.moonshot.ai/v1" }
+    if index == 9 { return "https://api.fireworks.ai/inference/v1" }
+    return ""
+}
+
+// The page where a person makes a key.
+pub func str provider_keys(index: int) {
+    if index == 0 { return "https://console.x.ai" }
+    if index == 2 { return "https://aistudio.google.com/apikey" }
+    if index == 3 { return "https://platform.claude.com/settings/keys" }
+    if index == 4 { return "https://platform.openai.com/api-keys" }
+    if index == 5 { return "https://openrouter.ai/keys" }
+    if index == 6 { return "https://platform.deepseek.com/api_keys" }
+    if index == 7 { return "https://console.groq.com/keys" }
+    if index == 8 { return "https://platform.moonshot.ai/console/api-keys" }
+    if index == 9 { return "https://app.fireworks.ai/settings/users/api-keys" }
+    return ""
+}
+
+// Until the person picks another one. "" has to be picked.
+pub func str provider_model(index: int) {
+    if index == 0 { return "grok-4.7" }
+    if index == 1 { return "gpt-6.2-sol" }
+    if index == 2 { return "gemini-3.5-flash-lite" }
+    if index == 3 { return "claude-haiku-5-5" }
+    if index == 4 { return "gpt-6-luna" }
+    if index == 5 { return "deepseek/deepseek-v4.1-flash-1214" }
+    if index == 6 { return "deepseek-flash" }
+    if index == 8 { return "kimi-k3.2-flash" }
+    return ""
+}
+
+// The efforts a provider takes, one after the other. The first one, "", sends none: the model
+// uses its own, or does not reason at all on OpenRouter.
+pub func int efforts(index: int) {
+    if index == 0 || index == 2 { return 5 }
+    if index == 1 || index == 4 { return 6 }
+    if index == 3 || index == 5 || index == 8 { return 4 }
+    return 1
+}
+
+pub func str effort_id(index: int, choice: int) {
+    if choice <= 0 || choice >= efforts(index) { return "" }
+    // Where each list begins in none, minimal, low, medium, high, xhigh.
+    first = if index == 1 || index == 4 { 0 } else if index == 2 { 1 } else { 2 }
+    level = first + choice - 1
+    if level == 0 { return "none" }
+    if level == 1 { return "minimal" }
+    if level == 2 { return "low" }
+    if level == 3 { return "medium" }
+    if level == 4 { return "high" }
+    return "xhigh"
+}
+
+pub func str provider_effort(index: int) {
+    if index == 0 || index == 8 { return "low" }
+    if index == 4 { return "none" }
+    return ""
+}
+
+// How the server is asked: LUNA_WIRE_*.
+pub func int wire(index: int) {
+    if index == 3 { return 1 }
+    if index == 1 { return 2 }
+    return 0
+}
+
+// On a computer of the person or at an address of theirs.
+pub func bool has_address(index: int) { return index >= 10 }
+// A key, or the ChatGPT account.
+pub func bool needs_key(index: int) { return index < 10 }
+
+pub func str example_address(index: int) {
+    if index == 10 { return "http://192.168.0.10:11434/v1" }
+    if index == 11 { return "http://192.168.0.10:1234/v1" }
+    return "https://servidor/v1"
+}

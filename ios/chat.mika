@@ -1,0 +1,621 @@
+// The conversation, the list of conversations beside it, the voice screen and the photos.
+// Every change describes the whole screen again; Mocida keeps what stays the same.
+
+// static mut has only numbers: the texts of the program are in luna_hold.
+const TYPED: int = 0    // the composer
+const CARRY: int = 1    // a request that still needs an answer
+const BEFORE: int = 2   // the composer when dictation started
+const NAME: int = 3     // who to call or write to
+const BODY: int = 4
+const STATUS: int = 5
+const HEARD_TEXT: int = 6
+const REPLY: int = 7
+const PICTURE_PATH: int = 8
+const FIELD: int = 9    // the fields of the settings
+const SECOND_FIELD: int = 10
+const FAILED_KIND: int = 11
+
+const CHAT: int = 0
+const VOICE: int = 1
+const GRID: int = 2
+const VIEWER: int = 3
+const SETTINGS: int = 10 // and its pages after it
+
+// What is under the last message.
+const NOTHING: int = 0
+const CONTACTS: int = 1
+const PHOTO_ROW: int = 2
+const UNDO: int = 3
+const NEEDS_MODEL: int = 4
+
+// The sheet over the screen.
+const CHAT_SHEET: int = 1
+const TURN_SHEET: int = 2
+const DELETE_SHEET: int = 3
+const DELETE_ALL_SHEET: int = 4
+
+const TAG_MENU: int = 1
+const TAG_NEW: int = 2
+const TAG_TITLE: int = 3
+const TAG_COMPOSER: int = 4
+const TAG_MODEL: int = 5
+const TAG_MIC: int = 6
+const TAG_SEND: int = 7
+const TAG_CLOSE_SIDE: int = 8
+const TAG_SETTINGS: int = 9
+const TAG_OLDER: int = 10
+const TAG_RETRY: int = 11
+const TAG_COPY: int = 12
+const TAG_SPEAK: int = 13
+const TAG_SHARE: int = 14
+const TAG_UNDO: int = 15
+const TAG_ALL_PHOTOS: int = 16
+const TAG_BACK: int = 17
+const TAG_VOICE_MIC: int = 18
+const TAG_PHOTO_SHARE: int = 19
+const TAG_SHEET_CLOSE: int = 20
+const TAG_SHEET: int = 21 // up to 29, one for each line
+const TAG_IDEA: int = 30 // up to 39
+const TAG_LINE: int = 100 // the lines of luna_line
+const TAG_CHAT: int = 1000
+const TAG_TURN: int = 10000
+const TAG_CODE: int = 100000 // turn * 1000 + the block
+
+static mut SCREEN: int = 0
+static mut SIDE: bool = false
+static mut CLOSING: bool = false
+static mut SHEET: int = 0
+static mut CHOSEN: int = 0
+static mut EXTRA: int = 0
+static mut FOLLOW: int = 1
+static mut OLDER: int = 40
+static mut LISTENING: bool = false
+static mut DICTATING: bool = false
+static mut SPEAKING: bool = false
+static mut WAITING: bool = false
+static mut TICK: int = 0
+static mut COMPOSER: int = 0
+static mut COMPOSER_WIDTH: int = 300
+static mut COMPOSER_HEIGHT: int = 44
+static mut COMPOSER_EMPTY: bool = true
+static mut FACE: int = 0 - 1
+static mut FACE_MOOD: int = 0
+
+func str idea(index: int) {
+    if index == 0 { return t("Minha agenda de hoje", "My calendar today") }
+    if index == 1 { return t("Fotos de praia", "Photos of the beach") }
+    if index == 2 { return t("Timer de 5 minutos", "Timer for 5 minutes") }
+    return t("O que você faz?", "What can you do?")
+}
+
+func str idea_icon(index: int) {
+    if index == 0 { return "calendar" }
+    if index == 1 { return "photo.on.rectangle" }
+    if index == 2 { return "timer" }
+    return "sparkles"
+}
+
+func int today() {
+    date = luna_date()
+    return day_number(date / 10000, date / 100 % 100, date % 100)
+}
+
+func str greeting() {
+    minute = luna_minute()
+    if minute < 300 || minute >= 1080 { return t("Boa noite", "Good evening") }
+    if minute < 720 { return t("Bom dia", "Good morning") }
+    return t("Boa tarde", "Good afternoon")
+}
+
+func str chat_title(index: int) {
+    title = luna_chat_title(index)
+    return if title == "" { t("Nova conversa", "New chat") } else { title }
+}
+
+// 0 today, 1 yesterday, 2 this week, 3 older.
+func int age(index: int) {
+    date = luna_chat_date(index)
+    days = today() - day_number(date / 10000, date / 100 % 100, date % 100)
+    return if days <= 0 { 0 } else if days == 1 { 1 } else if days < 7 { 2 } else { 3 }
+}
+
+func str age_name(value: int) {
+    if value == 0 { return t("Hoje", "Today") }
+    if value == 1 { return t("Ontem", "Yesterday") }
+    if value == 2 { return t("Últimos 7 dias", "Previous 7 days") }
+    return t("Mais antigas", "Older")
+}
+
+func int side_width(w: int) { return if w - 64 > 320 { 320 } else if w > 164 { w - 64 } else { 100 } }
+
+func void draw_chats(list: int, wide: int) {
+    count = luna_chats()
+    now = luna_chat_current()
+    mut y = 0
+    mut group = 0 - 1
+    if count == 0 {
+        y = paragraph(list, t("Suas conversas aparecem aqui.", "Your chats show up here."), 15, 0, muted(), WRAP, 20, 8, wide - 56)
+    }
+    for i in 0..count {
+        if i >= 150 { break }
+        if age(i) != group {
+            group = age(i)
+            line(list, age_name(group), 13, 1, muted(), 0, 20, y + 12, wide - 60)
+            y += 40
+        }
+        if i == now { fill(list, bubble(), 12, 8, y, wide - 32, 44) }
+        line(list, chat_title(i), 16, 0, ink(), 0, 20, y + 10, wide - 88)
+        area(list, chat_title(i), TAG_CHAT + i, 12, 8, y, wide - 76, 44)
+        icon(list, "ellipsis", muted(), wide - 54, y + 14, 16)
+        area(list, t("Opções de ", "Options for ") + chat_title(i), TAG_CHAT + 500 + i, 12, wide - 68, y, 44, 44)
+        y += 46
+    }
+    UINativeApp_Document(list, y + 16)
+}
+
+func bool blank_answer(text: &str) { return text == "" || maybe_action(text) }
+
+// Under a message of Luna: the text, the code and what she did on the phone.
+func int draw_answer(turn: int, top: int, x: int, w: int, list: int) {
+    text = luna_turn_text(turn)
+    touch = area(list, t("Mensagem da Luna", "Message from Luna"), TAG_TURN + turn, 14, x - 6, top, w + 6, 10)
+    mut y = top + 4
+    mut at = block_start(&text, 0)
+    mut index = 0
+    while at < text.byte_len() && y < 30000 && index < 120 {
+        end = block_end(&text, at)
+        kind = block_kind(&text, at)
+        shown = block_text(&text, at, end)
+        if kind == PROSE {
+            y = paragraph(list, &shown, 17, 0, ink(), MARKDOWN, x, y, w) + 10
+        } else if kind == ACTION {
+            back = fill(list, surface(), 12, x, y, w, 40)
+            icon(list, "iphone", accent(), x + 12, y + 11, 18)
+            bottom = paragraph(list, &shown, 15, 0, muted(), WRAP, x + 40, y + 10, w - 52)
+            UINativeApp_Place(back, x, y, w, bottom + 10 - y)
+            y = bottom + 20
+        } else {
+            back = fill(list, code_paper(), 12, x, y, w, 40)
+            line(list, block_language(&text, at), 12, 0, muted(), 0, x + 14, y + 9, w - 80)
+            icon(list, "doc.on.doc", muted(), x + w - 32, y + 11, 16)
+            area(list, t("Copiar código", "Copy code"), TAG_CODE + turn * 1000 + index, 12, x + w - 46, y, 44, 38)
+            code = label(list, if shown == "" { " " } else { shown }, 13, 0, ink(), WRAP)
+            UINativeApp_Family(code, "Menlo")
+            tall = UINativeApp_TextHeight(code, w - 28)
+            UINativeApp_Place(code, x + 14, y + 38, w - 28, tall)
+            UINativeApp_Place(back, x, y, w, tall + 52)
+            y += tall + 64
+        }
+        index += 1
+        at = block_start(&text, end)
+    }
+    UINativeApp_Place(touch, x - 6, top, w + 6, if y > top + 4 { y - top - 4 } else { 1 })
+    return y
+}
+
+func int draw_turn(turn: int, above: int, x: int, w: int, list: int) {
+    role = luna_turn_role(turn)
+    top = if role == 0 && turn > 0 { above + 12 } else { above }
+    if role == 1 { return draw_answer(turn, top, x, w, list) }
+    if role == 2 { return paragraph(list, luna_turn_text(turn), 14, 0, muted(), CENTER + WRAP, x + 16, top + 4, w - 32) + 12 }
+    back = fill(list, bubble(), 20, x, top, w, 40)
+    text = label(list, luna_turn_text(turn), 17, 0, ink(), WRAP)
+    most = w * 82 / 100 - 32
+    natural = UINativeApp_TextWidth(text, most)
+    wide = if natural > most { most } else if natural < 12 { 12 } else { natural }
+    tall = UINativeApp_TextHeight(text, wide)
+    left = x + w - wide - 32
+    UINativeApp_Place(text, left + 16, top + 10, wide, tall)
+    UINativeApp_Place(back, left, top, wide + 32, tall + 20)
+    area(list, t("Sua mensagem", "Your message"), TAG_TURN + turn, 20, left, top, wide + 32, tall + 20)
+    return top + tall + 36
+}
+
+// How tall a message may be, without asking for the size of the ones that are not shown.
+func int turn_guess(turn: int, w: int) {
+    text = luna_turn_text(turn)
+    mut lines = 1 + text.byte_len() / (w / 9 + 1)
+    for i in 0..text.byte_len() {
+        if text.byte_at(i) == 10 { lines += 1 }
+    }
+    return 60 + lines * 25
+}
+
+func int first_turn(w: int) {
+    count = luna_turns()
+    mut first = count
+    mut total = 0
+    while first > 0 && count - first < OLDER {
+        total += turn_guess(first - 1, w)
+        if total > 22000 && first < count { break }
+        first -= 1
+    }
+    return first
+}
+
+func int text_button(list: int, text: &str, symbol: &str, tag: int, x: int, y: int) {
+    back = fill(list, surface(), 20, x, y, 80, 40)
+    icon(list, symbol, accent(), x + 14, y + 12, 16)
+    name = label(list, text, 15, 1, accent(), 0)
+    wide = UINativeApp_TextWidth(name, 260)
+    UINativeApp_Place(name, x + 38, y + 8, wide + 4, 23)
+    UINativeApp_Place(back, x, y, wide + 54, 40)
+    area(list, text, tag, 20, x, y - 2, wide + 54, 44)
+    return y + 52
+}
+
+func str failure_text() {
+    what = luna_held(FAILED_KIND)
+    if what == "key" && provider() == CHATGPT { return t("Entre de novo com o ChatGPT nos ajustes.", "Sign in with ChatGPT again in the settings.") }
+    if what == "unlisted" { return t("Este plano não publica a lista de modelos. Escreva o nome acima.", "This plan does not publish a list of models. Type the name above.") }
+    if what == "key" { return t("A chave deste modelo não foi aceita.", "The key of this model was not accepted.") }
+    if what == "model" { return t("Este modelo não existe ou não está liberado para a sua chave.", "This model does not exist or your key cannot use it.") }
+    if what == "limit" { return t("O limite ou o crédito da sua conta acabou.", "Your account has reached its limit or has no credit.") }
+    if what == "busy" { return t("O modelo está sobrecarregado agora.", "The model is overloaded right now.") }
+    if what == "network" { return t("Não consegui falar com o modelo. Veja a internet.", "I could not reach the model. Check the internet.") }
+    if what == "address" { return t("O endereço do modelo não está certo.", "The address of the model is not right.") }
+    if what == "refused" { return t("O modelo preferiu não responder a isso.", "The model declined to answer this.") }
+    if what == "empty" { return t("O modelo não respondeu nada.", "The model answered nothing.") }
+    return t("O modelo respondeu com um erro.", "The model answered with an error.")
+}
+
+func int draw_failure(list: int, top: int, x: int, w: int) {
+    what = luna_held(FAILED_KIND)
+    back = fill(list, surface(), 16, x, top, w, 40)
+    icon(list, "exclamationmark.triangle.fill", ORANGE, x + 14, top + 14, 18)
+    mut y = paragraph(list, failure_text(), 15, 1, ink(), WRAP, x + 42, top + 13, w - 56)
+    detail = luna_problem()
+    if detail != "" { y = paragraph(list, &detail, 13, 0, muted(), WRAP, x + 42, y + 4, w - 56) }
+    UINativeApp_Place(back, x, top, w, y + 14 - top)
+    if what == "key" || what == "model" || what == "address" {
+        return text_button(list, t("Abrir ajustes", "Open settings"), "gearshape", TAG_MODEL, x, y + 26)
+    }
+    return text_button(list, t("Tentar de novo", "Try again"), "arrow.clockwise", TAG_RETRY, x, y + 26)
+}
+
+func int draw_extra(list: int, top: int, x: int, w: int) {
+    if EXTRA == CONTACTS {
+        mut y = top
+        for i in 0..luna_count() {
+            if i >= 12 { break }
+            fill(list, surface(), 14, x, y, w, 56)
+            icon(list, "person.crop.circle.fill", accent(), x + 14, y + 14, 28)
+            line(list, luna_line(i, 0), 16, 1, ink(), 0, x + 54, y + 7, w - 68)
+            line(list, luna_line(i, 1), 13, 0, muted(), 0, x + 54, y + 29, w - 68)
+            area(list, luna_line(i, 0) + ", " + luna_line(i, 1), TAG_LINE + i, 14, x, y, w, 56)
+            y += 64
+        }
+        return y
+    }
+    if EXTRA == PHOTO_ROW {
+        count = luna_count()
+        cell = (w - 16) / 3
+        shown = if count > 6 { 6 } else { count }
+        for i in 0..shown {
+            item = UINativeApp_Add(IMAGE, list, t("Foto ", "Photo ") + luna_line(i, 1))
+            UINativeApp_Asset(item, luna_line(i, 0), COVER)
+            UINativeApp_Value(item, 1)
+            UINativeApp_Tag(item, TAG_LINE + i)
+            UINativeApp_Place(item, x + i % 3 * (cell + 8), top + i / 3 * (cell + 8), cell, cell)
+        }
+        y = top + (shown + 2) / 3 * (cell + 8) + 6
+        return if count > 6 { text_button(list, t("Ver todas", "See all"), "square.grid.3x3", TAG_ALL_PHOTOS, x, y) } else { y }
+    }
+    if EXTRA == UNDO { return text_button(list, t("Desfazer", "Undo"), "arrow.uturn.backward", TAG_UNDO, x, top) }
+    if EXTRA == NEEDS_MODEL { return text_button(list, t("Escolher um modelo", "Choose a model"), "sparkles", TAG_MODEL, x, top) }
+    return top
+}
+
+func int draw_welcome(list: int, above: int, h: int, x: int, w: int) {
+    tall = 348
+    mut y = above + (if h > tall + 40 { (h - tall) / 2 } else { 12 })
+    FACE = picture(list, luna_frame(0, false, TICK), x + w / 2 - 66, y, 132)
+    FACE_MOOD = 0
+    y += 144
+    line(list, greeting(), 27, 1, ink(), CENTER, x, y, w)
+    line(list, t("Em que posso ajudar?", "How can I help?"), 17, 0, muted(), CENTER, x, y + 38, w)
+    y += 84
+    half = (w - 12) / 2
+    for i in 0..4 {
+        left = x + i % 2 * (half + 12)
+        top = y + i / 2 * 60
+        fill(list, surface(), 14, left, top, half, 52)
+        icon(list, idea_icon(i), accent(), left + 12, top + 17, 18)
+        name = label(list, idea(i), 14, 0, ink(), WRAP)
+        text = UINativeApp_TextHeight(name, half - 48)
+        fits = if text > 40 { 40 } else { text }
+        UINativeApp_Place(name, left + 38, top + (52 - fits) / 2, half - 48, fits)
+        area(list, idea(i), TAG_IDEA + i, 14, left, top, half, 52)
+    }
+    y += 120
+    if !configured() { y = draw_offer(list, y + 8, x, w) }
+    return y
+}
+
+// Until there is a model Luna only knows the phone.
+func int draw_offer(list: int, top: int, x: int, w: int) {
+    y = paragraph(list, t("Escolha um modelo para conversar sobre qualquer assunto. Sem ele, eu já faço as coisas do iPhone.", "Choose a model to talk about anything. Without one I can already do things on the iPhone."), 14, 0, muted(), CENTER + WRAP, x + 12, top + 8, w - 24)
+    return text_button(list, t("Escolher um modelo", "Choose a model"), "sparkles", TAG_MODEL, x + w / 2 - 100, y + 12)
+}
+
+// The list is as tall as the screen: above and under are what the bars cover of it.
+func void draw_messages(list: int, h: int, above: int, under: int, x: int, w: int) {
+    count = luna_turns()
+    asking = luna_asking() == 1
+    FACE = 0 - 1
+    if count == 0 {
+        y = draw_welcome(list, above, h - above - under, x, w) + 12 + under
+        UINativeApp_Document(list, if y > h { y } else { h })
+        return
+    }
+    first = first_turn(w)
+    mut y = above + 12
+    if first > 0 { y = text_button(list, t("Mostrar anteriores", "Show earlier"), "chevron.up", TAG_OLDER, x, y) }
+    for i in first..count {
+        if y < 30000 && !(i == count - 1 && asking && luna_turn_role(i) == 1 && blank_answer(luna_turn_text(i))) { y = draw_turn(i, y, x, w, list) }
+    }
+    last = luna_turn_role(count - 1)
+    if asking || WAITING {
+        if last != 1 || WAITING || blank_answer(luna_turn_text(count - 1)) {
+            FACE = picture(list, luna_frame(2, false, TICK), x - 4, y, 36)
+            FACE_MOOD = 2
+            text = luna_held(STATUS)
+            line(list, if text == "" { t("Pensando…", "Thinking…") } else { text }, 15, 0, muted(), 0, x + 40, y + 6, w - 44)
+            y += 48
+        }
+    } else if luna_held(FAILED_KIND) != "" {
+        y = draw_failure(list, y, x, w)
+    } else if last == 0 && configured() {
+        y = text_button(list, t("Tentar de novo", "Try again"), "arrow.clockwise", TAG_RETRY, x, y)
+    } else if EXTRA != NOTHING {
+        y = draw_extra(list, y, x, w)
+    } else if last == 1 {
+        icon_button(list, "doc.on.doc", t("Copiar", "Copy"), muted(), TAG_COPY, x - 12, y - 4)
+        icon_button(list, if SPEAKING { "stop.circle" } else { "speaker.wave.2" }, if SPEAKING { t("Parar de falar", "Stop speaking") } else { t("Ouvir", "Listen") }, muted(), TAG_SPEAK, x + 32, y - 4)
+        icon_button(list, "square.and.arrow.up", t("Compartilhar", "Share"), muted(), TAG_SHARE, x + 76, y - 4)
+        if configured() { icon_button(list, "arrow.clockwise", t("Responder de novo", "Answer again"), muted(), TAG_RETRY, x + 120, y - 4) }
+        y += 44
+    }
+    y += 12 + under
+    UINativeApp_Document(list, if y > h { y } else { h })
+}
+
+func void draw_chat() {
+    begin_view(0)
+    w = width()
+    h = height()
+    wide = side_width(w)
+    beside = SIDE || CLOSING
+    ox = if SIDE { wide } else { 0 }
+    // Out of the window while it is closed, for VoiceOver.
+    sx = if beside { 0 } else { 4000 }
+    fill(WINDOW, side_paper(), 0, 0, 0, w, h)
+    line(WINDOW, "MoonFall", 24, 1, ink(), 0, sx + 20, 12, wide - 80)
+    chats = scroll(WINDOW, sx, 108, wide, h - 168)
+    icon(WINDOW, "square.and.pencil", accent(), sx + 20, 70, 20)
+    line(WINDOW, t("Nova conversa", "New chat"), 16, 1, accent(), 0, sx + 52, 68, wide - 72)
+    area(WINDOW, t("Nova conversa", "New chat"), TAG_NEW, 12, sx + 8, 58, wide - 16, 44)
+    icon(WINDOW, "gearshape", ink(), sx + 20, h - 40, 20)
+    line(WINDOW, t("Ajustes", "Settings"), 16, 0, ink(), 0, sx + 52, h - 42, wide - 72)
+    area(WINDOW, t("Ajustes", "Settings"), TAG_SETTINGS, 12, sx + 8, h - 52, wide - 16, 44)
+
+    // The conversation slides over the list.
+    fill(WINDOW, paper(), 0, ox, 0, w, h)
+    area(WINDOW, "", 0, 0, ox, 0, w, h)
+    // In landscape the keyboard leaves room for little more than the composer.
+    head = if h < 220 { 0 } else { 52 }
+    up = if head > 0 { 0 } else { 4000 }
+    list = scroll(WINDOW, ox, 0, w + 8, h)
+    UINativeApp_Range(list, 0, FOLLOW)
+    top_bar(ox, up, w)
+    now = luna_chat_current()
+    glass_button("line.3.horizontal", t("Conversas", "Chats"), TAG_MENU, ox + 12, 4 + up)
+    glass_button("square.and.pencil", t("Nova conversa", "New chat"), TAG_NEW, ox + w - 56, 4 + up)
+    title = if now < 0 { "Luna" } else { chat_title(now) }
+    line(WINDOW, &title, 17, 1, ink(), 0, ox + 68, 13 + up, w - 136)
+    area(WINDOW, &title, TAG_TITLE, 12, ox + 62, 4 + up, w - 124, 44)
+
+    column = if w - 32 > 720 { 720 } else { w - 32 }
+    left = (w - column) / 2
+    COMPOSER_WIDTH = column + 2
+    room = h - head - 132
+    most = if room > 150 { 150 } else if room > 44 { room } else { 44 }
+    under = UINativeApp_Add(RECTANGLE, WINDOW, "")
+    card = glass(28, 0, 0, 1, 1)
+    // Touches between its buttons do not reach the messages.
+    shield = area(WINDOW, "", 0, 0, 0, 0, 1, 1)
+    field = UINativeApp_Add(TEXTAREA, WINDOW, luna_held(TYPED))
+    UINativeApp_Value(field, 1)
+    UINativeApp_Font(field, 17, 0)
+    COMPOSER_HEIGHT = UINativeApp_TextHeight(field, COMPOSER_WIDTH)
+    COMPOSER_EMPTY = luna_held(TYPED) == ""
+    tall = if COMPOSER_HEIGHT > most { most } else if COMPOSER_HEIGHT < 44 { 44 } else { COMPOSER_HEIGHT }
+    top = h - tall - 64
+    UINativeApp_Asset(field, t("Fale com a Luna", "Talk to Luna"), 0)
+    UINativeApp_Tag(field, TAG_COMPOSER)
+    COMPOSER = field
+    UINativeApp_Place(field, ox + left - 1, top + 4, COMPOSER_WIDTH, tall)
+    row = top + tall + 6
+    UINativeApp_Place(card, ox + left - 6, top, column + 12, tall + 58)
+    UINativeApp_Place(shield, ox + left - 6, top, column + 12, tall + 58)
+    UINativeApp_Fill(under, 2, paper() - 0xFF000000, paper(), 0)
+    UINativeApp_Place(under, ox, top - 16, w, h - top + 16)
+    draw_composer(ox + left, row, column)
+    // The part of the conversation that still shows closes the list.
+    area(WINDOW, t("Fechar", "Close"), TAG_CLOSE_SIDE, 0, if SIDE { ox } else { 4000 }, 0, w, h)
+
+    draw_messages(list, h, head, h - top, left, column)
+    if beside { draw_chats(chats, wide) }
+    draw_sheet(w, h)
+    end_view(CHAT)
+}
+
+func void draw_composer(x: int, y: int, w: int) {
+    pill = fill(WINDOW, veil(), 21, x + 4, y, 60, 42)
+    model = model_label()
+    name = label(WINDOW, &model, 15, 0, ink(), 0)
+    most = w - 136
+    natural = UINativeApp_TextWidth(name, most) + 4
+    wide = if natural > most { most } else { natural }
+    UINativeApp_Place(name, x + 20, y + 10, wide, 23)
+    // The effort goes beside the model when there is room.
+    index = provider()
+    rest = most - wide - 6
+    level = if configured() && effort(index) > 0 { effort_name(index, effort(index)) } else { "" }
+    also = label(WINDOW, &level, 15, 0, muted(), 0)
+    more = if level == "" { 0 } else { UINativeApp_TextWidth(also, 200) + 4 }
+    fits = more > 0 && more <= rest
+    UINativeApp_Place(also, if fits { x + 26 + wide } else { 4000 }, y + 10, if fits { more } else { 1 }, 23)
+    whole = wide + 32 + (if fits { more + 6 } else { 0 })
+    UINativeApp_Place(pill, x + 4, y, whole, 42)
+    area(WINDOW, t("Modelo: ", "Model: ") + model, TAG_MODEL, 21, x + 4, y, whole, 42)
+    fill(WINDOW, veil(), 21, x + w - 94, y, 42, 42)
+    icon(WINDOW, if DICTATING { "mic.fill" } else { "mic" }, if DICTATING { RED } else { ink() }, x + w - 83, y + 11, 20)
+    area(WINDOW, if DICTATING { t("Parar de ditar", "Stop dictating") } else { t("Ditar", "Dictate") }, TAG_MIC, 21, x + w - 95, y, 44, 42)
+    busy = luna_asking() == 1
+    symbol = if busy { "stop.fill" } else if COMPOSER_EMPTY { "waveform" } else { "arrow.up" }
+    says = if busy { t("Parar", "Stop") } else if COMPOSER_EMPTY { t("Conversar por voz", "Talk by voice") } else { t("Enviar", "Send") }
+    fill(WINDOW, ink(), 21, x + w - 46, y, 42, 42)
+    icon(WINDOW, &symbol, paper(), x + w - 35, y + 11, 20)
+    area(WINDOW, &says, TAG_SEND, 21, x + w - 47, y, 44, 42)
+    return
+}
+
+// ---- the sheet that comes from the bottom
+
+func int sheet_lines() {
+    if SHEET == CHAT_SHEET { return 2 }
+    if SHEET == TURN_SHEET { return if luna_turn_role(CHOSEN) == 0 { 4 } else { 3 } }
+    return 1
+}
+
+func str sheet_name(index: int) {
+    if SHEET == CHAT_SHEET { return if index == 0 { t("Renomear", "Rename") } else { t("Apagar conversa", "Delete chat") } }
+    if SHEET == DELETE_SHEET { return t("Apagar conversa", "Delete chat") }
+    if SHEET == DELETE_ALL_SHEET { return t("Apagar todas", "Delete all") }
+    if index == 0 { return t("Copiar", "Copy") }
+    if index == 1 { return t("Ouvir", "Listen") }
+    if index == 2 { return t("Compartilhar", "Share") }
+    return t("Editar e enviar de novo", "Edit and send again")
+}
+
+func str sheet_icon(index: int) {
+    if SHEET == CHAT_SHEET && index == 0 { return "pencil" }
+    if SHEET != TURN_SHEET { return "trash" }
+    if index == 0 { return "doc.on.doc" }
+    if index == 1 { return "speaker.wave.2" }
+    if index == 2 { return "square.and.arrow.up" }
+    return "pencil"
+}
+
+func str sheet_title() {
+    if SHEET == CHAT_SHEET { return chat_title(CHOSEN) }
+    if SHEET == DELETE_SHEET { return t("Apagar “", "Delete “") + chat_title(CHOSEN) + t("”? Não dá para desfazer.", "”? This cannot be undone.") }
+    if SHEET == DELETE_ALL_SHEET { return t("Apagar todas as conversas deste iPhone? Não dá para desfazer.", "Delete every chat on this iPhone? This cannot be undone.") }
+    return ""
+}
+
+func void draw_sheet(w: int, h: int) {
+    if SHEET == 0 { return }
+    wide = if w > 480 { 460 } else { w - 20 }
+    x = (w - wide) / 2
+    lines = sheet_lines()
+    fill(WINDOW, 0x99000000, 0, 0, 0, w, h)
+    area(WINDOW, t("Fechar", "Close"), TAG_SHEET_CLOSE, 0, 0, 0, w, h)
+    title = sheet_title()
+    back = glass(30, x, 0, wide, 40)
+    // Touches on the card itself do not close it.
+    shield = area(WINDOW, "", 0, 0, x, 0, wide, 40)
+    head = label(WINDOW, &title, 15, 0, muted(), CENTER + WRAP)
+    above = if title == "" { 8 } else { UINativeApp_TextHeight(head, wide - 48) + 28 }
+    tall = above + lines * 52 + 60
+    top = if h > tall + 8 { h - tall - 8 } else { 0 }
+    UINativeApp_Place(head, x + 24, top + 16, wide - 48, if title == "" { 1 } else { above - 28 })
+    UINativeApp_Place(back, x, top, wide, tall)
+    UINativeApp_Place(shield, x, top, wide, tall)
+    for i in 0..lines {
+        y = top + above + i * 52
+        name = sheet_name(i)
+        color = if sheet_icon(i) == "trash" { RED } else { ink() }
+        icon(WINDOW, sheet_icon(i), color, x + 24, y + 16, 20)
+        line(WINDOW, &name, 17, 0, color, 0, x + 58, y + 13, wide - 80)
+        area(WINDOW, &name, TAG_SHEET + i, 14, x + 8, y, wide - 16, 52)
+    }
+    line(WINDOW, t("Cancelar", "Cancel"), 17, 1, accent(), CENTER, x + 24, top + tall - 45, wide - 48)
+    area(WINDOW, t("Cancelar", "Cancel"), TAG_SHEET_CLOSE, 14, x + 8, top + tall - 58, wide - 16, 50)
+    return
+}
+
+// ---- hands free
+
+func void draw_voice() {
+    begin_view(1)
+    w = width()
+    h = height()
+    sky = UINativeApp_Add(RECTANGLE, WINDOW, "")
+    UINativeApp_Fill(sky, 2, if DARK { 0xFF0C0E14 } else { 0xFFF5F7FA }, if DARK { 0xFF142449 } else { 0xFFD5DEF7 }, 0)
+    UINativeApp_Place(sky, 0, 0, w, h)
+    glass_button("xmark", t("Voltar para a conversa", "Back to the chat"), TAG_BACK, w - 56, 4)
+    mic = h - 100
+    // The words matter more than the portrait when there is little room.
+    face = if h < 300 { 44 } else if h < 480 { 64 } else if h < 620 { 132 } else { 200 }
+    top = if h < 480 { 4 } else { 40 }
+    FACE_MOOD = if LISTENING { 1 } else if WAITING || luna_asking() == 1 { 2 } else { 0 }
+    FACE = picture(WINDOW, luna_frame(FACE_MOOD, SPEAKING, TICK), (w - face) / 2, top, face)
+    under = top + face + 6
+    column = if w - 48 > 640 { 640 } else { w - 48 }
+    x = (w - column) / 2
+    status = luna_held(STATUS)
+    state = if LISTENING { t("Pode falar", "I am listening") } else if status != "" { status } else if FACE_MOOD == 2 { t("Pensando…", "Thinking…") } else { "" }
+    line(WINDOW, &state, 14, 0, muted(), CENTER, x, under, column)
+    line_top = under + 26
+    space = mic - line_top - 8
+    list = scroll(WINDOW, x, line_top, column + 24, space)
+    UINativeApp_Range(list, 0, FOLLOW)
+    color = if LISTENING { RED } else { BLUE }
+    fill(WINDOW, color, 38, (w - 76) / 2, mic, 76, 76)
+    icon(WINDOW, if LISTENING { "stop.fill" } else { "mic.fill" }, WHITE, w / 2 - 15, mic + 23, 30)
+    area(WINDOW, if LISTENING { t("Parar de ouvir", "Stop listening") } else { t("Falar", "Talk") }, TAG_VOICE_MIC, 38, (w - 76) / 2, mic, 76, 76)
+    mut y = 0
+    heard = luna_held(HEARD_TEXT)
+    reply = luna_held(REPLY)
+    if heard != "" { y = paragraph(list, &heard, 20, 1, ink(), CENTER + WRAP, 0, 4, column) + 16 }
+    if reply != "" { y = paragraph(list, &reply, 18, 0, ink(), CENTER + WRAP, 0, y, column) + 8 }
+    UINativeApp_Document(list, if y > space { y } else if space > 0 { space } else { 1 })
+    end_view(VOICE)
+}
+
+// ---- photos
+
+func void draw_photos() {
+    begin_view(0)
+    w = width()
+    h = height()
+    fill(WINDOW, paper(), 0, 0, 0, w, h)
+    if SCREEN == VIEWER {
+        glass_button("chevron.left", t("Voltar", "Back"), TAG_BACK, 12, 4)
+        glass_button("square.and.arrow.up", t("Compartilhar", "Share"), TAG_PHOTO_SHARE, w - 56, 4)
+        photo = UINativeApp_Add(IMAGE, WINDOW, t("Foto", "Photo"))
+        UINativeApp_Asset(photo, luna_held(PICTURE_PATH), CONTAIN)
+        UINativeApp_Place(photo, 0, 56, w, if h > 120 { h - 56 } else { 64 })
+        end_view(VIEWER)
+        return
+    }
+    count = if luna_count() > 300 { 300 } else { luna_count() }
+    list = scroll(WINDOW, 0, 0, w + 8, h)
+    top_bar(0, 0, w)
+    glass_button("chevron.left", t("Voltar", "Back"), TAG_BACK, 12, 4)
+    line(WINDOW, decimal(count) + (if count == 1 { t(" foto", " photo") } else { t(" fotos", " photos") }), 17, 1, ink(), CENTER, 60, 13, w - 120)
+    across = if w > 700 { 6 } else { 3 }
+    cell = (w - 32 - (across - 1) * 4) / across
+    for i in 0..count {
+        item = UINativeApp_Add(IMAGE, list, t("Foto ", "Photo ") + luna_line(i, 1))
+        UINativeApp_Asset(item, luna_line(i, 0), COVER)
+        UINativeApp_Value(item, 1)
+        UINativeApp_Tag(item, TAG_LINE + i)
+        UINativeApp_Place(item, 16 + i % across * (cell + 4), 60 + i / across * (cell + 4), cell, cell)
+    }
+    tall = (count + across - 1) / across * (cell + 4) + 80
+    UINativeApp_Document(list, if tall > h { tall } else { h })
+    end_view(GRID)
+}

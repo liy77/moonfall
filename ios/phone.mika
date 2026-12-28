@@ -1,0 +1,347 @@
+// What Luna does on the phone: calls, messages, calendar, reminders, timers, photos and apps.
+// Each request answers how it went.
+
+const DONE: int = 0
+const ASKED: int = 1   // it still needs an answer
+const LEFT: int = 2    // another app is open now
+const GOODBYE: int = 3
+const LATER: int = 4   // an event tells the rest
+
+static mut WANTED: int = 0 // CALL or MESSAGE, while its person is looked up
+static mut WHATSAPP: bool = false
+
+func int language() { return if ENGLISH { 1 } else { 0 } }
+
+// Luna's words join the conversation. They are spoken in voice mode or when the person
+// wants every answer spoken.
+func void tell_as(shown: &str, spoken: &str) {
+    luna_turn_add(1, shown)
+    luna_hold(REPLY, spoken)
+    FOLLOW += 1
+    if speaks() {
+        luna_say(spoken)
+        SPEAKING = true
+    }
+}
+
+func void tell(text: &str) { tell_as(text, text) }
+
+// For what the person sees happen in another app: it is not spoken.
+func void note(text: &str) {
+    luna_turn_add(1, text)
+    luna_hold(REPLY, text)
+    FOLLOW += 1
+}
+
+func bool speaks() { return SCREEN == VOICE || luna_number("speak", 0) == 1 }
+
+// "agenda dentista amanhã", or what is missing of a request to people.
+func int reach(request: int, text: &str, said: &str) {
+    name = person(text, said)
+    body = if request == MESSAGE { message(text, said) } else { "" }
+    WHATSAPP = by_whatsapp(text)
+    luna_hold(NAME, name)
+    luna_hold(BODY, body)
+    if name == "" {
+        tell(if request == CALL { t("Para quem eu ligo?", "Who should I call?") } else { t("Para quem é a mensagem?", "Who is the message for?") })
+        return ASKED
+    }
+    if request == MESSAGE && body == "" {
+        tell(t("O que eu escrevo?", "What should I write?"))
+        return ASKED
+    }
+    if is_number(&name) {
+        connect(request, &name, &name)
+        return LEFT
+    }
+    WANTED = request
+    luna_hold(STATUS, t("Procurando ", "Looking for ") + name + "…")
+    luna_contacts(name)
+    return LATER
+}
+
+func void connect(request: int, name: &str, number: &str) {
+    if request == CALL {
+        note(t("Ligando para ", "Calling ") + name)
+        luna_call(number)
+    } else {
+        note(t("Mensagem para ", "Message to ") + name)
+        luna_message(number, luna_held(BODY), if WHATSAPP { 1 } else { 0 })
+    }
+}
+
+// The person of a line of the contacts that were found.
+func void pick(index: int) {
+    if WANTED == 0 || index < 0 || index >= luna_count() { return }
+    request = WANTED
+    WANTED = 0
+    EXTRA = NOTHING
+    luna_hush()
+    SPEAKING = false
+    TALKING = false
+    connect(request, luna_line(index, 0), luna_line(index, 1))
+}
+
+// Which part of what find_when found: 0 day, 1 minute, 2 seconds from now.
+func int when(text: &str, part: int) {
+    mut used: Vec<int> = []
+    find_when("" + text, today(), luna_minute(), &mut used)
+    return used[word_count(text) + part]
+}
+
+func int make_event(text: &str, said: &str) {
+    name = subject(text, said, today(), luna_minute())
+    if name == "" {
+        tell(t("Claro. Qual é o compromisso?", "Sure. What is the event?"))
+        return ASKED
+    }
+    seconds = when(text, 2)
+    mut day = when(text, 0)
+    mut minute = when(text, 1)
+    if seconds > 0 {
+        total = luna_minute() + seconds / 60
+        day = today() + total / 1440
+        minute = total % 1440
+    }
+    if day < 0 {
+        tell(t("Para que dia e hora?", "For what day and time?"))
+        return ASKED
+    }
+    if minute < 0 && !all_day(text) {
+        tell(t("A que horas? Se for o dia todo, é só dizer.", "At what time? Or say all day."))
+        return ASKED
+    }
+    luna_event(name, calendar_date(day), minute)
+    time = if minute < 0 { t("o dia todo", "all day") } else { t("às ", "at ") + say_time(minute, language()) }
+    tell(name + t(", ", ", ") + say_day(day, today(), language()) + " " + time + ".")
+    return LATER
+}
+
+func int make_reminder(text: &str, said: &str) {
+    name = subject(text, said, today(), luna_minute())
+    if name == "" {
+        tell(t("Lembrar de quê?", "Remind you of what?"))
+        return ASKED
+    }
+    seconds = when(text, 2)
+    if seconds > 0 {
+        luna_timer(name, seconds)
+        tell(t("Eu aviso daqui a ", "I will remind you in ") + say_length(seconds, language()) + ": " + name + ".")
+        return LATER
+    }
+    day = when(text, 0)
+    if day < 0 {
+        tell(t("Quando?", "When?"))
+        return ASKED
+    }
+    said_minute = when(text, 1)
+    minute = if said_minute < 0 { 540 } else { said_minute }
+    luna_remind(name, calendar_date(day), minute)
+    tell(t("Lembrete: ", "Reminder: ") + name + ", " + say_day(day, today(), language()) + t(" às ", " at ") + say_time(minute, language()) + ".")
+    return LATER
+}
+
+func int make_timer(text: &str) {
+    seconds = when(text, 2)
+    if seconds > 0 {
+        luna_timer("Timer", seconds)
+        tell(t("Timer de ", "Timer set for ") + say_length(seconds, language()) + ".")
+        return LATER
+    }
+    minute = when(text, 1)
+    if minute < 0 {
+        tell(t("De quanto tempo, ou para que horas?", "For how long, or for what time?"))
+        return ASKED
+    }
+    // An alarm said without a part of the day means the next time the clock shows it.
+    mut at = minute
+    if minute >= 780 && minute < 1140 && !one_of_words(text, "tarde|noite|pm|afternoon|evening") && when_hour_said(text) < 12 { at = minute - 720 }
+    day = if at > luna_minute() && when(text, 0) <= today() { today() } else if when(text, 0) > today() { when(text, 0) } else { today() + 1 }
+    luna_alarm(t("Alarme", "Alarm"), calendar_date(day), at)
+    tell(t("Alarme para ", "Alarm for ") + say_day(day, today(), language()) + t(" às ", " at ") + say_time(at, language()) + ".")
+    return LATER
+}
+
+func bool one_of_words(text: &str, choices: &str) {
+    for i in 0..word_count(text) {
+        if one_of(word(text, i), choices) { return true }
+    }
+    return false
+}
+
+func int when_hour_said(text: &str) {
+    for i in 0..word_count(text) {
+        n = number_at(text, i)
+        if n >= 0 { return n }
+    }
+    return 0
+}
+
+// "dog=dog beach=beach,sand,shore": each word with the names its photos may have.
+func str photo_concepts(text: &str) {
+    wanted = photo_words(text, today(), luna_minute())
+    mut out = ""
+    for i in 0..word_count(&wanted) {
+        w = word(&wanted, i)
+        concept = w + "=" + photo_labels(&w)
+        out = if i == 0 { concept } else { out + " " + concept }
+    }
+    return out
+}
+
+func int calculate(text: &str) {
+    a = sum_part(text, 0)
+    b = sum_part(text, 2)
+    op = sum_part(text, 1)
+    if a < 0 || b < 0 || (op == 4 && b == 0) {
+        tell(t("Não consegui fazer essa conta.", "I could not work that out."))
+        return DONE
+    }
+    if op == 4 && a % b != 0 {
+        hundredths = a * 100 / b
+        tell(decimal(hundredths / 100) + t(",", ".") + two_digits(hundredths % 100))
+        return DONE
+    }
+    tell(decimal(if op == 1 { a + b } else if op == 2 { a - b } else if op == 3 { a * b } else { a / b }))
+    return DONE
+}
+
+// Runs a request, except for the people in it: main keeps who and what until the contacts
+// are found.
+func int act(request: int, text: &str, said: &str) {
+    if request == EVENT { return make_event(text, said) }
+    if request == REMINDER { return make_reminder(text, said) }
+    if request == TIMER { return make_timer(text) }
+    if request == SUM { return calculate(text) }
+    if request == AGENDA {
+        day = when(text, 0)
+        luna_agenda(calendar_date(if day < 0 { today() } else { day }))
+        return LATER
+    }
+    if request == PHOTOS {
+        concepts = photo_concepts(text)
+        if concepts == "" && photo_month(text) == 0 && photo_year(text) == 0 && one_of(text, "foto|fotos|galeria|photos|gallery") {
+            tell(t("Fotos de quê?", "Photos of what?"))
+            return ASKED
+        }
+        luna_hold(STATUS, t("Procurando nas suas fotos…", "Looking through your photos…"))
+        luna_photos(concepts, photo_month(text), photo_year(text))
+        return LATER
+    }
+    if request == CAMERA {
+        luna_camera()
+        return LEFT
+    }
+    if request == TORCH_ON || request == TORCH_OFF {
+        worked = luna_torch(if request == TORCH_ON { 1 } else { 0 })
+        if worked == 0 {
+            tell(t("Não consegui usar a lanterna.", "I could not use the flashlight."))
+        } else if request == TORCH_ON {
+            tell(t("Lanterna ligada.", "Flashlight on."))
+        } else {
+            tell(t("Lanterna desligada.", "Flashlight off."))
+        }
+        return DONE
+    }
+    if request == BATTERY {
+        level = luna_battery()
+        if level < 0 {
+            tell(t("Não consegui ler a bateria.", "I could not read the battery."))
+        } else {
+            tell(t("Você tem ", "You have ") + decimal(level) + t("% de bateria.", "% battery."))
+        }
+        return DONE
+    }
+    if request == BRIGHTNESS {
+        mut level = 0 - 1
+        for i in 0..word_count(text) {
+            if number_at(text, i) >= 0 && word(text, i) != "um" { level = number_at(text, i) }
+        }
+        if one_of_words(text, "maximo|max|maximum|full|aumenta") { level = 100 }
+        if one_of_words(text, "minimo|min|minimum|diminui") { level = 10 }
+        if level < 0 {
+            tell(t("Quanto de brilho, de 0 a 100?", "How bright, from 0 to 100?"))
+            return ASKED
+        }
+        luna_brightness(if level > 100 { 100 } else { level })
+        tell(t("Brilho em ", "Brightness at ") + decimal(if level > 100 { 100 } else { level }) + "%.")
+        return DONE
+    }
+    if request == TIME {
+        tell(t("São ", "It is ") + say_time(luna_minute(), language()) + ".")
+        return DONE
+    }
+    if request == DATE {
+        name = weekday_name(weekday(today()), language())
+        date = say_day(today(), 0, language())
+        tell(t("Hoje é ", "Today is ") + name + ", " + date + ".")
+        return DONE
+    }
+    if request == ROUTE || request == OPEN || request == PLAY || request == SEARCH { return leave(request, text, said) }
+    if request == HELP {
+        tell(t("Eu ligo, mando mensagens, agendo compromissos, crio lembretes e timers, acho fotos pelo que aparece nelas, abro apps, traço rotas e pesquiso. É só pedir.", "I make calls, send messages, add events, reminders and timers, find photos by what is in them, open apps, get directions and search. Just ask."))
+        return DONE
+    }
+    if request == GREETING {
+        tell(t("Oi! O que você precisa?", "Hi! What do you need?"))
+        return ASKED
+    }
+    if request == STOP {
+        tell(t("Até já.", "See you."))
+        return GOODBYE
+    }
+    EXTRA = NEEDS_MODEL
+    tell(t("Para isso eu preciso de um modelo. Sem ele, eu cuido do iPhone: ligações, mensagens, agenda, lembretes, timers, fotos, rotas e apps.", "I need a model for that. Without one I take care of the iPhone: calls, messages, calendar, reminders, timers, photos, directions and apps."))
+    return DONE
+}
+
+// The requests that end in another app.
+func int leave(request: int, text: &str, said: &str) {
+    name = object(text, said)
+    if name == "" {
+        if request == ROUTE { tell(t("Para onde?", "Where to?")) }
+        else if request == OPEN { tell(t("Abrir o quê?", "Open what?")) }
+        else if request == PLAY { tell(t("Tocar o quê?", "Play what?")) }
+        else { tell(t("Pesquisar o quê?", "Search for what?")) }
+        return ASKED
+    }
+    if request == ROUTE {
+        note(t("Rota para ", "Directions to ") + name)
+        luna_open("https://maps.apple.com/?daddr=", name)
+    } else if request == PLAY {
+        note(t("Procurando ", "Looking for ") + name + t(" no Spotify", " on Spotify"))
+        luna_open("spotify:search:", name)
+    } else if request == SEARCH {
+        note(t("Pesquisando ", "Searching for ") + name)
+        luna_open("https://duckduckgo.com/?q=", name)
+    } else {
+        link = app_link(plain(&name))
+        if link == "" {
+            tell(t("Não sei abrir ", "I do not know how to open ") + name + t(". O iPhone só deixa abrir os apps que eu já conheço.", ". The iPhone only lets me open apps that I already know."))
+            return DONE
+        }
+        note(t("Abrindo ", "Opening ") + name)
+        luna_open(link, "")
+    }
+    return LEFT
+}
+
+func str failure(what: &str) {
+    if what == "notfound" { return t("Não consegui abrir. O app está instalado?", "I could not open it. Is the app installed?") }
+    if what == "listen" { return t("Não consegui ouvir agora. Tente de novo ou escreva.", "I could not listen just now. Try again or type.") }
+    if what == "save" { return t("Não consegui salvar.", "I could not save it.") }
+    if what == "message" { return t("Este aparelho não envia mensagens.", "This device cannot send messages.") }
+    if what == "camera" { return t("A câmera não está disponível.", "The camera is not available.") }
+    name = permission(what)
+    return t("Preciso de acesso ", "I need access to ") + name + t(". Libere em Ajustes, MoonFall.", ". Allow it in Settings, MoonFall.")
+}
+
+func str permission(what: &str) {
+    if what == "microphone" { return t("ao microfone", "the microphone") }
+    if what == "speech" { return t("ao reconhecimento de fala", "speech recognition") }
+    if what == "contacts" { return t("aos contatos", "your contacts") }
+    if what == "calendar" { return t("ao calendário", "your calendar") }
+    if what == "reminders" { return t("aos lembretes", "your reminders") }
+    if what == "photos" { return t("às fotos", "your photos") }
+    return t("às notificações", "notifications")
+}

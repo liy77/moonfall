@@ -1,0 +1,579 @@
+// The settings: groups of rows on cards, and the pages where something is chosen.
+
+const PAGE_MAIN: int = 0
+const PAGE_PROVIDERS: int = 1
+const PAGE_PROVIDER: int = 2 // the key or the address of one
+const PAGE_MODELS: int = 3
+const PAGE_EFFORT: int = 4
+const PAGE_VOICES: int = 5
+const PAGE_LANGUAGE: int = 6
+const PAGE_THEME: int = 7
+const PAGE_RENAME: int = 8
+
+const SET_OPEN: int = 40      // + the page
+const SET_SPEAK: int = 60
+const SET_SPEED: int = 61
+const SET_PERMISSIONS: int = 62
+const SET_DELETE_ALL: int = 63
+const SET_FIELD: int = 64
+const SET_SECOND_FIELD: int = 65
+const SET_SAVE: int = 66
+const SET_FORGET_KEY: int = 67
+const SET_GET_KEY: int = 68
+const SET_CHOICE: int = 300   // a line of the page
+const SET_TYPED_MODEL: int = 69
+const SET_SIGN_IN: int = 70
+const SET_SIGN_OUT: int = 71
+
+static mut PAGE: int = 0
+static mut LISTED: int = 0    // models: 0 asked for, 1 here, 2 failed
+static mut PAGE_LIST: int = 0
+static mut ROW_X: int = 0
+static mut ROW_WIDTH: int = 0
+static mut ROW_Y: int = 0
+static mut CARD: int = 0
+static mut CARD_TOP: int = 0
+
+// ---- what is chosen
+
+func int provider() { return provider_at(luna_text("provider")) }
+
+func str provider_label(index: int) {
+    if index == CHATGPT { return t("ChatGPT (seu plano)", "ChatGPT (your plan)") }
+    if index == CUSTOM { return t("Outro endereço", "Another address") }
+    return provider_name(index)
+}
+
+func str base_of(index: int) {
+    if has_address(index) { return luna_text("base." + provider_id(index)) }
+    return provider_base(index)
+}
+
+func str model_of(index: int) {
+    chosen = luna_text("model." + provider_id(index))
+    return if chosen == "" { provider_model(index) } else { chosen }
+}
+
+func bool configured() {
+    index = provider()
+    if index < 0 { return false }
+    if needs_key(index) && luna_has_key(provider_id(index)) == 0 { return false }
+    return base_of(index) != "" && model_of(index) != ""
+}
+
+func str model_label() {
+    index = provider()
+    if index < 0 { return t("Escolher um modelo", "Choose a model") }
+    if !configured() { return provider_label(index) + t(" · terminar", " · finish setup") }
+    return model_of(index)
+}
+
+func str effort_name(index: int, choice: int) {
+    id = effort_id(index, choice)
+    if id == "none" { return t("Nenhum", "None") }
+    if id == "minimal" { return t("Mínimo", "Minimal") }
+    if id == "low" { return t("Baixo", "Low") }
+    if id == "medium" { return t("Médio", "Medium") }
+    if id == "high" { return t("Alto", "High") }
+    if id == "xhigh" { return t("Máximo", "Maximum") }
+    if provider_id(index) == "openrouter" { return t("Desligado", "Off") }
+    return t("Padrão do modelo", "The model's own")
+}
+
+// Which of the provider's efforts is chosen. "-" is saved for the first one, which has no id.
+func int effort(index: int) {
+    mut saved = luna_text("effort." + provider_id(index))
+    if saved == "" { saved = provider_effort(index) }
+    for i in 1..efforts(index) {
+        if effort_id(index, i) == saved { return i }
+    }
+    return 0
+}
+
+func str language_name(index: int) {
+    if index == 1 { return "Português" }
+    if index == 2 { return "English" }
+    return t("O do iPhone", "Same as the iPhone")
+}
+
+func str language_id(index: int) { return if index == 1 { "pt" } else if index == 2 { "en" } else { "" } }
+
+func str theme_name(index: int) {
+    if index == 1 { return t("Escuro", "Dark") }
+    if index == 2 { return t("Claro", "Light") }
+    return t("O do iPhone", "Same as the iPhone")
+}
+
+func str voice_name() {
+    saved = luna_text("voice")
+    for i in 0..luna_voices() {
+        if luna_line(i, 0) == saved { return luna_line(i, 1) }
+    }
+    return t("Automática", "Automatic")
+}
+
+// ---- rows
+
+func void open_card(title: &str) {
+    if title != "" { line(PAGE_LIST, title, 13, 1, muted(), 0, ROW_X + 16, ROW_Y, ROW_WIDTH - 32) }
+    ROW_Y += if title == "" { 0 } else { 26 }
+    CARD_TOP = ROW_Y
+    CARD = fill(PAGE_LIST, surface(), 16, ROW_X, ROW_Y, ROW_WIDTH, 10)
+}
+
+func void next_row(inset: int) {
+    if ROW_Y > CARD_TOP { fill(PAGE_LIST, hairline(), 0, ROW_X + inset, ROW_Y, ROW_WIDTH - inset, 1) }
+    return
+}
+
+func void close_card(note: &str) {
+    UINativeApp_Place(CARD, ROW_X, CARD_TOP, ROW_WIDTH, ROW_Y - CARD_TOP)
+    if note != "" { ROW_Y = paragraph(PAGE_LIST, note, 13, 0, muted(), WRAP, ROW_X + 16, ROW_Y + 8, ROW_WIDTH - 32) }
+    ROW_Y += 28
+}
+
+func void tile(symbol: &str, color: int) {
+    fill(PAGE_LIST, color, 8, ROW_X + 14, ROW_Y + 11, 30, 30)
+    icon(PAGE_LIST, symbol, WHITE, ROW_X + 20, ROW_Y + 17, 18)
+    return
+}
+
+// A row that opens something. The name gives way to the value.
+func void open_row(symbol: &str, color: int, name: &str, value: &str, tag: int) {
+    next_row(58)
+    tile(symbol, color)
+    title = label(PAGE_LIST, name, 16, 0, ink(), 0)
+    most = ROW_WIDTH - 100
+    natural = UINativeApp_TextWidth(title, most)
+    wide = if natural > most { most } else { natural + 4 }
+    UINativeApp_Place(title, ROW_X + 58, ROW_Y + 14, wide, 24)
+    rest = most - wide - 10
+    if value != "" && rest > 30 { line(PAGE_LIST, value, 15, 0, muted(), RIGHT, ROW_X + 68 + wide, ROW_Y + 15, rest) }
+    icon(PAGE_LIST, "chevron.right", muted(), ROW_X + ROW_WIDTH - 28, ROW_Y + 19, 14)
+    area(PAGE_LIST, name + ", " + value, tag, 12, ROW_X, ROW_Y, ROW_WIDTH, 52)
+    ROW_Y += 52
+}
+
+func void action_row(symbol: &str, color: int, name: &str, tag: int) {
+    next_row(58)
+    tile(symbol, color)
+    line(PAGE_LIST, name, 16, 0, if color == RED { RED } else { ink() }, 0, ROW_X + 58, ROW_Y + 14, ROW_WIDTH - 72)
+    area(PAGE_LIST, name, tag, 12, ROW_X, ROW_Y, ROW_WIDTH, 52)
+    ROW_Y += 52
+}
+
+func void choice_row(name: &str, detail: &str, chosen: bool, tag: int) {
+    next_row(16)
+    tall = if detail == "" { 50 } else { 58 }
+    line(PAGE_LIST, name, 16, 0, ink(), 0, ROW_X + 16, ROW_Y + (if detail == "" { 13 } else { 8 }), ROW_WIDTH - 62)
+    if detail != "" { line(PAGE_LIST, detail, 12, 0, muted(), 0, ROW_X + 16, ROW_Y + 32, ROW_WIDTH - 62) }
+    if chosen { icon(PAGE_LIST, "checkmark", accent(), ROW_X + ROW_WIDTH - 36, ROW_Y + tall / 2 - 9, 18) }
+    area(PAGE_LIST, if chosen { name + t(", escolhido", ", chosen") } else { "" + name }, tag, 12, ROW_X, ROW_Y, ROW_WIDTH, tall)
+    ROW_Y += tall
+}
+
+func void field_row(place: int, hint: &str, secret: bool, tag: int) {
+    next_row(16)
+    field = UINativeApp_Add(INPUT, PAGE_LIST, luna_held(place))
+    UINativeApp_Asset(field, hint, 0)
+    UINativeApp_Value(field, if secret { 1 } else { 0 })
+    UINativeApp_Range(field, 0, 1)
+    UINativeApp_Font(field, 16, 0)
+    UINativeApp_Tag(field, tag)
+    UINativeApp_Place(field, ROW_X + 6, ROW_Y + 4, ROW_WIDTH - 12, 44)
+    ROW_Y += 52
+}
+
+func void big_button(name: &str, tag: int) {
+    fill(PAGE_LIST, BLUE, 14, ROW_X, ROW_Y, ROW_WIDTH, 50)
+    line(PAGE_LIST, name, 17, 1, WHITE, CENTER, ROW_X + 16, ROW_Y + 12, ROW_WIDTH - 32)
+    area(PAGE_LIST, name, tag, 14, ROW_X, ROW_Y, ROW_WIDTH, 50)
+    ROW_Y += 78
+}
+
+// ---- pages
+
+func str page_title() {
+    if PAGE == PAGE_PROVIDERS { return t("Quem responde", "Who answers") }
+    if PAGE == PAGE_PROVIDER { return provider_label(provider()) }
+    if PAGE == PAGE_MODELS { return t("Modelo", "Model") }
+    if PAGE == PAGE_EFFORT { return t("Esforço", "Effort") }
+    if PAGE == PAGE_VOICES { return t("Voz", "Voice") }
+    if PAGE == PAGE_LANGUAGE { return t("Idioma", "Language") }
+    if PAGE == PAGE_THEME { return t("Aparência", "Appearance") }
+    if PAGE == PAGE_RENAME { return t("Renomear", "Rename") }
+    return t("Ajustes", "Settings")
+}
+
+func void draw_settings() {
+    begin_view(0)
+    w = width()
+    h = height()
+    fill(WINDOW, paper(), 0, 0, 0, w, h)
+    PAGE_LIST = scroll(WINDOW, 0, 0, w + 8, h)
+    top_bar(0, 0, w)
+    glass_button("chevron.left", t("Voltar", "Back"), TAG_BACK, 12, 4)
+    line(WINDOW, page_title(), 17, 1, ink(), CENTER, 64, 13, w - 128)
+    ROW_WIDTH = if w - 32 > 640 { 640 } else { w - 32 }
+    ROW_X = (w - ROW_WIDTH) / 2
+    ROW_Y = 68
+    if PAGE == PAGE_MAIN { page_main() }
+    else if PAGE == PAGE_PROVIDERS { page_providers() }
+    else if PAGE == PAGE_PROVIDER { page_provider() }
+    else if PAGE == PAGE_MODELS { page_models() }
+    else if PAGE == PAGE_EFFORT { page_effort() }
+    else if PAGE == PAGE_VOICES { page_voices() }
+    else if PAGE == PAGE_LANGUAGE { page_language() }
+    else if PAGE == PAGE_THEME { page_theme() }
+    else { page_rename() }
+    UINativeApp_Document(PAGE_LIST, if ROW_Y > h { ROW_Y } else { h })
+    draw_sheet(w, h)
+    end_view(SETTINGS + PAGE)
+}
+
+func void page_main() {
+    index = provider()
+    open_card(t("MODELO", "MODEL"))
+    open_row("sparkles", BLUE, t("Quem responde", "Who answers"), if index < 0 { t("Escolher", "Choose") } else { provider_label(index) }, SET_OPEN + PAGE_PROVIDERS)
+    if index >= 0 {
+        if has_address(index) {
+            open_row("network", GRAY, t("Endereço", "Address"), base_of(index), SET_OPEN + PAGE_PROVIDER)
+        } else if index == CHATGPT {
+            open_row("person.crop.circle.fill", ORANGE, t("Conta", "Account"), account(), SET_OPEN + PAGE_PROVIDER)
+        } else {
+            open_row("key.fill", ORANGE, t("Chave", "Key"), if luna_has_key(provider_id(index)) == 1 { t("Salva", "Saved") } else { t("Falta colocar", "Missing") }, SET_OPEN + PAGE_PROVIDER)
+        }
+        open_row("cpu", VIOLET, t("Modelo", "Model"), if model_of(index) == "" { t("Escolher", "Choose") } else { model_of(index) }, SET_OPEN + PAGE_MODELS)
+        if efforts(index) > 1 { open_row("gauge", GREEN, t("Esforço", "Effort"), effort_name(index, effort(index)), SET_OPEN + PAGE_EFFORT) }
+    }
+    close_card(t("O que você escreve vai do iPhone direto para quem responde. Sem um modelo, a Luna só faz as coisas do iPhone.", "What you write goes from the iPhone straight to who answers. Without a model Luna only does things on the iPhone."))
+
+    open_card(t("VOZ", "VOICE"))
+    next_row(58)
+    tile("speaker.wave.2.fill", BLUE)
+    speak = UINativeApp_Add(TOGGLE, PAGE_LIST, t("Falar as respostas", "Speak the answers"))
+    UINativeApp_Value(speak, luna_number("speak", 0))
+    UINativeApp_Font(speak, 16, 0)
+    UINativeApp_Tag(speak, SET_SPEAK)
+    UINativeApp_Place(speak, ROW_X + 58, ROW_Y + 6, ROW_WIDTH - 72, 40)
+    ROW_Y += 52
+    open_row("person.wave.2.fill", VIOLET, t("Voz", "Voice"), voice_name(), SET_OPEN + PAGE_VOICES)
+    next_row(58)
+    tile("hare.fill", GREEN)
+    line(PAGE_LIST, t("Velocidade", "Speed"), 16, 0, ink(), 0, ROW_X + 58, ROW_Y + 14, 100)
+    speed = UINativeApp_Add(SLIDER, PAGE_LIST, t("Velocidade da voz", "Voice speed"))
+    UINativeApp_Range(speed, 0, 100)
+    UINativeApp_Value(speed, luna_number("speed", 50))
+    UINativeApp_Tag(speed, SET_SPEED)
+    UINativeApp_Place(speed, ROW_X + 160, ROW_Y + 6, ROW_WIDTH - 180, 40)
+    ROW_Y += 52
+    close_card(t("No modo de voz a Luna sempre fala.", "In voice mode Luna always speaks."))
+
+    open_card(t("GERAL", "GENERAL"))
+    language = luna_text("language")
+    open_row("globe", BLUE, t("Idioma", "Language"), language_name(if language == "pt" { 1 } else if language == "en" { 2 } else { 0 }), SET_OPEN + PAGE_LANGUAGE)
+    open_row("circle.lefthalf.filled", GRAY, t("Aparência", "Appearance"), theme_name(luna_number("theme", 0)), SET_OPEN + PAGE_THEME)
+    open_row("hand.raised.fill", GREEN, t("Permissões", "Permissions"), "", SET_PERMISSIONS)
+    close_card(t("Microfone, contatos, calendário, lembretes e fotos, nos Ajustes do iPhone.", "Microphone, contacts, calendar, reminders and photos, in the iPhone settings."))
+
+    open_card(t("CONVERSAS", "CHATS"))
+    action_row("trash.fill", RED, t("Apagar todas as conversas", "Delete all chats"), SET_DELETE_ALL)
+    close_card(t("As conversas ficam só neste iPhone, e as chaves, no Keychain dele.", "Chats stay on this iPhone only, and keys in its Keychain."))
+    line(PAGE_LIST, "MoonFall 0.1.0", 13, 0, muted(), CENTER, ROW_X, ROW_Y - 6, ROW_WIDTH)
+    ROW_Y += 34
+}
+
+func str account() {
+    if luna_has_key("chatgpt") == 0 { return t("Entrar", "Sign in") }
+    email = luna_text("chatgpt.email")
+    return if email == "" { t("Conectada", "Signed in") } else { email }
+}
+
+func void page_account() {
+    if luna_has_key("chatgpt") == 1 {
+        open_card(t("CONTA", "ACCOUNT"))
+        next_row(16)
+        line(PAGE_LIST, account(), 16, 0, ink(), 0, ROW_X + 16, ROW_Y + 13, ROW_WIDTH - 32)
+        ROW_Y += 50
+        action_row("rectangle.portrait.and.arrow.right", RED, t("Sair do ChatGPT", "Sign out of ChatGPT"), SET_SIGN_OUT)
+        close_card(t("O acesso fica no Keychain deste iPhone.", "The access stays in the Keychain of this iPhone."))
+        return
+    }
+    ROW_Y = paragraph(PAGE_LIST, t("Use o seu plano do ChatGPT, sem chave. A página da OpenAI abre aqui dentro e volta sozinha.", "Use your ChatGPT plan, without a key. The OpenAI page opens in here and comes back by itself."), 15, 0, muted(), WRAP, ROW_X + 16, ROW_Y + 4, ROW_WIDTH - 32) + 20
+    problem = luna_held(FAILED_KIND)
+    if problem != "" {
+        ROW_Y = paragraph(PAGE_LIST, sign_in_failure(problem), 15, 0, RED, WRAP, ROW_X + 16, ROW_Y, ROW_WIDTH - 32) + 20
+    }
+    big_button(t("Entrar com o ChatGPT", "Sign in with ChatGPT"), SET_SIGN_IN)
+}
+
+func str sign_in_failure(what: str) {
+    if what == "denied" { return t("O acesso não foi autorizado no ChatGPT.", "ChatGPT did not authorize the access.") }
+    if what == "late" { return t("O login passou de 5 minutos. Tente de novo.", "Signing in took over 5 minutes. Try again.") }
+    if what == "network" { return t("Não consegui falar com a OpenAI. Veja a internet.", "I could not reach OpenAI. Check the internet.") }
+    return t("O ChatGPT não concluiu o login. Tente de novo.", "ChatGPT did not finish signing in. Try again.")
+}
+
+func void signed(how: str) {
+    luna_hold(FAILED_KIND, if how == "done" { "" } else { "" + how })
+    if how == "done" && SCREEN == SETTINGS && PAGE == PAGE_PROVIDER && provider() == CHATGPT { PAGE = PAGE_MAIN }
+}
+
+func void page_providers() {
+    now = provider()
+    for group in 0..2 {
+        open_card(if group == 0 { t("NA INTERNET", "ONLINE") } else { t("NO SEU COMPUTADOR OU SERVIDOR", "ON YOUR COMPUTER OR SERVER") })
+        for i in 0..PROVIDERS {
+            if has_address(i) != (group == 1) { continue }
+            next_row(62)
+            fill(PAGE_LIST, TILE, 10, ROW_X + 14, ROW_Y + 9, 36, 36)
+            picture(PAGE_LIST, provider_icon(i), ROW_X + 21, ROW_Y + 16, 22)
+            line(PAGE_LIST, provider_label(i), 16, 0, ink(), 0, ROW_X + 62, ROW_Y + 15, ROW_WIDTH - 110)
+            if i == now { icon(PAGE_LIST, "checkmark", accent(), ROW_X + ROW_WIDTH - 36, ROW_Y + 18, 18) }
+            area(PAGE_LIST, provider_label(i), SET_CHOICE + i, 12, ROW_X, ROW_Y, ROW_WIDTH, 54)
+            ROW_Y += 54
+        }
+        close_card("")
+    }
+}
+
+func void page_provider() {
+    index = provider()
+    if index < 0 { return }
+    if index == CHATGPT {
+        page_account()
+        return
+    }
+    saved = luna_has_key(provider_id(index)) == 1
+    if has_address(index) {
+        open_card(t("ENDEREÇO", "ADDRESS"))
+        field_row(FIELD, example_address(index), false, SET_FIELD)
+        close_card(t("O endereço do servidor na sua rede, com /v1 no fim. O iPhone precisa estar no mesmo Wi-Fi.", "The address of the server on your network, ending in /v1. The iPhone has to be on the same Wi-Fi."))
+    }
+    open_card(if needs_key(index) { t("CHAVE", "KEY") } else { t("CHAVE, SE O SERVIDOR PEDIR", "KEY, IF THE SERVER ASKS FOR ONE") })
+    field_row(SECOND_FIELD, if saved { t("Salva. Escreva para trocar", "Saved. Type to replace it") } else { t("Cole a sua chave", "Paste your key") }, true, SET_SECOND_FIELD)
+    if saved { action_row("trash.fill", RED, t("Apagar a chave", "Delete the key"), SET_FORGET_KEY) }
+    if provider_keys(index) != "" { action_row("safari.fill", BLUE, t("Criar uma chave no site", "Create a key on the website"), SET_GET_KEY) }
+    close_card(t("Fica no Keychain deste iPhone e só vai para este endereço.", "It stays in the Keychain of this iPhone and only goes to this address."))
+    big_button(t("Salvar", "Save"), SET_SAVE)
+}
+
+func void page_models() {
+    index = provider()
+    if index < 0 { return }
+    chosen = model_of(index)
+    open_card(t("PELO NOME", "BY NAME"))
+    field_row(FIELD, if chosen == "" { t("Nome do modelo", "Name of the model") } else { chosen }, false, SET_TYPED_MODEL)
+    close_card("")
+    if LISTED == 0 {
+        spinner = UINativeApp_Add(SPINNER, PAGE_LIST, t("Carregando", "Loading"))
+        UINativeApp_Place(spinner, ROW_X + ROW_WIDTH / 2 - 14, ROW_Y + 8, 28, 28)
+        ROW_Y += 60
+        return
+    }
+    if LISTED == 2 {
+        ROW_Y = paragraph(PAGE_LIST, failure_text(), 15, 0, muted(), CENTER + WRAP, ROW_X + 16, ROW_Y, ROW_WIDTH - 32) + 16
+        return
+    }
+    open_card(t("DISPONÍVEIS PARA VOCÊ", "AVAILABLE TO YOU"))
+    typed = luna_held(FIELD)
+    mut shown = 0
+    for i in 0..luna_count() {
+        if shown >= 120 { break }
+        id = luna_line(i, 0)
+        if typed != "" && !contains(&id, &typed) { continue }
+        shown += 1
+        name = luna_line(i, 1)
+        choice_row(&name, if name == id { "" } else { id }, id == chosen, SET_CHOICE + i)
+    }
+    close_card(if shown == 0 { t("Nenhum com esse nome. Toque em enviar no teclado para usar assim mesmo.", "None with that name. Press send on the keyboard to use it anyway.") } else { "" })
+}
+
+func bool contains(text: &str, part: &str) {
+    mut at = 0
+    while at + part.byte_len() <= text.byte_len() {
+        mut same = 0
+        while same < part.byte_len() && text.byte_at(at + same) == part.byte_at(same) { same += 1 }
+        if same == part.byte_len() { return true }
+        at += 1
+    }
+    return false
+}
+
+func void page_effort() {
+    open_card("")
+    index = provider()
+    for i in 0..efforts(index) { choice_row(effort_name(index, i), "", i == effort(index), SET_CHOICE + i) }
+    close_card(t("Quanto o modelo pensa antes de responder. Mais esforço demora e gasta mais.", "How much the model thinks before it answers. More effort is slower and costs more."))
+}
+
+func void page_voices() {
+    count = luna_voices()
+    chosen = luna_text("voice")
+    open_card("")
+    choice_row(t("Automática", "Automatic"), "", chosen == "", SET_CHOICE)
+    for i in 0..count {
+        if i >= 80 { break }
+        choice_row(luna_line(i, 1), "", luna_line(i, 0) == chosen, SET_CHOICE + 1 + i)
+    }
+    close_card(t("Vozes melhores: Ajustes do iPhone, Acessibilidade, Conteúdo Falado, Vozes.", "Better voices: iPhone Settings, Accessibility, Spoken Content, Voices."))
+}
+
+func void page_language() {
+    chosen = luna_text("language")
+    open_card("")
+    for i in 0..3 { choice_row(language_name(i), "", language_id(i) == chosen, SET_CHOICE + i) }
+    close_card(t("Vale para a tela, para o que a Luna ouve e para a voz dela.", "For the screen, for what Luna hears and for her voice."))
+}
+
+func void page_theme() {
+    open_card("")
+    for i in 0..3 { choice_row(theme_name(i), "", i == luna_number("theme", 0), SET_CHOICE + i) }
+    close_card("")
+}
+
+func void page_rename() {
+    open_card("")
+    field_row(FIELD, t("Nome da conversa", "Name of the chat"), false, SET_FIELD)
+    close_card("")
+    big_button(t("Salvar", "Save"), SET_SAVE)
+}
+
+// ---- what a touch does
+
+func void open_page(page: int) {
+    PAGE = page
+    SCREEN = SETTINGS
+    EXTRA = NOTHING
+    if page == PAGE_PROVIDER {
+        luna_hold(FIELD, base_of(provider()))
+        luna_hold(SECOND_FIELD, "")
+    } else if page == PAGE_MODELS {
+        luna_hold(FIELD, "")
+        ask_models()
+    }
+    draw()
+}
+
+func void ask_models() {
+    index = provider()
+    if index < 0 { return }
+    LISTED = 0
+    if base_of(index) == "" || (needs_key(index) && luna_has_key(provider_id(index)) == 0) {
+        LISTED = 2
+        luna_hold(FAILED_KIND, if needs_key(index) { "key" } else { "address" })
+        return
+    }
+    if index == CHATGPT {
+        LISTED = 2
+        luna_hold(FAILED_KIND, "unlisted")
+        return
+    }
+    luna_models(provider_id(index), wire(index), base_of(index))
+}
+
+func void settings_back() {
+    luna_hold(FAILED_KIND, "")
+    if PAGE == PAGE_MAIN || PAGE == PAGE_RENAME {
+        SCREEN = CHAT
+        PAGE = PAGE_MAIN
+    } else if PAGE == PAGE_PROVIDER && !configured() {
+        PAGE = PAGE_PROVIDERS
+    } else {
+        PAGE = PAGE_MAIN
+    }
+    draw()
+}
+
+func void choose_model(name: &str) {
+    if name == "" { return }
+    luna_set_text("model." + provider_id(provider()), name)
+    luna_tap()
+    settings_back()
+}
+
+func void save_page() {
+    if PAGE == PAGE_RENAME {
+        if luna_held(FIELD) != "" { luna_chat_rename(CHOSEN, luna_held(FIELD)) }
+        settings_back()
+        return
+    }
+    index = provider()
+    if index < 0 { return }
+    if has_address(index) { luna_set_text("base." + provider_id(index), luna_held(FIELD)) }
+    if luna_held(SECOND_FIELD) != "" { luna_set_key(provider_id(index), luna_held(SECOND_FIELD)) }
+    luna_hold(SECOND_FIELD, "")
+    luna_hold(FAILED_KIND, "")
+    if needs_key(index) && luna_has_key(provider_id(index)) == 0 { return }
+    if base_of(index) == "" { return }
+    luna_tap()
+    if model_of(index) == "" { open_page(PAGE_MODELS) } else { open_page(PAGE_MAIN) }
+}
+
+func void choose(index: int) {
+    luna_tap()
+    if PAGE == PAGE_PROVIDERS {
+        luna_set_text("provider", provider_id(index))
+        open_page(if configured() { PAGE_MAIN } else { PAGE_PROVIDER })
+        return
+    }
+    if PAGE == PAGE_MODELS {
+        if index < luna_count() { choose_model(luna_line(index, 0)) }
+        return
+    }
+    if PAGE == PAGE_EFFORT {
+        id = effort_id(provider(), index)
+        luna_set_text("effort." + provider_id(provider()), if id == "" { "-" } else { "" + id })
+    }
+    if PAGE == PAGE_VOICES {
+        count = luna_voices()
+        luna_set_text("voice", if index > 0 && index <= count { luna_line(index - 1, 0) } else { "" })
+        luna_hush()
+        luna_say(t("Oi, eu sou a Luna.", "Hi, I am Luna."))
+    }
+    if PAGE == PAGE_LANGUAGE {
+        luna_set_text("language", language_id(index))
+        luna_set_text("voice", "")
+    }
+    if PAGE == PAGE_THEME { luna_set_number("theme", index) }
+    draw()
+}
+
+func void touch_settings(tag: int, value: int, text: str) {
+    if tag == TAG_BACK { settings_back() }
+    else if tag == SET_SPEAK { luna_set_number("speak", value) }
+    else if tag == SET_SPEED { luna_set_number("speed", value) }
+    else if tag == SET_PERMISSIONS { luna_permissions() }
+    else if tag == SET_DELETE_ALL {
+        SHEET = DELETE_ALL_SHEET
+        show_sheet()
+    }
+    else if tag == SET_FIELD || tag == SET_SECOND_FIELD {
+        if value == 1 { save_page() } else { luna_hold(if tag == SET_FIELD { FIELD } else { SECOND_FIELD }, text) }
+    }
+    else if tag == SET_TYPED_MODEL {
+        if value == 1 {
+            choose_model(luna_held(FIELD))
+        } else {
+            luna_hold(FIELD, text)
+            draw()
+        }
+    }
+    else if tag == SET_SAVE { save_page() }
+    else if tag == SET_FORGET_KEY {
+        luna_set_key(provider_id(provider()), "")
+        draw()
+    }
+    else if tag == SET_SIGN_IN {
+        luna_hold(FAILED_KIND, "")
+        luna_sign_in()
+        draw()
+    }
+    else if tag == SET_SIGN_OUT {
+        luna_sign_out()
+        draw()
+    }
+    else if tag == SET_GET_KEY { luna_open(provider_keys(provider()), "") }
+    else if tag >= SET_CHOICE { choose(tag - SET_CHOICE) }
+    else if tag >= SET_OPEN && tag < SET_OPEN + 20 { open_page(tag - SET_OPEN) }
+}

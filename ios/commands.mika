@@ -1,0 +1,381 @@
+// What a sentence asks for. No model and no network: verbs and the words around them, in
+// Portuguese and English. Each function answers one question about the same sentence, given
+// as `plain` text or, for what is shown or sent, as `tidy` text.
+import { word, words, word_count, one_of, find_word, has, clean, title, number_at, number_length, digit_count } from "./words.mika"
+import { find_when } from "./when.mika"
+
+pub const UNKNOWN: int = 0
+pub const CALL: int = 1
+pub const MESSAGE: int = 2
+pub const EVENT: int = 3
+pub const AGENDA: int = 4
+pub const REMINDER: int = 5
+pub const TIMER: int = 6
+pub const PHOTOS: int = 7
+pub const CAMERA: int = 8
+pub const TORCH_ON: int = 9
+pub const TORCH_OFF: int = 10
+pub const ROUTE: int = 11
+pub const OPEN: int = 12
+pub const SEARCH: int = 13
+pub const PLAY: int = 14
+pub const TIME: int = 15
+pub const DATE: int = 16
+pub const BATTERY: int = 17
+pub const BRIGHTNESS: int = 18
+pub const SUM: int = 19
+pub const STOP: int = 20
+pub const HELP: int = 21
+pub const GREETING: int = 22
+
+const POLITE: str = "luna|ei|hey|ok|entao|por|favor|please|voce|pode|poderia|consegue|can|could|you|eu|quero|queria|preciso|gostaria|que|i|want|need|to|me|ai|vai|agora|would|like"
+const PHOTO_WORDS: str = "foto|fotos|fotinha|fotinhas|fotografia|fotografias|imagem|imagens|galeria|photo|photos|picture|pictures|pic|pics|gallery|print|prints|screenshot|screenshots|selfie|selfies"
+const CALL_WORDS: str = "liga|ligar|ligue|telefona|telefonar|telefone|disca|discar|disque|call|dial|phone|ring"
+const ARTICLES: str = "o|a|os|as|um|uma|para|pra|pro|pras|pros|ao|aos|de|do|da|dos|das|no|na|nos|nas|em|the|to|a|an|of|in|on|at|for|with|com|meu|minha|meus|minhas|my"
+
+// Where the request starts, after "Luna, por favor, você pode".
+pub func int start(text: &str) {
+    n = word_count(text)
+    mut i = 0
+    while i < n && one_of(word(text, i), POLITE) { i += 1 }
+    return i
+}
+
+pub func int kind(text: &str) {
+    n = word_count(text)
+    at = start(text)
+    if n == 0 { return UNKNOWN }
+    if at >= n { return GREETING }
+    verb = word(text, at)
+    next = word(text, at + 1)
+    if n - at <= 3 && one_of(verb, "para|pare|parar|stop|cancela|cancelar|cancele|chega|esquece|cancel|nevermind|silencio|quieta|tchau|durma|dorme|sleep|bye|goodbye") {
+        if verb != "para" || at + 1 >= n || one_of(next, "luna|ai|tudo|com|agora") { return STOP }
+    }
+    if has(text, "lanterna|flashlight|torch") {
+        if has(text, "desliga|desligar|desligue|apaga|apagar|apague|off") { return TORCH_OFF }
+        return TORCH_ON
+    }
+    if has(text, "bateria|battery") { return BATTERY }
+    if has(text, "brilho|brightness") { return BRIGHTNESS }
+    if has(text, "horas|hora|time") && has(text, "que|what|sao") && !has(text, CALL_WORDS) && n - at <= 6 && !has(text, "agenda|marca|lembra|lembre|marque|agende") { return TIME }
+    if (has(text, "dia|data|date|day") && has(text, "que|qual|what|whats|hoje") && has(text, "hoje|today") && n - at <= 6) && !has(text, "agenda|tenho|compromissos|have|marca") { return DATE }
+    if one_of(verb, "ajuda|ajudar|help|socorro") || (has(text, "sabe|faz|fazer|do") && has(text, "que|what") && n - at <= 5 && !has(text, "tenho|have")) { return HELP }
+    if has(text, "lembra|lembre|lembrar|lembrete|remind|reminder") { return REMINDER }
+    if has(text, "timer|temporizador|cronometro|alarme|alarm|despertador|acorda|acorde|acordar|wake|countdown") { return TIMER }
+    if one_of(verb, "tira|tirar|tire|take|bate|bater|abre|abra|abrir|open") && has(text, "foto|photo|picture|selfie|camera") && !has(text, "fotos|galeria|photos|gallery") { return CAMERA }
+    if has(text, PHOTO_WORDS) { return PHOTOS }
+    if has(text, "mensagem|mensagens|message|sms|whatsapp|zap|whats|text") && one_of(verb, "manda|mandar|mande|envia|enviar|envie|escreve|escrever|escreva|send|text|write|message") { return MESSAGE }
+    if one_of(verb, "avisa|avise|avisar|fala|fale|diz|diga|tell") && at + 1 < n { return MESSAGE }
+    if one_of(verb, CALL_WORDS) || (one_of(verb, "faz|faca|fazer|make|chama|chamar") && has(text, "ligacao|chamada|telefonema|call")) { return CALL }
+    if has(text, "agenda|calendario|calendar|compromisso|compromissos|schedule|evento|eventos|event|events|reuniao|meeting|tenho|have") {
+        if has(text, "tenho|have|mostra|mostrar|mostre|show|qual|quais|what|whats|ver|minha|meus|proximos|proximo") && !one_of(verb, "agenda|agendar|agende|marca|marcar|marque|cria|criar|crie|adiciona|adicionar|adicione|coloca|coloque|colocar|bota|add|create|schedule|book|put") { return AGENDA }
+        if one_of(verb, "agenda|calendario|calendar") && (at + 1 >= n || (n - at == 2 && one_of(next, "hoje|amanha|today|tomorrow"))) { return AGENDA }
+    }
+    if one_of(verb, "agenda|agendar|agende|marca|marcar|marque|cria|criar|crie|adiciona|adicionar|adicione|coloca|coloque|colocar|bota|add|create|schedule|book|put") { return EVENT }
+    if one_of(verb, "rota|caminho|navega|navegar|navegue|leva|levar|leve|directions|navigate|route|take") || (verb == "como" && has(text, "chegar|chego|vou")) || (verb == "how" && has(text, "get")) { return ROUTE }
+    if one_of(verb, "abre|abrir|abra|open|launch|inicia|iniciar") { return OPEN }
+    if one_of(verb, "toca|tocar|toque|play|coloca") { return PLAY }
+    if one_of(verb, "pesquisa|pesquisar|pesquise|procura|procurar|procure|busca|buscar|busque|search|google|find|look") { return SEARCH }
+    if has(text, "quanto|quantos|much|whats|what") && operator_at(text) > 0 { return SUM }
+    if operator_at(text) == at + number_length(text, at) && number_at(text, at) >= 0 { return SUM }
+    if one_of(verb, "oi|ola|opa|hello|hi|bom|boa|good|obrigado|obrigada|valeu|thanks|thank") && n - at <= 4 { return GREETING }
+    return UNKNOWN
+}
+
+// Drops the words at both ends that only connect: "para a minha mãe por favor".
+pub func str trimmed(text: &str, tidied: &str, from: int, to: int) {
+    mut a = from
+    mut b = to
+    while a < b && one_of(word(text, a), ARTICLES) { a += 1 }
+    mut going = true
+    while a < b && going {
+        last = word(text, b - 1)
+        going = false
+        if one_of(last, "agora|now|please|luna|ai|celular|cell|imediatamente") {
+            b -= 1
+            going = true
+        } else if last == "favor" && b - 2 >= a && word(text, b - 2) == "por" {
+            b -= 2
+            going = true
+        }
+    }
+    return clean(words(tidied, a, b))
+}
+
+// Who to call, or who gets the message: a name or a number. "" when it was not said.
+pub func str person(text: &str, tidied: &str) {
+    n = word_count(text)
+    at = start(text)
+    verb = word(text, at)
+    if kind(text) == CALL {
+        said = find_word(text, "ligacao|chamada|telefonema", at)
+        from = if said >= 0 { said + 1 } else { at + 1 }
+        call = if one_of(verb, "make|faz") { find_word(text, "call|ligacao", at) + 1 } else { from }
+        return trimmed(text, tidied, call, n)
+    }
+    body = body_at(text)
+    end = if body > 0 { body } else { n }
+    if one_of(verb, "avisa|avise|avisar|fala|fale|diz|diga|tell") {
+        return trimmed(text, tidied, at + 1, connector(text, end))
+    }
+    to = find_word(text, "para|pra|pro|ao|to", at + 1)
+    if to >= 0 && to < end { return trimmed(text, tidied, to + 1, connector(text, end)) }
+    if one_of(verb, "text|message") { return trimmed(text, tidied, at + 1, connector(text, end)) }
+    return ""
+}
+
+// Leaves out "dizendo", which stands right before the body.
+func int connector(text: &str, body: int) {
+    mut end = body
+    while end > 0 && end < word_count(text) && one_of(word(text, end - 1), "dizendo|falando|avisando|que|saying|that|escrito|texto") { end -= 1 }
+    return end
+}
+
+// The word where the message itself starts, or -1.
+func int body_at(text: &str) {
+    n = word_count(text)
+    said = find_word(text, "dizendo|falando|avisando|saying|escrito", 0)
+    if said >= 0 {
+        after = if one_of(word(text, said + 1), "que|that") { said + 2 } else { said + 1 }
+        return if after < n { after } else { 0 - 1 }
+    }
+    that = find_word(text, "que|that", start(text) + 1)
+    if that >= 0 && that + 1 < n { return that + 1 }
+    return 0 - 1
+}
+
+pub func str message(text: &str, tidied: &str) {
+    at = body_at(text)
+    if at < 0 { return "" }
+    return title(clean(words(tidied, at, word_count(text))))
+}
+
+pub func bool by_whatsapp(text: &str) { return has(text, "whatsapp|zap|whats") }
+
+// Digits enough to call without looking for a contact.
+pub func bool is_number(name: &str) { return digit_count(name) >= 3 }
+
+// The words of an event or a reminder that are not its date or the request itself.
+pub func str subject(text: &str, tidied: &str, today: int, now: int) {
+    n = word_count(text)
+    mut used: Vec<int> = []
+    find_when("" + text, today, now, &mut used)
+    mut i = start(text)
+    // "marca", "cria um evento", "me lembra de"
+    mut leading = true
+    while i < n && leading {
+        w = word(text, i)
+        leading = used[i] == 1 || one_of(w, "agenda|agendar|agende|marca|marcar|marque|cria|criar|crie|adiciona|adicionar|adicione|coloca|coloque|colocar|bota|add|create|schedule|book|put|evento|event|compromisso|appointment|calendario|calendar|lembra|lembre|lembrar|lembrete|remind|reminder|chamado|chamada|called|que|that|faz|me") || one_of(w, ARTICLES)
+        if leading { i += 1 }
+    }
+    mut a = i
+    mut out = ""
+    while a < n {
+        w = word(text, a)
+        if used[a] == 0 && !ends_request(text, a) && !in_all_day(text, a) {
+            out = if out == "" { word(tidied, a) } else { out + " " + word(tidied, a) }
+        }
+        a += 1
+    }
+    return title(clean(out))
+}
+
+pub func bool all_day(text: &str) {
+    at = find_word(text, "todo|inteiro|day", 1)
+    return at > 0 && one_of(word(text, at - 1), "dia|all")
+}
+
+func bool in_all_day(text: &str, i: int) {
+    w = word(text, i)
+    next = word(text, i + 1)
+    if one_of(w, "dia|all") { return one_of(next, "todo|inteiro|day") }
+    if one_of(w, "todo|inteiro|day") { return i > 0 && one_of(word(text, i - 1), "dia|all") }
+    return w == "o" && next == "dia" && one_of(word(text, i + 2), "todo|inteiro")
+}
+
+// "na minha agenda", "no calendário", "por favor" at the end.
+func bool ends_request(text: &str, at: int) {
+    n = word_count(text)
+    mut i = at
+    if one_of(word(text, i), "na|no|in|on|to") { i += 1 }
+    if one_of(word(text, i), "minha|meu|my|the") { i += 1 }
+    if i > at || one_of(word(text, i), "agenda|calendario|calendar") {
+        if i + 1 >= n && one_of(word(text, i), "agenda|calendario|calendar") { return true }
+    }
+    if at + 2 >= n && word(text, at) == "por" && word(text, at + 1) == "favor" { return true }
+    return at + 1 >= n && one_of(word(text, at), "favor|please|luna")
+}
+
+// What comes after the verb, for a place, an app, a search or a song.
+pub func str object(text: &str, tidied: &str) {
+    n = word_count(text)
+    mut at = start(text) + 1
+    if one_of(word(text, at - 1), "como|how") {
+        at = find_word(text, "chegar|chego|vou|get", at) + 1
+    }
+    while at < n && one_of(word(text, at), "rota|caminho|directions|route|me|ate|app|aplicativo|musica|song|music|sobre|about|por|up|ir|go|web|internet|google|como|chegar") || (at < n && one_of(word(text, at), ARTICLES)) { at += 1 }
+    return trimmed(text, tidied, at, n)
+}
+
+// The words that say what a photo shows.
+pub func str photo_words(text: &str, today: int, now: int) {
+    n = word_count(text)
+    mut out = ""
+    for i in start(text)..n {
+        w = word(text, i)
+        if !one_of(w, PHOTO_WORDS) && !one_of(w, ARTICLES) && !one_of(w, "procura|procurar|procure|busca|buscar|busque|acha|achar|ache|encontra|encontrar|encontre|mostra|mostrar|mostre|abre|abrir|abra|ver|find|show|search|look|open|get|sobre|about|minhas|que|tem|tenho|tenha|tirei|tiramos|i|took|have|taken|me|com|escrito|texto|text|saying|celular|phone|por|favor|please|todas|todos|all|some|algumas|umas|onde|where|aparece|hoje|ontem|today|yesterday|semana|week|passada|passado|last|mes|month|ano|year|este|esta|this|desse|dessa|deste|desta|from|e|and|ou|or") && !(number_at(text, i) > 1900) && past_month(w) == 0 {
+            out = if out == "" { w } else { out + " " + w }
+        }
+    }
+    return out
+}
+
+func int past_month(w: &str) {
+    if one_of(w, "janeiro|january") { return 1 }
+    if one_of(w, "fevereiro|february") { return 2 }
+    if one_of(w, "marco|march") { return 3 }
+    if one_of(w, "abril|april") { return 4 }
+    if one_of(w, "maio|may") { return 5 }
+    if one_of(w, "junho|june") { return 6 }
+    if one_of(w, "julho|july") { return 7 }
+    if one_of(w, "agosto|august") { return 8 }
+    if one_of(w, "setembro|september") { return 9 }
+    if one_of(w, "outubro|october") { return 10 }
+    if one_of(w, "novembro|november") { return 11 }
+    if one_of(w, "dezembro|december") { return 12 }
+    return 0
+}
+
+// When the photos are from: year * 10000 + month * 100 + day, with 0 for what was not said.
+// The two ends are the same words; `last` picks the end of the period.
+pub func int photo_month(text: &str) {
+    for i in 0..word_count(text) {
+        if past_month(word(text, i)) > 0 { return past_month(word(text, i)) }
+    }
+    return 0
+}
+
+pub func int photo_year(text: &str) {
+    for i in 0..word_count(text) {
+        n = number_at(text, i)
+        if n > 1900 && n < 2200 { return n }
+    }
+    return 0
+}
+
+// The names that the system's image classifier gives to what people ask for.
+pub func str photo_labels(w: &str) {
+    if one_of(w, "cachorro|cachorros|cao|caes|cachorra|cachorrinho|dog|dogs|puppy|doguinho") { return "dog" }
+    if one_of(w, "gato|gatos|gata|gatinho|gatinha|cat|cats|kitten") { return "cat" }
+    if one_of(w, "animal|animais|bicho|bichos|animals|pet|pets") { return "animal,dog,cat,bird" }
+    if one_of(w, "passaro|passaros|ave|aves|bird|birds") { return "bird" }
+    if one_of(w, "cavalo|cavalos|horse|horses") { return "horse" }
+    if one_of(w, "peixe|peixes|fish|aquario") { return "fish,aquarium" }
+    if one_of(w, "praia|praias|beach|beaches|areia|sand") { return "beach,sand,shore" }
+    if one_of(w, "mar|oceano|sea|ocean|onda|ondas|waves") { return "ocean,sea,wave,beach" }
+    if one_of(w, "piscina|pool") { return "pool" }
+    if one_of(w, "rio|lago|cachoeira|river|lake|waterfall") { return "river,lake,waterfall" }
+    if one_of(w, "montanha|montanhas|serra|morro|mountain|mountains") { return "mountain,hill" }
+    if one_of(w, "neve|snow") { return "snow" }
+    if one_of(w, "ceu|nuvem|nuvens|sky|clouds") { return "sky,cloudy,blue_sky" }
+    if one_of(w, "lua|moon") { return "moon" }
+    if one_of(w, "sol|sunset|sunrise|entardecer|amanhecer") || w == "por_do_sol" { return "sunset_sunrise,sun" }
+    if one_of(w, "noite|night") { return "night_sky,moon,fireworks" }
+    if one_of(w, "flor|flores|flower|flowers|rosa|rosas") { return "flower,rose,blossom" }
+    if one_of(w, "arvore|arvores|floresta|mato|tree|trees|forest") { return "tree,forest" }
+    if one_of(w, "planta|plantas|plant|plants|jardim|garden") { return "plant,garden,houseplant" }
+    if one_of(w, "comida|comidas|prato|food|meal|almoco|janta|jantar|lunch|dinner") { return "food" }
+    if one_of(w, "pizza") { return "pizza" }
+    if one_of(w, "bolo|cake|aniversario|birthday") { return "cake,birthday_cake,candle" }
+    if one_of(w, "doce|sobremesa|dessert|sorvete|chocolate") { return "dessert,ice_cream,chocolate" }
+    if one_of(w, "cafe|coffee") { return "coffee,cup" }
+    if one_of(w, "bebida|cerveja|vinho|drink|beer|wine") { return "drink,beer,wine" }
+    if one_of(w, "carro|carros|car|cars|automovel") { return "car,automobile,vehicle" }
+    if one_of(w, "moto|motos|motorcycle|motorbike") { return "motorcycle" }
+    if one_of(w, "bicicleta|bike|bicycle") { return "bicycle" }
+    if one_of(w, "aviao|avioes|airplane|plane|aeroporto|airport") { return "airplane,aircraft,airport" }
+    if one_of(w, "barco|navio|boat|ship") { return "boat,ship,watercraft" }
+    if one_of(w, "trem|metro|train|subway") { return "train,subway" }
+    if one_of(w, "pessoa|pessoas|gente|people|person|amigos|friends|familia|family|grupo|group|crowd") { return "people,adult,crowd" }
+    if one_of(w, "bebe|bebes|baby|babies") { return "baby" }
+    if one_of(w, "crianca|criancas|filho|filha|child|children|kid|kids") { return "child,baby" }
+    if one_of(w, "casamento|noiva|wedding|bride") { return "wedding,bride,wedding_dress" }
+    if one_of(w, "festa|party|show|concert") { return "celebration,party,concert,stage,balloon" }
+    if one_of(w, "documento|documentos|document|documents|papel|contrato|contract") { return "document,printed_page" }
+    if one_of(w, "recibo|nota|notas|comprovante|receipt|receipts|fatura|boleto") { return "receipt,document" }
+    if one_of(w, "livro|livros|book|books") { return "book" }
+    if one_of(w, "cidade|predio|predios|city|building|buildings") { return "cityscape,building,skyscraper" }
+    if one_of(w, "casa|house|home") { return "house,building" }
+    if one_of(w, "rua|estrada|street|road") { return "street,road" }
+    if one_of(w, "igreja|church") { return "church" }
+    if one_of(w, "roupa|roupas|vestido|clothes|dress") { return "clothing,dress" }
+    if one_of(w, "sapato|tenis|shoes|shoe") { return "shoes,sneaker,footwear" }
+    if one_of(w, "computador|notebook|computer|laptop") { return "computer,laptop" }
+    if one_of(w, "futebol|soccer|football|esporte|jogo|sport") { return "soccer,sports,ball,stadium" }
+    if one_of(w, "academia|gym|treino") { return "gym,exercise" }
+    if one_of(w, "natal|christmas") { return "christmas_tree,christmas_decoration,santa_claus" }
+    return ""
+}
+
+func int operator_at(text: &str) {
+    n = word_count(text)
+    for i in 1..n {
+        if operation(text, i) > 0 && i + 1 < n && number_at(text, i - 1) >= 0 { return i }
+    }
+    return 0 - 1
+}
+
+// 1 add, 2 subtract, 3 multiply, 4 divide.
+func int operation(text: &str, i: int) {
+    w = word(text, i)
+    if one_of(w, "mais|plus") { return 1 }
+    if one_of(w, "menos|minus") { return 2 }
+    if one_of(w, "vezes|times|x") { return 3 }
+    if one_of(w, "dividido|divided") { return 4 }
+    return 0
+}
+
+// The parts of "12 vezes 8": 0 the first number, 1 the operation, 2 the second. -1 is missing.
+pub func int sum_part(text: &str, part: int) {
+    at = operator_at(text)
+    if at < 1 { return 0 - 1 }
+    if part == 1 { return operation(text, at) }
+    if part == 0 {
+        mut from = at - 1
+        while from > 0 && at - from < 3 && number_at(text, from - 1) >= 0 { from -= 1 }
+        if from > 1 && word(text, from - 1) == "e" && number_at(text, from - 2) >= 20 { from -= 2 }
+        return number_at(text, from)
+    }
+    to = if one_of(word(text, at + 1), "por|by") { at + 2 } else { at + 1 }
+    return number_at(text, to)
+}
+
+// "o primeiro", "2": which line of a list, from 1. 0 when it is not that.
+pub func int choice(text: &str) {
+    if word_count(text) > 4 { return 0 }
+    if has(text, "primeiro|primeira|first") { return 1 }
+    if has(text, "segundo|segunda|second") { return 2 }
+    if has(text, "terceiro|terceira|third") { return 3 }
+    if has(text, "quarto|quarta|fourth") { return 4 }
+    n = word_count(text)
+    if n > 0 && number_at(text, n - 1) > 0 && number_at(text, n - 1) < 10 { return number_at(text, n - 1) }
+    return 0
+}
+
+// Whether a request is clearly for the phone, when a model could answer it instead: "me fala
+// de Roma" is no message and "cria uma história" is no event.
+pub func bool sure(request: int, text: &str) {
+    if request == UNKNOWN || request == SEARCH || request == HELP || request == GREETING { return false }
+    n = word_count(text)
+    verb = word(text, start(text))
+    if request == MESSAGE { return one_of(verb, "manda|mandar|mande|envia|enviar|envie|send|text|message|avisa|avise|avisar") }
+    if n > 22 { return false }
+    if request == CALL || request == REMINDER || request == STOP { return true }
+    if request == EVENT { return has(text, "agenda|agendar|agende|marca|marcar|marque|evento|event|compromisso|reuniao|meeting|calendario|calendar|schedule|book") }
+    if request == TIMER { return has(text, "timer|temporizador|cronometro|alarme|alarm|despertador|countdown") || one_of(verb, "acorda|acorde|acordar|wake") }
+    if request == AGENDA { return n <= 9 && has(text, "agenda|calendario|calendar|compromisso|compromissos|evento|eventos|event|events|reuniao|meeting|tenho|schedule") && !has(text, "como|porque|how|why") }
+    if request == PHOTOS { return n <= 16 && !has(text, "como|how|porque|why|gera|gerar|generate|desenha|desenhe|draw|cria|crie|create") }
+    if request == ROUTE { return n <= 14 }
+    if request == TIME || request == DATE || request == SUM { return n <= 8 }
+    return n <= 8
+}

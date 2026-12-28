@@ -195,12 +195,30 @@ tools/build-linux.sh --install      # builds dist/MoonFall and adds it to your a
 
 With the same checkout layout, install Xcode command line tools, Rust, CMake and Ninja, then run `bash tools/build-macos.sh`. This builds a local Metal app, signs it ad hoc and runs the offline routing benchmark. Open `dist/MoonFall.app` and grant only the permissions needed for the features you use under **System Settings → Privacy & Security**. Voice needs Microphone. Desktop actions use Accessibility and Automation. Visual tasks use Screen Recording. The bundle is for local testing and has no notarization. The manual macOS workflow checks packaging and MCP without granting desktop access.
 
+### iPhone · experimental
+
+Luna for iPhone lives in `ios/`: a Mikasa program compiled ahead of time to arm64, with native UIKit views from Mocida and Liquid Glass on iOS 26. There is no VM, Rust or web view in it. She answers in Portuguese or English, by voice or text:
+
+- "Liga para a Ana", "manda um WhatsApp para o Pedro dizendo cheguei"
+- "Agenda dentista amanhã às 3 da tarde", "minha agenda de sexta", "me lembra de pagar a luz amanhã"
+- "Procura fotos do meu cachorro na praia em dezembro de 2024": looks at what is in each picture and the text written in it, on the phone
+- "Timer de 5 minutos", "me acorda às 7", "liga a lanterna", "como chego na Avenida Paulista", "abre o YouTube", "tira uma foto"
+
+**Talk about anything.** Choose who answers in **Ajustes → Quem responde**: the same text providers and default models as on the desktop, with your own key, a ChatGPT plan, or Ollama, LM Studio or another address on your network. Three desktop options need a computer and are not there: a Claude subscription, which goes through the `claude` program, the decision models that click on other apps, and OpenAI Speech. Without a model Luna still does everything in the list above. Conversations stay on the phone and keys in its Keychain; what you write goes from the phone straight to the provider that you chose.
+
+**Install it with AltStore.** Run the manual **iOS app for AltStore** workflow, or `bash tools/build-ios.sh` on a Mac with Xcode, Rust, CMake and the same checkout layout. Both give an unsigned `MoonFall.ipa` for iOS 16 or later. In AltStore open **My Apps → +** and choose it. With a free Apple ID AltStore has to renew the app every 7 days.
+
+What iOS decides: it asks before each call, and you press send on each message. No app may listen in the background, so there is no wake word: open `moonfall://listen` from the Shortcuts app, the Action button or Back Tap to start talking at once. An alarm is a set of notifications, which silent mode mutes. The first photo search reads the whole library and can take minutes; the next ones reuse what it found. Speech is recognized on the phone when iOS has the language there, and otherwise by Apple.
+
+`ios/tests/run.sh` runs the whole program on Linux with a fake phone and compares two long conversations. `ios/tests/understanding.sh` checks how dates, requests and answers are read.
+
 ## 🗂️ Project layout
 
 | Folder | What lives there |
 | :--- | :--- |
 | `app/` | Entry point, UI loader and embedded assets |
 | `host/` | Agent, planner, voice, speech, tools, safety, MCP and tray |
+| `ios/` | Luna for iPhone: conversation in Mikasa, bridge to iOS and tests |
 | `ui/` | `.mui` screens, tabs, assets and translations |
 | `tools/` | Build, icon and preview scripts |
 | `brand-ref/`, `media/` | Logo, banners, GIFs and screenshots |

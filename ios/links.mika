@@ -1,0 +1,39 @@
+// The addresses that open other apps. An app that is not installed does not open, and then
+// the web page does, for the ones that have one.
+import { one_of } from "./words.mika"
+
+pub func str app_link(name: &str) {
+    if one_of(name, "youtube") { return "youtube://" }
+    if one_of(name, "whatsapp|zap|whats") { return "whatsapp://" }
+    if one_of(name, "instagram|insta") { return "instagram://" }
+    if one_of(name, "facebook|face") { return "fb://" }
+    if one_of(name, "messenger") { return "fb-messenger://" }
+    if one_of(name, "telegram") { return "tg://" }
+    if one_of(name, "tiktok|tik tok") { return "tiktok://" }
+    if one_of(name, "twitter|x") { return "twitter://" }
+    if one_of(name, "spotify") { return "spotify://" }
+    if one_of(name, "netflix") { return "nflx://" }
+    if one_of(name, "discord") { return "discord://" }
+    if one_of(name, "uber") { return "uber://" }
+    if one_of(name, "ifood") { return "ifood://" }
+    if one_of(name, "waze") { return "waze://" }
+    if one_of(name, "nubank") { return "nubank://" }
+    if one_of(name, "gmail") { return "googlegmail://" }
+    if one_of(name, "google maps") { return "comgooglemaps://" }
+    if one_of(name, "chrome") { return "googlechrome://" }
+    if one_of(name, "altstore") { return "altstore://" }
+    if one_of(name, "mapas|mapa|maps") { return "maps://" }
+    if one_of(name, "calendario|agenda|calendar") { return "calshow://" }
+    if one_of(name, "lembretes|reminders") { return "x-apple-reminderkit://" }
+    if one_of(name, "musica|musicas|apple music") { return "music://" }
+    if one_of(name, "email|mail") { return "message://" }
+    if one_of(name, "mensagens|messages") { return "sms:" }
+    if one_of(name, "telefone|phone") { return "mobilephone://" }
+    if one_of(name, "notas|notes") { return "mobilenotes://" }
+    if one_of(name, "arquivos|files") { return "shareddocuments://" }
+    if one_of(name, "atalhos|shortcuts") { return "shortcuts://" }
+    if one_of(name, "app store|loja|appstore") { return "itms-apps://" }
+    if one_of(name, "ajustes|configuracoes|settings") { return "app-settings:" }
+    if one_of(name, "safari|navegador|internet|browser") { return "https://duckduckgo.com" }
+    return ""
+}

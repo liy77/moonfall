@@ -1,0 +1,41 @@
+name: iOS app for AltStore
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  app:
+    runs-on: macos-26 # Liquid Glass needs the iOS 26 SDK
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: moonfall }
+      - uses: actions/checkout@v4
+        with: { repository: liy77/mocida, path: Projects/mocida }
+      - uses: actions/checkout@v4
+        with: { repository: liy77/mikasa, path: Projects/mikasa, submodules: true }
+      - name: Build the package
+        run: bash moonfall/tools/build-ios.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MoonFall-iOS
+          path: moonfall/dist/ios/MoonFall.ipa
+          if-no-files-found: error
+      - name: Open it in a simulator
+        run: |
+          bash moonfall/tools/build-ios.sh simulator
+          device="$(xcrun simctl list devices available | grep -m1 -oE 'iPhone[^(]*\([0-9A-F-]{36}\)' | grep -oE '[0-9A-F-]{36}')"
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device"
+          xcrun simctl install "$device" moonfall/dist/ios/simulator/MoonFall.app
+          xcrun simctl launch "$device" org.moonfall.luna
+          sleep 12
+          xcrun simctl io "$device" screenshot home.png
+          # Fails when the app has crashed.
+          xcrun simctl spawn "$device" launchctl list | grep org.moonfall.luna
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: simulator-screenshot
+          path: home.png
+          if-no-files-found: ignore

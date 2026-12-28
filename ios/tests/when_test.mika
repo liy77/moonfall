@@ -1,0 +1,43 @@
+import { tidy, plain, word_count, word, number_at, title, clean } from "../words.mika"
+import { find_when, day_number, calendar_date, weekday, say_day, say_time, say_length } from "../when.mika"
+
+// Monday, 28 December 2026, 10:00.
+func void show(text: &str) {
+    tidied = tidy(text)
+    simple = plain(&tidied)
+    mut used: Vec<int> = []
+    find_when(simple, day_number(2026, 12, 28), 600, &mut used)
+    mut rest = ""
+    for i in 0..word_count(&tidied) {
+        if used[i] == 0 { rest = rest + word(&tidied, i) + " " }
+    }
+    n = word_count(&tidied)
+    day = if used[n] >= 0 { calendar_date(used[n]) } else { 0 - 1 }
+    println("${rest}| ${day} ${used[n + 1]} ${used[n + 2]}")
+}
+
+func main() {
+    println(calendar_date(day_number(2028, 2, 29)), weekday(day_number(2026, 12, 28)))
+    show("Dentista amanhã às 3 da tarde.")
+    show("reunião com o João sexta-feira às 15h30")
+    show("almoço depois de amanhã ao meio-dia")
+    show("Jantar dia 15 às oito da noite")
+    show("viagem 3 de março às 7 da manhã")
+    show("prova 10/02 às 14:00")
+    show("comprar pão daqui a 20 minutos")
+    show("timer de uma hora e meia")
+    show("timer de 1 hora e 15 minutos")
+    show("call mom tomorrow at 3pm")
+    show("dentist on Friday at 9:30")
+    show("meeting January 5th at 3 pm")
+    show("tirar o bolo em trinta e cinco minutos")
+    show("academia às 7")
+    show("academia hoje às 18 horas")
+    show("missa domingo de manhã às 9 e meia")
+    show("lunch the day after tomorrow at noon")
+    show("remédio à meia-noite")
+    show("aula quarta que vem às três e quinze")
+    show("sem data nenhuma")
+    println("{} {} {} {}", say_day(day_number(2026, 12, 29), day_number(2026, 12, 28), 0), say_time(930, 0), say_time(930, 1), say_length(5400, 0))
+    println("{} {}", title(&"ônibus"), clean(&"tchau!?"))
+}
