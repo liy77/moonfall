@@ -19,3 +19,10 @@ jobs:
           bash moonfall/tools/build-macos.sh
       - name: Exercise stdio without accessing the desktop
         run: python3 moonfall/tools/check-mcp.py moonfall/dist/MoonFall.app/Contents/MacOS/MoonFall
+      - name: Package the verified app
+        run: ditto -c -k --keepParent moonfall/dist/MoonFall.app MoonFall-macOS.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MoonFall-macOS
+          path: MoonFall-macOS.zip
+          if-no-files-found: error

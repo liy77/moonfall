@@ -8,9 +8,6 @@ projects="$root/../Projects"
 sdk="$projects/mocida"
 compiler="$projects/mikasa"
 : "${MIKASA:=$compiler/target/release/mikasa}"
-if [[ ! -x "$MIKASA" ]]; then
-    cargo build --release --manifest-path "$compiler/Cargo.toml" --bin mikasa
-fi
 export MOCIDA_INCLUDE_DIR="$sdk/mocida/src/headers" MOCIDA_STATIC=1 MOCIDA_NATIVE_WEBVIEW=0
 export MOCIDA_LIB_DIR="$sdk/build/native-mac-$(uname -m)"
 export MOCIDA_NATIVE_SCENE3D_LIB_DIR="$sdk/build/metal-$(uname -m)"
@@ -21,6 +18,16 @@ cmake -S "$native/scene3d" -B "$MOCIDA_NATIVE_SCENE3D_LIB_DIR" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release -DMOCIDA_BUILD_TESTS=OFF -DMOCIDA_NATIVE_METAL=ON
 cmake --build "$MOCIDA_LIB_DIR" --parallel
 cmake --build "$MOCIDA_NATIVE_SCENE3D_LIB_DIR" --parallel
+# Catch SDK errors before building the compiler. CI only runs the compiler
+# once, so skip optimizing the compiler itself. The app keeps its native profile.
+if [[ ! -x "$MIKASA" ]]; then
+    if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+        CARGO_PROFILE_DEV_DEBUG=0 cargo build --manifest-path "$compiler/Cargo.toml" --bin mikasa
+        MIKASA="$compiler/target/debug/mikasa"
+    else
+        cargo build --release --manifest-path "$compiler/Cargo.toml" --bin mikasa
+    fi
+fi
 export CFORGE_ONLINE=1 CFORGE_RELEASE=1
 "$MIKASA" build .
 bundle="$root/dist/MoonFall.app"
