@@ -35,7 +35,7 @@ def view(tab):
 
 
 def window(user, app):
-    for _ in range(200):
+    for _ in range(1200):
         hwnd = user.FindWindowW(None, TITLE)
         if hwnd and user.IsWindowVisible(hwnd):
             pid = w.DWORD()
@@ -108,7 +108,7 @@ def main():
                         hwnd = window(user, app)
                         # On a cold start Windows can show the window before the
                         # view has loaded. Require a completed frame first.
-                        for _ in range(300):
+                        for _ in range(600):
                             if log.exists() and log.stat().st_size > initial:
                                 break
                             if app.poll() is not None:
