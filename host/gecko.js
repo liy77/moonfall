@@ -187,9 +187,7 @@
       }
       case "site-info":
         // Gecko supplies the certificate and origin data for the selected tab.
-        if (typeof win.BrowserPageInfo === "function") {
-          win.BrowserPageInfo(null, "securityTab");
-        }
+        win.BrowserCommands.pageInfo(null, "securityTab", null, browser.browsingContext, browser);
         break;
       case "stop": gone(); break;
     }
