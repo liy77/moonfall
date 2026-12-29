@@ -1,0 +1,713 @@
+// The screen picture the planner sees: the window in front, scaled down, with password fields
+// painted black and the app's own windows left out.
+import { CMemory } from @c
+import { callback } from @sync
+import { System } from @system
+import { mono_ms, sleep_ms } from @time
+import com from "./com.mika"
+import o from "./overlay.mika"
+import { Picture } from "./shot.mika"
+import win32 from "./win32.mika"
+
+#[link(name = "user32")]
+extern "system" {
+    func isize GetDC(window: isize);
+    func i32 ReleaseDC(window: isize, dc: isize);
+    func i32 GetWindowRect(window: isize, rect: *mut i32);
+    func i32 FillRect(dc: isize, rect: *const i32, brush: isize);
+    func i32 EnumWindows(proc: isize, data: isize);
+    func i32 IsWindowVisible(window: isize);
+    func i32 GetWindowDisplayAffinity(window: isize, affinity: *mut u32);
+    func i32 SetWindowDisplayAffinity(window: isize, affinity: u32);
+    func i32 GetSystemMetrics(index: i32);
+    func isize GetDesktopWindow();
+    func isize MonitorFromPoint(point: i64, flags: u32);
+    func i32 GetMonitorInfoW(monitor: isize, info: *mut void);
+}
+
+#[link(name = "gdi32")]
+extern "system" {
+    func isize CreateCompatibleDC(dc: isize);
+    func i32 DeleteDC(dc: isize);
+    func isize CreateCompatibleBitmap(dc: isize, w: i32, h: i32);
+    func isize SelectObject(dc: isize, object: isize);
+    func i32 DeleteObject(object: isize);
+    func i32 SetStretchBltMode(dc: isize, mode: i32);
+    func i32 SetBrushOrgEx(dc: isize, x: i32, y: i32, old: *mut void);
+    func i32 StretchBlt(dst: isize, x: i32, y: i32, w: i32, h: i32, src: isize, sx: i32, sy: i32, sw: i32, sh: i32, rop: u32);
+    func i32 StretchDIBits(dc: isize, x: i32, y: i32, w: i32, h: i32, sx: i32, sy: i32, sw: i32, sh: i32, bits: *const void, info: *const void, usage: u32, rop: u32);
+    func isize GetStockObject(index: i32);
+    func i32 GetDIBits(dc: isize, bitmap: isize, start: u32, lines: u32, bits: *mut void, info: *mut void, usage: u32);
+}
+
+#[link(name = "dwmapi")]
+extern "system" {
+    func i32 DwmGetWindowAttribute(window: isize, attribute: u32, value: *mut void, size: u32);
+}
+
+#[link(name = "ole32")]
+extern "system" {
+    func i32 CreateStreamOnHGlobal(global: isize, delete_on_release: i32, stream: *mut isize);
+    func i32 GetHGlobalFromStream(stream: isize, global: *mut isize);
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    func usize GlobalSize(memory: isize);
+    func isize GlobalLock(memory: isize);
+    func i32 GlobalUnlock(memory: isize);
+    func void RtlMoveMemory(dst: isize, src: isize, size: usize);
+    func i32 QueryPerformanceCounter(count: *mut i64);
+    func i32 QueryPerformanceFrequency(rate: *mut i64);
+}
+
+#[link(name = "crypt32")]
+extern "system" {
+    func i32 CryptBinaryToStringA(data: isize, size: u32, flags: u32, out: *mut u8, length: *mut u32);
+}
+
+#[link(name = "gdiplus")]
+extern "system" {
+    func i32 GdiplusStartup(token: *mut usize, input: *const void, output: *mut void);
+    func i32 GdipCreateBitmapFromHBITMAP(bitmap: isize, palette: isize, out: *mut isize);
+    func i32 GdipSaveImageToStream(image: isize, stream: isize, clsid: *const void, params: *const void);
+    func i32 GdipDisposeImage(image: isize);
+}
+
+#[link(name = "d3d11")]
+extern "system" {
+    func i32 D3D11CreateDevice(adapter: isize, driver: u32, software: isize, flags: u32, levels: *const void, count: u32, sdk: u32, device: *mut isize, level: *mut u32, context: *mut isize);
+    func i32 CreateDirect3D11DeviceFromDXGIDevice(dxgi: isize, out: *mut isize);
+}
+
+const SRCCOPY: int = 0x00CC0020
+const MAX_SIDE: float = 1568.0
+const MAX_AREA: float = 1150000.0
+const TEXTURE: string = "6f15aaf2d2084e899ab4489535d34f9c"
+const ITEM: string = "79c3f95b31f74ec2a464632ef5d30760"
+
+/// 0 none yet, 1 Windows Graphics Capture, 2 GDI.
+static mut LAST_SOURCE: int = 0
+
+pub func int last_source() {
+    return LAST_SOURCE
+}
+
+/// How many points of two looks at a window differ.
+pub func int changed(before: Vec<int>, after: Vec<int>) {
+    if before.len() != after.len() { return 1000000 }
+    mut n = 0
+    for i in 0..before.len() {
+        a = before[i]
+        b = after[i]
+        if a != b && a != 0 && b != 0 { n += 1 }
+    }
+    return n
+}
+
+func CMemory header(w: int, h: int) {
+    info = CMemory::alloc(44)
+    info.set_u32(0, 40)
+    info.set_i32(4, w)
+    info.set_i32(8, -h)
+    info.set_u16(12, 1)
+    info.set_u16(14, 32)
+    return info
+}
+
+/// The visible bounds of a window on the screens.
+pub func Option<(int, int, int, int)> bounds(window: int) {
+    r = CMemory::alloc(16)
+    defer { r.free() }
+    if DwmGetWindowAttribute(window, 9, r.address(), 16) != 0 && GetWindowRect(window, r.address()) == 0 { return None }
+    vx = GetSystemMetrics(76)
+    vy = GetSystemMetrics(77)
+    l = o.most(r.get_i32(0), vx)
+    t = o.most(r.get_i32(4), vy)
+    rr = o.least(r.get_i32(8), vx + GetSystemMetrics(78))
+    b = o.least(r.get_i32(12), vy + GetSystemMetrics(79))
+    if rr - l < 16 || b - t < 16 { return None }
+    return Some((l, t, rr, b))
+}
+
+static mut OWN_PROC: int = 0
+mut OWN: Option<Vec<int>> = None
+
+func int collect_own(window: int, _b: int, _c: int, _d: int, _e: int, _f: int) {
+    if IsWindowVisible(window) == 0 || win32.process_of(window) != System::process_id() { return 1 }
+    cell = CMemory::alloc(4)
+    defer { cell.free() }
+    if GetWindowDisplayAffinity(window, cell.address()) != 0 && cell.get_u32(0) == 0 {
+        mut all: Vec<int> = OWN ?? []
+        all.push(window)
+        OWN = Some(all)
+    }
+    return 1
+}
+
+/// Leaves the app's own visible windows out of screen captures until `show_own`.
+pub func Vec<int> hide_own() {
+    if OWN_PROC == 0 { OWN_PROC = callback(collect_own) }
+    OWN = Some([])
+    EnumWindows(OWN_PROC, 0)
+    found: Vec<int> = OWN ?? []
+    OWN = None
+    mut hidden: Vec<int> = []
+    for w in found {
+        if SetWindowDisplayAffinity(w, 0x11) != 0 { hidden.push(w) }
+    }
+    if !hidden.is_empty() { sleep_ms(40) }
+    return hidden
+}
+
+pub func void show_own(hidden: Vec<int>) {
+    for w in hidden { SetWindowDisplayAffinity(w, 0) }
+}
+
+static mut GDIPLUS: int = 0
+
+func bool gdiplus() {
+    if GDIPLUS == 0 {
+        input = CMemory::alloc(24)
+        token = CMemory::alloc(8)
+        input.set_u32(0, 1)
+        GDIPLUS = GdiplusStartup(token.address(), input.address(), 0) == 0 ? 1 : -1
+        input.free()
+        token.free()
+    }
+    return GDIPLUS == 1
+}
+
+/// Base64 of `size` bytes in C memory.
+pub func string base64(at: int, size: int) {
+    length = CMemory::alloc(4)
+    defer { length.free() }
+    if CryptBinaryToStringA(at, size, 0x40000001, 0, length.address()) == 0 { return "" }
+    n = length.get_u32(0)
+    out = CMemory::alloc(n + 1)
+    defer { out.free() }
+    if CryptBinaryToStringA(at, size, 0x40000001, out.address(), length.address()) == 0 { return "" }
+    total = length.get_u32(0)
+    mut parts: Vec<string> = []
+    mut done = 0
+    while done < total {
+        step = o.least(total - done, 32000)
+        parts.push(out.get_text(done, step))
+        done += step
+    }
+    mut joined = ""
+    for p in parts { joined += p }
+    return joined
+}
+
+func Option<string> jpeg(bitmap: int) {
+    if !gdiplus() { return None }
+    cell = CMemory::alloc(8)
+    defer { cell.free() }
+    if GdipCreateBitmapFromHBITMAP(bitmap, 0, cell.address()) != 0 { return None }
+    image = cell.get_ptr(0)
+    if image == 0 { return None }
+    if CreateStreamOnHGlobal(0, 1, cell.address()) != 0 {
+        GdipDisposeImage(image)
+        return None
+    }
+    stream = cell.get_ptr(0)
+    defer { com.release(stream) }
+    clsid = com.guid("557cf4011a0411d39a730000f81ef32e")
+    quality_id = com.guid("1d5be4b5fa4a452d9cdd5db35105e7eb")
+    params = CMemory::alloc(48)
+    defer { clsid.free(); quality_id.free(); params.free() }
+    params.set_u32(0, 1)
+    RtlMoveMemory(params.address() + 8, quality_id.address(), 16)
+    params.set_u32(24, 1)
+    params.set_u32(28, 4)
+    params.set_u32(40, 80)
+    params.set_ptr(32, params.address() + 40)
+    saved = GdipSaveImageToStream(image, stream, clsid.address(), params.address()) == 0
+    GdipDisposeImage(image)
+    if !saved || GetHGlobalFromStream(stream, cell.address()) != 0 { return None }
+    global = cell.get_i64(0)
+    size = GlobalSize(global)
+    data = GlobalLock(global)
+    if data == 0 || size == 0 { return None }
+    defer { GlobalUnlock(global) }
+    encoded = base64(data, size)
+    if encoded.is_empty() { return None }
+    return Some(encoded)
+}
+
+func (int, int) fit(w: int, h: int) {
+    wf = o.real(w)
+    hf = o.real(h)
+    s = o.low(o.low(MAX_SIDE / o.high(wf, hf), (MAX_AREA / (wf * hf)).sqrt()), 1.0)
+    return (o.most(o.rounded(wf * s), 1), o.most(o.rounded(hf * s), 1))
+}
+
+/// 96 x 54 points of the window as it is on the screen.
+pub func Option<Vec<int>> look(window: int) {
+    guard let Some(r) = bounds(window) else { return None }
+    screen = GetDC(0)
+    if screen == 0 { return None }
+    dc = CreateCompatibleDC(screen)
+    bitmap = CreateCompatibleBitmap(screen, 96, 54)
+    old = SelectObject(dc, bitmap)
+    SetStretchBltMode(dc, 3)
+    copied = StretchBlt(dc, 0, 0, 96, 54, screen, r.0, r.1, r.2 - r.0, r.3 - r.1, SRCCOPY) != 0
+    SelectObject(dc, old)
+    info = header(96, 54)
+    pixels = CMemory::alloc(96 * 54 * 4)
+    defer { info.free(); pixels.free() }
+    read = copied && GetDIBits(dc, bitmap, 0, 54, pixels.address(), info.address(), 0) == 54
+    DeleteObject(bitmap)
+    DeleteDC(dc)
+    ReleaseDC(0, screen)
+    if !read { return None }
+    mut out: Vec<int> = []
+    for i in 0..96 * 54 { out.push(pixels.get_u32(i * 4)) }
+    return Some(out)
+}
+
+/// BGRA rows of a part of the screen in C memory.
+pub class Frame {
+    pixels: CMemory
+    width: int
+    height: int
+    left: int
+    top: int
+    screen_width: int
+    screen_height: int
+
+    pub void close() {
+        self.pixels.free()
+    }
+}
+
+func Option<Picture> encode(left: int, top: int, w: int, h: int, masks: Vec<(int, int, int, int)>, frame: Option<Frame>) {
+    size = fit(w, h)
+    pw = size.0
+    ph = size.1
+    scale = o.real(w) / o.real(pw)
+    screen = GetDC(0)
+    if screen == 0 { return None }
+    defer { ReleaseDC(0, screen) }
+    dc = CreateCompatibleDC(screen)
+    bitmap = CreateCompatibleBitmap(screen, pw, ph)
+    defer { if bitmap != 0 { DeleteObject(bitmap) } }
+    if dc == 0 || bitmap == 0 {
+        if dc != 0 { DeleteDC(dc) }
+        return None
+    }
+    old = SelectObject(dc, bitmap)
+    if old == 0 || old == -1 { DeleteDC(dc); return None }
+    SetStretchBltMode(dc, 4)
+    SetBrushOrgEx(dc, 0, 0, 0)
+    mut copied = false
+    if let Some(f) = frame {
+        info = header(f.width, f.height)
+        copied = StretchDIBits(dc, 0, 0, pw, ph, 0, 0, f.width, f.height, f.pixels.address(), info.address(), 0, SRCCOPY) > 0
+        info.free()
+    } else {
+        copied = StretchBlt(dc, 0, 0, pw, ph, screen, left, top, w, h, SRCCOPY | 0x40000000) != 0
+    }
+    black = GetStockObject(4)
+    m = CMemory::alloc(16)
+    defer { m.free() }
+    for mask in masks {
+        l = o.rounded(o.real(mask.0 - left) / scale) - 2
+        t = o.rounded(o.real(mask.1 - top) / scale) - 2
+        r = o.rounded(o.real(mask.2 - left) / scale) + 2
+        b = o.rounded(o.real(mask.3 - top) / scale) + 2
+        if r > 0 && b > 0 && l < pw && t < ph {
+            m.set_i32(0, l)
+            m.set_i32(4, t)
+            m.set_i32(8, r)
+            m.set_i32(12, b)
+            // A failed privacy mask invalidates the whole picture.
+            if black == 0 || FillRect(dc, m.address(), black) == 0 { copied = false; break }
+        }
+    }
+    SelectObject(dc, old)
+    DeleteDC(dc)
+    if !copied { return None }
+    guard let Some(data) = jpeg(bitmap) else { return None }
+    return Some(Picture { base64: data, width: pw, height: ph, origin: (left, top), scale: scale })
+}
+
+/// The picture of a window as it is on screen, with `masks` painted black.
+pub func Option<Picture> window(target: int, masks: Vec<(int, int, int, int)>) {
+    guard let Some(r) = bounds(target) else { return None }
+    hidden = hide_own()
+    defer { show_own(hidden) }
+    if target != GetDesktopWindow() {
+        if let Some(f) = grab(r) {
+            picture = encode(f.left, f.top, f.screen_width, f.screen_height, masks, Some(f))
+            f.close()
+            if !picture.is_none() {
+                LAST_SOURCE = 1
+                return picture
+            }
+        }
+    }
+    picture = encode(r.0, r.1, r.2 - r.0, r.3 - r.1, masks, None)
+    if !picture.is_none() { LAST_SOURCE = 2 }
+    return picture
+}
+
+pub func Option<Frame> game_frame(target: int) {
+    guard let Some(r) = bounds(target) else { return None }
+    return grab(r)
+}
+
+pub func Option<Frame> raw(target: int) {
+    guard let Some(r) = bounds(target) else { return None }
+    hidden = hide_own()
+    defer { show_own(hidden) }
+    return grab(r)
+}
+
+// --- Windows Graphics Capture ---
+
+func void close_rt(object: int) {
+    if object == 0 { return }
+    c = com.query(object, "30d5a8297fa4402683bbd75bae4ea99e")
+    if c != 0 {
+        _ok = com.call0(c, 6)
+        com.release(c)
+    }
+    com.release(object)
+}
+
+class Devices {
+    device: int
+    context: int
+    direct3d: int
+
+    static Option<Devices> make() {
+        cell = CMemory::alloc(16)
+        defer { cell.free() }
+        if D3D11CreateDevice(0, 1, 0, 0x20, 0, 0, 7, cell.address(), 0, cell.address() + 8) < 0 { return None }
+        device = cell.get_ptr(0)
+        context = cell.get_ptr(8)
+        dxgi = com.query(device, "54ec77fa137744e68c3288fd5f44c84c")
+        defer { com.release(dxgi) }
+        mut direct3d = 0
+        if dxgi != 0 && CreateDirect3D11DeviceFromDXGIDevice(dxgi, cell.address()) >= 0 {
+            inspectable = cell.get_ptr(0)
+            direct3d = com.query(inspectable, "a37624ab8d5f46509d3e9eae3d9bc670")
+            com.release(inspectable)
+        }
+        if direct3d == 0 {
+            com.release(context)
+            com.release(device)
+            return None
+        }
+        return Some(Devices { device: device, context: context, direct3d: direct3d })
+    }
+
+    void close() {
+        com.release(self.direct3d)
+        com.release(self.context)
+        com.release(self.device)
+    }
+
+    int staging(w: int, h: int, format: int) {
+        desc = CMemory::alloc(44)
+        defer { desc.free() }
+        desc.set_u32(0, w)
+        desc.set_u32(4, h)
+        desc.set_u32(8, 1)
+        desc.set_u32(12, 1)
+        desc.set_u32(16, format)
+        desc.set_u32(20, 1)
+        desc.set_u32(28, 3)
+        desc.set_u32(36, 0x20000)
+        return com.get2(self.device, 5, desc.address(), 0)
+    }
+
+    /// Copies an area of `texture` into `out` as packed rows.
+    bool copy(texture: int, staging: int, x: int, y: int, w: int, h: int, out: int) {
+        area = CMemory::alloc(24)
+        mapped = CMemory::alloc(16)
+        defer { area.free(); mapped.free() }
+        area.set_u32(0, x)
+        area.set_u32(4, y)
+        area.set_u32(12, x + w)
+        area.set_u32(16, y + h)
+        area.set_u32(20, 1)
+        _copied = com.call(self.context, 46, [staging, 0, 0, 0, 0, texture, 0, area.address()])
+        if com.call(self.context, 14, [staging, 0, 1, 0, mapped.address()]) < 0 { return false }
+        data = mapped.get_ptr(0)
+        pitch = mapped.get_u32(8)
+        row = w * 4
+        if pitch == row {
+            RtlMoveMemory(out, data, row * h)
+        } else {
+            for i in 0..h { RtlMoveMemory(out + i * row, data + i * pitch, row) }
+        }
+        _done = com.call2(self.context, 15, staging, 0)
+        return true
+    }
+}
+
+mut DEVICES: Option<Devices> = None
+static mut GRABBING: int = 0
+
+func bool supported() {
+    statics = com.factory("Windows.Graphics.Capture.GraphicsCaptureSession", "2224a540597449aab2320882536f4cb5")
+    if statics == 0 { return false }
+    defer { com.release(statics) }
+    cell = CMemory::alloc(4)
+    defer { cell.free() }
+    return com.call1(statics, 6, cell.address()) >= 0 && cell.get_u8(0) != 0
+}
+
+func void switch_off(session: int, iid: string) {
+    s = com.query(session, iid)
+    if s != 0 {
+        _ok = com.call1(s, 7, 0)
+        com.release(s)
+    }
+}
+
+class Capture {
+    pool: int
+    session: int
+    monitor: (int, int, int, int)
+
+    static Option<Capture> open(devices: Devices, x: int, y: int) {
+        monitor = MonitorFromPoint((x & 0xFFFFFFFF) | ((y & 0xFFFFFFFF) << 32), 2)
+        info = CMemory::alloc(40)
+        defer { info.free() }
+        info.set_u32(0, 40)
+        if GetMonitorInfoW(monitor, info.address()) == 0 { return None }
+        interop = com.factory("Windows.Graphics.Capture.GraphicsCaptureItem", "3628e81b3cac4c60b7f423ce0e0c3356")
+        if interop == 0 { return None }
+        defer { com.release(interop) }
+        g = com.guid(ITEM)
+        defer { g.free() }
+        item = com.get2(interop, 4, monitor, g.address())
+        if item == 0 { return None }
+        defer { com.release(item) }
+        size = com.get(item, 7)
+        pools = com.factory("Windows.Graphics.Capture.Direct3D11CaptureFramePool", "589b103f6bbc5df5a99102e28b3b66d5")
+        if pools == 0 { return None }
+        defer { com.release(pools) }
+        cell = CMemory::alloc(8)
+        defer { cell.free() }
+        if com.call(pools, 6, [devices.direct3d, 87, 2, size, cell.address()]) < 0 { return None }
+        pool = cell.get_ptr(0)
+        session = com.get1(pool, 10, item)
+        if session == 0 {
+            close_rt(pool)
+            return None
+        }
+        switch_off(session, "2c39ae407d2e5044804e8b6799d4cf9e")
+        switch_off(session, "f2cdd96622ae5ea195963a289344c3be")
+        c = Capture { pool: pool, session: session, monitor: (info.get_i32(4), info.get_i32(8), info.get_i32(12), info.get_i32(16)) }
+        if com.call0(session, 6) < 0 {
+            c.close()
+            return None
+        }
+        return Some(c)
+    }
+
+    int next() {
+        return com.get(self.pool, 7)
+    }
+
+    void close() {
+        close_rt(self.session)
+        close_rt(self.pool)
+    }
+}
+
+func int texture_of(frame: int) {
+    surface = com.get(frame, 6)
+    if surface == 0 { return 0 }
+    defer { com.release(surface) }
+    access = com.query(surface, "a9b3d0123df24ee3b8d18695f457d3c1")
+    if access == 0 { return 0 }
+    defer { com.release(access) }
+    g = com.guid(TEXTURE)
+    defer { g.free() }
+    return com.get1(access, 3, g.address())
+}
+
+/// Width, height and format of a texture.
+func (int, int, int) describe(texture: int) {
+    desc = CMemory::alloc(44)
+    defer { desc.free() }
+    _ok = com.call1(texture, 10, desc.address())
+    return (desc.get_u32(0), desc.get_u32(4), desc.get_u32(16))
+}
+
+func Option<Frame> take(devices: Devices, r: (int, int, int, int)) {
+    guard let Some(c) = Capture::open(devices, (r.0 + r.2) / 2, (r.1 + r.3) / 2) else { return None }
+    defer { c.close() }
+    m = c.monitor
+    l = o.most(r.0, m.0)
+    t = o.most(r.1, m.1)
+    rr = o.least(r.2, m.2)
+    b = o.least(r.3, m.3)
+    if rr - l < 16 || b - t < 16 { return None }
+    deadline = mono_ms() + 700
+    mut frame = c.next()
+    while frame == 0 && mono_ms() < deadline {
+        sleep_ms(4)
+        frame = c.next()
+    }
+    if frame == 0 { return None }
+    texture = texture_of(frame)
+    close_rt(frame)
+    if texture == 0 { return None }
+    defer { com.release(texture) }
+    d = describe(texture)
+    sx = o.real(d.0) / o.real(m.2 - m.0)
+    sy = o.real(d.1) / o.real(m.3 - m.1)
+    cx = o.most(o.rounded(o.real(l - m.0) * sx), 0)
+    cy = o.most(o.rounded(o.real(t - m.1) * sy), 0)
+    cw = o.least(o.rounded(o.real(rr - l) * sx), d.0 - cx)
+    ch = o.least(o.rounded(o.real(b - t) * sy), d.1 - cy)
+    if cw < 16 || ch < 16 { return None }
+    staging = devices.staging(cw, ch, d.2)
+    if staging == 0 { return None }
+    defer { com.release(staging) }
+    pixels = CMemory::alloc(cw * ch * 4)
+    if !devices.copy(texture, staging, cx, cy, cw, ch, pixels.address()) {
+        pixels.free()
+        return None
+    }
+    return Some(Frame {
+        pixels: pixels,
+        width: cw,
+        height: ch,
+        left: m.0 + o.rounded(o.real(cx) / sx),
+        top: m.1 + o.rounded(o.real(cy) / sy),
+        screen_width: o.rounded(o.real(cw) / sx),
+        screen_height: o.rounded(o.real(ch) / sy),
+    })
+}
+
+/// The part of the monitor under the screen rectangle `r`.
+pub func Option<Frame> grab(r: (int, int, int, int)) {
+    if !supported() { return None }
+    while GRABBING == 1 { sleep_ms(4) }
+    GRABBING = 1
+    defer { GRABBING = 0 }
+    if DEVICES.is_none() { DEVICES = Devices::make() }
+    guard let Some(devices) = DEVICES else { return None }
+    out = take(devices, r)
+    if out.is_none() {
+        devices.close()
+        DEVICES = None
+    }
+    return out
+}
+
+func float age_of(moment: int) {
+    cell = CMemory::alloc(16)
+    defer { cell.free() }
+    QueryPerformanceCounter(cell.address())
+    QueryPerformanceFrequency(cell.address() + 8)
+    age = o.real(cell.get_i64(0)) / o.real(o.most(cell.get_i64(8), 1)) - o.real(moment) / 10000000.0
+    if moment > 0 && age >= 0.0 && age < 0.2 { return age }
+    return 0.0
+}
+
+/// The monitor under a window, frame after frame.
+pub class Stream {
+    devices: Devices
+    capture: Capture
+    staging: int
+    pixels: Option<CMemory>
+    width: int
+    height: int
+
+    pub static Option<Stream> open(at: (int, int)) {
+        if !supported() { return None }
+        guard let Some(devices) = Devices::make() else { return None }
+        guard let Some(capture) = Capture::open(devices, at.0, at.1) else {
+            devices.close()
+            return None
+        }
+        return Some(Stream { devices: devices, capture: capture, staging: 0, pixels: None, width: 0, height: 0 })
+    }
+
+    /// Fills `pixels` with the newest frame of `r` and returns its age in seconds.
+    pub Option<float> next(mut self, r: (int, int, int, int)) {
+        mut frame = self.capture.next()
+        if frame == 0 { return None }
+        loop {
+            newer = self.capture.next()
+            if newer == 0 { break }
+            close_rt(frame)
+            frame = newer
+        }
+        texture = texture_of(frame)
+        shown = com.get(frame, 7)
+        close_rt(frame)
+        if texture == 0 { return None }
+        defer { com.release(texture) }
+        d = describe(texture)
+        m = self.capture.monitor
+        cx = o.most(r.0 - m.0, 0)
+        cy = o.most(r.1 - m.1, 0)
+        w = o.least(o.most(r.2 - r.0, 0), d.0 - cx)
+        h = o.least(o.most(r.3 - r.1, 0), d.1 - cy)
+        if w < 64 || h < 64 { return None }
+        if self.staging == 0 || self.width != w || self.height != h {
+            self.drop_buffer()
+            self.staging = self.devices.staging(w, h, d.2)
+            if self.staging == 0 { return None }
+            self.pixels = Some(CMemory::alloc(w * h * 4))
+            self.width = w
+            self.height = h
+        }
+        guard let Some(out) = self.pixels else { return None }
+        if !self.devices.copy(texture, self.staging, cx, cy, w, h, out.address()) { return None }
+        return Some(age_of(shown))
+    }
+
+    void drop_buffer(mut self) {
+        com.release(self.staging)
+        self.staging = 0
+        if let Some(p) = self.pixels { p.free() }
+        self.pixels = None
+    }
+
+    pub void close(mut self) {
+        self.drop_buffer()
+        self.capture.close()
+        self.devices.close()
+    }
+}
+
+test "sizes and points" {
+    assert fit(800, 600) == (800, 600)
+    big = fit(3840, 2160)
+    assert big.0 <= 1568 && big.0 * big.1 <= 1161500
+    p = Picture { base64: "", width: 1000, height: 500, origin: (100, 50), scale: 2.0 }
+    assert p.to_screen(10.0, 20.0) == Some((120, 90))
+    assert p.to_screen(1001.0, 0.0).is_none()
+    assert p.box_center(0.0, 0.0, 0.5, 0.5) == Some((600, 300))
+    m = CMemory::alloc(4)
+    win32.put_utf8(m, 0, "Man")
+    assert base64(m.address(), 3) == "TWFu"
+    assert base64(m.address(), 2) == "TWE="
+    m.free()
+    assert changed([1, 2, 0], [1, 3, 4]) == 1
+}
+
+test "a full privacy mask removes all synthetic frame content before JPEG encoding" {
+    pixels = CMemory::alloc(32 * 16 * 4)
+    f = Frame { pixels: pixels, width: 32, height: 16, left: -90, top: 12, screen_width: 32, screen_height: 16 }
+    defer { f.close() }
+    for i in 0..512 { pixels.set_i32(i * 4, 0xffffff) }
+    white = encode(-90, 12, 32, 16, [], Some(f)).unwrap()
+    masked = encode(-90, 12, 32, 16, [(-90, 12, -58, 28)], Some(f)).unwrap()
+    for i in 0..512 { pixels.set_i32(i * 4, 0) }
+    black = encode(-90, 12, 32, 16, [], Some(f)).unwrap()
+    assert masked.base64.starts_with("/9j/")
+    assert masked.base64 == black.base64 && masked.base64 != white.base64
+    assert masked.to_screen(16.0, 8.0) == Some((-74, 20))
+}

@@ -1,0 +1,1108 @@
+// Resident-app shell for MoonFall: system tray, close-to-tray, global shortcut, launch at
+// login and the command pill.
+import { CMemory } from @c
+import { Fs } from @fs
+import { Path } from @path
+import { env, split, split_words, to_int, trim } from @std
+import { callback } from @sync
+import { System } from @system
+import { mono_ms } from @time
+import child from "./child.mika"
+import history from "./history.mika"
+import i18n from "./i18n.mika"
+import live from "./live.mika"
+import prefs from "./prefs.mika"
+import shell from "./shell.mika"
+import storage from "./storage.mika"
+import util from "./util.mika"
+import win32 from "./win32.mika"
+import { Signals } from "./word_signals.mika"
+
+#[link(name = "user32")]
+extern "system" {
+    func u16 RegisterClassExW(desc: *const void);
+    func isize CreateWindowExW(ex: u32, kind: *const u16, title: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize, instance: isize, param: *mut void);
+    func isize DefWindowProcW(window: isize, msg: u32, wparam: usize, lparam: isize);
+    func u32 RegisterWindowMessageW(name: *const u16);
+    func isize FindWindowW(kind: *const u16, title: *const u16);
+    func i32 PostMessageW(window: isize, msg: u32, wparam: usize, lparam: isize);
+    func isize SendMessageW(window: isize, msg: u32, wparam: usize, lparam: isize);
+    func i32 ShowWindow(window: isize, cmd: i32);
+    func i32 IsWindowVisible(window: isize);
+    func i32 IsIconic(window: isize);
+    func i32 IsZoomed(window: isize);
+    func i32 SetForegroundWindow(window: isize);
+    func i32 EnumThreadWindows(thread: u32, proc: isize, data: isize);
+    func i32 EnumChildWindows(parent: isize, proc: isize, data: isize);
+    func i32 EnumDisplayMonitors(dc: isize, clip: *const void, proc: isize, data: isize);
+    func i32 GetSystemMetrics(index: i32);
+    func isize LoadImageW(instance: isize, name: *const u16, kind: u32, cx: i32, cy: i32, flags: u32);
+    func isize CreatePopupMenu();
+    func i32 AppendMenuW(menu: isize, flags: u32, id: usize, label: *const u16);
+    func i32 TrackPopupMenu(menu: isize, flags: u32, x: i32, y: i32, reserved: i32, window: isize, rect: *const void);
+    func i32 DestroyMenu(menu: isize);
+    func i32 RegisterHotKey(window: isize, id: i32, modifiers: u32, vk: u32);
+    func i32 UnregisterHotKey(window: isize, id: i32);
+    func isize GetWindowLongPtrW(window: isize, index: i32);
+    func isize SetWindowLongPtrW(window: isize, index: i32, value: isize);
+    func i32 SetWindowPos(window: isize, after: isize, x: i32, y: i32, w: i32, h: i32, flags: u32);
+    func isize MonitorFromPoint(point: i64, flags: u32);
+    func i32 GetMonitorInfoW(monitor: isize, info: *mut void);
+    func i32 InvalidateRect(window: isize, rect: *const void, erase: i32);
+    func i32 SetWindowDisplayAffinity(window: isize, affinity: u32);
+    func i32 GetClassNameW(window: isize, name: *mut u16, max: i32);
+    func isize SetFocus(window: isize);
+    func isize GetAncestor(window: isize, flags: u32);
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    func isize GetModuleHandleW(name: *const u16);
+    func u32 GetCurrentThreadId();
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    func i32 Shell_NotifyIconW(message: u32, data: *mut void);
+}
+
+#[link(name = "dwmapi")]
+extern "system" {
+    func i32 DwmSetWindowAttribute(window: isize, attr: u32, value: *const u32, size: u32);
+}
+
+#[link(name = "shcore")]
+extern "system" {
+    func i32 GetDpiForMonitor(monitor: isize, kind: i32, x: *mut u32, y: *mut u32);
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    func i32 RegOpenKeyExW(key: isize, sub: *const u16, options: u32, access: u32, out: *mut isize);
+    func i32 RegSetValueExW(key: isize, name: *const u16, reserved: u32, kind: u32, data: *const u8, len: u32);
+    func i32 RegQueryValueExW(key: isize, name: *const u16, reserved: *mut u32, kind: *mut u32, data: *mut u8, len: *mut u32);
+    func i32 RegDeleteValueW(key: isize, name: *const u16);
+    func i32 RegCloseKey(key: isize);
+}
+
+const WM_DESTROY: int = 0x0002
+const WM_SIZE: int = 0x0005
+const WM_ACTIVATE: int = 0x0006
+const WM_CLOSE: int = 0x0010
+const WM_SETICON: int = 0x0080
+const WM_HOTKEY: int = 0x0312
+const WM_LBUTTONUP: int = 0x0202
+const WM_RBUTTONUP: int = 0x0205
+const WM_TRAY: int = 0x8001
+const WM_SHOW_EXISTING: int = 0x8002
+const WM_FOCUS_PILL: int = 0x8003
+const WM_WAKE: int = 0x8004
+const WM_RUN: int = 0x8005
+const GWL_STYLE: int = -16
+const GWL_EXSTYLE: int = -20
+const WS_POPUP: int = -2147483648
+const WS_VISIBLE: int = 0x10000000
+const WS_CLIPCHILDREN: int = 0x02000000
+const WS_EX_TOOLWINDOW: int = 0x80
+const WS_EX_LAYERED: int = 0x00080000
+const MOD_NOREPEAT: int = 0x4000
+const VK_ESCAPE: int = 0x1B
+const HOTKEY_ID: int = 1
+const ESCAPE_ID: int = 2
+const CURRENT_USER: int = -2147483647
+const TRAY_CLASS: string = "MoonFallTray"
+const RUN_KEY: string = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+
+const RUN_INSTALL: int = 1
+const RUN_OPEN: int = 2
+const RUN_CLOSE: int = 3
+const RUN_PLACE: int = 4
+const RUN_SETTINGS: int = 5
+const RUN_QUIT: int = 6
+const RUN_SHOW: int = 7
+const RUN_HIDE: int = 8
+const RUN_DRAG: int = 9
+
+static mut TRAY: int = 0
+static mut MAIN: int = 0
+static mut UI_THREAD: int = 0
+static mut QUITTING: int = 0
+static mut TASKBAR_CREATED: int = 0
+/// Next UI tick: 1 opens Ajustes, 2 the pill opened, 3 the pill closed, 4 shows the window,
+/// 5 hides it.
+static mut REQUEST: int = 0
+static mut PILL: int = 0
+static mut PREVIOUS: int = 0
+static mut IDLE: int = 0
+static mut RESTORE_VISIBLE: int = 0
+static mut SHAPED: int = 0
+static mut KEEP: int = 0
+static mut EXTRA: int = 0
+static mut PENDING_TAB: int = -1
+static mut LISTEN_ON_OPEN: int = 0
+static mut LAST_REQUEST: int = -1
+static mut OPENED: int = 0
+static mut MASCOT: int = 1
+static mut RUNNER: int = 0
+static mut COLLECTOR: int = 0
+static mut FOCUSER: int = 0
+static mut FINDER: int = 0
+static mut DRAG_TICKS: int = 0
+mut PENDING_REQUEST: Option<string> = None
+mut FOUND: Option<Vec<int>> = None
+
+class Saved {
+    style: int
+    ex_style: int
+    rect: Vec<int>
+    visible: bool
+}
+
+mut SAVED: Option<Saved> = None
+
+func void ask(request: int) {
+    if REQUEST == 0 { REQUEST = request }
+}
+
+pub func int main_window() {
+    return MAIN
+}
+
+pub func void start_idle() {
+    IDLE = 1
+}
+
+/// A short note on the single-row pill.
+pub func void notice(b: Signals, value: string) {
+    b.set("pillDetail", i18n.tr(value))
+    b.set_i32("pillAgent", 3)
+}
+
+/// Shows the running MoonFall when a second copy starts.
+pub func void show_existing() {
+    kind = win32.wide(TRAY_CLASS)
+    existing = FindWindowW(kind.address(), 0)
+    kind.free()
+    if existing != 0 { PostMessageW(existing, WM_SHOW_EXISTING, 0, 0) }
+}
+
+// --- Start with Windows ---
+
+func int run_key(access: int) {
+    sub = win32.wide(RUN_KEY)
+    out = CMemory::alloc(8)
+    defer { sub.free(); out.free() }
+    if RegOpenKeyExW(CURRENT_USER, sub.address(), 0, access, out.address()) != 0 { return 0 }
+    return out.get_i64(0)
+}
+
+func bool has_run_value(key: int, label: string) {
+    name = win32.wide(label)
+    size = CMemory::alloc(4)
+    defer { name.free(); size.free() }
+    return RegQueryValueExW(key, name.address(), 0, 0, 0, size.address()) == 0
+}
+
+func bool launch_at_login() {
+    key = run_key(1)
+    if key == 0 { return false }
+    defer { RegCloseKey(key) }
+    return has_run_value(key, "MoonFall")
+}
+
+func void set_launch_at_login(on: bool) {
+    key = run_key(2)
+    if key == 0 { return }
+    name = win32.wide("MoonFall")
+    defer { name.free(); RegCloseKey(key) }
+    if !on {
+        RegDeleteValueW(key, name.address())
+        return
+    }
+    exe = System::executable_path()
+    data = win32.wide("\"${exe}\" --background")
+    defer { data.free() }
+    mut units = 0
+    while data.get_u16(units * 2) != 0 { units += 1 }
+    RegSetValueExW(key, name.address(), 0, 1, data.address(), (units + 1) * 2)
+}
+
+/// The autostart entry of the app's former name moves over once.
+pub func void migrate_from_versailles() {
+    key = run_key(3)
+    if key == 0 { return }
+    found = has_run_value(key, "Versailles")
+    if found {
+        name = win32.wide("Versailles")
+        RegDeleteValueW(key, name.address())
+        name.free()
+    }
+    RegCloseKey(key)
+    if found { set_launch_at_login(true) }
+}
+
+/// Maps the shortcut choices of the interface to RegisterHotKey arguments.
+func Option<(int, int)> hotkey_for(a: string, b: string) {
+    mut mods = 0
+    for part in split_words(a) {
+        match part {
+            "Ctrl" => { mods = mods | 2 },
+            "Alt" => { mods = mods | 1 },
+            "Shift" => { mods = mods | 4 },
+            _ => { return None },
+        }
+    }
+    if mods == 0 { return None }
+    if b == "Espaço" { return Some((mods, 0x20)) }
+    if b.byte_len() != 1 { return None }
+    c = b.byte_at(0)
+    if c >= 48 && c <= 57 { return Some((mods, c)) }
+    if c >= 65 && c <= 90 { return Some((mods, c)) }
+    if c >= 97 && c <= 122 { return Some((mods, c - 32)) }
+    return None
+}
+
+func bool register(a: string, b: string) {
+    guard let Some(keys) = hotkey_for(a, b) else { return false }
+    return RegisterHotKey(TRAY, HOTKEY_ID, keys.0 | MOD_NOREPEAT, keys.1) != 0
+}
+
+// --- Monitors ---
+
+pub class Display {
+    number: int
+    work: Vec<int>
+    bounds: Vec<int>
+    primary: bool
+}
+
+func int collect(handle: int, _b: int, _c: int, _d: int, _e: int, _f: int) {
+    mut all: Vec<int> = FOUND ?? []
+    all.push(handle)
+    FOUND = Some(all)
+    return 1
+}
+
+func Vec<int> rect_at(block: CMemory, at: int) {
+    return [block.get_i32(at), block.get_i32(at + 4), block.get_i32(at + 8), block.get_i32(at + 12)]
+}
+
+func int display_number(name: string, fallback: int) {
+    mut start = name.byte_len()
+    while start > 0 && name.byte_at(start - 1) >= 48 && name.byte_at(start - 1) <= 57 { start -= 1 }
+    if start == name.byte_len() { return fallback }
+    return to_int(name.slice(start, name.byte_len())) ?? fallback
+}
+
+/// The monitors in the order Windows numbers them.
+pub func Vec<Display> displays() {
+    if COLLECTOR == 0 { COLLECTOR = callback(collect) }
+    FOUND = Some([])
+    EnumDisplayMonitors(0, 0, COLLECTOR, 0)
+    handles: Vec<int> = FOUND ?? []
+    FOUND = None
+    mut list: Vec<Display> = []
+    info = CMemory::alloc(104)
+    defer { info.free() }
+    for i in 0..handles.len() {
+        info.set_u32(0, 104)
+        if GetMonitorInfoW(handles[i], info.address()) == 0 { continue }
+        d = Display {
+            number: display_number(info.get_utf16(40, 32), 100 + i),
+            work: rect_at(info, 20),
+            bounds: rect_at(info, 4),
+            primary: (info.get_u32(36) & 1) != 0,
+        }
+        mut at = list.len()
+        while at > 0 && list[at - 1].number > d.number { at -= 1 }
+        list.insert(at, d)
+    }
+    return list
+}
+
+func bool inside(r: Vec<int>, x: int, y: int) {
+    return x >= r[0] && x < r[2] && y >= r[1] && y < r[3]
+}
+
+func Option<int> display_at(list: Vec<Display>, x: int, y: int) {
+    for i in 0..list.len() {
+        if inside(list[i].bounds, x, y) { return Some(i + 1) }
+    }
+    return None
+}
+
+/// The 1-based position in `displays()` of the monitor under the pointer.
+pub func Option<int> cursor_display() {
+    p = win32.pointer()
+    return display_at(displays(), p.0, p.1)
+}
+
+pub func Option<Vec<int>> pill_bounds() {
+    if MAIN == 0 || PILL == 0 { return None }
+    return Some(win32.frame_of(MAIN))
+}
+
+pub func Option<int> pill_display() {
+    guard let Some(r) = pill_bounds() else { return None }
+    return display_at(displays(), (r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
+}
+
+func int monitor_at(x: int, y: int) {
+    packed = (x & 0xFFFFFFFF) | ((y & 0xFFFFFFFF) << 32)
+    return MonitorFromPoint(packed, 2)
+}
+
+func int monitor_dpi(monitor: int) {
+    cell = CMemory::alloc(8)
+    defer { cell.free() }
+    if GetDpiForMonitor(monitor, 0, cell.address(), cell.address() + 4) == 0 && cell.get_u32(0) > 0 {
+        return cell.get_u32(0)
+    }
+    return win32.dpi_of(MAIN)
+}
+
+func int scaled(value: int, dpi: int) {
+    return (value * dpi + 48) / 96
+}
+
+/// x, y, width and height of the pill.
+func Vec<int> pill_rect() {
+    list = displays()
+    p = win32.pointer()
+    choice = prefs.pill_monitor()
+    mut chosen: Option<Display> = None
+    if choice >= 1 && choice <= list.len() { chosen = Some(list[choice - 1]) }
+    if choice == -1 {
+        for d in list { if d.primary && chosen.is_none() { chosen = Some(d) } }
+    }
+    if chosen.is_none() {
+        if let Some(i) = display_at(list, p.0, p.1) { chosen = Some(list[i - 1]) }
+    }
+    if chosen.is_none() && !list.is_empty() { chosen = Some(list[0]) }
+    mut work: Vec<int> = [0, 0, 1280, 720]
+    if let Some(d) = chosen {
+        work = d.work
+    } else {
+        info = CMemory::alloc(40)
+        info.set_u32(0, 40)
+        if GetMonitorInfoW(monitor_at(p.0, p.1), info.address()) != 0 { work = rect_at(info, 20) }
+        info.free()
+    }
+    raw = monitor_dpi(monitor_at((work[0] + work[2]) / 2, (work[1] + work[3]) / 2))
+    dpi = raw > 96 ? raw : 96
+    w = scaled(460, dpi)
+    h = scaled(60 + EXTRA, dpi)
+    x = work[0] + (work[2] - work[0] - w) / 2
+    margin = scaled(16, dpi)
+    y = prefs.pill_pos() == 1 ? work[3] - h - margin : work[1] + margin
+    return [x, y, w, h]
+}
+
+// --- Window and pill, on the renderer thread ---
+
+func void wake() {
+    PostMessageW(MAIN, WM_SIZE, 0, 0)
+}
+
+func void reveal() {
+    ShowWindow(MAIN, IsIconic(MAIN) != 0 ? 9 : 5)
+    SetForegroundWindow(MAIN)
+}
+
+func void unshape() {
+    if SHAPED == 0 { return }
+    SHAPED = 0
+    guard let Some(saved) = SAVED else { return }
+    SAVED = None
+    SetWindowLongPtrW(MAIN, GWL_STYLE, saved.style & (WS_VISIBLE ^ -1))
+    SetWindowLongPtrW(MAIN, GWL_EXSTYLE, saved.ex_style)
+    r = saved.rect
+    SetWindowPos(MAIN, -2, r[0], r[1], r[2] - r[0], r[3] - r[1], 0x30)
+    InvalidateRect(MAIN, 0, 1)
+}
+
+func void show_main() {
+    if MAIN == 0 { return }
+    if PILL == 0 { unshape() }
+    if IDLE == 1 {
+        ask(4)
+        wake()
+        return
+    }
+    reveal()
+}
+
+func void hide_main() {
+    if MAIN == 0 { return }
+    ShowWindow(MAIN, 0)
+    ask(5)
+    wake()
+}
+
+func void toggle_main() {
+    if MAIN != 0 && IsWindowVisible(MAIN) != 0 && win32.foreground() == MAIN {
+        hide_main()
+    } else {
+        show_main()
+    }
+}
+
+func bool pill_in_front() {
+    return MAIN != 0 && win32.foreground() == MAIN
+}
+
+func void open_pill() {
+    if MAIN == 0 || PILL == 1 { return }
+    PILL = 1
+    OPENED += 1
+    shell.pill(shell.RESIZING, 1)
+    shell.pill(shell.OPEN, 1)
+    front = win32.foreground()
+    if front != MAIN { PREVIOUS = front }
+    if IsIconic(MAIN) != 0 { ShowWindow(MAIN, 9) }
+    KEEP = 0
+    reshape = SHAPED == 0
+    if reshape {
+        SAVED = Some(Saved {
+            style: GetWindowLongPtrW(MAIN, GWL_STYLE),
+            ex_style: GetWindowLongPtrW(MAIN, GWL_EXSTYLE),
+            rect: win32.frame_of(MAIN),
+            visible: IsWindowVisible(MAIN) != 0,
+        })
+    }
+    EXTRA = 0
+    r = pill_rect()
+    REQUEST = 2
+    mut flags = 0x40
+    if reshape {
+        ex = GetWindowLongPtrW(MAIN, GWL_EXSTYLE)
+        SetWindowLongPtrW(MAIN, GWL_STYLE, WS_POPUP | WS_CLIPCHILDREN)
+        SetWindowLongPtrW(MAIN, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW | WS_EX_LAYERED)
+        none = CMemory::alloc(4)
+        none.set_u32(0, 0xFFFFFFFE)
+        DwmSetWindowAttribute(MAIN, 34, none.address(), 4)
+        none.free()
+        SHAPED = 1
+        flags = flags | 0x20
+    }
+    SetWindowDisplayAffinity(MAIN, 0)
+    SetWindowPos(MAIN, -1, r[0], r[1], r[2], r[3], flags)
+    shell.pill(shell.RESIZING, 0)
+    InvalidateRect(MAIN, 0, 1)
+    SetForegroundWindow(MAIN)
+    RegisterHotKey(TRAY, ESCAPE_ID, MOD_NOREPEAT, VK_ESCAPE)
+    PostMessageW(TRAY, WM_FOCUS_PILL, 0, 0)
+}
+
+func void close_pill() {
+    if MAIN == 0 || PILL == 0 { return }
+    PILL = 0
+    UnregisterHotKey(TRAY, ESCAPE_ID)
+    mut visible = false
+    if let Some(saved) = SAVED { visible = saved.visible }
+    RESTORE_VISIBLE = util.bit(visible)
+    REQUEST = 3
+    SetWindowDisplayAffinity(MAIN, 0)
+    shell.pill(shell.OPEN, 0)
+    ShowWindow(MAIN, 0)
+    if visible {
+        unshape()
+        ShowWindow(MAIN, 5)
+    } else {
+        wake()
+    }
+}
+
+func void toggle_pill() {
+    if PILL == 0 {
+        open_pill()
+    } else if KEEP == 1 && !pill_in_front() {
+        SetForegroundWindow(MAIN)
+        PostMessageW(TRAY, WM_FOCUS_PILL, 0, 0)
+    } else {
+        close_pill()
+    }
+}
+
+func void move_pill() {
+    if MAIN == 0 || PILL == 0 { return }
+    r = pill_rect()
+    SetWindowPos(MAIN, -1, r[0], r[1], r[2], r[3], 0x10)
+    shell.pill(shell.DIRTY, 1)
+    InvalidateRect(MAIN, 0, 1)
+}
+
+func void quit() {
+    close_pill()
+    QUITTING = 1
+    remove_icon()
+    if MAIN != 0 { PostMessageW(MAIN, WM_CLOSE, 0, 0) }
+}
+
+func int focus_edit(window: int, _b: int, _c: int, _d: int, _e: int, _f: int) {
+    if IsWindowVisible(window) == 0 { return 1 }
+    name = CMemory::alloc(32)
+    defer { name.free() }
+    GetClassNameW(window, name.address(), 16)
+    if name.get_utf16(0, 16).to_lowercase() != "edit" { return 1 }
+    SetFocus(window)
+    return 0
+}
+
+func int find_main(window: int, _b: int, _c: int, _d: int, _e: int, _f: int) {
+    if window == TRAY || win32.title_of(window) != "MoonFall" { return 1 }
+    MAIN = window
+    return 0
+}
+
+func int app_icon(metric: int) {
+    size = GetSystemMetrics(metric)
+    path = Path::join(platform_icons(), "moonfall.ico")
+    if !Fs::stat(path).is_file() { return 0 }
+    name = win32.wide(path)
+    defer { name.free() }
+    return LoadImageW(0, name.address(), 1, size, size, 0x10)
+}
+
+func string platform_icons() {
+    return Path::parent(System::executable_path())
+}
+
+func CMemory notify_data() {
+    data = CMemory::alloc(976)
+    data.set_u32(0, 976)
+    data.set_i64(8, TRAY)
+    data.set_u32(16, 1)
+    return data
+}
+
+func void add_icon() {
+    data = notify_data()
+    defer { data.free() }
+    data.set_u32(20, 7)
+    data.set_u32(24, WM_TRAY)
+    data.set_i64(32, app_icon(49))
+    data.set_utf16(40, "MoonFall")
+    if Shell_NotifyIconW(0, data.address()) == 0 { Shell_NotifyIconW(1, data.address()) }
+}
+
+func void remove_icon() {
+    data = notify_data()
+    Shell_NotifyIconW(2, data.address())
+    data.free()
+}
+
+func void menu_item(menu: int, id: int, label: string) {
+    shown = win32.wide(i18n.tr(label))
+    AppendMenuW(menu, 0, id, shown.address())
+    shown.free()
+}
+
+func void show_menu(window: int) {
+    menu = CreatePopupMenu()
+    if menu == 0 { return }
+    menu_item(menu, 1, "Abrir o MoonFall")
+    menu_item(menu, 2, "Ajustes…")
+    AppendMenuW(menu, 0x800, 0, 0)
+    menu_item(menu, 3, "Sair do MoonFall")
+    at = win32.pointer()
+    SetForegroundWindow(window)
+    picked = TrackPopupMenu(menu, 0x182, at.0, at.1, 0, window, 0)
+    PostMessageW(window, 0, 0, 0)
+    DestroyMenu(menu)
+    match picked {
+        1 => { show_main() },
+        2 => {
+            REQUEST = 1
+            show_main()
+        },
+        3 => { quit() },
+        _ => {},
+    }
+}
+
+func int tray_proc(window: int, msg: int, wparam: int, lparam: int, _e: int, _f: int) {
+    m = msg & 0xFFFFFFFF
+    if m == WM_TRAY {
+        event = lparam & 0xFFFFFFFF
+        if event == WM_LBUTTONUP { toggle_main() }
+        if event == WM_RBUTTONUP { show_menu(window) }
+        return 0
+    }
+    if m == WM_SHOW_EXISTING {
+        close_pill()
+        show_main()
+        return 0
+    }
+    if m == WM_HOTKEY {
+        if wparam == ESCAPE_ID { close_pill() } else { toggle_pill() }
+        return 0
+    }
+    if m == WM_WAKE {
+        open_pill()
+        return 0
+    }
+    if m == WM_RUN {
+        perform(wparam)
+        return 0
+    }
+    if m == WM_FOCUS_PILL {
+        if PILL == 1 && MAIN != 0 { EnumChildWindows(MAIN, FOCUSER, 0) }
+        return 0
+    }
+    if m == WM_DESTROY {
+        remove_icon()
+        return 0
+    }
+    if m != 0 && m == TASKBAR_CREATED {
+        add_icon()
+        return 0
+    }
+    return DefWindowProcW(window, m, wparam, lparam)
+}
+
+func int main_proc(window: int, msg: int, wparam: int, lparam: int, _e: int, _f: int) {
+    m = msg & 0xFFFFFFFF
+    if m == WM_CLOSE {
+        if QUITTING == 1 { return 1 }
+        if PILL == 1 { close_pill() } else { hide_main() }
+        return 0
+    }
+    if m == WM_ACTIVATE {
+        if (wparam & 0xFFFF) == 0 {
+            KEEP = 1
+            UnregisterHotKey(TRAY, ESCAPE_ID)
+        } else {
+            if !live.busy() { RegisterHotKey(TRAY, ESCAPE_ID, MOD_NOREPEAT, VK_ESCAPE) }
+            if lparam != 0 && win32.process_of(lparam) != System::process_id() {
+                PREVIOUS = GetAncestor(lparam, 2)
+            }
+        }
+    }
+    return 0
+}
+
+func void create() {
+    UI_THREAD = GetCurrentThreadId()
+    instance = GetModuleHandleW(0)
+    kind = win32.wide(TRAY_CLASS)
+    title = win32.wide("MoonFall Tray")
+    wc = CMemory::alloc(80)
+    defer { kind.free(); title.free(); wc.free() }
+    wc.set_u32(0, 80)
+    wc.set_ptr(8, callback(tray_proc))
+    wc.set_i64(24, instance)
+    wc.set_ptr(64, kind.address())
+    RegisterClassExW(wc.address())
+    tray = CreateWindowExW(0, kind.address(), title.address(), 0, 0, 0, 0, 0, 0, 0, instance, 0)
+    if tray == 0 { return }
+    TRAY = tray
+    msg = win32.wide("TaskbarCreated")
+    TASKBAR_CREATED = RegisterWindowMessageW(msg.address())
+    msg.free()
+    add_icon()
+    FOCUSER = callback(focus_edit)
+    FINDER = callback(find_main)
+    EnumThreadWindows(UI_THREAD, FINDER, 0)
+    if MAIN != 0 {
+        shell.attach(MAIN, callback(main_proc))
+        SendMessageW(MAIN, WM_SETICON, 0, app_icon(49))
+        SendMessageW(MAIN, WM_SETICON, 1, app_icon(11))
+    }
+}
+
+func void perform(op: int) {
+    match op {
+        RUN_INSTALL => { create() },
+        RUN_OPEN => { open_pill() },
+        RUN_CLOSE => { close_pill() },
+        RUN_PLACE => { move_pill() },
+        RUN_SETTINGS => {
+            close_pill()
+            REQUEST = 1
+            show_main()
+        },
+        RUN_QUIT => { quit() },
+        RUN_SHOW => { reveal() },
+        RUN_HIDE => { hide_main() },
+        RUN_DRAG => { shell.pill(shell.HOOK_DRAG, 1) },
+        _ => {},
+    }
+}
+
+func int runner(op: int, _b: int, _c: int, _d: int, _e: int, _f: int) {
+    perform(op)
+    return 0
+}
+
+/// Runs `op` on the renderer thread now; only from the UI tick.
+func void now(op: int) {
+    if TRAY != 0 { shell.on_ui(RUNNER, op) }
+}
+
+/// Runs `op` on the renderer thread from anywhere.
+func void later(op: int) {
+    if TRAY == 0 { return }
+    if GetCurrentThreadId() == UI_THREAD {
+        perform(op)
+    } else {
+        PostMessageW(TRAY, WM_RUN, op, 0)
+    }
+}
+
+/// Creates the tray icon and hooks the window. Call during the first tick.
+pub func void install() {
+    if TRAY != 0 { return }
+    shell.connect()
+    RUNNER = callback(runner)
+    shell.on_ui(RUNNER, RUN_INSTALL)
+}
+
+pub func void place_pill() {
+    if PILL == 1 { later(RUN_PLACE) }
+}
+
+/// Ajustes on one of its tabs, or the last one for -1.
+pub func void open_settings(tab: int) {
+    PENDING_TAB = tab
+    later(RUN_SETTINGS)
+}
+
+pub func void dismiss_pill() {
+    later(RUN_CLOSE)
+}
+
+pub func void open_pill_with(value: string) {
+    if live.busy() { return }
+    PENDING_REQUEST = Some(value)
+    later(RUN_OPEN)
+}
+
+pub func void wake_with(request: Option<string>) {
+    if live.busy() || PILL == 1 || TRAY == 0 { return }
+    match request {
+        Some(value) => { PENDING_REQUEST = Some(value) },
+        None => { LISTEN_ON_OPEN = 1 },
+    }
+    PostMessageW(TRAY, WM_WAKE, 0, 0)
+}
+
+/// How many times the pill opened, so the agent can get ready.
+pub func int openings() {
+    return OPENED
+}
+
+pub func void end_followup() {
+    LAST_REQUEST = -1
+}
+
+/// Milliseconds since the last request, or None.
+pub func Option<int> since_request() {
+    if LAST_REQUEST < 0 { return None }
+    return Some(mono_ms() - LAST_REQUEST)
+}
+
+pub func bool pill_open() {
+    return PILL == 1
+}
+
+pub func int pill_window() {
+    return PILL == 1 ? MAIN : 0
+}
+
+pub func int previous_window() {
+    front = win32.foreground()
+    if front != 0 && front != MAIN {
+        PREVIOUS = front
+        return front
+    }
+    return PREVIOUS
+}
+
+pub func void agent_started() {
+    UnregisterHotKey(TRAY, ESCAPE_ID)
+    shell.pill(shell.BUSY, 1)
+}
+
+pub func void agent_finished() {
+    shell.pill(shell.BUSY, 0)
+    LAST_REQUEST = mono_ms()
+    if PILL == 1 && pill_in_front() { RegisterHotKey(TRAY, ESCAPE_ID, MOD_NOREPEAT, VK_ESCAPE) }
+}
+
+pub func void set_listening(level: Option<int>) {
+    value = level ?? -1
+    shell.pill(shell.LEVEL, value < 0 ? -1 : util.between(value, 0, 100))
+}
+
+pub func void set_app_icon(target: string) {
+    if MASCOT == 1 { return }
+    mut resolved = target
+    if !Path::is_absolute(target) {
+        places = [Path::join(env("LOCALAPPDATA"), "Microsoft\\WindowsApps"), "C:\\Windows\\System32", "C:\\Windows"]
+        for place in places {
+            candidate = Path::join(place, target)
+            if Fs::exists(candidate) {
+                resolved = candidate
+                break
+            }
+        }
+    }
+    shell.icon(resolved)
+}
+
+pub func void clear_app_icon() {
+    shell.pill(shell.CLEAR_ICON, 1)
+}
+
+pub func void relaunch() {
+    id = System::process_id()
+    none: Vec<(string, string)> = []
+    if child.launch(System::executable_path(), ["--after", "${id}", "--tab", "7"], none) != 0 { later(RUN_QUIT) }
+}
+
+/// The request the person sent from the pill.
+pub func Option<string> take_submitted(b: Signals) {
+    // Drain after both keyboard and voice producers, even without a tray icon.
+    if b.get_i32("pillSubmit") != 1 { return None }
+    b.set_i32("pillSubmit", 0)
+    value = trim(b.get("pillText"))
+    if value.is_empty() || live.busy() { return None }
+    KEEP = 1
+    LAST_REQUEST = mono_ms()
+    return Some(value)
+}
+
+// --- Signals ---
+
+func void number(b: Signals, name: string, value: int) {
+    if b.get_i32(name) != value { b.set_i32(name, value) }
+}
+
+func void choose_ink(b: Signals) {
+    theme = b.get_i32("pillTheme")
+    light = theme == 2 || (theme == 0 && shell.pill(shell.BEHIND, 0) == 1)
+    ink = util.bit(light)
+    shell.pill(shell.AUTO_INK, b.get_i32("screen") == 2 ? ink : -1)
+    shell.pill(shell.LIGHT, ink)
+    number(b, "pillInk", ink)
+}
+
+/// Extra pill height for `value` wrapped at `width` logical pixels.
+func int text_extra(value: string, width: float, size: float) {
+    if value.is_empty() { return 0 }
+    fit = width / (size * 0.56)
+    per_line = (fit > 8.0 ? fit : 8.0) * 0.88
+    mut wrapped = 0
+    for line in split(value, "\n") {
+        count = line.len() as f64
+        rows = (count / per_line).ceil() as int
+        wrapped += rows > 1 ? rows : 1
+    }
+    lines = wrapped < 9 ? wrapped : 9
+    if lines <= 2 { return 0 }
+    step = (size * 1.25).ceil() as int
+    return (lines - 2) * step + 6
+}
+
+func void update_pill_extra(b: Signals) {
+    screen = b.get_i32("screen")
+    agent = b.get_i32("pillAgent")
+    mic = b.get_i32("pillMic")
+    shell.pill(shell.WAVES, util.bit(screen == 2 && agent == 0 && mic == 1))
+    if screen != 2 || b.get_i32("pillOptCount") != 0 { return }
+    converse = b.get_i32("pillConverse")
+    mut want = 0
+    if agent == 1 {
+        n = b.get_i32("pillLogLines")
+        want = n == 0 ? 0 : n * 17 + 8
+    } else if agent == 0 && mic == 1 {
+        want = 0
+    } else if agent == 2 {
+        want = 164
+    } else if agent == 3 && b.get_i32("pillQuick") == 2 && converse == 0 {
+        want = 0
+    } else if agent >= 3 {
+        want = text_extra(b.get("pillDetail"), converse == 1 ? 288.0 : 256.0, 15.0)
+    }
+    number(b, "pillExtraH", want)
+}
+
+pub class TrayHost {
+    initialized: bool
+    before: int
+    hotkey: Option<(string, string)>
+    launch: int
+    checked: int
+
+    TrayHost() {
+        self.initialized = false
+        self.before = 0
+        self.hotkey = None
+        self.launch = 0
+        self.checked = -1000
+    }
+
+    pub void tick(mut self, b: Signals) {
+        if TRAY == 0 { return }
+        if !self.initialized {
+            self.initialized = true
+            self.launch = util.bit(launch_at_login())
+            b.set_i32("launchAtLogin", self.launch)
+        }
+        MASCOT = util.bit(b.get_i32("mascot") == 1)
+        shell.pill(shell.MASCOT, MASCOT)
+        number(b, "pillAppIcon", shell.pill(shell.ICON_SHOWN, 0))
+        number(b, "winMaximized", util.bit(MAIN != 0 && IsZoomed(MAIN) != 0))
+        if MAIN != 0 && PILL == 0 {
+            if DRAG_TICKS % 30 == 0 { now(RUN_DRAG) }
+            DRAG_TICKS += 1
+        }
+        if let Some(request) = live.take_request() {
+            PENDING_REQUEST = Some(request)
+            now(RUN_OPEN)
+        }
+        if live.take_listen() {
+            if PILL == 1 {
+                b.set_i32("pillMic", 1)
+            } else {
+                LISTEN_ON_OPEN = 1
+                now(RUN_OPEN)
+            }
+        }
+        clock = mono_ms()
+        if clock - self.checked >= 50 {
+            self.checked = clock
+            asked = storage.file("pill-request")
+            if Fs::stat(asked).is_file() {
+                _gone = Fs::remove_file(asked)
+                now(RUN_OPEN)
+            }
+        }
+        request = REQUEST
+        REQUEST = 0
+        match request {
+            1 | 4 => {
+                if IDLE == 1 {
+                    IDLE = 0
+                    b.set_i32("screen", 1)
+                    now(RUN_SHOW)
+                } else if request == 1 {
+                    b.set_i32("screen", 1)
+                }
+                tab = PENDING_TAB
+                PENDING_TAB = -1
+                if request == 1 && tab >= 0 && tab <= 15 { b.set_i32("tab", tab) }
+            },
+            5 => {
+                if PILL == 0 && b.get_i32("screen") == 1 {
+                    IDLE = 1
+                    b.set_i32("screen", 2)
+                }
+            },
+            2 => {
+                history.refresh_if_stale()
+                self.before = b.get_i32("screen")
+                b.set_i32("screen", 2)
+                b.set_i32("pillMic", 0)
+                b.set_i32("pillAgent", 0)
+                b.set("pillTitle", "Digite seu pedido")
+                b.set("pillText", "")
+                b.set_i32("pillReact", 0)
+                pending = PENDING_REQUEST
+                PENDING_REQUEST = None
+                if let Some(value) = pending {
+                    b.set("pillText", value)
+                    b.set_i32("pillSubmit", 1)
+                } else if LISTEN_ON_OPEN == 1 {
+                    LISTEN_ON_OPEN = 0
+                    b.set_i32("pillMic", 1)
+                }
+                if MAIN != 0 { InvalidateRect(MAIN, 0, 1) }
+            },
+            3 => {
+                b.set_i32("pillMic", 0)
+                if RESTORE_VISIBLE == 1 || self.before == 0 {
+                    b.set_i32("screen", self.before)
+                } else {
+                    IDLE = 1
+                    b.set_i32("screen", 2)
+                }
+            },
+            _ => {},
+        }
+        choose_ink(b)
+        update_pill_extra(b)
+        if b.get_i32("screen") == 2 {
+            extra = util.between(b.get_i32("pillExtraH"), 0, 260)
+            mut moved = EXTRA != extra
+            EXTRA = extra
+            if PILL == 1 && prefs.pill_monitor() == 0 {
+                list = displays()
+                p = win32.pointer()
+                r = win32.frame_of(MAIN)
+                under = display_at(list, p.0, p.1) ?? 0
+                here = display_at(list, (r[0] + r[2]) / 2, (r[1] + r[3]) / 2) ?? 0
+                if under != 0 && under != here { moved = true }
+            }
+            if moved { now(RUN_PLACE) }
+            if b.get_i32("pillMic") != 1 && !b.get("pillHint").is_empty() { b.set("pillHint", "") }
+        }
+        if b.get_i32("pillClose") == 1 {
+            b.set_i32("pillClose", 0)
+            PostMessageW(TRAY, WM_HOTKEY, ESCAPE_ID, 0)
+        }
+        if b.get_i32("hideWindow") == 1 {
+            b.set_i32("hideWindow", 0)
+            now(RUN_HIDE)
+        }
+        launch = b.get_i32("launchAtLogin")
+        if launch != self.launch {
+            self.launch = launch
+            set_launch_at_login(launch == 1)
+        }
+        mut a = b.get("shortcutA")
+        k = b.get("shortcutB")
+        mut same = false
+        if let Some(old) = self.hotkey { same = old.0 == a && old.1 == k }
+        if !same {
+            UnregisterHotKey(TRAY, HOTKEY_ID)
+            mut note = ""
+            if !register(a, k) {
+                if self.hotkey.is_none() && a == "Alt" && k == "Espaço" && register("Ctrl Alt", "Espaço") {
+                    a = "Ctrl Alt"
+                    b.set("shortcutA", a)
+                    note = "Alt + Espaço já é usado por outro app neste PC (por exemplo, o PowerToys Run). O MoonFall ficou com Ctrl + Alt + Espaço."
+                } else {
+                    note = "O Windows reserva essa combinação ou outro app já usa. Escolha outra."
+                }
+            }
+            b.set("shortcutNote", note)
+            self.hotkey = Some((a, k))
+        }
+    }
+}
+
+test "shortcuts map to hotkeys" {
+    assert hotkey_for("Alt", "Espaço") == Some((1, 0x20))
+    assert hotkey_for("Ctrl Shift", "k") == Some((6, 75))
+    assert hotkey_for("Win", "K").is_none()
+    assert hotkey_for("", "K").is_none()
+    assert hotkey_for("Ctrl", "KK").is_none()
+}
+
+test "monitors are listed in order" {
+    assert display_number("\\\\.\\DISPLAY12", 100) == 12
+    assert display_number("none", 100) == 100
+    list = displays()
+    assert !list.is_empty()
+    assert list[0].work[2] > list[0].work[0]
+    r = pill_rect()
+    assert r[2] >= 460 && r[3] >= 60
+}
+
+test "the pill grows with long answers" {
+    assert text_extra("", 256.0, 15.0) == 0
+    assert text_extra("curto", 256.0, 15.0) == 0
+    assert text_extra("a\nb\nc", 256.0, 15.0) == 25
+}

@@ -1,4 +1,6 @@
 // Run only against the generated document in the probe's isolated profile.
+import pill_requests from "../src/pill_requests.mika"
+import turn from "../src/turn.mika"
 import { args } from @std
 import { UiHost } from @uikit
 import { Signals } from "../src/word_signals.mika"
@@ -22,5 +24,12 @@ func main() {
     assert b.get("wordNote") == "ação · QUJD"
     b.set("wordNote", "")
     assert b.get("wordNote").is_empty()
+    b.set("pillText", "  Luna, explique a órbita da Lua  ")
+    b.set_i32("pillSubmit", 1)
+    pill_requests.tick(b)
+    assert b.get_i32("pillSubmit") == 0
+    assert turn.take_request() == Some("explique a órbita da Lua")
+    pill_requests.tick(b)
+    assert turn.take_request().is_none()
     println("signals ok")
 }
