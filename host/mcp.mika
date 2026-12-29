@@ -494,7 +494,7 @@ pub func Vec<(Server, Tool)> available() {
 
 /// The planner's list: "- github.create_issue: Create an issue (args: repo: string, title: string)".
 pub func String prompt_list() {
-    return available()
+    mut listed=available()
         .iter()
         .map(|(s, t)| {
             mut line = format!("- {}.{}", s.id, t.name)
@@ -508,6 +508,10 @@ pub func String prompt_list() {
         })
         .collect::<Vec<_>>()
         .join("\n")
+    if crate::browser::can_read() {
+        listed.push_str("\n- moonfall-browser.read: Read the current page in the existing MoonFall Firefox dock (args: {})\n- moonfall-browser.click_link: Activate one visible link by exact name after confirmation (args: {\"name\":\"Link\"})")
+    }
+    return listed
 }
 
 /// Runs one tool and returns its text result, cut short.

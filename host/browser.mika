@@ -1,6 +1,18 @@
 // MoonFall's own browser. A bundled Gecko engine only draws pages: its chrome is hidden and
 // MoonFall drives its tabs over a private local socket (host/gecko.js).
 
+static READER: std::sync::Mutex<Option<(isize,u32)>> = std::sync::Mutex::new(None)
+pub static READING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false)
+
+pub func bool can_read() { return READER.lock().ok().is_some_and(|slot|slot.is_some()) }
+
+pub func Result<String,String> read_active(link:Option<&str>) {
+    #[cfg(windows)]
+    { return win::read_active(link) }
+    #[cfg(not(windows))]
+    { return Err("O navegador integrado requer Windows.".into()) }
+}
+
 pub const HOME: &str = "https://www.google.com/"
 pub const SEARCH: &str = "https://www.google.com/search?q="
 
@@ -513,6 +525,9 @@ mod win {
             }
             if !self.ours() { return Err("Navegador fechado.".into()) }
             unsafe {
+                if let Ok(mut slot)=super::READER.lock() {
+                    *slot=if hidden {None} else {Some((self.window,self.owner))}
+                }
                 if hidden {
                     if self.rect.2 != -1 || IsWindowVisible(self.window) != 0 {
                         SetWindowPos(self.window,0,0,0,0,0,0x97);
@@ -564,8 +579,23 @@ mod win {
         }
     }
 
+    pub func Result<String,String> read_active(link:Option<&str>) {
+        let (handle,owner)=super::READER.lock().ok().and_then(|slot|*slot).ok_or("Abra uma guia no navegador do MoonFall.")?
+        mut pid=0
+        unsafe {GetWindowThreadProcessId(handle,&mut pid);}
+        if pid!=owner || pid==0 || unsafe {GetParent(handle)}!=crate::tray::main_window() {
+            return Err("A guia já foi fechada.".into())
+        }
+        super::READING.store(true,std::sync::atomic::Ordering::Relaxed)
+        let result=crate::uia::Observer::new().and_then(|observer|observer.dock_document(handle,link))
+        super::READING.store(false,std::sync::atomic::Ordering::Relaxed)
+        return result.map(|text|crate::safety::redact(&text))
+    }
+
     impl Drop for Browser {
         func void drop(&mut self) {
+            if let Ok(mut slot)=super::READER.lock() {*slot=None}
+
             self.send(json!({"do":"stop"}))
             if let Some(stream) = self.link.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 let _ = stream.shutdown(std::net::Shutdown::Both)

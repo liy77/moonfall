@@ -314,6 +314,29 @@ impl Observer {
         }
     }
 
+    // Browser tools must never walk up to the owner window.
+    pub func Result<String,String> dock_document(&self, hwnd:isize, link:Option<&str>) {
+        unsafe {
+            window=self.automation.ElementFromHandle(HWND(hwnd as *mut _)).map_err(|e|e.to_string())?
+            condition=self.automation.CreatePropertyCondition(UIA_ControlTypePropertyId,&VARIANT::from(UIA_DocumentControlTypeId.0)).map_err(|e|e.to_string())?
+            document=window.FindFirst(TreeScope_Descendants,&condition).map_err(|e|e.to_string())?
+            if let Some(name)=link {
+                hyperlink=self.automation.CreatePropertyCondition(UIA_ControlTypePropertyId,&VARIANT::from(UIA_HyperlinkControlTypeId.0)).map_err(|e|e.to_string())?
+                exact=self.automation.CreatePropertyCondition(UIA_NamePropertyId,&VARIANT::from(windows::core::BSTR::from(name))).map_err(|e|e.to_string())?
+                selector=self.automation.CreateAndCondition(&hyperlink,&exact).map_err(|e|e.to_string())?
+                items=document.FindAll(TreeScope_Descendants,&selector).map_err(|e|e.to_string())?
+                if items.Length().unwrap_or(0)!=1 {return Err("O nome deve identificar um único link na página.".into())}
+                item=items.GetElement(0).map_err(|e|e.to_string())?
+                if item.CurrentIsOffscreen().map_or(true,|v|v.as_bool()) {return Err("O link está fora da área visível.".into())}
+                action:IUIAutomationInvokePattern=item.GetCurrentPatternAs(UIA_InvokePatternId).map_err(|e|e.to_string())?
+                action.Invoke().map_err(|e|e.to_string())?
+                return Ok("Link acionado no navegador do MoonFall.".into())
+            }
+            text:IUIAutomationTextPattern=document.GetCurrentPatternAs(UIA_TextPatternId).map_err(|e|e.to_string())?
+            return text.DocumentRange().and_then(|range|range.GetText(2800)).map(|t|t.to_string()).map_err(|e|e.to_string())
+        }
+    }
+
     /// The text of the page or document in a window, also what is further down.
     pub func Option<String> page(&self, hwnd: isize, most: usize) {
         unsafe {

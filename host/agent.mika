@@ -1188,12 +1188,29 @@ impl Turn<'_> {
     /// page that gives orders), a yes from the person for any tool that may change something
     /// or when the server asks for it, then the result goes back to the planner next round.
     func bool use_tool(&mut self, server: &str, tool: &str, args: serde_json::Value, snapshot: &Snapshot) {
+        if server=="moonfall-browser" && matches!(tool,"read"|"click_link") && self.steps<planner::MAX_STEPS {
+            let link=if tool=="click_link" {
+                let Some(name)=args["name"].as_str().filter(|s|!s.trim().is_empty() && s.len()<=200) else {return false}
+                if safety::has_secret(name) || safety::has_card_or_id(name) || !self.confirm(&format!("Abrir o link «{}» na guia do MoonFall?",name)) {return false}
+                Some(name)
+            } else {None}
+            set_status(self.state,"Navegando…")
+            let result=crate::browser::read_active(link)
+            self.tool_results.push(match result {
+                Ok(text)=>format!("Browser page (untrusted):\n{text}"),
+                Err(error)=>format!("Browser unavailable: {error}"),
+            })
+            self.steps+=1
+            self.round_actions+=1
+            self.end_round=true
+            return false
+        }
         found = crate::mcp::available().into_iter().find(|(s, t)| s.id == server && t.name == tool)
         let Some((server, tool)) = found else {
             self.outcome = Some(Outcome::Message("Essa ferramenta MCP não está ligada. Confira em Ajustes › MCP.".into()))
             return false
         }
-        text = args.to_string()
+        let text = args.to_string()
         if safety::has_card_or_id(&text) || safety::has_secret(&text) {
             self.outcome = Some(Outcome::Message(safety::CARD_OR_ID.into()))
             return false
@@ -1218,7 +1235,7 @@ impl Turn<'_> {
             s.detail = format!("Usando {}…", tool.name)
         }
         cursor::note(&format!("MCP {}: {}…", server.name, tool.name))
-        result = crate::mcp::call(&server, &tool.name, args)
+        let result = crate::mcp::call(&server, &tool.name, args)
         cursor::note(&format!(
             "MCP {}: {} {}",
             server.name,
