@@ -1,0 +1,186 @@
+// MoonFall.exe built as native code: MocidaUI renders the interface inside this process and
+// the host modules drive it on every tick.
+import { Fs, write_text_atomic } from @fs
+import { Path } from @path
+import { args, to_int } from @std
+import { UiHost } from @uikit
+import { Desk } from "./accounts.mika"
+import { Chat } from "./chat.mika"
+import { ConnectionsHost } from "./connections.mika"
+import controls from "./controls.mika"
+import { Motion } from "./controls.mika"
+import { DemoHost } from "./demo.mika"
+import dispatch from "./dispatch.mika"
+import { HistoryHost } from "./history.mika"
+import i18n from "./i18n.mika"
+import { LanguageHost } from "./i18n.mika"
+import { JournalHost } from "./journal.mika"
+import { LocalAiHost } from "./local_ai.mika"
+import { McpHost } from "./mcp_host.mika"
+import { ModelHost } from "./model_editor.mika"
+import { NotesHost } from "./notes.mika"
+import platform from "./platform.mika"
+import { PrefsHost } from "./prefs.mika"
+import { ProviderHost } from "./providers.mika"
+import { RosterHost } from "./roster.mika"
+import { SafeguardHost } from "./safeguards.mika"
+import selfconfig from "./selfconfig.mika"
+import storage from "./storage.mika"
+import tools from "./tools.mika"
+import tray from "./tray.mika"
+import { TrayHost } from "./tray.mika"
+import ui from "./ui.mika"
+import util from "./util.mika"
+import { VoiceHost } from "./voice.mika"
+import win32 from "./win32.mika"
+import { Signals } from "./word_signals.mika"
+import { WordsHost } from "./words.mika"
+
+const INSTANCE: string = "Local\\MoonFall.App"
+
+func bool has_flag(given: Vec<string>, flag: string) {
+    return util.index_of(given, flag) >= 0
+}
+
+/// The value after `flag`, or empty.
+func string after(given: Vec<string>, flag: string) {
+    i = util.index_of(given, flag)
+    if i < 0 || i + 1 >= given.len() { return "" }
+    return given[i + 1]
+}
+
+func int tab_of(given: Vec<string>) {
+    tab = to_int(after(given, "--tab")) ?? 15
+    return tab >= 0 && tab <= 15 ? tab : 15
+}
+
+func string prepared(raw: string, screen: int, tab: int) {
+    opened = util.replace_first(raw, "mut screen = signal(0)", "mut screen = signal(${screen})")
+    return i18n.localize_mui(util.replace_first(opened, "mut tab = signal(0)", "mut tab = signal(${tab})"))
+}
+
+func void migrate() {
+    old = Path::join(Path::parent(storage.data_dir()), "Versailles")
+    if Fs::stat(old).is_directory() && !Fs::exists(storage.data_dir()) {
+        _moved = Fs::rename(old, storage.data_dir())
+    }
+}
+
+func void mark_onboarded(b: Signals) {
+    if b.get_i32("screen") == 0 && b.get_i32("page") == 6 && !Fs::stat(storage.file("onboarded")).is_file() {
+        _saved = storage.store("onboarded", "1")
+    }
+}
+
+func Result<string, string> run(given: Vec<string>) {
+    previous = to_int(after(given, "--after")) ?? 0
+    if previous > 0 { win32.wait_for_process(previous, 10000) }
+    hidden = has_flag(given, "--hidden")
+    if !win32.claim(hidden ? "${INSTANCE}.Probe" : INSTANCE) {
+        if !hidden { tray.show_existing() }
+        return Ok("")
+    }
+    migrate()
+    if !hidden { tray.migrate_from_versailles() }
+    root = ui.folder()
+    if root.is_empty() { return Err("missing interface folder ui") }
+    dir = platform.app_dir()
+    if !ui.unpack(root, dir) { return Err("could not copy the interface into ${dir}") }
+    guard let Ok(raw) = ui.assemble(root) else { return Err("could not assemble the interface") }
+    onboarded = Fs::stat(storage.file("onboarded")).is_file()
+    background = onboarded && has_flag(given, "--background")
+    if background { tray.start_idle() }
+    mut screen = onboarded ? 1 : 0
+    if background { screen = 2 }
+    source = prepared(raw, screen, tab_of(given))
+    document = Path::join(dir, "moonfall.mui")
+    guard let Ok(_) = write_text_atomic(document, source) else { return Err("could not write ${document}") }
+
+    window = UiHost::open(document, hidden || background)
+    if !window.valid() { return Err(window.error()) }
+    b = Signals::new(window)
+    mut language = LanguageHost::new()
+    mut prefs = PrefsHost::new()
+    mut notes = NotesHost::new()
+    mut journal = JournalHost::new()
+    mut connections = ConnectionsHost::new()
+    mut mcp = McpHost::new()
+    mut chat = Chat::new()
+    mut account = Desk::new()
+    mut history = HistoryHost::new()
+    mut words = WordsHost::new()
+    mut local_ai = LocalAiHost::new()
+    mut provider = ProviderHost::new()
+    mut roster = RosterHost::new()
+    mut model = ModelHost::new()
+    mut safeguard = SafeguardHost::new()
+    mut demo = DemoHost::new()
+    mut resident = TrayHost::new()
+    mut dictation = VoiceHost::new()
+    mut motion = Motion::new()
+    limit = to_int(after(given, "--ticks")) ?? 0
+    mut ticks = 0
+    while window.next() {
+        if ticks == 0 {
+            tools.warm()
+            if !hidden { tray.install() }
+        }
+        ticks += 1
+        language.tick(b)
+        prefs.tick(b)
+        notes.tick(b)
+        journal.tick(b)
+        connections.tick(b)
+        mcp.tick(b)
+        chat.tick(b)
+        account.tick(b)
+        history.tick(b)
+        words.tick(b)
+        local_ai.tick(b)
+        provider.tick(b)
+        roster.tick(b)
+        model.tick(b)
+        safeguard.tick(b)
+        demo.tick(b)
+        resident.tick(b)
+        dictation.tick(b)
+        controls.tick(b)
+        selfconfig.apply(b)
+        motion.tick(b)
+        mark_onboarded(b)
+        language.translate_display(b)
+        tools.step(2)
+        dispatch.pump()
+        if limit > 0 {
+            if ticks >= limit { return Ok("${ticks}") }
+            b.animate()
+        }
+    }
+    problem = window.error()
+    if !problem.is_empty() { return Err(problem) }
+    return Ok("")
+}
+
+func main() {
+    given = args()
+    match run(given) {
+        Ok(done) => {
+            if !done.is_empty() { println("ticks ${done}") }
+        },
+        Err(message) => {
+            if has_flag(given, "--hidden") {
+                println(message)
+            } else {
+                head = i18n.tr("O MoonFall não conseguiu abrir.")
+                win32.alert("MoonFall", "${head}\n\n${message}")
+            }
+        },
+    }
+}
+
+test "startup arguments choose the tab" {
+    assert tab_of(["MoonFall.exe"]) == 15
+    assert tab_of(["MoonFall.exe", "--tab", "7"]) == 7
+    assert tab_of(["MoonFall.exe", "--tab", "40"]) == 15
+    assert after(["--after"], "--after") == ""
+}

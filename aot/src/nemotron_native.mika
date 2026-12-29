@@ -1,0 +1,156 @@
+// Sherpa-ONNX 2.0.4, Windows x64. Each engine is owned by one worker.
+import { CFunction, CMemory } from @c
+import { Path } from @path
+import { trim } from @std
+import { System } from @system
+import read from "./json_read.mika"
+import { Pcm } from "./audio.mika"
+import native from "./native.mika"
+import obj from "./obj.mika"
+import win32 from "./win32.mika"
+
+#[link(name = "kernel32")]
+extern "system" {
+    func isize LoadLibraryExW(path: *const u16, file: isize, flags: u32);
+    func isize GetProcAddress(lib: isize, name: *const u8);
+    func i32 FreeLibrary(lib: isize);
+    func i32 lstrlenA(text: *const u8);
+}
+
+func int verified(path: string, digest: string) {
+    if native.file_hash(path) != digest { return 0 }
+    name = win32.wide(path)
+    defer { name.free() }
+    // Only the model directory and System32 may supply dependencies.
+    return LoadLibraryExW(name.address(), 0, 2304)
+}
+
+func void unload(api: int, runtime: int, calls: Vec<CFunction>) {
+    for f in calls { f.close() }
+    if api != 0 { _api = FreeLibrary(api) }
+    if runtime != 0 { _ort = FreeLibrary(runtime) }
+}
+
+func int create_recognizer(open: CFunction, directory: string) {
+    // Zero optional fields. The pinned ABI uses eight-byte pointers.
+    cfg = CMemory::alloc(320)
+    defer { cfg.free() }
+    cfg.set_i32(0, 16000)
+    cfg.set_i32(4, 128)
+    mut names: Vec<CMemory> = []
+    for item in [(8, "encoder.int8.onnx"), (16, "decoder.int8.onnx"), (24, "joiner.int8.onnx"), (56, "tokens.txt")] {
+        name = native.utf8(Path::join(directory, item.1))
+        names.push(name)
+        cfg.set_ptr(item.0, name.address())
+    }
+    cpu = native.utf8("cpu")
+    greedy = native.utf8("greedy_search")
+    cfg.set_i32(64, System::available_parallelism().clamp(1, 3))
+    cfg.set_ptr(72, cpu.address())
+    cfg.set_ptr(152, greedy.address())
+    handle = open.call1(cfg.address())
+    for part in names { part.free() }
+    cpu.free()
+    greedy.free()
+    return handle
+}
+
+pub class Engine {
+    runtime: int
+    api: int
+    model: int
+    calls: Vec<CFunction>
+    active: bool
+
+    pub static Result<Engine, string> open(directory: string) {
+        runtime = verified(Path::join(directory, "onnxruntime.dll"), "7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25")
+        if runtime == 0 { return Err("Invalid or missing ONNX runtime") }
+        api = verified(Path::join(directory, "sherpa-onnx-c-api.dll"), "ed3560d8abd22766f97c873c00e51701fa92be2a2b9a20646e21a8cde681fb6a")
+        mut calls: Vec<CFunction> = []
+        if api == 0 { unload(0, runtime, calls); return Err("Invalid or missing Sherpa runtime") }
+        for entry in [
+            ("CreateOnlineRecognizer", "ptr(ptr)"),
+            ("DestroyOnlineRecognizer", "void(ptr)"),
+            ("CreateOnlineStream", "ptr(ptr)"),
+            ("DestroyOnlineStream", "void(ptr)"),
+            ("OnlineStreamAcceptWaveform", "void(ptr,i32,ptr,i32)"),
+            ("IsOnlineStreamReady", "i32(ptr,ptr)"),
+            ("DecodeOnlineStream", "void(ptr,ptr)"),
+            ("OnlineStreamInputFinished", "void(ptr)"),
+            ("GetOnlineStreamResultAsJson", "ptr(ptr,ptr)"),
+            ("DestroyOnlineStreamResultJson", "void(ptr)")
+        ] {
+            symbol = native.utf8("SherpaOnnx" + entry.0)
+            address = GetProcAddress(api, symbol.address())
+            symbol.free()
+            if address == 0 { unload(api, runtime, calls); return Err("Missing Sherpa symbol " + entry.0) }
+            calls.push(CFunction::at(address, entry.1))
+        }
+        model = create_recognizer(calls[0], directory)
+        if model == 0 { unload(api, runtime, calls); return Err("Nemotron unavailable") }
+        return Ok(Engine { runtime: runtime, api: api, model: model, calls: calls, active: false })
+    }
+
+    pub Result<Stream, string> stream(mut self) {
+        if self.model == 0 || self.active { return Err("Recognizer unavailable") }
+        id = self.calls[2].call1(self.model)
+        if id == 0 { return Err("Could not start dictation") }
+        self.active = true
+        return Ok(Stream { engine: self, id: id, finished: false })
+    }
+
+    pub void close(mut self) {
+        if self.model == 0 || self.active { return }
+        _destroy = self.calls[1].call1(self.model)
+        self.model = 0
+        unload(self.api, self.runtime, self.calls)
+    }
+}
+
+pub class Stream {
+    engine: Engine
+    id: int
+    finished: bool
+
+    pub void close(mut self) {
+        if self.id == 0 { return }
+        _destroy = self.engine.calls[3].call1(self.id)
+        self.id = 0
+        self.engine.active = false
+    }
+
+    func void feed(address: int, count: int) {
+        f = self.engine.calls[4]
+        f.push(self.id, 16000, address)
+        _fed = f.call1(count)
+    }
+
+    pub Result<string, string> push(mut self, samples: Pcm, last: bool) {
+        if self.finished || self.id == 0 { return Err("Stream closed") }
+        model = self.engine.model
+        f = self.engine.calls
+        if samples.length > 0 {
+            pcm = samples.floats()
+            self.feed(pcm.address(), samples.length)
+            pcm.close()
+        }
+        if last {
+            self.finished = true
+            // Flush model lookahead exactly once on release.
+            zeros = CMemory::alloc(5120 * 4)
+            self.feed(zeros.address(), 5120)
+            zeros.free()
+            _end = f[7].call1(self.id)
+        }
+        while f[5].call2(model, self.id) != 0 {
+            _decoded = f[6].call2(model, self.id)
+        }
+        data = f[8].call2(model, self.id)
+        if data == 0 { return Err("No voice result") }
+        raw = native.text_at(data, lstrlenA(data))
+        _freed = f[9].call1(data)
+        fields = obj.parsed(raw)
+        if !fields.holds("text") || !read.is_text(fields.data["text"]) { return Err("Invalid voice result") }
+        return Ok(trim(fields.str_of("text")))
+    }
+}

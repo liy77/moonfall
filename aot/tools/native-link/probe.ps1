@@ -7,7 +7,7 @@ $exe = Join-Path $dir "MoonFall.exe"
 $mode = if ($Gui) { "build-gui" } else { "build" }
 & $Compiler $mode (Join-Path $root 'aot/src/main.mika') $exe
 if ($LASTEXITCODE) { throw "Failed to build MoonFall" }
-Copy-Item -LiteralPath "$root/dist/rust/target/release/mui_host.dll","$root/aot/src/gecko.js" -Destination $dir
+Copy-Item -LiteralPath "$root/dist/rust/target/release/mui_host.dll","$root/dist/rust/target/release/moonfall_native.dll","$root/aot/src/gecko.js","$root/app/moonfall.ico" -Destination $dir
 Copy-Item -LiteralPath "$root/ui" -Destination $dir -Recurse
 $start = [Diagnostics.ProcessStartInfo]::new()
 $start.FileName = $exe

@@ -1,0 +1,36 @@
+import { Engine } from "../src/nemotron_native.mika"
+import { Pcm } from "../src/audio.mika"
+import { Path } from @path
+import { env } from @std
+import { mono_ms } from @time
+
+test "Nemotron processes consecutive isolated turns without opening a microphone" {
+    dir = Path::join(env("LOCALAPPDATA"), "MoonFall/models/nemotron-3.5-streaming-160ms")
+    start = mono_ms()
+    mut engine = Engine::open(dir).unwrap()
+    loaded = mono_ms() - start
+    println("load ${loaded} ms")
+    mut samples = Pcm::silence(2560)
+    mut tail = Pcm::silence(0)
+    for i in 0..2 {
+        mut stream = engine.stream().unwrap()
+        assert engine.stream().is_err()
+        tick = mono_ms()
+        for j in 0..5 {
+            partial = stream.push(samples, false).unwrap()
+            assert partial.is_empty()
+        }
+        result = stream.push(tail, true).unwrap()
+        assert result.is_empty()
+        assert stream.push(tail, true).is_err()
+        stream.close()
+        stream.close()
+        elapsed = mono_ms() - tick
+        println("turn ${i}: 800 ms of silence + flush in ${elapsed} ms")
+    }
+    samples.close()
+    tail.close()
+    engine.close()
+    engine.close()
+    assert engine.stream().is_err()
+}
