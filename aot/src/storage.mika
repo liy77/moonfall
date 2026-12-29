@@ -1,15 +1,54 @@
 // Same per-user location as tray::data_dir in the desktop app.
-import os from @os
-import fs from @fs
+import { Fs, read_text_bounded, write_text_atomic } from @fs
+import { env } from @std
+import { System } from @system
+import { Path } from @path
 
-pub func str data_dir() {
-    root = os::data_dir()
-    return fs::join(root.is_empty() ? os::temp_dir() : root, "MoonFall")
+const READ_LIMIT: int = 1048576
+
+func string root() {
+    local = env("LOCALAPPDATA")
+    if local.is_empty() { return System::temp_directory() }
+    return local
+}
+
+pub func string data_dir() {
+    return Path::join(root(), "MoonFall")
+}
+
+pub func string file(name: string) {
+    return Path::join(data_dir(), name)
+}
+
+/// The contents of a stored file, or empty text when it cannot be read.
+pub func string load(name: string) {
+    match read_text_bounded(file(name), READ_LIMIT) {
+        Ok(contents) => { return contents },
+        Err(_) => { return "" },
+    }
+}
+
+/// A stored file of up to 16 MiB.
+pub func Option<string> load_large(name: string) {
+    if let Ok(contents) = read_text_bounded(file(name), 16777216) { return Some(contents) }
+    return None
+}
+
+pub func bool store(name: string, contents: string) {
+    if Fs::mkdir(data_dir(), true) != 0 { return false }
+    match write_text_atomic(file(name), contents) {
+        Ok(_) => { return true },
+        Err(_) => { return false },
+    }
+}
+
+pub func void forget(name: string) {
+    target = file(name)
+    if Fs::stat(target).is_file() { Fs::remove_file(target) }
 }
 
 test "desktop storage follows the per-user data root" {
-    root = os::data_dir()
-    expected = root.is_empty() ? os::temp_dir() : root
-    assert_eq(data_dir(), fs::join(expected, "MoonFall"))
-    assert(data_dir().ends_with("MoonFall"))
+    assert data_dir() == Path::join(root(), "MoonFall")
+    assert Path::file_name(data_dir()) == "MoonFall"
+    assert Path::file_name(file("language.txt")) == "language.txt"
 }

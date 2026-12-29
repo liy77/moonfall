@@ -1,0 +1,149 @@
+// State the modules share while MoonFall runs: the main window, the pointer and speech.
+import { mono_ms } from @time
+import storage from "./storage.mika"
+import win32 from "./win32.mika"
+import util from "./util.mika"
+
+static mut MAIN: int = 0
+static mut LOOKED_AT: int = -1000
+static mut SPEAKING: int = 0
+static mut LAST_X: int = 0
+static mut LAST_Y: int = 0
+static mut MOVED_AT: int = -100000
+
+/// The MoonFall window, or 0 before it opens.
+pub func int main_window() {
+    if win32.alive(MAIN) { return MAIN }
+    now = mono_ms()
+    if now - LOOKED_AT < 500 { return 0 }
+    LOOKED_AT = now
+    MAIN = win32.find_window("MoonFall")
+    return MAIN
+}
+
+pub func bool speaking() {
+    return SPEAKING > 0
+}
+
+pub func void speak_started() {
+    SPEAKING += 1
+}
+
+pub func void speak_ended() {
+    if SPEAKING > 0 { SPEAKING -= 1 }
+}
+
+pub func bool pointer_moving() {
+    return mono_ms() - MOVED_AT < 1500
+}
+
+func int gaze_step(distance: int, radius: int) {
+    doubled = distance * 4
+    half = radius
+    step = doubled >= 0 ? (doubled + half) / (radius * 2) : -((half - doubled) / (radius * 2))
+    return util.between(step, -2, 2)
+}
+
+/// Quantized 5x5 gaze direction (-2..=2, -2..=2) from Luna's center toward the mouse pointer.
+pub func Option<(int, int)> luna_gaze(pill: bool) {
+    main = main_window()
+    if main == 0 { return None }
+    frame = win32.frame_of(main)
+    cursor = win32.pointer()
+    dpi = win32.dpi_of(main)
+    cx = pill ? frame[0] + 32 * dpi / 96 : frame[2] - 410 * dpi / 96
+    cy = frame[1] + (pill ? 30 : 270) * dpi / 96
+    if cursor.0 != LAST_X || cursor.1 != LAST_Y {
+        LAST_X = cursor.0
+        LAST_Y = cursor.1
+        MOVED_AT = mono_ms()
+    }
+    radius = (pill ? 180 : 240) * dpi / 96
+    return Some((gaze_step(cursor.0 - cx, radius), gaze_step(cursor.1 - cy, radius)))
+}
+
+static mut BUSY: int = 0
+static mut CONTEXT_CLEARED: int = 0
+mut PENDING: Option<string> = None
+
+pub func bool busy() {
+    return BUSY == 1
+}
+
+pub func void set_busy(on: bool) {
+    BUSY = util.bit(on)
+}
+
+/// Asks the tray to open the pill with a request.
+pub func void open_pill_with(request: string) {
+    if !busy() { PENDING = Some(request) }
+}
+
+static mut LISTEN: int = 0
+
+/// Asks the tray to open the pill and listen.
+pub func void listen() {
+    if !busy() { LISTEN = 1 }
+}
+
+pub func bool take_listen() {
+    asked = LISTEN == 1
+    LISTEN = 0
+    return asked
+}
+
+pub func Option<string> take_request() {
+    request = PENDING
+    PENDING = None
+    return request
+}
+
+static mut HALTS: int = 0
+
+/// Stops speech, play and scrolling: each watches `halts` and ends when it changes.
+pub func void halt() {
+    HALTS += 1
+}
+
+pub func int halts() {
+    return HALTS
+}
+
+static mut HUSHES: int = 0
+static mut HOLDING: int = 0
+
+/// Stops only what is being said.
+pub func void hush() {
+    HUSHES += 1
+}
+
+pub func int hushes() {
+    return HUSHES
+}
+
+/// Whether the agent waits while the person talks.
+pub func bool holding() {
+    return HOLDING == 1
+}
+
+pub func void set_holding(on: bool) {
+    HOLDING = on ? 1 : 0
+}
+
+pub func void clear_context() {
+    storage.forget("conversation.json")
+    CONTEXT_CLEARED += 1
+}
+
+pub func int context_generation() {
+    return CONTEXT_CLEARED
+}
+
+test "gaze steps round to the nearest cell" {
+    assert gaze_step(0, 200) == 0
+    assert gaze_step(100, 200) == 1
+    assert gaze_step(60, 200) == 1
+    assert gaze_step(-100, 200) == -1
+    assert gaze_step(900, 200) == 2
+    assert gaze_step(-900, 200) == -2
+}

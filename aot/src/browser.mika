@@ -1,0 +1,841 @@
+// MoonFall's own browser. A bundled Gecko engine only draws pages: its chrome is hidden and
+// MoonFall drives its tabs over a private local socket (gecko.js).
+import { Buffer } from @buffer
+import { CMemory } from @c
+import { Crypto } from @data
+import { Fs, read_text_bounded } from @fs
+import js from @json
+import { TcpServer, TcpSocket } from @net
+import { Path } from @path
+import { join, split, split_once, strip_prefix, strip_suffix, trim } from @std
+import { spawn_with } from @sync
+import { System } from @system
+import { mono_ms, sleep_ms } from @time
+import { max, min } from @cmp
+import attachments from "./attachments.mika"
+import child from "./child.mika"
+import { public_link } from "./html.mika"
+import i18n from "./i18n.mika"
+import live from "./live.mika"
+import { fields, parsed } from "./obj.mika"
+import picture from "./picture.mika"
+import safety from "./safety.mika"
+import storage from "./storage.mika"
+import tools from "./tools.mika"
+import txt from "./text.mika"
+import ui from "./ui.mika"
+import util from "./util.mika"
+import web from "./web.mika"
+import win32 from "./win32.mika"
+import { Signals } from "./word_signals.mika"
+import work from "./work.mika"
+
+pub const HOME: string = "https://www.google.com/"
+pub const SEARCH: string = "https://www.google.com/search?q="
+
+/// The page area inside the glass panel, below MoonFall's tab strip and toolbar.
+/// The margins keep the window's own resize edges free.
+pub const TOP: int = 142
+pub const INSET: int = 8
+pub const EDGE: int = 20
+
+const SLOTS: int = 12
+const GLOBE: string = "assets/ui/chat_globe.png"
+const LOADER: string = "pref(\"general.config.filename\", \"moonfall.cfg\");\npref(\"general.config.obscure_value\", 0);\npref(\"general.config.sandbox_enabled\", false);\n"
+const UNPREPARED: string = "Não consegui preparar o navegador interno."
+
+#[link(name = "kernel32")]
+extern "system" {
+    func isize CreateToolhelp32Snapshot(flags: u32, pid: u32);
+    func i32 Process32FirstW(handle: isize, entry: *mut void);
+    func i32 Process32NextW(handle: isize, entry: *mut void);
+    func i32 CloseHandle(handle: isize);
+    func isize OpenProcess(access: u32, inherit: i32, pid: u32);
+    func i32 TerminateProcess(handle: isize, code: u32);
+    func i32 QueryFullProcessImageNameW(handle: isize, flags: u32, buffer: *mut u16, size: *mut u32);
+    func u32 WaitForSingleObject(handle: isize, ms: u32);
+    func u32 GetCurrentThreadId();
+}
+
+#[link(name = "user32")]
+extern "system" {
+    func isize FindWindowExW(parent: isize, after: isize, class_name: *const u16, title: *const u16);
+    func u32 GetWindowThreadProcessId(window: isize, pid: *mut u32);
+    func i32 GetWindowLongW(window: isize, index: i32);
+    func i32 SetWindowLongW(window: isize, index: i32, value: i32);
+    func i32 GetCursorPos(point: *mut i32);
+    func i32 ScreenToClient(window: isize, point: *mut i32);
+    func i32 ClientToScreen(window: isize, point: *mut i32);
+    func isize GetParent(window: isize);
+    func isize SetParent(window: isize, parent: isize);
+    func i32 GetClientRect(window: isize, bounds: *mut i32);
+    func i32 SetWindowPos(window: isize, after: isize, x: i32, y: i32, width: i32, height: i32, flags: u32);
+    func isize GetFocus();
+    func isize SetFocus(window: isize);
+    func i32 AttachThreadInput(source: u32, target: u32, attach: i32);
+    func i32 IsChild(parent: isize, window: isize);
+    func i32 IsWindowVisible(window: isize);
+    func i32 IsZoomed(window: isize);
+    func i32 IsIconic(window: isize);
+    func i32 ShowWindow(window: isize, how: i32);
+}
+
+/// Where words typed in the address bar lead: the site they name, or a Google search for them.
+pub func string destination(typed: string) {
+    value = trim(typed)
+    if value.is_empty() { return HOME }
+    if value.starts_with("https://") || value.starts_with("http://") {
+        if let Some(parts) = split_once(value, "://") {
+            candidate = "https://${parts.1}"
+            if public_link(candidate) { return candidate }
+        }
+    }
+    if !util.has_space(value) && !value.contains("://") {
+        site = "https://${value}"
+        if public_link(site) { return site }
+    }
+    return SEARCH + tools.encode(value)
+}
+
+/// The address as shown: a Google search reads as its words, a site without its scheme.
+pub func string shown(url: string) {
+    if util.trim_end_of(url, "/") == "https://www.google.com" { return "" }
+    if let Some(query) = strip_prefix(url, "https://www.google.com/search?") {
+        asked = txt.item(split(query, "#"), 0, "")
+        for piece in split(asked, "&") {
+            if let Some(q) = strip_prefix(piece, "q=") { return tools.unescape(q) }
+        }
+    }
+    bare = strip_prefix(url, "https://") ?? url
+    if let Some(host) = strip_suffix(bare, "/") {
+        if !host.contains("/") { return host }
+    }
+    return bare
+}
+
+pub class Tab {
+    id: int
+    title: string
+    url: string
+    active: bool
+}
+
+func string clean(value: string) {
+    mut out: Vec<string> = []
+    for c in value.chars() {
+        if !txt.is_control(c) { out.push(c) }
+    }
+    return join(out, "")
+}
+
+pub class State {
+    tabs: Vec<Tab>
+    back: bool
+    forward: bool
+    loading: bool
+    ended: bool
+    ready: bool
+
+    State() {
+        self.tabs = []
+        self.back = false
+        self.forward = false
+        self.loading = false
+        self.ended = false
+        self.ready = false
+    }
+
+    pub Option<Tab> current() {
+        for t in self.tabs {
+            if t.active { return Some(t) }
+        }
+        return None
+    }
+
+    void read(mut self, data: json) {
+        f = fields(data)
+        if f.on("end", false) { self.ended = true }
+        if !js.is_array(f.inner("tabs").data) { return }
+        mut tabs: Vec<Tab> = []
+        for item in f.list("tabs") {
+            t = fields(item)
+            tabs.push(Tab { id: t.num("id", 0), title: clean(t.str_of("title")), url: clean(t.str_of("url")), active: t.on("active", false) })
+        }
+        self.tabs = tabs
+        self.back = f.on("back", false)
+        self.forward = f.on("forward", false)
+        self.loading = f.on("loading", false)
+        self.ready = true
+    }
+
+    string signature() {
+        mut out = ["${self.back}${self.forward}${self.loading}${self.ended}${self.ready}"]
+        for t in self.tabs { out.push("${t.id}\n${t.title}\n${t.url}\n${t.active}") }
+        return join(out, "\u0001")
+    }
+}
+
+/// The private socket to the engine, served without blocking from the interface tick.
+class Link {
+    server: TcpServer
+    socket: TcpSocket
+    key: string
+    trusted: bool
+    since: int
+    inbox: string
+    outbox: string
+    sent: int
+    state: State
+    page: int
+    heading: string
+}
+
+mut LINK: Option<Link> = None
+
+func void command(data: json) {
+    guard let Some(current) = LINK else { return }
+    mut link = current
+    link.outbox += js.stringify(data) + "\n"
+    LINK = Some(link)
+    serve()
+}
+
+func void serve() {
+    guard let Some(current) = LINK else { return }
+    mut link = current
+    if link.state.ended { return }
+    if !link.socket.valid() {
+        if mono_ms() - link.since > 30000 {
+            link.state.ended = true
+            LINK = Some(link)
+            return
+        }
+        incoming = link.server.accept(0)
+        if !incoming.valid() { return }
+        _n = incoming.nonblocking(1)
+        _d = incoming.no_delay(1)
+        link.socket = incoming
+        link.inbox = ""
+    }
+    data = Buffer::alloc(65536)
+    defer { data.free() }
+    mut closed = false
+    loop {
+        n = link.socket.read_into(data)
+        if n > 0 {
+            link.inbox += web.decode(data, n)
+            continue
+        }
+        if n != -5 && n != -4 { closed = true }
+        break
+    }
+    while true {
+        at = link.inbox.find("\n")
+        if at < 0 { break }
+        line = link.inbox.slice(0, at)
+        link.inbox = txt.rest(link.inbox, at + 1)
+        f = parsed(line)
+        if !link.trusted {
+            if f.str_of("hello") != link.key {
+                _c = link.socket.close()
+                link.socket = TcpSocket { handle: -1 }
+                LINK = Some(link)
+                return
+            }
+            link.trusted = true
+            _s = link.server.close()
+            continue
+        }
+        if f.holds("page") {
+            if link.page != 0 && f.num("page", 0) == link.page {
+                body = f.str_of("body")
+                work.finish(link.page, safety.redact("${link.heading}\n${body}"), false)
+                link.page = 0
+            }
+            continue
+        }
+        link.state.read(f.data)
+    }
+    if link.inbox.byte_len() > 1048576 || (!link.trusted && link.inbox.byte_len() > 256) { closed = true }
+    if link.trusted && !closed && !link.outbox.is_empty() {
+        out = Buffer::from(link.outbox)
+        size = link.outbox.byte_len()
+        n = link.socket.write_from_at(out, link.sent, size - link.sent)
+        out.free()
+        if n > 0 {
+            link.sent += n
+            if link.sent >= size {
+                link.outbox = ""
+                link.sent = 0
+            }
+        } else if n != -5 && n != -4 {
+            closed = true
+        }
+    }
+    if closed {
+        _c = link.socket.close()
+        link.socket = TcpSocket { handle: -1 }
+        if link.trusted { link.state.ended = true }
+    }
+    LINK = Some(link)
+}
+
+func void drop_link() {
+    guard let Some(link) = LINK else { return }
+    if link.socket.valid() { _c = link.socket.close() }
+    if link.server.valid() { _s = link.server.close() }
+    if link.page != 0 { work.finish(link.page, "", true) }
+    LINK = None
+}
+
+/// Process id, parent id and lowercase executable name of every running process.
+func Vec<(int, int, string)> processes() {
+    mut out: Vec<(int, int, string)> = []
+    handle = CreateToolhelp32Snapshot(2, 0)
+    if handle == -1 { return out }
+    entry = CMemory::alloc(568)
+    entry.set_u32(0, 568)
+    mut more = Process32FirstW(handle, entry.address()) != 0
+    while more {
+        out.push((entry.get_u32(8), entry.get_u32(32), entry.get_utf16(44, 260).to_lowercase()))
+        more = Process32NextW(handle, entry.address()) != 0
+    }
+    entry.free()
+    CloseHandle(handle)
+    return out
+}
+
+func Vec<int> family(launcher: int) {
+    mut ids = [launcher]
+    for p in processes() {
+        if p.1 == launcher { ids.push(p.0) }
+    }
+    return ids
+}
+
+func bool has_id(ids: Vec<int>, id: int) {
+    for i in ids {
+        if i == id { return true }
+    }
+    return false
+}
+
+func (int, int) find(launcher: int) {
+    ids = family(launcher)
+    class_name = win32.wide("MozillaWindowClass")
+    defer { class_name.free() }
+    mut window = FindWindowExW(0, 0, class_name.address(), 0)
+    while window != 0 {
+        owner = win32.process_of(window)
+        if has_id(ids, owner) && (GetWindowLongW(window, -16) & 0x10000000) != 0 { return (window, owner) }
+        window = FindWindowExW(0, window, class_name.address(), 0)
+    }
+    return (0, 0)
+}
+
+func void end(pid: int) {
+    h = OpenProcess(1, 0, pid)
+    if h != 0 {
+        TerminateProcess(h, 0)
+        CloseHandle(h)
+    }
+}
+
+/// An engine left over from before would hold the profile and keep the new one from opening.
+func void clear_leftovers(exe: string) {
+    wanted = exe.replace("/", "\\").to_lowercase()
+    block = CMemory::alloc(2056)
+    defer { block.free() }
+    for p in processes() {
+        if p.2 != "firefox.exe" { continue }
+        h = OpenProcess(0x00101001, 0, p.0)
+        if h == 0 { continue }
+        block.set_u32(0, 1024)
+        if QueryFullProcessImageNameW(h, 0, block.address() + 8, block.address()) != 0 && block.get_utf16(8, block.get_u32(0)).to_lowercase() == wanted {
+            TerminateProcess(h, 0)
+            WaitForSingleObject(h, 1500)
+        }
+        CloseHandle(h)
+    }
+}
+
+func void reap(ids: Vec<int>) {
+    sleep_ms(2500)
+    for p in processes() {
+        if p.2 == "firefox.exe" && has_id(ids, p.0) { end(p.0) }
+    }
+}
+
+/// Pixels per logical pixel, in 96ths: the monitor's DPI and the content zoom of a larger window.
+func int content_dpi(parent: int, width: int, height: int) {
+    dpi = max(win32.dpi_of(parent), 96) as f64
+    w = width as f64
+    h = height as f64
+    wide = w / (1064.0 * dpi / 96.0)
+    tall = h / (600.0 * dpi / 96.0)
+    zoom = txt.higher(1.0, txt.lower(1.6, txt.lower(wide, tall)))
+    out = (dpi * zoom + 0.5) as int
+    return out
+}
+
+/// Keeps the engine a plain child of MoonFall.
+func bool embed(window: int, parent: int) {
+    if IsZoomed(window) != 0 || IsIconic(window) != 0 { ShowWindow(window, 9) }
+    style = GetWindowLongW(window, -16)
+    inner = (style & 0x7F30FFFF) | 0x40000000
+    if inner != style { SetWindowLongW(window, -16, inner) }
+    extra = GetWindowLongW(window, -20)
+    plain = extra & (extra ^ 0x00040300)
+    if plain != extra { SetWindowLongW(window, -20, plain) }
+    if GetParent(window) != parent { SetParent(window, parent) }
+    return GetParent(window) == parent
+}
+
+/// The renderer owns the window on another thread, so focus moves through its input queue.
+func void focus_on(owner: int, target: int) {
+    thread = GetWindowThreadProcessId(owner, 0)
+    me = GetCurrentThreadId()
+    if thread == 0 { return }
+    joined = thread != me && AttachThreadInput(me, thread, 1) != 0
+    SetFocus(target)
+    if joined { AttachThreadInput(me, thread, 0) }
+}
+
+func void give_back(parent: int, window: int) {
+    thread = GetWindowThreadProcessId(parent, 0)
+    me = GetCurrentThreadId()
+    if thread == 0 { return }
+    joined = thread != me && AttachThreadInput(me, thread, 1) != 0
+    held = GetFocus()
+    if held != 0 && (held == window || IsChild(window, held) != 0) { SetFocus(parent) }
+    if joined { AttachThreadInput(me, thread, 0) }
+}
+
+/// Only the engine that comes with MoonFall: an installed Firefox is never changed.
+func string engine() {
+    dir = Path::parent(System::executable_path())
+    roots = [
+        Path::join(dir, "gecko/core"),
+        Path::join(Path::parent(dir), "gecko/core"),
+        Path::join(dir, "dist/gecko/core"),
+        Path::join(System::current_directory(), "dist/gecko/core"),
+        storage.file("gecko/core")
+    ]
+    for r in roots {
+        if Fs::stat(Path::join(r, "firefox.exe")).is_file() { return r.replace("/", "\\") }
+    }
+    return ""
+}
+
+func string script() {
+    dir = Path::parent(System::executable_path())
+    mut places = [Path::join(dir, "gecko.js"), Path::join(ui.folder(), "gecko.js")]
+    places.push(Path::join(Path::parent(ui.folder()), "aot/src/gecko.js"))
+    for p in places {
+        if let Ok(value) = read_text_bounded(p, 262144) { return value }
+    }
+    return ""
+}
+
+func bool place(path: string, value: string) {
+    if let Ok(old) = read_text_bounded(path, 262144) {
+        if old == value { return true }
+    }
+    return Fs::write_text(path, value) >= 0
+}
+
+pub class Browser {
+    launcher: int
+    started: int
+    check: int
+    owner: int
+    window: int
+    rect: (int, int, int, int)
+    /// Share of the window the dock takes, in thousandths; 0 picks it automatically.
+    preferred: int
+    dragging: bool
+    pressed: bool
+
+    pub static Result<Browser, string> start(url: string) {
+        root = engine()
+        if root.is_empty() { return Err("O motor do navegador interno não foi encontrado.") }
+        code = script()
+        if code.is_empty() || !place(Path::join(root, "moonfall.cfg"), code) || !place(Path::join(root, "defaults/pref/moonfall.js"), LOADER) { return Err(UNPREPARED) }
+        profile = storage.file("web-profile").replace("/", "\\")
+        if Fs::mkdir(profile, true) != 0 { return Err(UNPREPARED) }
+        exe = Path::join(root, "firefox.exe").replace("/", "\\")
+        clear_leftovers(exe)
+        drop_link()
+        server = TcpServer::listen("127.0.0.1:0")
+        if !server.valid() { return Err(UNPREPARED) }
+        _n = server.nonblocking(1)
+        address = server.address()
+        port = txt.rest(address, util.last_index(address, ":") + 1)
+        random = Crypto::random(24)
+        if !random.valid() {
+            _c = server.close()
+            return Err(UNPREPARED)
+        }
+        key = picture.base64(random)
+        random.free()
+        launcher = child.launch(exe, ["-no-remote", "-new-instance", "-wait-for-browser", "-profile", profile, "-new-window", url], [
+            ("MOONFALL_ENGINE_PORT", port),
+            ("MOONFALL_ENGINE_KEY", key),
+            ("MOZ_CRASHREPORTER_DISABLE", "1")
+        ])
+        if launcher == 0 {
+            _c = server.close()
+            return Err("Falha ao iniciar o navegador interno.")
+        }
+        LINK = Some(Link { server: server, socket: TcpSocket { handle: -1 }, key: key, trusted: false, since: mono_ms(), inbox: "", outbox: "", sent: 0, state: State::new(), page: 0, heading: "" })
+        return Ok(Browser { launcher: launcher, started: mono_ms(), check: -1000, owner: 0, window: 0, rect: (0, 0, 0, 0), preferred: 0, dragging: false, pressed: false })
+    }
+
+    pub State state() {
+        serve()
+        if let Some(link) = LINK { return link.state }
+        mut gone = State::new()
+        gone.ended = true
+        return gone
+    }
+
+    pub void go(url: string) {
+        self.focus()
+        command(json { "do": "go", "url": url })
+    }
+
+    pub void add(url: string) {
+        command(json { "do": "new", "url": url })
+    }
+
+    pub void select(tab: int) {
+        self.focus()
+        command(json { "do": "select", "tab": tab })
+    }
+
+    pub void close(tab: int) {
+        command(json { "do": "close", "tab": tab })
+    }
+
+    pub void step(what: string) {
+        self.focus()
+        command(json { "do": what })
+    }
+
+    void focus() {
+        if self.ours() { focus_on(live.main_window(), self.window) }
+    }
+
+    bool ours() {
+        return self.window != 0 && self.owner != 0 && win32.process_of(self.window) == self.owner
+    }
+
+    /// A work job that ends with the text of the current page.
+    pub int page() {
+        id = work.open()
+        guard let Some(current) = LINK else {
+            work.finish(id, "", true)
+            return id
+        }
+        mut link = current
+        if !self.ours() || !link.trusted {
+            work.finish(id, "", true)
+            return id
+        }
+        if link.page != 0 { work.finish(link.page, "", true) }
+        link.page = id
+        link.heading = ""
+        if let Some(t) = link.state.current() { link.heading = "${t.title}\n${t.url}" }
+        LINK = Some(link)
+        command(json { "do": "page", "id": id })
+        return id
+    }
+
+    pub void stop() {
+        command(json { "do": "stop" })
+        drop_link()
+        if self.ours() { SetWindowPos(self.window, 0, 0, 0, 0, 0, 0x97) }
+        mut ids: Vec<int> = [self.owner]
+        if self.owner == 0 { ids = family(self.launcher) }
+        _thread = spawn_with(ids, reap)
+    }
+
+    pub Result<int, string> tick(mut self, hidden: bool) {
+        serve()
+        parent = live.main_window()
+        if parent == 0 { return Err("Janela principal indisponível.") }
+        cell = CMemory::alloc(32)
+        defer { cell.free() }
+        GetClientRect(parent, cell.address())
+        width = cell.get_i32(8)
+        height = cell.get_i32(12)
+        dpi = content_dpi(parent, width, height)
+        logical = width * 96 / dpi
+        max_width = max(logical - 714, 1)
+        least = min(max_width, 300)
+        initial = min(max_width, logical / 2)
+        mut dock = self.preferred == 0 ? initial : util.between(logical * self.preferred / 1000, least, max_width)
+        if self.window == 0 {
+            if mono_ms() - self.started >= 30000 { return Err("O navegador não abriu a tempo. Tente novamente.") }
+            if hidden { return Ok(0) }
+            // The layout opens at once; the engine fills it when ready.
+            if mono_ms() - self.check < 30 { return Ok(dock) }
+            self.check = mono_ms()
+            found = find(self.launcher)
+            if found.0 == 0 { return Ok(dock) }
+            style = GetWindowLongW(found.0, -16)
+            if !embed(found.0, parent) {
+                SetWindowLongW(found.0, -16, style)
+                return Err("O Windows recusou a integração da janela.")
+            }
+            self.window = found.0
+            self.owner = found.1
+        }
+        if !self.ours() { return Err("Navegador fechado.") }
+        if hidden {
+            if self.rect.2 != -1 || IsWindowVisible(self.window) != 0 {
+                SetWindowPos(self.window, 0, 0, 0, 0, 0, 0x97)
+                self.rect = (0, 0, -1, 0)
+            }
+            return Ok(0)
+        }
+        left_now = width - dock * dpi / 96
+        top = TOP * dpi / 96
+        pressed = win32.key_down(1) && win32.foreground() == parent
+        at = cell.address() + 16
+        if pressed && GetCursorPos(at) != 0 && ScreenToClient(parent, at) != 0 {
+            x = cell.get_i32(16)
+            y = cell.get_i32(20)
+            pointer = logical - x * 96 / dpi
+            if !self.pressed {
+                // A click on MoonFall itself takes the keyboard back from the page.
+                if x < left_now || y < top { give_back(parent, self.window) }
+                if pointer >= dock && pointer <= dock + 12 && y >= 48 * dpi / 96 && y < height - 12 * dpi / 96 { self.dragging = true }
+            }
+            if self.dragging {
+                dock = util.between(pointer - 4, least, max_width)
+                self.preferred = max(dock * 1000 / max(logical, 1), 1)
+            }
+        } else {
+            self.dragging = false
+        }
+        self.pressed = pressed
+        left = width - dock * dpi / 96 + INSET * dpi / 96
+        rect = (left, top, max(width - EDGE * dpi / 96 - left, 1), max(height - EDGE * dpi / 96 - top, 1))
+        // The engine moves itself now and then: what is on screen decides, not what was asked.
+        cell.set_i32(24, 0)
+        cell.set_i32(28, 0)
+        ClientToScreen(parent, cell.address() + 24)
+        now = win32.frame_of(self.window)
+        placed = (now[0] - cell.get_i32(24), now[1] - cell.get_i32(28), now[2] - now[0], now[3] - now[1])
+        if GetParent(self.window) != parent || (GetWindowLongW(self.window, -16) & 0x40000000) == 0 || IsZoomed(self.window) != 0 {
+            _e = embed(self.window, parent)
+            self.rect = (0, 0, 0, 0)
+        }
+        visible = (GetWindowLongW(self.window, -16) & 0x10000000) != 0
+        if self.rect != rect || placed != rect || !visible {
+            SetWindowPos(self.window, 0, rect.0, rect.1, rect.2, rect.3, 0x0070)
+            self.rect = rect
+        }
+        return Ok(dock)
+    }
+}
+
+func void fetch_icon(job: (int, string, string)) {
+    if let Some(path) = attachments.favicon(job.2) { _t = work.tell(job.0, "icon", job.1, path) }
+}
+
+/// The tab strip and address bar in MoonFall.
+pub class Chrome {
+    last: string
+    width: int
+    field: string
+    page_id: int
+    page_url: string
+    slots: Vec<int>
+    hosts: Vec<string>
+    icons: Vec<string>
+    found: int
+
+    Chrome() {
+        self.last = ""
+        self.width = 0
+        self.field = ""
+        self.page_id = 0
+        self.page_url = ""
+        self.slots = []
+        self.hosts = []
+        self.icons = []
+        self.found = 0
+    }
+
+    pub static Chrome opened(url: string) {
+        mut c = Chrome::new()
+        c.field = shown(url)
+        c.found = work.open()
+        return c
+    }
+
+    pub void release(mut self) {
+        if self.found != 0 { work.close(self.found) }
+        self.found = 0
+    }
+
+    /// False once the last tab was closed.
+    pub bool tick(mut self, b: Signals, browser: Browser, width: int) {
+        state = browser.state()
+        if state.ended { return false }
+        action = b.get_i32("browserAction")
+        if action != 0 {
+            b.set_i32("browserAction", 0)
+            index = max(b.get_i32("browserTab"), 0)
+            tab = index < self.slots.len() ? self.slots[index] : 0
+            match action {
+                1 => {
+                    typed = trim(b.get("webField"))
+                    if !typed.is_empty() {
+                        target = destination(typed)
+                        self.write(b, shown(target))
+                        browser.go(target)
+                    }
+                },
+                2 => {
+                    self.page_id = 0
+                    self.page_url = ""
+                    self.write(b, "")
+                    browser.add(HOME)
+                },
+                3 => { if state.back { browser.step("back") } },
+                4 => { if state.forward { browser.step("forward") } },
+                5 => { browser.step("reload") },
+                6 => {
+                    mut now = ""
+                    if let Some(t) = state.current() { now = shown(t.url) }
+                    self.write(b, now)
+                },
+                10 => { if tab != 0 { browser.select(tab) } },
+                11 => { if tab != 0 { browser.close(tab) } },
+                _ => {},
+            }
+        }
+        mut fresh = false
+        for note in work.drain(self.found) {
+            i = util.index_of(self.hosts, note.text)
+            if i >= 0 {
+                self.icons[i] = note.more
+                fresh = true
+            }
+        }
+        signature = state.signature()
+        if !fresh && signature == self.last && width == self.width { return true }
+        self.last = signature
+        self.width = width
+        b.set_i32("webReady", util.bit(state.ready))
+        b.set_i32("webBack", util.bit(state.back))
+        b.set_i32("webForward", util.bit(state.forward))
+        b.set_i32("webBusy", util.bit(state.loading || !state.ready))
+        mut asked = 0
+        for c in i18n.tr("Perguntar").chars() { asked += txt.scalar(c) > 0x2e80 ? 13 : 7 }
+        ask_width = width >= 560 ? min(asked + 46, width - 260) : 32
+        b.set_i32("webAskW", ask_width)
+        if let Some(t) = state.current() {
+            if (t.id != self.page_id || t.url != self.page_url) && !t.url.is_empty() {
+                typing = b.get("webField") != self.field
+                if !typing || t.id != self.page_id { self.write(b, shown(t.url)) }
+                self.page_id = t.id
+                self.page_url = t.url
+            }
+        }
+        mut active = 0
+        for i in 0..state.tabs.len() {
+            if state.tabs[i].active {
+                active = i
+                break
+            }
+        }
+        // Tab origin + new tab + gap + Ask + separator and window actions.
+        room = max(width - 162 - ask_width, 60)
+        fits = min(util.between(room / 64, 1, SLOTS), state.tabs.len())
+        first = active >= fits ? active + 1 - fits : 0
+        each = fits == 0 ? 0 : min(room / fits, 190)
+        b.set_i32("webTabW", each)
+        b.set_i32("webTabs", fits)
+        self.slots = []
+        for i in 0..fits {
+            t = state.tabs[first + i]
+            self.slots.push(t.id)
+            host = attachments.domain(t.url)
+            mut title = t.title
+            if title.is_empty() { title = host.is_empty() ? i18n.tr("Nova aba") : host }
+            b.set("webTitle${i}", title)
+            b.set("webIcon${i}", self.icon(host, t.url))
+            b.set_i32("webOn${i}", util.bit(t.active))
+        }
+        return true
+    }
+
+    void write(mut self, b: Signals, value: string) {
+        b.set("webField", value)
+        self.field = value
+    }
+
+    string icon(mut self, host: string, url: string) {
+        if host.is_empty() || !public_link(url) { return GLOBE }
+        i = util.index_of(self.hosts, host)
+        if i >= 0 { return self.icons[i] }
+        self.hosts.push(host)
+        self.icons.push(GLOBE)
+        _thread = spawn_with((self.found, host, url), fetch_icon)
+        return GLOBE
+    }
+}
+
+test "typed_words_search_google" {
+    assert destination("") == HOME
+    assert destination("github.com") == "https://github.com"
+    assert destination("http://example.com/a") == "https://example.com/a"
+    assert destination("gatos fofos") == "https://www.google.com/search?q=gatos+fofos"
+    assert destination("rust") == "https://www.google.com/search?q=rust"
+    assert destination("1.5") == "https://www.google.com/search?q=1.5"
+    assert destination("file:///c:/x").starts_with(SEARCH)
+    assert shown("https://www.google.com/search?q=gatos+fofos&hl=pt") == "gatos fofos"
+    assert shown("https://github.com/") == "github.com"
+    assert shown(HOME) == ""
+}
+
+test "engine_state_is_read" {
+    mut s = State::new()
+    s.read(json { "tabs": [{ "id": 1, "title": "A", "url": "https://a.com/", "active": false }, { "id": 2, "title": "B", "url": "https://b.com/", "active": true }], "back": true })
+    assert s.ready && s.back && !s.forward
+    assert s.current().unwrap().id == 2
+    s.read(json { "end": true })
+    assert s.ended
+    assert !script().is_empty()
+}
+
+test "the engine link checks its key" {
+    server = TcpServer::listen("127.0.0.1:0")
+    _n = server.nonblocking(1)
+    address = server.address()
+    LINK = Some(Link { server: server, socket: TcpSocket { handle: -1 }, key: "k", trusted: false, since: mono_ms(), inbox: "", outbox: "", sent: 0, state: State::new(), page: 0, heading: "" })
+    client = TcpSocket::connect(address, 1000)
+    _w = client.write_text("{\"hello\":\"k\"}\n{\"tabs\":[{\"id\":3,\"active\":true}]}\n")
+    command(json { "do": "reload" })
+    mut ready = false
+    for _ in 0..100 {
+        serve()
+        if let Some(link) = LINK { ready = link.state.ready }
+        if ready { break }
+        sleep_ms(5)
+    }
+    mut seen = ""
+    if let Some(link) = LINK { seen = "${link.socket.handle} ${link.trusted} ${link.inbox} ${link.state.ended}" }
+    assert ready, seen
+    data = Buffer::alloc(256)
+    _t = client.read_timeout(1000)
+    n = client.read_into(data)
+    assert n > 0 && web.decode(data, n).contains("reload"), "${n}"
+    data.free()
+    _c = client.close()
+    drop_link()
+}

@@ -1,0 +1,116 @@
+// Addresses a spoken request may open, and the checks every local opening passes.
+import { split_once, trim } from @std
+import apps from "./apps.mika"
+import platform from "./platform.mika"
+import safeguards from "./safeguards.mika"
+import safety from "./safety.mika"
+import text from "./text.mika"
+import tools from "./tools.mika"
+import tray from "./tray.mika"
+import util from "./util.mika"
+
+const SECRETS: Vec<string> = [
+    "senha", "senhas", "password", "passwords", "passcode", "cvv", "cvc", "cpf", "pix", "token", "tokens",
+    "cartao de credito", "cartao de debito", "cartoes de credito", "cartao do banco", "numero do cartao", "dados do cartao",
+    "meu cartao", "meus cartoes", "credit card", "credit cards", "debit card", "card number", "my card",
+    "conta bancaria", "dados bancarios", "bank account", "numero da agencia", "agencia e conta",
+]
+
+/// Never loosened: requests about secrets are refused before anything runs.
+/// Whole words: "desenha" is a drawing, and a card on a board is not a bank's.
+pub func bool touches_secrets(value: string) {
+    return safety.any_phrase(safety.fold(value), SECRETS)
+}
+
+pub func bool allowed(value: string) {
+    if touches_secrets(value.to_lowercase()) { return false }
+    target = safety.fold(value)
+    for rule in safeguards.load().rules {
+        if !trim(rule.0).is_empty() && safety.any_phrase(target, [safety.fold(rule.0)]) { return false }
+    }
+    return true
+}
+
+func bool word_byte(b: int) {
+    return (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+func bool slug(value: string, most: int) {
+    n = value.byte_len()
+    if n == 0 || n > most { return false }
+    for i in 0..n {
+        if !word_byte(value.byte_at(i)) { return false }
+    }
+    return true
+}
+
+const FIRST_VIDEO: string = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+
+pub func Option<string> address(value: string) {
+    if value.byte_len() > 240 || value.contains("\n") || value.contains("\r") { return None }
+    raw = trim(util.trim_end_of(trim(value), ".!?"))
+    t = trim(util.drop_trailing(raw.to_lowercase(), " por favor"))
+    guard let Some(body) = util.after_any(t, ["abra ", "abre ", "abrir ", "open ", "toque ", "reproduza ", "play "]) else { return None }
+    item = util.drop_leading(util.drop_leading(body, "o "), "the ")
+    if let Some(profile) = util.before_any(item, [" no x", " on x", " no twitter"]) {
+        mut user = profile
+        for lead in ["perfil ", "profile ", "do ", "de ", "arroba "] { user = util.drop_leading(user, lead) }
+        user = util.trim_start_of(user, "@")
+        if slug(user, 15) && !text.contains(["home", "messages", "settings", "search", "compose", "login", "logout"], user) {
+            return Some("https://x.com/" + user)
+        }
+    }
+    if text.contains(["primeiro vídeo do youtube", "primeiro video do youtube", "first video on youtube"], item) { return Some(FIRST_VIDEO) }
+    if let Some(title) = util.before_any(item, [" no youtube", " on youtube"]) {
+        bare = util.drop_leading(util.drop_leading(title, "vídeo "), "video ")
+        name = util.trim_end_of(util.trim_start_of(bare, "\""), "\"")
+        if text.contains(["me at the zoo", "primeiro vídeo do youtube", "primeiro video do youtube"], name) { return Some(FIRST_VIDEO) }
+        if !name.is_empty() && !text.holds_any(name, [" e depois ", " and then ", "://"]) {
+            return Some("https://www.youtube.com/results?search_query=" + tools.encode(name))
+        }
+    }
+    for prefix in ["https://youtu.be/", "https://www.youtube.com/watch?v=", "https://youtube.com/watch?v="] {
+        guard let Some(parts) = split_once(raw, prefix) else { continue }
+        verb = trim(parts.0).to_lowercase()
+        if !text.contains(["abra", "abrir", "abre", "open", "play", "reproduza", "toque", "abra o vídeo", "abra o video"], verb) { return None }
+        id = parts.1
+        if id.byte_len() != 11 { continue }
+        mut fine = true
+        for i in 0..11 {
+            b = id.byte_at(i)
+            if !word_byte(b) && b != 45 { fine = false }
+        }
+        if fine { return Some("https://www.youtube.com/watch?v=" + id) }
+    }
+    return None
+}
+
+pub func bool open_url(url: string) {
+    return platform.open_default(url)
+}
+
+/// Opens an app by the name a person or the planner says; returns its display name.
+pub func Option<string> open_app(given: string) {
+    name = util.trim_end_of(trim(given), ".!?").to_lowercase()
+    guard let Some(found) = apps.resolve_spoken(name) else { return None }
+    if !platform.open_default(found.1) { return None }
+    tray.set_app_icon(found.1)
+    return Some(found.0)
+}
+
+test "local urls are scoped" {
+    assert address("abra o perfil @brianrhudy no X") == Some("https://x.com/brianrhudy")
+    assert address("abra o perfil @a/other no X").is_none()
+    assert address("não abra @test no x").is_none()
+    assert address("Open Me at the zoo on YouTube") == Some(FIRST_VIDEO)
+    assert address("open https://youtu.be/jNQXAC9IVRw") == Some(FIRST_VIDEO)
+}
+
+test "secrets are whole words" {
+    for no in ["qual é a minha senha", "digita o CPF 123", "meu cartão de crédito", "faz um pix", "my password"] {
+        assert touches_secrets(no), no
+    }
+    for yes in ["desenha um círculo", "move o cartão pra Feito", "abre a agência de viagens", "pixel art", "desenhar"] {
+        assert !touches_secrets(yes), yes
+    }
+}

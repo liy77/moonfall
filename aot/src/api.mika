@@ -1,0 +1,176 @@
+// What a provider's API says about itself: whether a key works and which models it offers.
+import { AiClient } from @ai
+import js from @json
+import { join, trim } from @std
+import { cred_read } from "./credentials.mika"
+import decision from "./decision.mika"
+import { parsed } from "./obj.mika"
+import obj from "./obj.mika"
+import read from "./json_read.mika"
+import { by_host, CUSTOM_HOST } from "./services.mika"
+import txt from "./text.mika"
+import web from "./web.mika"
+
+pub const GROK_HOST: string = "api.cursor.sh"
+pub const XAI_HOST: string = "api.x.ai"
+pub const GROK_PROFILE_BASE: string = "https://api2.cursor.sh/auth"
+
+pub func Option<string> xai_key() {
+    key = trim(cred_read(XAI_HOST) ?? "")
+    if key.is_empty() { return None }
+    return Some(key)
+}
+
+/// The API a host belongs to, and what is asked there to try a key.
+pub func (string, string) test_endpoint(host: string) {
+    if let Some(s) = by_host(host) {
+        // OpenRouter lists its models to anyone, so the key is asked about itself.
+        return (s.base(), s.id == "openrouter" ? "key" : "models")
+    }
+    if host == GROK_HOST { return (GROK_PROFILE_BASE, "full_stripe_profile") }
+    base = match host {
+        "api.x.ai" => "https://api.x.ai/v1",
+        "api.openai.com" | "chatgpt.com" => "https://api.openai.com/v1",
+        "generativelanguage.googleapis.com" => "https://generativelanguage.googleapis.com/v1beta",
+        "opencode.ai" => "https://opencode.ai/inference/openai/v1",
+        "api.quebragalho.dev" => "https://api.quebragalho.dev/v1",
+        "api.anthropic.com" => "https://api.anthropic.com/v1",
+        _ => "https://api.typesafe.ai/v1",
+    }
+    return (base, "models")
+}
+
+/// A client that asks an API about itself, not a model.
+pub func AiClient about(base: string, key: string, seconds: int) {
+    return web.model(base, "-", key, seconds)
+}
+
+/// Status and raw body of one call.
+pub func (int, string) ask(base: string, key: string, seconds: int, path: string, body: string) {
+    ai = about(base, key, seconds)
+    reply = ai.call(path, body)
+    out = (reply.status(), reply.raw_json())
+    reply.close()
+    ai.close()
+    return out
+}
+
+/// The message an API put in its error body, cut short.
+func string server_message(body: string) {
+    d = parsed(body)
+    for key in ["error.message", "message", "error", "detail"] {
+        if js.has_path(d.data, key) {
+            m = trim(read.text_or(js.at(d.data, key), ""))
+            return txt.first_chars(m, 160)
+        }
+    }
+    return ""
+}
+
+/// TypeSafe has no free endpoint, so Jev is tested with the call the app makes: one tiny
+/// `systemone` question.
+func (bool, string) jev_test(key: string) {
+    body = js.stringify(json {
+        "model": "jev-1.16.0",
+        "state": { "text": "ping" },
+        "questions": { "ping": { "type": "noul", "instructions": "Is `text` the word ping? 1 means yes." } },
+    })
+    reply = ask("https://api.typesafe.ai/v1", key, 15, "systemone", body)
+    code = reply.0
+    decision.set_jev_status(code)
+    message = server_message(reply.1)
+    said = message.is_empty() ? "" : " O servidor disse: “${message}”"
+    if code == 200 || code == 201 { return (true, "Conectado com sucesso.") }
+    if code == 401 || code == 403 { return (false, "A TypeSafe recusou esta chave (HTTP ${code}).${said} Gere ou copie de novo em typesafe.ai e cole aqui.") }
+    if code <= 0 { return (false, "Sem resposta do servidor. Verifique sua internet.") }
+    return (false, "A TypeSafe respondeu HTTP ${code}.${said}")
+}
+
+/// Whether a Gemini model thinks, from its model page. None when the page did not say.
+pub func Option<bool> gemini_thinks(model: string) {
+    key = trim(cred_read("generativelanguage.googleapis.com") ?? "")
+    if key.is_empty() { return None }
+    mut id: Vec<string> = []
+    for c in model.chars() {
+        if c.byte_len() == 1 && (txt.is_ascii_word_char(c) || c == "-" || c == "." || c == "_") { id.push(c) }
+    }
+    name = join(id, "")
+    reply = ask("https://generativelanguage.googleapis.com/v1beta", key, 15, "models/${name}", "")
+    if reply.0 != 200 || !js.is_valid(reply.1) { return None }
+    return Some(parsed(reply.1).on("thinking", false))
+}
+
+pub func (bool, string) run_http_test(host: string, key: string) {
+    if host == "jev.dev" { return jev_test(key) }
+    target = test_endpoint(host)
+    code = ask(target.0, key, 10, target.1, "").0
+    if code == 200 || code == 201 || code == 204 { return (true, "Conectado com sucesso.") }
+    if code == 401 || code == 403 { return (false, "Chave recusada pelo servidor (HTTP ${code}).") }
+    if code == 400 && host == XAI_HOST { return (false, "A xAI recusou a chave (HTTP 400).") }
+    if code <= 0 {
+        if let Some(s) = by_host(host) {
+            if s.local { return (false, "O programa não está aberto neste computador.") }
+        }
+        return (false, "Sem resposta do servidor. Verifique sua internet.")
+    }
+    return (false, "Servidor respondeu HTTP ${code}.")
+}
+
+/// The model ids a provider offers to the saved key (`GET /models`), like "Listar modelos" on
+/// macOS. Grok Build acts through the xAI API, so its list is xAI's. Runs off the UI thread.
+pub func Result<Vec<string>, string> list_models(given: string) {
+    host = given == GROK_HOST ? XAI_HOST : given
+    // Claude Code takes these names; the larger ones by its own aliases.
+    if host == "claude.ai" { return Ok(["claude-haiku-5-5", "sonnet", "opus"]) }
+    if host == "chatgpt.com" { return Err("Esse plano não publica a lista de modelos.") }
+    if host == "jev.dev" { return Ok(["jev-1.16.0", "jev-1.16", "jev-1.14"]) }
+    key = trim(cred_read(host) ?? "")
+    mut ready = false
+    if let Some(s) = by_host(host) {
+        ready = s.ready()
+        if !ready && s.local { return Err("O programa não está aberto neste computador.") }
+        if !ready && s.host == CUSTOM_HOST { return Err("Salve o endereço para ver os modelos dele.") }
+    }
+    if !ready && key.is_empty() { return Err("Salve a chave deste provedor para ver os modelos dele.") }
+    ai = about(test_endpoint(host).0, key, 15)
+    reply = ai.models()
+    status = reply.status()
+    ok = reply.ok()
+    names = obj.strings(js.parse(reply.models_json()))
+    reply.close()
+    ai.close()
+    if status == 200 && !ok { return Err("Resposta inesperada do provedor.") }
+    if status == 401 || status == 403 { return Err("O provedor recusou a chave salva.") }
+    if status == 400 && host == XAI_HOST { return Err("A xAI recusou a chave salva.") }
+    if status <= 0 { return Err("Sem resposta do provedor. Verifique sua internet.") }
+    if status != 200 { return Err("O provedor respondeu HTTP ${status}.") }
+    if names.is_empty() { return Err("O provedor não listou nenhum modelo para esta chave.") }
+    return Ok(names)
+}
+
+pub func bool valid_voice_id(id: string) {
+    if id.is_empty() || id.byte_len() > 96 { return false }
+    for i in 0..id.byte_len() {
+        b = id.byte_at(i)
+        ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 45
+        if !ok { return false }
+    }
+    return true
+}
+
+pub func string studio_voice(host: string) {
+    fallback = match host {
+        "api.elevenlabs.io" => "JBFqnCBsd6RMkjVDRZzb",
+        "api.cartesia.ai" => "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4",
+        _ => "",
+    }
+    if fallback.is_empty() { return "" }
+    chosen = cred_read("${host}.speaker") ?? ""
+    return valid_voice_id(chosen) ? chosen : fallback
+}
+
+test "provider endpoints" {
+    assert test_endpoint(XAI_HOST).0 == "https://api.x.ai/v1"
+    assert list_models("claude.ai").unwrap().len() == 3
+    assert server_message("{\"error\":{\"message\":\" no \"}}") == "no"
+}

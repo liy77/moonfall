@@ -1,0 +1,103 @@
+// The window side of mui_host.dll: work on the renderer thread and the pill compositor.
+import { CFunction, CLibrary, CMemory } from @c
+import { Path } from @path
+import { env } from @std
+import { System } from @system
+import win32 from "./win32.mika"
+
+pub const OPEN: int = 0
+pub const RESIZING: int = 1
+pub const MASCOT: int = 2
+pub const BUSY: int = 3
+pub const WAVES: int = 4
+pub const LEVEL: int = 5
+pub const DROP: int = 6
+pub const LIGHT: int = 7
+pub const AUTO_INK: int = 8
+pub const BEHIND: int = 9
+pub const HOOK_DRAG: int = 10
+pub const DIRTY: int = 11
+pub const ICON_SHOWN: int = 12
+pub const CLEAR_ICON: int = 13
+
+class Bridge {
+    call: CFunction
+    attach: CFunction
+    set: CFunction
+    icon: CFunction
+    arrow: CFunction
+    balloon: CFunction
+    border: CFunction
+}
+
+mut BRIDGE: Option<Bridge> = None
+
+/// Binds the renderer library once the window is open.
+pub func bool connect() {
+    if !BRIDGE.is_none() { return true }
+    given = env("MUI_HOST_LIB")
+    path = given.is_empty() ? Path::join(Path::parent(System::executable_path()), "mui_host.dll") : given
+    lib = CLibrary::open_trusted(path)
+    BRIDGE = Some(Bridge {
+        call: lib.bind("mui_host_call", "i64(ptr,i64)"),
+        attach: lib.bind("mui_pill_attach", "i32(ptr,ptr)"),
+        set: lib.bind("mui_pill_set", "i64(i32,i64)"),
+        icon: lib.bind("mui_pill_icon", "i32(ptr)"),
+        arrow: lib.bind("mui_overlay_arrow", "void(ptr,i32,ptr)"),
+        balloon: lib.bind("mui_overlay_balloon", "void(ptr,ptr,ptr)"),
+        border: lib.bind("mui_overlay_border", "void(ptr,i32,i32,i32)"),
+    })
+    return true
+}
+
+/// Runs the callback at `address` with `value` on the renderer thread during a tick.
+pub func int on_ui(address: int, value: int) {
+    guard let Some(b) = BRIDGE else { return -1 }
+    return b.call.call2(address, value)
+}
+
+pub func bool attach(main: int, handler: int) {
+    guard let Some(b) = BRIDGE else { return false }
+    return b.attach.call2(main, handler) != 0
+}
+
+pub func int pill(what: int, value: int) {
+    guard let Some(b) = BRIDGE else { return 0 }
+    return b.set.call2(what, value)
+}
+
+pub func bool icon(path: string) {
+    guard let Some(b) = BRIDGE else { return false }
+    name = win32.wide(path)
+    defer { name.free() }
+    return b.icon.call1(name.address()) != 0
+}
+
+func CMemory numbers(values: Vec<float>) {
+    block = CMemory::alloc(values.len() * 8)
+    for i in 0..values.len() { block.set_f64(i * 8, values[i]) }
+    return block
+}
+
+pub func void arrow(pixels: int, side: int, values: Vec<float>) {
+    connect()
+    guard let Some(b) = BRIDGE else { return }
+    args = numbers(values)
+    _done = b.arrow.call3(pixels, side, args.address())
+    args.free()
+}
+
+pub func void balloon(pixels: int, glyphs: int, values: Vec<float>) {
+    connect()
+    guard let Some(b) = BRIDGE else { return }
+    args = numbers(values)
+    _done = b.balloon.call3(pixels, glyphs, args.address())
+    args.free()
+}
+
+pub func void border(pixels: int, w: int, h: int, dpi: int) {
+    connect()
+    guard let Some(b) = BRIDGE else { return }
+    b.border.push(pixels, w, h)
+    _done = b.border.call1(dpi)
+}

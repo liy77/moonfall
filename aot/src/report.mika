@@ -1,49 +1,54 @@
 // Diagnostic reports stay local and redact each line before formatting.
+import { System } from @system
+import { trim } from @std
 import safety from "./safety.mika"
 import updates from "./updates.mika"
-import os from @os
+import text from "./text.mika"
 
-pub func str redact_line(line: str) {
-    mut text = safety::redact(line)
+pub func string redact_line(line: string) {
+    mut out = safety.redact(line)
     for prefix in ["C:\\Users\\", "/Users/", "/home/"] {
         mut from_index = 0
-        while let Some(offset) = text.slice(from_index, text.len()).find(prefix) {
-            start = from_index + offset + prefix.len()
+        while from_index < out.byte_len() {
+            offset = text.rest(out, from_index).find(prefix)
+            if offset < 0 { break }
+            start = from_index + offset + prefix.byte_len()
             mut end = start
-            while end < text.len() && text.byte_at(end) != 47 && text.byte_at(end) != 92 {
+            while end < out.byte_len() && out.byte_at(end) != 47 && out.byte_at(end) != 92 {
                 end += 1
             }
             from_index = start
             if end > start {
-                text = text.slice(0, start) + "<user>" + text.slice(end, text.len())
+                out = out.slice(0, start) + "<user>" + text.rest(out, end)
                 from_index += 6
             }
         }
     }
-    return text
+    return out
 }
 
-pub func str build_report(error_lines: Vec<str>) {
-    mut out = "MoonFall " + updates::CURRENT_VERSION + "\n"
-    out += "OS: " + os::platform() + " (" + os::arch() + ")\nNotes:\n"
-    for line in error_lines.take(20) {
-        clean = redact_line(line).trim()
-        if !clean.is_empty() { out += "- " + clean + "\n" }
+pub func string build_report(error_lines: Vec<string>) {
+    mut out = "MoonFall ${updates.CURRENT_VERSION}\n"
+    out += "OS: ${System::platform()} (${System::architecture()})\nNotes:\n"
+    for i in 0..error_lines.len() {
+        if i == 20 { break }
+        clean = trim(redact_line(error_lines[i]))
+        if !clean.is_empty() { out += "- ${clean}\n" }
     }
     return out
 }
 
 test "redact home directories and secrets" {
     clean = redact_line("failed at C:\\Users\\alice\\AppData\\Local\\MoonFall with key sk-1234567890abcdef123456")
-    assert(!clean.contains("alice"))
-    assert(!clean.contains("sk-1234567890abcdef123456"))
-    assert(clean.contains("C:\\Users\\<user>\\"))
-    assert_eq(redact_line("/home/Ágata/a /home/joão/b"), "/home/<user>/a /home/<user>/b")
+    assert !clean.contains("alice")
+    assert !clean.contains("sk-1234567890abcdef123456")
+    assert clean.contains("C:\\Users\\<user>\\")
+    assert redact_line("/home/Ágata/a /home/joão/b") == "/home/<user>/a /home/<user>/b"
 }
 
 test "compact report" {
     report = build_report(["composition failed on /Users/bob/app"])
-    assert(report.contains("MoonFall "))
-    assert(report.contains("/Users/<user>/app"))
-    assert(!report.contains("bob"))
+    assert report.contains("MoonFall ")
+    assert report.contains("/Users/<user>/app")
+    assert !report.contains("bob")
 }

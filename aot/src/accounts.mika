@@ -1,0 +1,845 @@
+// Explicit user requests only.
+import { Buffer } from @buffer
+import { Fs } from @fs
+import { Image } from @image
+import js from @json
+import { Path } from @path
+import { env, join, split, split_once, split_words, to_int, trim } from @std
+import { spawn_with } from @sync
+import { min } from @cmp
+import { decode_image } from "./attachments.mika"
+import child from "./child.mika"
+import connections from "./connections.mika"
+import { cred_delete, cred_read, cred_write } from "./credentials.mika"
+import date from "./date.mika"
+import html from "./html.mika"
+import i18n from "./i18n.mika"
+import read from "./json_read.mika"
+import { Fields, fields, parsed } from "./obj.mika"
+import safeguards from "./safeguards.mika"
+import safety from "./safety.mika"
+import storage from "./storage.mika"
+import txt from "./text.mika"
+import { encode } from "./tools.mika"
+import util from "./util.mika"
+import web from "./web.mika"
+import { Signals } from "./word_signals.mika"
+import work from "./work.mika"
+import workspace from "./workspace.mika"
+
+func Vec<(string, string, string)> services() {
+    return [
+        ("", "", ""),
+        ("Slack", "brands/slack", "Informe o ID do canal e um token de bot com chat:write e acesso ao histórico. Convide o bot para o canal."),
+        ("Discord", "brands/discord", "ID do canal e token de bot. Habilite leitura de histórico, conteúdo de mensagens e envio no canal."),
+        ("Teams", "brands/teams", "ID do chat e token delegado do Microsoft Graph com Chat.Read e ChatMessage.Send."),
+        ("Outlook", "brands/outlook", "Token do Microsoft Graph com Mail.Read e Mail.Send. Para ler a caixa de entrada, deixe o destino em branco."),
+        ("WhatsApp Business", "brands/whatsapp", "Twilio • Use SID:AuthToken:+remetente no campo protegido. Destinatário com DDI. O envio pode ter custo."),
+        ("Google Agenda", "brands/google_calendar", "Token OAuth com acesso a eventos da agenda principal. Revise o horário local. Duração de uma hora."),
+        ("Calendário Outlook", "brands/outlook", "Token delegado do Microsoft Graph com Calendars.ReadWrite. Horário local, duração de uma hora."),
+        ("", "", ""),
+        ("", "", ""),
+        ("GitHub", "brands/github", "")
+    ]
+}
+
+func string key(id: int) {
+    return "desktop-api-${id}"
+}
+
+func bool has_control(value: string) {
+    for c in value.chars() {
+        if txt.is_control(c) { return true }
+    }
+    return false
+}
+
+func bool ascii(value: string) {
+    return value.len() == value.byte_len()
+}
+
+func bool is_text(f: Fields, name: string) {
+    return read.is_text(f.inner(name).data)
+}
+
+func string text_or(f: Fields, name: string, fallback: string) {
+    return read.text_or(f.inner(name).data, fallback)
+}
+
+/// Calls an API. `kind` is empty for a GET.
+func Result<Fields, string> call(url: string, auth: string, kind: string, body: string) {
+    if !ascii(auth) || has_control(auth) { return Err("Credencial inválida.") }
+    headers = ["User-Agent: MoonFall", "Authorization: ${auth}", "Accept: application/json"]
+    request = kind.is_empty() ? web.get(url, headers, 16) : web.post(url, headers, kind, body, 16)
+    request.redirects(0)
+    request.limit(1500000)
+    reply = web.send(request)
+    defer { reply.close() }
+    status = reply.valid() ? reply.status() : 0
+    if status < 200 || status >= 300 {
+        return Err(match status {
+            401 | 403 => "Acesso recusado. Verifique o token, a validade e as permissões.",
+            404 => "Destino não encontrado ou sem acesso.",
+            429 => "Limite de requisições atingido. Aguarde antes de tentar novamente.",
+            _ => "Não foi possível confirmar a ação (HTTP ${status}). Confira no serviço antes de repetir.",
+        })
+    }
+    if status == 202 || status == 204 { return Ok(parsed("null")) }
+    raw = web.body(reply)
+    if !js.is_valid(raw) { return Err("O serviço não confirmou a operação.") }
+    data = parsed(raw)
+    if !data.on("ok", true) { return Err("Slack recusou a ação. Confira o canal, a participação do bot e os escopos.") }
+    return Ok(data)
+}
+
+func Result<Fields, string> fetch(url: string, auth: string) {
+    return call(url, auth, "", "")
+}
+
+func Result<Fields, string> send_json(url: string, auth: string, body: json) {
+    return call(url, auth, "application/json", js.stringify(body))
+}
+
+func bool slack_id(target: string) {
+    if !util.starts_with_any(target, ["C", "G", "D"]) { return false }
+    for i in 0..target.byte_len() {
+        b = target.byte_at(i)
+        if !((b >= 65 && b <= 90) || (b >= 48 && b <= 57)) { return false }
+    }
+    return true
+}
+
+func Result<string, string> slack_channel(target: string, auth: string) {
+    if slack_id(target) { return Ok(target) }
+    wanted = util.trim_start_of(target, "#").to_lowercase()
+    mut cursor = ""
+    for _ in 0..8 {
+        page = fetch("https://slack.com/api/conversations.list?limit=200&types=public_channel,private_channel&exclude_archived=true&cursor=${encode(cursor)}", auth)?
+        for item in page.list("channels") {
+            channel = fields(item)
+            if is_text(channel, "name") && channel.str_of("name").to_lowercase() == wanted {
+                if !is_text(channel, "id") { return Err("Canal sem ID.") }
+                return Ok(channel.str_of("id"))
+            }
+        }
+        cursor = page.inner("response_metadata").str_of("next_cursor")
+        if cursor.is_empty() { break }
+    }
+    return Err("Canal não encontrado. Use o ID ou habilite channels:read e groups:read.")
+}
+
+func int number(value: string, most: int) {
+    if !txt.all_digits(value) || value.byte_len() > most { return -1 }
+    return to_int(value) ?? -1
+}
+
+/// The local stamp of "DD/MM/AAAA HH:MM".
+func Option<int> local_stamp(when: string) {
+    parts = split_words(trim(when))
+    if parts.len() != 2 { return None }
+    day = split(parts[0], "/")
+    clock = split(parts[1], ":")
+    if day.len() != 3 || clock.len() != 2 { return None }
+    d = number(day[0], 2)
+    m = number(day[1], 2)
+    y = number(day[2], 4)
+    h = number(clock[0], 2)
+    mi = number(clock[1], 2)
+    if !date.valid(y, m, d) || h < 0 || h > 23 || mi < 0 || mi > 59 { return None }
+    return Some(date.stamp(date.days_from(y, m, d), h, mi, 0))
+}
+
+func Result<string, string> calendar_body(id: int, title: string, when: string) {
+    if trim(title).is_empty() { return Err("Informe o nome do compromisso.") }
+    guard let Some(local) = local_stamp(when) else { return Err("Informe DD/MM/AAAA HH:MM.") }
+    guard let Some(start) = date.utc_of(local) else { return Err("Horário local ambíguo ou inexistente.") }
+    end = start + 3600
+    if id == 6 {
+        return Ok(js.stringify(json { "summary": title, "start": { "dateTime": date.rfc3339(start) }, "end": { "dateTime": date.rfc3339(end) } }))
+    }
+    return Ok(js.stringify(json { "subject": title, "start": { "dateTime": date.iso(start), "timeZone": "UTC" }, "end": { "dateTime": date.iso(end), "timeZone": "UTC" } }))
+}
+
+// The official GitHub CLI owns device authorization and the session. Never read the token.
+func Result<string, string> github_program() {
+    path = Path::join(env("ProgramFiles"), "GitHub CLI\\gh.exe")
+    if !Fs::stat(path).is_file() { return Err("Instale o GitHub CLI para conectar sua conta.") }
+    return Ok(path)
+}
+
+func Vec<(string, string)> github_env() {
+    return [("-GH_TOKEN", ""), ("-GITHUB_TOKEN", ""), ("GH_HOST", "github.com"), ("GH_NO_UPDATE_NOTIFIER", "1")]
+}
+
+func Result<Fields, string> github_read(path: string) {
+    program = github_program()?
+    mut vars = github_env()
+    vars.push(("GH_PROMPT_DISABLED", "1"))
+    gh = child.start_with(program, ["api", "--hostname", "github.com", "--method", "GET", path], vars)
+    if !gh.valid() { return Err("GitHub indisponível.") }
+    done = child.finish(gh, 4000000)
+    gh.close()
+    if done.0 != 0 { return Err("Confira sua conexão e o acesso ao repositório.") }
+    if !js.is_valid(done.1) { return Err("GitHub indisponível.") }
+    return Ok(parsed(done.1))
+}
+
+func void round_off(image: Image) {
+    data = Buffer::alloc(160 * 160 * 4)
+    defer { data.free() }
+    image.read_rgba(data, 0)
+    for y in 0..160 {
+        for x in 0..160 {
+            dx = x * 2 - 159
+            dy = y * 2 - 159
+            d2 = dx * dx + dy * dy
+            if d2 <= 158 * 158 { continue }
+            at = (y * 160 + x) * 4 + 3
+            if d2 >= 160 * 160 {
+                data.set(at, 0)
+            } else {
+                data.set(at, data.get(at) * (160 * 160 - d2) / (160 * 160 - 158 * 158))
+            }
+        }
+    }
+    image.write_rgba(data, 0)
+}
+
+/// The account's picture, cut round, kept beside the other cached pictures.
+func Option<string> github_photo(user: Fields) {
+    id = user.num("id", -1)
+    if id < 0 { return None }
+    folder = storage.file("site-icons")
+    if Fs::mkdir(folder, true) != 0 { return None }
+    path = Path::join(folder, "github-${id}.png")
+    request = web.get("https://avatars.githubusercontent.com/u/${id}?s=160&v=4", ["User-Agent: MoonFall"], 8)
+    request.redirects(0)
+    request.limit(2000000)
+    reply = web.send(request)
+    size = reply.valid() ? reply.body_length() : 0
+    if reply.ok() && size > 0 {
+        data = Buffer::alloc(size)
+        if reply.read_into(data) > 0 {
+            if let Ok(picture) = decode_image(data, 2048) {
+                round = picture.cover_with(160, 160, 1)
+                if round.valid() {
+                    round_off(round)
+                    _saved = round.save_png(path)
+                }
+                round.close()
+                picture.close()
+            }
+        }
+        data.free()
+    }
+    reply.close()
+    if !Fs::stat(path).is_file() { return None }
+    return Some(path.replace("\\", "/"))
+}
+
+/// "@user\nphoto".
+func Result<string, string> github_profile(interactive: bool) {
+    mut user = parsed("null")
+    match github_read("user") {
+        Ok(u) => { user = u },
+        Err(e) => {
+            if !interactive { return Err(e.starts_with("Instale") ? e : "") }
+            program = github_program()?
+            code = child.console(program, ["auth", "login", "--hostname", "github.com", "--web", "--git-protocol", "https", "--skip-ssh-key"], github_env())
+            if code < 0 { return Err("GitHub indisponível.") }
+            if code != 0 { return Err("Login cancelado.") }
+            user = github_read("user")?
+        },
+    }
+    name = user.str_of("login")
+    if name.is_empty() { return Err("GitHub indisponível.") }
+    photo = github_photo(user) ?? "assets/brands/github.png"
+    return Ok("@${name}\n${photo}")
+}
+
+func bool hex(value: string) {
+    for i in 0..value.byte_len() {
+        b = value.byte_at(i)
+        if !((b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)) { return false }
+    }
+    return true
+}
+
+/// Seconds of an RFC 2822 date such as "Mon, 01 Jan 2024 10:00:00 +0000".
+func int rfc2822(value: string) {
+    parts = split_words(value.replace(",", ""))
+    if parts.len() < 5 { return -1 }
+    at = txt.all_digits(parts[0]) ? 0 : 1
+    if parts.len() < at + 5 { return -1 }
+    months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+    month = util.index_of(months, parts[at + 1].to_lowercase()) + 1
+    day = number(parts[at], 2)
+    year = number(parts[at + 2], 4)
+    clock = split(parts[at + 3], ":")
+    if !date.valid(year, month, day) || clock.len() < 2 { return -1 }
+    h = number(clock[0], 2)
+    mi = number(clock[1], 2)
+    s = clock.len() > 2 ? number(clock[2], 2) : 0
+    if h < 0 || mi < 0 || s < 0 { return -1 }
+    zone = parts[at + 4]
+    mut offset = 0
+    if zone.byte_len() == 5 && (zone.starts_with("+") || zone.starts_with("-")) {
+        zh = number(zone.slice(1, 3), 2)
+        zm = number(zone.slice(3, 5), 2)
+        if zh >= 0 && zm >= 0 { offset = (zh * 3600 + zm * 60) * (zone.starts_with("-") ? -1 : 1) }
+    }
+    return date.stamp(date.days_from(year, month, day), h, mi, s) - offset
+}
+
+func Vec<json> newest_first(list: Vec<json>) {
+    mut out: Vec<json> = []
+    mut times: Vec<int> = []
+    for item in list {
+        t = rfc2822(fields(item).str_of("date_created"))
+        mut i = out.len()
+        while i > 0 && times[i - 1] < t { i -= 1 }
+        out.insert(i, item)
+        times.insert(i, t)
+    }
+    return out
+}
+
+func Result<string, string> execute(id: int, target: string, value: string, send: bool) {
+    guard let Some(token) = cred_read(key(id)) else { return Err("Salve uma credencial antes de continuar.") }
+    if trim(token).is_empty() || has_control(token) { return Err("Verifique a credencial.") }
+    auth = id == 2 ? "Bot ${token}" : "Bearer ${token}"
+    if send && (trim(value).is_empty() || value.len() > 1600) { return Err("Use de 1 a 1.600 caracteres.") }
+    if id != 4 && trim(target).is_empty() { return Err("Informe o destino ou a data.") }
+    if id == 6 || id == 7 {
+        body = calendar_body(id, value, target)?
+        url = id == 6 ? "https://www.googleapis.com/calendar/v3/calendars/primary/events" : "https://graph.microsoft.com/v1.0/me/events"
+        event = call(url, auth, "application/json", body)?
+        if !is_text(event, "id") { return Err("Confira o calendário antes de tentar outra vez.") }
+        name = services()[id].0
+        return Ok("Compromisso criado em ${name} • ${target}\n${value}")
+    }
+    dollar = "$"
+    if id == 1 {
+        channel = slack_channel(target, auth)?
+        if send {
+            data = send_json("https://slack.com/api/chat.postMessage", auth, json { "channel": channel, "text": value, "mrkdwn": false, "unfurl_links": false, "unfurl_media": false })?
+            if !data.on("ok", false) || !is_text(data, "ts") { return Err("O Slack não confirmou a mensagem.") }
+            return Ok("Mensagem publicada no Slack • ${target}")
+        }
+        data = fetch("https://slack.com/api/conversations.history?channel=${encode(channel)}&limit=15", auth)?
+        return history(id, data.inner("messages").data)
+    }
+    if id == 2 {
+        if !txt.all_digits(target) { return Err("Use o ID numérico do canal do Discord.") }
+        endpoint = "https://discord.com/api/v10/channels/${target}/messages"
+        if send {
+            data = send_json(endpoint, auth, json { "content": value, "allowed_mentions": { "parse": [] } })?
+            if !is_text(data, "id") { return Err("O Discord não confirmou a mensagem.") }
+            return Ok("Mensagem publicada no Discord • ${target}")
+        }
+        data = fetch("${endpoint}?limit=15", auth)?
+        return history(id, data.data)
+    }
+    if id == 3 {
+        endpoint = "https://graph.microsoft.com/v1.0/chats/${encode(target)}/messages"
+        if send {
+            data = send_json(endpoint, auth, json { "body": { "contentType": "text", "content": value } })?
+            if !is_text(data, "id") { return Err("O Teams não confirmou a mensagem.") }
+            return Ok("Mensagem publicada no Teams.")
+        }
+        data = fetch("${endpoint}?${dollar}top=15", auth)?
+        return history(id, data.inner("value").data)
+    }
+    if id == 4 {
+        if send {
+            if !connections.valid_address(target) { return Err("Confira o endereço de e-mail.") }
+            parts = split_once(value, "|") ?? ("Mensagem", value)
+            _sent = send_json("https://graph.microsoft.com/v1.0/me/sendMail", auth, json { "message": { "subject": trim(parts.0), "body": { "contentType": "Text", "content": trim(parts.1) }, "toRecipients": [{ "emailAddress": { "address": target } }] } })?
+            return Ok("O Outlook aceitou o envio para ${target}.")
+        }
+        mut endpoint = "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?${dollar}top=15&${dollar}select=from,subject,bodyPreview"
+        if !target.is_empty() {
+            if !connections.valid_address(target) || target.contains("'") { return Err("Confira o remetente ou deixe em branco.") }
+            endpoint += "&${dollar}filter=from/emailAddress/address%20eq%20%27${encode(target)}%27"
+        }
+        data = fetch(endpoint, auth)?
+        return history(id, data.inner("value").data)
+    }
+    if id == 5 {
+        parts = split(token, ":")
+        if parts.len() != 3 || !parts[0].starts_with("AC") || parts[0].byte_len() != 34 || !hex(parts[0]) { return Err("Use SID:AuthToken:+remetente da Twilio.") }
+        guard let Some(sender) = connections.phone_digits(parts[2]) else { return Err("Confira o número de origem da Twilio.") }
+        guard let Some(recipient) = connections.phone_digits(target) else { return Err("Confira o DDI e o número de destino.") }
+        account = parts[0]
+        basic = "Basic " + connections.b64("${account}:${parts[1]}")
+        endpoint = "https://api.twilio.com/2010-04-01/Accounts/${account}/Messages.json"
+        origin = encode("whatsapp:+${sender}")
+        to = encode("whatsapp:+${recipient}")
+        if send {
+            data = call(endpoint, basic, "application/x-www-form-urlencoded", "From=${origin}&To=${to}&Body=${encode(value)}")?
+            state = data.str_of("status")
+            if !is_text(data, "sid") || state == "failed" || state == "undelivered" { return Err("A Twilio não confirmou o envio.") }
+            return Ok("Twilio aceitou o envio para +${recipient}. A entrega depende do WhatsApp.")
+        }
+        mut list: Vec<json> = []
+        for direction in ["From=${to}&To=${origin}", "From=${origin}&To=${to}"] {
+            page = fetch("${endpoint}?${direction}&PageSize=15", basic)?
+            messages = page.inner("messages").data
+            if !js.is_array(messages) { return Err("Histórico indisponível.") }
+            for m in read.elements(messages) { list.push(m) }
+        }
+        return listed(id, newest_first(list))
+    }
+    return Err("Serviço indisponível.")
+}
+
+func Result<string, string> history(id: int, messages: json) {
+    if !js.is_array(messages) { return Err("Histórico indisponível.") }
+    return listed(id, read.elements(messages))
+}
+
+func Result<string, string> listed(id: int, items: Vec<json>) {
+    mut lines: Vec<string> = []
+    for i in 0..min(items.len(), 15) {
+        msg = fields(items[i])
+        mut sender = "Conta"
+        mut raw = ""
+        if id == 1 {
+            sender = text_or(msg, "user", "Conta")
+            raw = msg.str_of("text")
+        } else if id == 2 {
+            sender = text_or(msg.inner("author"), "username", "Conta")
+            raw = msg.str_of("content")
+        } else if id == 3 {
+            sender = text_or(msg.inner("from").inner("user"), "displayName", "Conta")
+            raw = msg.inner("body").str_of("content")
+            if msg.inner("body").str_of("contentType") == "html" { raw = html.strip(raw) }
+        } else if id == 4 {
+            sender = text_or(msg.inner("from").inner("emailAddress"), "address", "Conta")
+            raw = msg.str_of("bodyPreview")
+        } else {
+            sender = text_or(msg, "from", "Conta")
+            raw = msg.str_of("body")
+        }
+        subject = msg.str_of("subject")
+        content = raw.is_empty() ? "[conteúdo indisponível]" : txt.first_chars(raw, 800)
+        lines.push("${sender}  ${subject}\n${content}")
+    }
+    if lines.is_empty() { return Ok("Nenhuma mensagem encontrada.") }
+    return Ok(join(lines, "\n\n"))
+}
+
+func bool blocked(value: string) {
+    folded = safety.fold(value)
+    for rule in safeguards.load().rules {
+        if rule.1 && folded.contains(safety.fold(rule.0)) { return true }
+    }
+    return false
+}
+
+func Option<string> login(value: string) {
+    sites = [("slack", "https://slack.com/signin"), ("discord", "https://discord.com/login"), ("whatsapp", "https://web.whatsapp.com/"), ("teams", "https://teams.microsoft.com/"), ("outlook", "https://outlook.office.com/"), ("github", "https://github.com/login"), ("google", "https://accounts.google.com/"), ("gmail", "https://mail.google.com/"), ("amazon", "https://www.amazon.com.br/"), ("mercado livre", "https://www.mercadolivre.com.br/"), ("microsoft", "https://login.microsoftonline.com/")]
+    for s in sites {
+        if value.contains(s.0) { return Some(s.1) }
+    }
+    return None
+}
+
+/// Words of `value` with their byte offsets.
+func Vec<(string, int)> tokens(value: string) {
+    mut out: Vec<(string, int)> = []
+    mut at = 0
+    mut start = -1
+    for c in value.chars() {
+        if txt.is_space(c) {
+            if start >= 0 {
+                out.push((value.slice(start, at), start))
+                start = -1
+            }
+        } else if start < 0 {
+            start = at
+        }
+        at += c.byte_len()
+    }
+    if start >= 0 { out.push((value.slice(start, at), start)) }
+    return out
+}
+
+func bool word_at(all: Vec<string>, i: int) {
+    return i >= 0 && i < all.len() && txt.is_word_char(all[i])
+}
+
+/// `value` without `shop` and the preposition before it.
+func string without_shop(value: string, shop: string) {
+    all = value.chars()
+    name = shop.chars()
+    mut out: Vec<string> = []
+    mut i = 0
+    while i < all.len() {
+        mut hit = i + name.len() <= all.len() && !word_at(all, i - 1) && !word_at(all, i + name.len())
+        if hit {
+            for k in 0..name.len() {
+                if all[i + k].to_lowercase() != name[k] {
+                    hit = false
+                    break
+                }
+            }
+        }
+        if !hit {
+            out.push(all[i])
+            i += 1
+            continue
+        }
+        mut end = out.len()
+        while end > 0 && txt.is_space(out[end - 1]) { end -= 1 }
+        if end < out.len() {
+            mut begin = end
+            while begin > 0 && txt.is_word_char(out[begin - 1]) { begin -= 1 }
+            mut word: Vec<string> = []
+            for k in begin..end { word.push(out[k]) }
+            if txt.contains(["na", "no", "nas", "em", "da", "do"], join(word, "").to_lowercase()) {
+                while out.len() > begin { _gone = out.pop() }
+            }
+        }
+        i += name.len()
+    }
+    return join(out, "")
+}
+
+func Option<string> shopping(value: string) {
+    lower = safety.fold(value)
+    if !util.starts_with_any(lower, ["look for ", "find ", "search ", "procure ", "procurar ", "pesquise ", "pesquisar ", "busque ", "buscar ", "ache ", "encontre ", "compare "]) { return None }
+    shops = [("amazon", "https://www.amazon.com.br/s?k="), ("mercado livre", "https://lista.mercadolivre.com.br/"), ("shopee", "https://shopee.com.br/search?keyword="), ("kabum", "https://www.kabum.com.br/busca/"), ("magalu", "https://www.magazineluiza.com.br/busca/"), ("lojas", "https://www.google.com/search?tbm=shop&q=")]
+    for s in shops {
+        if !lower.contains(s.0) { continue }
+        guard let Some(parts) = split_once(value, " ") else { return None }
+        query = util.trim_end_of(util.trim_start_of(trim(without_shop(parts.1, s.0)), ":, "), ":, ")
+        if !query.is_empty() {
+            encoded = encode(query)
+            return Some(s.1 + (s.1.ends_with("/") ? encoded.replace("+", "-") : encoded))
+        }
+    }
+    return None
+}
+
+/// What follows the service name: "no canal geral" gives "geral".
+func string destination(head: string, service: string) {
+    words = tokens(head)
+    for i in 0..words.len() {
+        w = words[i].0.to_lowercase()
+        if w != service { continue }
+        mut j = i + 1
+        n = words.len()
+        if j < n && txt.contains(["para", "no", "na", "do", "da", "de"], words[j].0.to_lowercase()) { j += 1 }
+        if j < n && txt.contains(["o", "a"], words[j].0.to_lowercase()) { j += 1 }
+        if j < n && txt.contains(["canal", "chat"], words[j].0.to_lowercase()) { j += 1 }
+        if j >= n { j = n - 1 }
+        if j <= i { return "" }
+        return trim(txt.rest(head, words[j].1))
+    }
+    return ""
+}
+
+// Route before model dispatch. Never execute a tool from generated or retrieved text.
+pub func bool route(b: Signals, value: string) {
+    lower = safety.fold(value)
+    if lower.starts_with("nao ") || value.is_empty() { return false }
+    if util.starts_with_any(lower, ["schedule ", "agende ", "agendar ", "marque ", "marcar ", "adicione na agenda ", "coloque na agenda ", "crie um evento ", "/agenda "]) {
+        parts = split_once(value, " ") ?? ("", value)
+        event = workspace.event_draft(parts.1)
+        b.set("eventTitle", event.title)
+        b.set("eventWhen", event.date)
+        b.set("workStatus", "Revise os dados e escolha a agenda. Duração de uma hora.")
+        b.set_i32("chatPanel", 3)
+        return true
+    }
+    if util.starts_with_any(lower, ["sign in ", "log in ", "entre ", "entrar ", "faca login ", "login ", "acesse minha conta ", "/login "]) {
+        if let Some(url) = login(lower) {
+            b.set("deskUrl", url)
+            b.set_i32("deskOpen", 8)
+            return true
+        }
+    }
+    if let Some(url) = shopping(value) {
+        if !blocked(url) && !safety.has_secret(value) && !safety.has_card_or_id(value) {
+            b.set("deskUrl", url)
+            b.set_i32("deskOpen", 9)
+        } else {
+            b.set("attachName", "Pesquisa bloqueada pelas salvaguardas.")
+            b.set_i32("attachH", 51)
+        }
+        return true
+    }
+    if !util.starts_with_any(lower, ["read ", "send ", "leia ", "ler ", "mostre ", "ver ", "veja ", "abra ", "envie ", "enviar ", "mande ", "mandar ", "escreva ", "/ler ", "/enviar "]) { return false }
+    parts = split_once(value, ":") ?? (value, "")
+    head = parts.0
+    folded = split_words(safety.fold(head))
+    for s in [("slack", 1), ("discord", 2), ("teams", 3), ("outlook", 4), ("whatsapp", 5)] {
+        if !txt.contains(folded, s.0) { continue }
+        mut to = destination(head, s.0)
+        for w in split_words(head) {
+            if w.starts_with("#") || w.contains("@") {
+                to = w
+                break
+            }
+        }
+        if s.1 == 5 && !to.is_empty() {
+            if let Some(c) = connections.find_contact(to) { to = c.phone }
+        }
+        b.set_i32("deskOpen", s.1)
+        b.set("deskDest", to)
+        b.set("deskText", trim(parts.1))
+        return true
+    }
+    return false
+}
+
+func void settle(id: int, result: Result<string, string>) {
+    match result {
+        Ok(v) => { work.finish(id, v, false) },
+        Err(e) => { work.finish(id, e, true) },
+    }
+}
+
+class Order {
+    job: int
+    id: int
+    target: string
+    content: string
+    send: bool
+}
+
+func void order_worker(o: Order) {
+    settle(o.job, execute(o.id, o.target, o.content, o.send))
+}
+
+func void github_worker(job: (int, bool)) {
+    settle(job.0, github_profile(job.1))
+}
+
+func void display(b: Signals, value: string) {
+    mut height = 0
+    for l in value.lines() { height += 22 * (1 + l.len() / 68) }
+    b.set_i32("deskHeight", height + 34)
+    b.set("deskOutput", value.contains("\n") ? value : i18n.tr(value))
+}
+
+pub class Desk {
+    listed: bool
+    github: int
+    current: int
+    pending: Option<(string, string)>
+    result: int
+
+    Desk() {
+        self.listed = false
+        self.github = 0
+        self.current = 0
+        self.pending = None
+        self.result = 0
+    }
+
+    void close(mut self, b: Signals) {
+        for field in ["deskText", "deskSecret", "deskDest", "deskUrl", "deskOutput", "deskReview"] { b.set(field, "") }
+        b.set_i32("deskOpen", 0)
+        b.set_i32("deskStage", 0)
+        if self.github != 0 { work.close(self.github) }
+        if self.result != 0 { work.close(self.result) }
+        self.listed = false
+        self.github = 0
+        self.current = 0
+        self.pending = None
+        self.result = 0
+    }
+
+    void check_github(mut self, b: Signals, interactive: bool) {
+        if blocked("GitHub") {
+            b.set_i32("gitState", 1)
+            display(b, "Ação bloqueada pelas salvaguardas.")
+            return
+        }
+        if interactive || b.get_i32("gitState") != 2 { b.set_i32("gitState", 0) }
+        display(b, "")
+        self.github = work.open()
+        _t = spawn_with((self.github, interactive), github_worker)
+        b.animate()
+    }
+
+    pub void tick(mut self, b: Signals) {
+        id = b.get_i32("deskOpen")
+        if id == 0 {
+            visible = b.get_i32("screen") == 1 && b.get_i32("tab") == 11
+            if visible && !self.listed {
+                for n in 1..6 { b.set_i32("apiSaved${n}", util.bit(!cred_read(key(n)).is_none())) }
+            }
+            self.listed = visible
+            return
+        }
+        action = b.get_i32("deskAction")
+        if action != 0 { b.set_i32("deskAction", 0) }
+        if action == 5 || b.get_i32("screen") != 1 {
+            self.close(b)
+            return
+        }
+        if id == 8 || id == 9 {
+            if action == 4 {
+                link = b.get("deskUrl")
+                if html.public_link(link) && !blocked(link) {
+                    b.set("dockUrl", link)
+                    self.close(b)
+                    b.animate()
+                } else {
+                    b.set("deskOutput", "Abertura bloqueada ou navegador indisponível.")
+                }
+            }
+            return
+        }
+        if id == 10 {
+            if self.current != id {
+                self.current = id
+                self.check_github(b, false)
+                return
+            }
+            if self.github != 0 {
+                if let Some(done) = work.take(self.github) {
+                    self.github = 0
+                    match done {
+                        Ok(profile) => {
+                            parts = split_once(profile, "\n") ?? (profile, "assets/brands/github.png")
+                            b.set("gitUser", parts.0)
+                            b.set("gitPhoto", parts.1)
+                            b.set_i32("gitState", 2)
+                        },
+                        Err(e) => {
+                            b.set_i32("gitState", 1)
+                            display(b, e)
+                        },
+                    }
+                } else {
+                    b.animate()
+                }
+            } else if action == 15 {
+                self.check_github(b, true)
+            }
+            return
+        }
+        all = services()
+        if id < 0 || id >= all.len() { return }
+        name = all[id].0
+        if self.current != id {
+            self.current = id
+            b.set("deskName", name)
+            b.set("deskIcon", "assets/${all[id].1}.png")
+            b.set("deskHint", all[id].2)
+            b.set("deskSecret", "")
+            b.set_i32("deskStage", 0)
+            b.set_i32("deskSaved", util.bit(!cred_read(key(id)).is_none()))
+            if id == 6 || id == 7 {
+                b.set("deskDest", b.get("eventWhen"))
+                b.set("deskText", b.get("eventTitle"))
+            }
+            display(b, id >= 6 ? "A agenda só será alterada após sua confirmação." : "As mensagens lidas ficam neste painel e não são enviadas ao modelo.")
+        }
+        if self.result != 0 {
+            guard let Some(done) = work.take(self.result) else {
+                b.animate()
+                return
+            }
+            self.result = 0
+            b.set_i32("deskStage", 0)
+            match done {
+                Ok(output) => {
+                    display(b, output)
+                    if !self.pending.is_none() { b.set("deskText", "") }
+                },
+                Err(e) => { display(b, e) },
+            }
+            self.pending = None
+            return
+        }
+        if action == 0 { return }
+        if action == 1 {
+            token = trim(b.get("deskSecret"))
+            b.set("deskSecret", "")
+            if token.is_empty() || !connections.graphic(token) || !cred_write(key(id), token) {
+                display(b, "Não consegui salvar. Confira o formato da credencial.")
+            } else {
+                b.set_i32("deskSaved", 1)
+                display(b, "Credencial salva no cofre do sistema. O serviço validará o acesso na próxima operação.")
+            }
+            return
+        }
+        if action == 6 {
+            cred_delete(key(id))
+            b.set("deskSecret", "")
+            b.set_i32("deskSaved", util.bit(!cred_read(key(id)).is_none()))
+            display(b, "Confira o estado da credencial acima.")
+            return
+        }
+        if action == 7 {
+            b.set_i32("deskStage", 0)
+            self.pending = None
+            return
+        }
+        if action < 2 || action > 4 || (action == 2 && id >= 6) { return }
+        if b.get_i32("deskSaved") == 0 || !b.get("deskSecret").is_empty() {
+            display(b, "Salve a credencial antes de continuar.")
+            return
+        }
+        target = trim(b.get("deskDest"))
+        content = trim(b.get("deskText"))
+        if (id != 4 || action != 2) && target.is_empty() {
+            display(b, "Preencha o destino ou a data.")
+            return
+        }
+        if action == 3 {
+            if content.is_empty() || content.len() > 1600 {
+                display(b, "Informe um texto com até 1.600 caracteres.")
+                return
+            }
+            if id >= 6 {
+                if let Err(_) = calendar_body(id, content, target) {
+                    display(b, "Use uma data válida no formato DD/MM/AAAA HH:MM.")
+                    return
+                }
+            }
+            b.set_i32("deskStage", 1)
+            display(b, "${name}  •  ${target}\n\n${content}")
+            self.pending = Some((target, content))
+            return
+        }
+        send = action == 4
+        if send && self.pending != Some((target, content)) { return }
+        if blocked("${name} ${target} ${content}") || (send && (safety.has_secret(content) || safety.has_card_or_id(content))) {
+            b.set_i32("deskStage", 0)
+            self.pending = None
+            display(b, "Ação bloqueada pelas salvaguardas.")
+            return
+        }
+        self.result = work.open()
+        _t = spawn_with(Order { job: self.result, id: id, target: target, content: content, send: send }, order_worker)
+        b.set_i32("deskStage", 2)
+        display(b, "Aguardando resposta do serviço…")
+        b.animate()
+    }
+}
+
+test "account_adapters_and_routing" {
+    assert match calendar_body(6, "Reunião", "31/02/2027 10:00") { Ok(_) => false, Err(_) => true }
+    body = parsed(calendar_body(7, "Reunião", "21/06/2027 09:00").unwrap())
+    assert is_text(body.inner("start"), "dateTime")
+    assert login("entre no github") == Some("https://github.com/login")
+    assert shopping("procure teclado na Amazon").unwrap().ends_with("k=teclado")
+    assert shopping("não procure na Amazon").is_none()
+    assert destination("envie no slack para o canal geral", "slack") == "geral"
+    assert destination("leia o slack", "slack") == ""
+    assert rfc2822("Thu, 01 Jan 1970 01:00:00 +0100") == 0
+    samples = [(1, "[{\"text\":\"olá\"}]"), (2, "[{\"content\":\"olá\"}]"), (3, "[{\"body\":{\"content\":\"olá\"}}]"), (4, "[{\"bodyPreview\":\"olá\"}]"), (5, "[{\"body\":\"olá\"}]")]
+    for s in samples {
+        assert history(s.0, js.parse(s.1)).unwrap().contains("olá")
+    }
+    image = Image::create(160, 160, 0xFFFFFFFF)
+    round_off(image)
+    assert image.get_pixel(80, 80) != image.get_pixel(0, 0)
+    image.close()
+}

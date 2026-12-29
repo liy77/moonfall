@@ -1,0 +1,139 @@
+// "Aprovar falando" (off by default): when the safety gate asks "Posso continuar?", the person
+// may answer aloud instead of clicking. A "não" always counts; a "sim" counts only when the PC
+// was playing nothing while it was said, so the voice of a video cannot approve anything.
+// Paying, buying, transferring, bank pages and permanent deletion are always click only.
+import { spawn_with } from @sync
+import { mono_ms, sleep_ms } from @time
+import audio from "./audio.mika"
+import { Pcm } from "./audio.mika"
+import called from "./called.mika"
+import safety from "./safety.mika"
+import speech from "./speech.mika"
+import text from "./text.mika"
+import voice from "./voice.mika"
+import { Utterances } from "./voice.mika"
+
+static mut SPOKEN: bool = false
+static mut LISTENING: bool = false
+
+pub func void set_spoken(on: bool) { SPOKEN = on }
+
+/// Whether an answer is being listened for (the name listener steps aside).
+pub func bool listening() { return LISTENING }
+
+pub func bool click_only(summary: string) {
+    for word in text.words(safety.fold(summary)) {
+        for stem in ["pag", "compr", "transfer", "banc", "pix", "boleto", "cartao", "permanente", "definitiv", "pay", "purchase", "buy", "bank", "transfer", "permanently", "checkout"] {
+            if word.starts_with(stem) { return true }
+        }
+    }
+    return false
+}
+
+/// A refusal anywhere wins. Filler before an approval is ignored.
+pub func Option<bool> classify(heard: string) {
+    words = called.words(heard)
+    for word in words {
+        if text.contains(["nao", "cancela", "cancelar", "cancele", "para", "pare", "espera", "no", "nope", "cancel", "stop", "wait"], word) { return Some(false) }
+    }
+    if heard.to_lowercase().contains("nem pensar") { return Some(false) }
+    mut at = 0
+    while at < words.len() && text.contains(["ok", "entao", "bom", "e", "hum", "so", "well", "oh"], words[at]) { at += 1 }
+    if at == words.len() { return None }
+    if text.contains(["sim", "pode", "confirmo", "confirma", "confirmar", "claro", "continua", "yes", "yeah", "yep", "confirm", "sure"], words[at]) { return Some(true) }
+    if at + 1 < words.len() {
+        if (words[at] == "go" && words[at + 1] == "ahead") || (words[at] == "manda" && words[at + 1] == "ver") { return Some(true) }
+    }
+    return None
+}
+
+/// Listening for one answer, until dropped.
+pub class Answer {
+    running: bool
+    finished: bool
+    result: Option<bool>
+
+    /// None when spoken answers are off, the action is click only, or Parakeet is missing.
+    pub static Option<Answer> listen(summary: string) {
+        if !SPOKEN || click_only(summary) || !voice.parakeet_ready() { return None }
+        a = Answer { running: true, finished: false, result: None }
+        _thread = spawn_with(a, hear)
+        return Some(a)
+    }
+
+    pub Option<bool> answer() { return self.result }
+
+    pub void drop(mut self) {
+        self.running = false
+        LISTENING = false
+    }
+}
+
+func Option<bool> listen_for(a: Answer) {
+    // The question is read aloud first; the answer is heard after it.
+    sleep_ms(400)
+    waited = mono_ms()
+    while speech.speaking() && mono_ms() - waited < 20000 {
+        if !a.running { return None }
+        sleep_ms(50)
+    }
+    if !a.running { return None }
+    LISTENING = true
+    defer { LISTENING = false }
+    voice.warm_parakeet()
+    mut buffer = Pcm::new()
+    mut mic = voice.open_mic(voice.mic_options(false), buffer)
+    mut utterances = Utterances::new()
+    // Whether the speakers played anything since the last answer began.
+    mut played = false
+    mut answer: Option<bool> = None
+    while a.running && answer.is_none() {
+        sleep_ms(40)
+        level = mic.poll()
+        if !mic.error.is_none() { break }
+        played = played || (audio.sound_playing() ?? true)
+        guard let Some(clip) = utterances.feed(level, buffer, 600, 6000) else { continue }
+        mut utterance = clip
+        match voice.transcribe_now(utterance) {
+            Ok(value) => {
+                verdict = classify(value)
+                if verdict == Some(false) || (verdict == Some(true) && !played) { answer = verdict }
+            },
+            Err(_) => {},
+        }
+        utterance.close()
+        played = false
+    }
+    mic.stop()
+    buffer.close()
+    return answer
+}
+
+func void hear(given: Answer) {
+    mut a = given
+    a.result = listen_for(a)
+    a.finished = true
+}
+
+test "answers" {
+    assert classify("Sim.") == Some(true)
+    assert classify("Pode continuar") == Some(true)
+    assert classify("ok, pode") == Some(true)
+    assert classify("Yes, go ahead") == Some(true)
+    assert classify("Não.") == Some(false)
+    assert classify("sim, não, espera") == Some(false)
+    assert classify("Cancela isso") == Some(false)
+    assert classify("o que é isso").is_none()
+}
+
+test "money_and_deletion_need_a_click" {
+    assert click_only("Pagar R$ 120,00 com o cartão")
+    assert click_only("Excluir permanentemente 3 arquivos")
+    assert click_only("Confirmar a compra no site")
+    assert !click_only("Enviar o e-mail para Ana")
+    assert !click_only("Clicar em Salvar")
+    set_spoken(true)
+    assert Answer::listen("Pagar a conta").is_none()
+    assert !listening()
+    set_spoken(false)
+}

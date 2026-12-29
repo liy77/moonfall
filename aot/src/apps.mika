@@ -1,0 +1,491 @@
+// The apps of this PC by the names people say.
+import { CMemory } from @c
+import { Fs } from @fs
+import { Path } from @path
+import { env, join, trim, split_once } from @std
+import { spawn_with } from @sync
+import { mono_ms } from @time
+import com from "./com.mika"
+import history from "./history.mika"
+import safety from "./safety.mika"
+import { Index } from "./table.mika"
+import text from "./text.mika"
+import util from "./util.mika"
+import win32 from "./win32.mika"
+
+#[link(name = "shlwapi")]
+extern "system" {
+    func i32 AssocQueryStringW(flags: u32, kind: u32, assoc: *const u16, extra: *const u16, out: *mut u16, len: *mut u32);
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    func i32 SHGetKnownFolderItem(folder: *const void, flags: u32, token: isize, iid: *const void, out: *mut isize);
+}
+
+#[link(name = "ole32")]
+extern "system" {
+    func i32 CoInitializeEx(reserved: *mut void, mode: u32);
+    func void CoUninitialize();
+    func void CoTaskMemFree(at: isize);
+}
+
+/// What Windows answers for a protocol's "open" verb: 2 is the program, 4 its display name.
+pub func Option<string> protocol_handler(protocol: string, kind: int) {
+    assoc = win32.wide(protocol)
+    verb = win32.wide("open")
+    buf = CMemory::alloc(1040)
+    len = CMemory::alloc(4)
+    defer { assoc.free(); verb.free(); buf.free(); len.free() }
+    len.set_u32(0, 520)
+    if AssocQueryStringW(0x1000, kind, assoc.address(), verb.address(), buf.address(), len.address()) != 0 { return None }
+    s = trim(buf.get_utf16(0, 520))
+    if s.is_empty() { return None }
+    return Some(s)
+}
+
+/// Every way people say "the browser"; it always means the default one, never a guess.
+pub const BROWSER: Vec<string> = [
+    "navegador", "navegador padrão", "navegador padrao", "navegador de internet", "navegador web", "browser",
+    "web browser", "default browser", "internet", "o navegador", "browser padrão", "navegador da internet",
+]
+
+/// The browser Windows opens http links with, by its name and program.
+func Option<(string, string)> default_browser() {
+    guard let Some(exe) = protocol_handler("http", 2) else { return None }
+    mut name = protocol_handler("http", 4) ?? Path::stem(exe)
+    if name.is_empty() { name = "Navegador" }
+    return Some((name, exe))
+}
+
+const POSSESSIVES: Vec<string> = ["o meu ", "a minha ", "meu ", "minha ", "seu ", "sua ", "my ", "your ", "the ", "o ", "a ", "teu "]
+/// Short words speech recognition often leaves at the end ("abre o navegador aí").
+pub const TRAILING_NOISE: Vec<string> = ["ai", "aí", "ta", "tá", "né", "ne", "ok", "já", "ja", "agora", "aqui", "logo", "now", "pls"]
+
+pub func string without_possessive(name: string) {
+    mut out = trim(name)
+    loop {
+        guard let Some(rest) = util.after_any(out, POSSESSIVES) else { return out }
+        out = rest.trim_start()
+    }
+}
+
+/// Fixed app names only. Never treat user text as a path or as program arguments.
+pub func Option<(string, string)> office(name: string) {
+    match safety.fold(name) {
+        "word" | "microsoft word" | "ms word" | "winword" | "office word" => { return Some(("Word", "WINWORD.EXE")) },
+        "excel" | "microsoft excel" | "ms excel" | "office excel" | "excell" => { return Some(("Excel", "EXCEL.EXE")) },
+        "powerpoint" | "power point" | "microsoft powerpoint" | "microsoft power point" | "ms powerpoint" => { return Some(("PowerPoint", "POWERPNT.EXE")) },
+        "outlook" | "microsoft outlook" | "outlook classico" => { return Some(("Outlook", "OUTLOOK.EXE")) },
+        "onenote" | "one note" | "microsoft onenote" => { return Some(("OneNote", "ONENOTE.EXE")) },
+        "access" | "microsoft access" => { return Some(("Access", "MSACCESS.EXE")) },
+        "visio" | "microsoft visio" => { return Some(("Visio", "VISIO.EXE")) },
+        "project" | "microsoft project" => { return Some(("Project", "WINPROJ.EXE")) },
+        "publisher" | "microsoft publisher" => { return Some(("Publisher", "MSPUB.EXE")) },
+        "libreoffice" | "libre office" => { return Some(("LibreOffice", "soffice.exe")) },
+        "writer" | "libreoffice writer" | "libre office writer" => { return Some(("LibreOffice Writer", "swriter.exe")) },
+        "libreoffice calc" | "libre office calc" | "calc do libreoffice" => { return Some(("LibreOffice Calc", "scalc.exe")) },
+        "impress" | "libreoffice impress" | "libre office impress" => { return Some(("LibreOffice Impress", "simpress.exe")) },
+        "libreoffice draw" | "libre office draw" => { return Some(("LibreOffice Draw", "sdraw.exe")) },
+        "libreoffice base" | "libre office base" => { return Some(("LibreOffice Base", "sbase.exe")) },
+        "libreoffice math" | "libre office math" => { return Some(("LibreOffice Math", "smath.exe")) },
+        "onlyoffice" | "only office" | "onlyoffice desktop editors" => { return Some(("ONLYOFFICE Desktop Editors", "DesktopEditors.exe")) },
+        _ => { return None },
+    }
+}
+
+/// Short forms and common speech transcriptions.
+pub func string app_alias(name: string) {
+    match name {
+        "vs code" | "vscode" | "v s code" | "visual studio code" | "visual code" | "vê esse code" => { return "visual studio code" },
+        "obs" | "o b s" => { return "obs studio" },
+        "chrome" | "google cromo" | "crome" => { return "google chrome" },
+        "fire fox" | "mozilla firefox" => { return "firefox" },
+        "spotfy" | "spot fai" | "spot ify" => { return "spotify" },
+        "discórdia" | "dis cord" => { return "discord" },
+        "what's app" | "whats app" | "whats" | "zap" | "wpp" => { return "whatsapp" },
+        "telegram desktop" => { return "telegram" },
+        "github desktop" | "git hub desktop" => { return "github desktop" },
+        "ms teams" | "teams" => { return "microsoft teams" },
+        "chat gpt" | "chat g p t" => { return "chatgpt" },
+        "claude desktop" => { return "claude" },
+        "bloco de nota" | "note pad" => { return "notepad" },
+        "arquivos do windows" | "windows explorer" | "explorer de arquivos" => { return "explorer" },
+        "calculadora do windows" | "calculadoras" => { return "calculadora" },
+        _ => { return name },
+    }
+}
+
+pub func Option<string> known_site(name: string) {
+    match name {
+        "youtube" | "you tube" | "yt" => { return Some("https://www.youtube.com/") },
+        "youtube music" => { return Some("https://music.youtube.com/") },
+        "gmail" | "g mail" => { return Some("https://mail.google.com/") },
+        "google" => { return Some("https://www.google.com/") },
+        "drive" | "google drive" => { return Some("https://drive.google.com/") },
+        "google docs" => { return Some("https://docs.google.com/") },
+        "google sheets" | "planilhas google" => { return Some("https://sheets.google.com/") },
+        "google agenda" | "google calendar" => { return Some("https://calendar.google.com/") },
+        "github" | "git hub" => { return Some("https://github.com/") },
+        "whatsapp web" | "whats app web" | "whatsapp" => { return Some("https://web.whatsapp.com/") },
+        "telegram web" | "telegram" => { return Some("https://web.telegram.org/") },
+        "discord" => { return Some("https://discord.com/app") },
+        "spotify" => { return Some("https://open.spotify.com/") },
+        "notion" => { return Some("https://www.notion.so/") },
+        "reddit" => { return Some("https://www.reddit.com/") },
+        "twitch" => { return Some("https://www.twitch.tv/") },
+        "netflix" => { return Some("https://www.netflix.com/") },
+        "instagram" => { return Some("https://www.instagram.com/") },
+        "chatgpt" | "chat gpt" => { return Some("https://chatgpt.com/") },
+        "claude" => { return Some("https://claude.ai/") },
+        _ => { return None },
+    }
+}
+
+/// Windows' own apps, by the names people say in pt-BR and English.
+pub func Option<(string, string)> builtin(name: string) {
+    match name {
+        "calculadora" | "calculator" | "calc" => { return Some(("Calculadora", "calc.exe")) },
+        "bloco de notas" | "notepad" | "notas" => { return Some(("Bloco de Notas", "notepad.exe")) },
+        "paint" => { return Some(("Paint", "mspaint.exe")) },
+        "explorador de arquivos" | "explorador" | "arquivos" | "file explorer" | "explorer" => { return Some(("Explorador de Arquivos", "explorer.exe")) },
+        "configurações" | "configuracoes" | "configurações do windows" | "settings" => { return Some(("Configurações", "ms-settings:")) },
+        "terminal" | "prompt de comando" => { return Some(("Terminal", "wt.exe")) },
+        "ferramenta de captura" | "snipping tool" => { return Some(("Captura", "snippingtool.exe")) },
+        "camera" | "câmera" => { return Some(("Câmera", "microsoft.windows.camera:")) },
+        "fotos" | "photos" => { return Some(("Fotos", "ms-photos:")) },
+        "relogio" | "relógio" | "clock" => { return Some(("Relógio", "ms-clock:")) },
+        "edge" | "microsoft edge" => { return Some(("Microsoft Edge", "microsoft-edge:")) },
+        "gerenciador de tarefas" | "task manager" => { return Some(("Gerenciador de Tarefas", "taskmgr.exe")) },
+        _ => { return None },
+    }
+}
+
+
+func Option<string> office_path(display: string, exe: string) {
+    mut folders = ["Microsoft Office\\root\\Office16", "Microsoft Office\\Office16", "Microsoft Office\\Office15"]
+    if display.starts_with("LibreOffice") { folders = ["LibreOffice\\program"] }
+    if display.starts_with("ONLYOFFICE") { folders = ["ONLYOFFICE\\DesktopEditors"] }
+    for variable in ["ProgramFiles", "ProgramFiles(x86)"] {
+        root = env(variable)
+        if root.is_empty() { continue }
+        for dir in folders {
+            path = root + "\\" + dir + "\\" + exe
+            if Fs::stat(path).is_file() { return Some(path) }
+        }
+    }
+    return None
+}
+
+pub func Option<string> site_url(name: string) {
+    known = known_site(name)
+    if !known.is_none() { return known }
+    return history.site(name)
+}
+
+pub func string spoken_base(name: string) {
+    base = without_possessive(name)
+    at = util.last_index(base, " ")
+    if at >= 0 && text.contains(TRAILING_NOISE, text.rest(base, at + 1)) { return trim(base.slice(0, at)) }
+    return base
+}
+
+/// The program to start for a name, with what to show.
+func Option<(string, string)> resolve(given: string) {
+    if text.contains(BROWSER, given) { return Some(default_browser() ?? ("Microsoft Edge", "microsoft-edge:")) }
+    name = app_alias(given)
+    if let Some(o) = office(name) {
+        found = find_installed(o.0.to_lowercase())
+        if !found.is_none() { return found }
+    }
+    own = builtin(name)
+    if !own.is_none() { return own }
+    if !simple_name(name) { return None }
+    return find_installed(name)
+}
+
+/// Resolves a spoken app name: without possessives, and again without a trailing filler word.
+pub func Option<(string, string)> resolve_spoken(given: string) {
+    name = without_possessive(given)
+    if name.is_empty() { return None }
+    found = resolve(name)
+    if !found.is_none() { return found }
+    at = util.last_index(name, " ")
+    if at < 0 { return None }
+    last = text.rest(name, at + 1)
+    if text.contains(TRAILING_NOISE, last) || last.len() <= 1 { return resolve(without_possessive(name.slice(0, at))) }
+    return None
+}
+
+func void shortcuts(dir: string, depth: int, out: Vec<string>) {
+    for e in win32.entries(dir) {
+        path = dir + "\\" + e.0
+        if e.1 {
+            if depth > 0 { shortcuts(path, depth - 1, out) }
+        } else if e.0.to_lowercase().ends_with(".lnk") {
+            out.push(path)
+        }
+    }
+}
+
+func string app_key(s: string) {
+    return join(text.words(safety.fold(s)), " ")
+}
+
+pub func bool simple_name(name: string) {
+    if name.is_empty() || name.byte_len() > 96 { return false }
+    for c in name.chars() {
+        if !text.is_word_char(c) && !" -+&()".contains(c) { return false }
+    }
+    return true
+}
+
+const UNWANTED: Vec<string> = ["uninstall", "desinstal", "remove ", "installer", "setup", "instalador"]
+const SIDE_LINKS: Vec<string> = ["media player", "command prompt", "native tools", "cross tools", "readme", "documentation", "website", "manual", "release notes", "developer shell", "powershell"]
+
+/// A snapshot is read-only once published.
+class AppIndex {
+    entries: Vec<(string, string, string)>
+    exact: Index
+    compact: Index
+    slots: Vec<int>
+    built: int
+
+    AppIndex(items: Vec<(string, string)>) {
+        self.entries = []
+        self.exact = Index::new()
+        self.compact = Index::new()
+        self.slots = []
+        self.built = mono_ms()
+        self.extend(items)
+    }
+
+    void extend(mut self, items: Vec<(string, string)>) {
+        for item in items {
+            key = app_key(item.0)
+            if key.is_empty() || text.holds_any(key, UNWANTED) || self.exact.has(key) { continue }
+            i = self.entries.len()
+            self.exact.place(key)
+            short = key.replace(" ", "")
+            at = self.compact.find(short)
+            if at >= 0 {
+                self.slots[at] = -1
+            } else {
+                self.compact.place(short)
+                self.slots.push(i)
+            }
+            self.entries.push((item.0, item.1, key))
+        }
+    }
+
+    AppIndex copy() {
+        mut items: Vec<(string, string)> = []
+        for e in self.entries { items.push((e.0, e.1)) }
+        mut out = AppIndex::new(items)
+        out.built = self.built
+        return out
+    }
+
+    Option<int> lookup(name: string, partial: bool) {
+        if !simple_name(name) { return None }
+        key = app_key(name)
+        n = key.len()
+        if n < 2 { return None }
+        exact = self.exact.find(key)
+        if exact >= 0 { return Some(exact) }
+        if n < 3 { return None }
+        at = self.compact.find(key.replace(" ", ""))
+        if at >= 0 {
+            slot = self.slots[at]
+            if slot < 0 { return None }
+            return Some(slot)
+        }
+        if !partial { return None }
+        // Avoid choosing between several apps with the same prefix. Never
+        // allow a developer shell or help link to win an abbreviated request.
+        prefix = key + " "
+        needle = " ${key} "
+        suffix = " " + key
+        mut best: Option<int> = None
+        mut rank = 0
+        for i in 0..self.entries.len() {
+            candidate = self.entries[i].2
+            mut score = 0
+            if candidate.starts_with(prefix) {
+                score = 2
+            } else if n >= 4 && (candidate.ends_with(suffix) || candidate.contains(needle)) {
+                score = 1
+            } else {
+                continue
+            }
+            if text.holds_any(candidate, SIDE_LINKS) { continue }
+            if score > rank {
+                rank = score
+                best = Some(i)
+            } else if score == rank {
+                best = None
+            }
+        }
+        return best
+    }
+}
+
+func Option<string> shell_name(item: int, kind: int) {
+    raw = com.get1(item, 5, kind)
+    if raw == 0 { return None }
+    block = CMemory::trusted(raw)
+    mut units = 0
+    while block.get_u16(units * 2) != 0 { units += 1 }
+    value = com.utf16(raw, units)
+    CoTaskMemFree(raw)
+    return Some(value)
+}
+
+func bool package_id(id: string) {
+    guard let Some(parts) = split_once(id, "!") else { return false }
+    if !parts.0.contains("_") || parts.1.is_empty() { return false }
+    for c in id.chars() {
+        if !text.is_ascii_word_char(c) && !"_-.!".contains(c) { return false }
+    }
+    return true
+}
+
+/// Packaged apps such as WhatsApp are often absent from both Start-menu
+/// directories. Only trust AUMIDs returned by Windows, never spoken paths.
+func Vec<(string, string)> packaged_apps() {
+    mut items: Vec<(string, string)> = []
+    if CoInitializeEx(0, 2) < 0 { return items }
+    defer { CoUninitialize() }
+    folder_id = com.guid("1e87508d89c242f08a7e645a0f50ca58")
+    item_iid = com.guid("43826d1ee71842eebc55a1e261c37bfe")
+    handler = com.guid("94f6051928504924aa5ad15e84868039")
+    enum_iid = com.guid("70629033e3634a28a5670db78006e6d7")
+    cell = CMemory::alloc(8)
+    defer { folder_id.free(); item_iid.free(); handler.free(); enum_iid.free(); cell.free() }
+    if SHGetKnownFolderItem(folder_id.address(), 0, 0, item_iid.address(), cell.address()) < 0 { return items }
+    folder = cell.get_ptr(0)
+    defer { com.release(folder) }
+    entries = com.get3(folder, 3, 0, handler.address(), enum_iid.address())
+    if entries == 0 { return items }
+    defer { com.release(entries) }
+    loop {
+        cell.set_i64(0, 0)
+        if com.call3(entries, 3, 1, cell.address(), 0) < 0 { break }
+        item = cell.get_ptr(0)
+        if item == 0 { break }
+        id = shell_name(item, 0x80018001) ?? ""
+        if package_id(id) {
+            if let Some(label) = shell_name(item, 0) { items.push((label, "shell:AppsFolder\\${id}")) }
+        }
+        com.release(item)
+    }
+    return items
+}
+
+func AppIndex scan_apps() {
+    mut links: Vec<string> = []
+    for variable in ["ProgramData", "APPDATA"] {
+        root = env(variable)
+        if !root.is_empty() { shortcuts(root + "\\Microsoft\\Windows\\Start Menu\\Programs", 3, links) }
+    }
+    mut items: Vec<(string, string)> = []
+    for p in links.sorted() { items.push((Path::stem(p), p)) }
+    for key in ["word", "excel", "powerpoint", "outlook", "onenote", "access", "visio", "project", "publisher",
+                "libreoffice", "writer", "libreoffice calc", "impress", "libreoffice draw", "libreoffice base", "libreoffice math", "onlyoffice"] {
+        if let Some(o) = office(key) {
+            if let Some(path) = office_path(o.0, o.1) { items.insert(0, (o.0, path)) }
+        }
+    }
+    return AppIndex::new(items)
+}
+
+mut APPS: Option<AppIndex> = None
+static mut REFRESHING: int = 0
+
+func void refresh(_unused: int) {
+    mut next: AppIndex = AppIndex::new([])
+    if APPS.is_none() {
+        first = scan_apps()
+        APPS = Some(first)
+        next = first.copy()
+    } else {
+        next = scan_apps()
+    }
+    next.extend(packaged_apps())
+    APPS = Some(next)
+    REFRESHING = 0
+}
+
+pub func void warm_apps() {
+    if REFRESHING == 1 { return }
+    REFRESHING = 1
+    _thread = spawn_with(0, refresh)
+}
+
+/// Whether the in-memory catalog knows `name` exactly.
+pub func bool known(name: string) {
+    guard let Some(index) = APPS else { return false }
+    return !index.lookup(name, false).is_none()
+}
+
+func Option<(string, string)> find_installed(name: string) {
+    if APPS.is_none() { APPS = Some(scan_apps()) }
+    guard let Some(index) = APPS else { return None }
+    if mono_ms() - index.built >= 60000 { warm_apps() }
+    guard let Some(i) = index.lookup(name, true) else { return None }
+    e = index.entries[i]
+    return Some((e.0, e.1))
+}
+
+func Option<string> label_of(index: AppIndex, name: string) {
+    guard let Some(i) = index.lookup(name, true) else { return None }
+    return Some(index.entries[i].0)
+}
+
+test "package labels are searchable but ids are not commands" {
+    none: Vec<(string, string)> = []
+    mut index = AppIndex::new(none)
+    target = "shell:AppsFolder\\Example_Publisher!App"
+    index.extend([("Example Desktop", target)])
+    assert index.lookup("ExampleDesktop", false) == Some(0)
+    assert index.entries[0].1 == target
+    assert index.lookup(target, true).is_none()
+    assert package_id("Example_Publisher!App") && !package_id("C:\\x!y")
+}
+
+test "installed index prefers real names and rejects collisions" {
+    mut entries: Vec<(string, string)> = []
+    for name in ["Visual Studio Code", "Code", "Visual Studio Installer", "Visual Studio Preview",
+                 "Desinstalar o Telegram", "Uninstall Browser", "OBS Studio", "OBS Studio Manual",
+                 "Power Tools", "PowerTools", "Editor de vídeo", "Blender 5.3", "Win Tools Command Prompt"] {
+        entries.push((name, name))
+    }
+    index = AppIndex::new(entries)
+    assert label_of(index, "Code") == Some("Code")
+    assert label_of(index, "visualstudiocode") == Some("Visual Studio Code")
+    assert label_of(index, "editor de video") == Some("Editor de vídeo")
+    assert label_of(index, "Power Tools") == Some("Power Tools")
+    assert label_of(index, "powertools") == Some("PowerTools")
+    assert label_of(index, "OBS") == Some("OBS Studio")
+    assert label_of(index, "blender") == Some("Blender 5.3")
+    for invalid in ["visual studio", "powe rtools", "telegram", "browser", "win tools", "vis", "co", "../code", "Code /x", "Code.exe", "code;calc", "C:\\Code", ""] {
+        assert label_of(index, invalid).is_none(), invalid
+    }
+    assert index.lookup("blender", false).is_none()
+}
+
+test "my browser is the default browser" {
+    assert without_possessive("meu navegador") == "navegador"
+    assert without_possessive("o meu navegador") == "navegador"
+    assert text.contains(BROWSER, without_possessive("my browser"))
+    for spoken in ["meu navegador", "o navegador aí", "minha internet", "browser tá"] {
+        found = resolve_spoken(spoken).unwrap()
+        assert !found.0.to_lowercase().contains("media player") && !found.1.to_lowercase().contains("wmplayer"), spoken
+    }
+    for spoken in ["dia", "windows", "player", "ows", "x", "x no", "media"] {
+        if let Some(found) = resolve_spoken(spoken) {
+            name = found.0.to_lowercase()
+            assert !name.contains("media player") && !name.contains("command prompt"), spoken
+        }
+    }
+}

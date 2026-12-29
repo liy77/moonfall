@@ -1,0 +1,347 @@
+// On/off choices that only the agent reads: reactions with emoji, the border around the screen
+// while it acts, notes it may save to Memória by itself, and whether requests go to Histórico.
+// Saved in `prefs.json`.
+import js from @json
+import { max } from @cmp
+import { mono_ms } from @time
+import i18n from "./i18n.mika"
+import live from "./live.mika"
+import platform from "./platform.mika"
+import read from "./json_read.mika"
+import storage from "./storage.mika"
+import util from "./util.mika"
+import win32 from "./win32.mika"
+import { mascot_frame } from "./mascot_frame.mika"
+import { Signals } from "./word_signals.mika"
+
+/// Switch signal, saved key and default. The border starts off.
+func Vec<(string, string, bool)> switches() {
+    return [
+        ("reactions", "reactions", true),
+        ("screenBorder", "screenBorder", false),
+        ("memAuto", "memoryAuto", true),
+        ("journalOn", "history", true),
+        ("mascot", "mascot", true)
+    ]
+}
+
+/// Theme pickers (0..=2): the floating bar, the Ajustes window, and the bar position (0 top, 1 bottom).
+func Vec<string> themes() {
+    return ["pillTheme", "uiTheme", "pillPos"]
+}
+
+class Prefs {
+    values: Vec<bool>
+    themes: Vec<int>
+    /// The monitor the pill opens on: 0 the one under the pointer, -1 the primary, N the Nth.
+    monitor: int
+
+    json archive() {
+        return json {
+            "reactions": self.values[0],
+            "screenBorder": self.values[1],
+            "memoryAuto": self.values[2],
+            "history": self.values[3],
+            "mascot": self.values[4],
+            "pillTheme": self.themes[0],
+            "uiTheme": self.themes[1],
+            "pillPos": self.themes[2],
+            "pillMonitor": self.monitor,
+            "memoryAutoOn": true
+        }
+    }
+}
+
+mut PREFS: Option<Prefs> = None
+
+func Prefs parse(data: json) {
+    mut values: Vec<bool> = []
+    for s in switches() { values.push(read.flag_or(js.at(data, s.1), s.2)) }
+    mut picked: Vec<int> = []
+    for key in themes() { picked.push(util.between(util.int_or(js.at(data, key), 0), 0, 2)) }
+    // Memory used to start off and every save wrote that down: turn it on once for everyone.
+    if !js.has_path(data, "memoryAutoOn") { values[2] = true }
+    return Prefs { values: values, themes: picked, monitor: util.between(util.int_or(js.at(data, "pillMonitor"), 0), -1, 16) }
+}
+
+func void save(prefs: Prefs) {
+    PREFS = Some(prefs)
+    storage.store("prefs.json", js.stringify_pretty(prefs.archive()) + "\n")
+}
+
+func Prefs load() {
+    if let Some(prefs) = PREFS { return prefs }
+    data = js.parse(storage.load("prefs.json"))
+    prefs = parse(data)
+    PREFS = Some(prefs)
+    if js.is_object(data) && !js.has_path(data, "memoryAutoOn") { save(prefs) }
+    return prefs
+}
+
+pub func int pill_pos() {
+    return load().themes[2]
+}
+
+pub func bool mascot() {
+    return load().values[4]
+}
+
+pub func int pill_monitor() {
+    return load().monitor
+}
+
+pub func void set_pill_monitor(value: int) {
+    mut prefs = load()
+    prefs.monitor = util.between(value, -1, 16)
+    save(prefs)
+}
+
+func int switch_at(signal: string) {
+    all = switches()
+    for i in 0..all.len() {
+        if all[i].0 == signal { return i }
+    }
+    return -1
+}
+
+/// Applies a switch or theme by its signal name from code (Luna configuring herself); the tick
+/// then shows it in Ajustes. Returns false for an unknown name.
+pub func bool set_signal(signal: string, value: int) {
+    mut prefs = load()
+    at = switch_at(signal)
+    theme = util.index_of(themes(), signal)
+    if at >= 0 {
+        prefs.values[at] = value != 0
+    } else if theme >= 0 {
+        prefs.themes[theme] = util.between(value, 0, 2)
+    } else {
+        return false
+    }
+    save(prefs)
+    return true
+}
+
+pub func Option<int> signal_value(signal: string) {
+    prefs = load()
+    at = switch_at(signal)
+    if at >= 0 { return Some(util.bit(prefs.values[at])) }
+    theme = util.index_of(themes(), signal)
+    if theme >= 0 { return Some(prefs.themes[theme]) }
+    return None
+}
+
+pub func bool reactions() {
+    return load().values[0]
+}
+
+pub func bool screen_border() {
+    return load().values[1]
+}
+
+pub func bool memory_auto() {
+    return load().values[2]
+}
+
+pub func bool history_on() {
+    return load().values[3]
+}
+
+/// The saved monitor (0 pointer, -1 primary, N) as Ajustes shows it (0, 9, N), and back.
+func int screen_signal(monitor: int) {
+    return monitor < 0 ? 9 : monitor
+}
+
+func int screen_choice(signal: int) {
+    return signal == 9 ? -1 : util.between(signal, 0, 16)
+}
+
+/// How long the pencil keeps writing after a new note appears in the bar.
+const NOTE_MS: int = 4000
+
+/// The picture for a mascot frame: the motion loop, the front gaze, the talking
+/// mouth, then five more gaze sets of 25 pictures each from 256 on.
+func string luna_image(frame: int) {
+    mut name = "motion-" + util.padded(util.between(frame, 0, 191), 3)
+    if frame >= 192 && frame <= 216 {
+        name = "gaze-" + util.padded(frame - 192, 2)
+    } else if frame >= 217 && frame <= 224 {
+        name = "talk-${frame - 217}"
+    } else if frame >= 256 && frame <= 380 {
+        name = "gaze-m${(frame - 256) / 25 + 1}-" + util.padded((frame - 256) % 25, 2)
+    }
+    return "assets/luna/${name}.png"
+}
+
+func int pill_mood(b: Signals) {
+    if b.get_i32("pillMic") == 1 { return 1 }
+    agent = b.get_i32("pillAgent")
+    if agent == 1 { return b.get("pillTitle") == i18n.tr("Pensando…") ? 2 : 3 }
+    if agent == 2 || agent == 4 { return 5 }
+    if agent == 3 { return b.get_i32("pillReact") == 11 ? 5 : 4 }
+    return 0
+}
+
+pub class PrefsHost {
+    loaded: bool
+    shown: Vec<bool>
+    shown_themes: Vec<int>
+    /// The monitor choice and monitor count last shown in Ajustes.
+    screen: int
+    screens: int
+    start: int
+    note: string
+    note_at: int
+
+    PrefsHost() {
+        self.loaded = false
+        self.shown = []
+        self.shown_themes = []
+        self.screen = 0
+        self.screens = 0
+        self.start = mono_ms()
+        self.note = ""
+        self.note_at = 0
+    }
+
+    void sync_screen(mut self, b: Signals) {
+        count = max(win32.monitor_count(), 1)
+        saved = screen_signal(pill_monitor())
+        if self.screens == 0 {
+            b.set_i32("pillScreen", saved)
+            b.set_i32("monitorCount", count)
+            self.screen = saved
+            self.screens = count
+            return
+        }
+        if count != self.screens {
+            b.set_i32("monitorCount", count)
+            self.screens = count
+        }
+        picked = b.get_i32("pillScreen")
+        if picked != self.screen {
+            set_pill_monitor(screen_choice(picked))
+            self.screen = picked
+        } else if saved != self.screen {
+            // Luna moved the pill by voice: Ajustes follows.
+            b.set_i32("pillScreen", saved)
+            self.screen = saved
+        }
+    }
+
+    void animate(b: Signals, pill: bool, welcome: bool) {
+        tick = ((mono_ms() - self.start) / 83) % 32
+        mut mood = 0
+        if pill {
+            mood = pill_mood(b)
+        } else if !welcome {
+            mood = b.get_i32("demoFace")
+        }
+        speaking = pill ? live.speaking() : mood == 6
+        mut gaze: Option<(int, int)> = None
+        if !speaking {
+            sampled = live.luna_gaze(pill)
+            // In the preview, show the motion loop at rest and follow the pointer
+            // with the matching expression while it moves, just like the pill.
+            if (pill && mood == 0) || live.pointer_moving() { gaze = sampled }
+        }
+        at = gaze ?? (0, 0)
+        frame = mascot_frame(true, speaking, mood, tick, !gaze.is_none(), at.0, at.1)
+        sprite = !pill && mood >= 7 && mood < 17 ? "assets/luna/${mood - 7}.png" : luna_image(frame)
+        // Absolute: a picture named by a signal is read from disk as is, not from the UI folder.
+        image = platform.asset(sprite)
+        if b.get("lunaImage") != image { b.set("lunaImage", image) }
+    }
+
+    /// Runs the writing pencil while the bar shows a note ("✎ …").
+    void animate_note(mut self, b: Signals) {
+        mut note = ""
+        for key in ["pillTitle", "pillDetail", "pillLog"] {
+            value = b.get(key)
+            if value.contains("✎") {
+                note = value
+                break
+            }
+        }
+        now = mono_ms()
+        if note != self.note {
+            self.note = note
+            self.note_at = now
+        }
+        elapsed = now - self.note_at
+        noting = !note.is_empty() && elapsed < NOTE_MS
+        b.set_i32("pillNoting", util.bit(noting))
+        if noting { b.set("pencilImage", platform.asset("assets/pencil/${elapsed / 70 % 12}.png")) }
+    }
+
+    pub void tick(mut self, b: Signals) {
+        self.sync_screen(b)
+        mut prefs = load()
+        all = switches()
+        names = themes()
+        if !self.loaded {
+            self.loaded = true
+            for i in 0..all.len() {
+                self.shown.push(prefs.values[i])
+                b.set_i32(all[i].0, util.bit(prefs.values[i]))
+            }
+            for i in 0..names.len() {
+                self.shown_themes.push(prefs.themes[i])
+                b.set_i32(names[i], prefs.themes[i])
+            }
+        }
+        mut changed = false
+        for i in 0..all.len() {
+            on = b.get_i32(all[i].0) != 0
+            if self.shown[i] != on {
+                self.shown[i] = on
+                prefs.values[i] = on
+                changed = true
+            } else if prefs.values[i] != on {
+                self.shown[i] = prefs.values[i]
+                b.set_i32(all[i].0, util.bit(prefs.values[i]))
+            }
+        }
+        for i in 0..names.len() {
+            v = util.between(b.get_i32(names[i]), 0, 2)
+            if self.shown_themes[i] != v {
+                self.shown_themes[i] = v
+                prefs.themes[i] = v
+                changed = true
+            } else if prefs.themes[i] != v {
+                self.shown_themes[i] = prefs.themes[i]
+                b.set_i32(names[i], prefs.themes[i])
+            }
+        }
+        if changed { save(prefs) }
+        screen = b.get_i32("screen")
+        pill = screen == 2 && self.shown[4]
+        mut welcome = false
+        mut preview = false
+        if screen == 1 {
+            tab = b.get_i32("tab")
+            welcome = tab == 15 && self.shown[4] && b.get_i32("chatCount") == 0
+            preview = tab == 14
+        }
+        if pill || welcome || preview { self.animate(b, pill, welcome) }
+        if pill { self.animate_note(b) }
+    }
+}
+
+test "frames_map_to_their_pictures" {
+    assert luna_image(0) == "assets/luna/motion-000.png"
+    assert luna_image(192) == "assets/luna/gaze-00.png"
+    assert luna_image(224) == "assets/luna/talk-7.png"
+    assert luna_image(256) == "assets/luna/gaze-m1-00.png"
+    assert luna_image(380) == "assets/luna/gaze-m5-24.png"
+}
+
+test "saved choices survive a round trip" {
+    prefs = parse(js.parse("{\"reactions\":false,\"memoryAuto\":false,\"memoryAutoOn\":true,\"uiTheme\":7,\"pillMonitor\":-1}"))
+    assert !prefs.values[0] && !prefs.values[2] && prefs.values[4]
+    assert prefs.themes == [0, 2, 0]
+    assert prefs.monitor == -1
+    again = parse(js.parse(js.stringify(prefs.archive())))
+    assert again.values == prefs.values && again.themes == prefs.themes && again.monitor == -1
+    assert parse(js.parse("{\"memoryAuto\":false}")).values[2]
+    assert screen_choice(screen_signal(-1)) == -1
+}

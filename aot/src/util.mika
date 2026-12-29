@@ -1,0 +1,219 @@
+// Small helpers shared by the MoonFall modules.
+import js from @json
+import { min, max } from @cmp
+import { join, to_int } from @std
+import text from "./text.mika"
+
+pub func int between(value: int, low: int, high: int) {
+    return min(max(value, low), high)
+}
+
+pub func int bit(on: bool) {
+    return on ? 1 : 0
+}
+
+/// `value` with leading zeros up to `width` digits.
+pub func string padded(value: int, width: int) {
+    mut out = "${value}"
+    while out.byte_len() < width { out = "0" + out }
+    return out
+}
+
+pub func Vec<string> without(values: Vec<string>, index: int) {
+    mut out: Vec<string> = []
+    for i in 0..values.len() {
+        if i != index { out.push(values[i]) }
+    }
+    return out
+}
+
+pub func Vec<string> drop_all(values: Vec<string>, unwanted: string) {
+    mut out: Vec<string> = []
+    for v in values {
+        if v != unwanted { out.push(v) }
+    }
+    return out
+}
+
+pub func Vec<string> inserted(values: Vec<string>, index: int, value: string) {
+    mut out: Vec<string> = []
+    for i in 0..values.len() {
+        if i == index { out.push(value) }
+        out.push(values[i])
+    }
+    if index >= values.len() { out.push(value) }
+    return out
+}
+
+pub func int index_of(values: Vec<string>, wanted: string) {
+    for i in 0..values.len() {
+        if values[i] == wanted { return i }
+    }
+    return -1
+}
+
+/// `value` without any of the trailing characters in `chars`.
+pub func string trim_end_of(value: string, chars: string) {
+    all = value.chars()
+    mut end = value.byte_len()
+    mut i = all.len() - 1
+    while i >= 0 && chars.contains(all[i]) {
+        end -= all[i].byte_len()
+        i -= 1
+    }
+    return value.slice(0, end)
+}
+
+pub func string trim_start_of(value: string, chars: string) {
+    mut start = 0
+    for c in value.chars() {
+        if !chars.contains(c) { break }
+        start += c.byte_len()
+    }
+    return text.rest(value, start)
+}
+
+pub func bool has_space(value: string) {
+    for c in value.chars() {
+        if text.is_space(c) { return true }
+    }
+    return false
+}
+
+/// The first character in capitals, the rest as it is.
+pub func string capitalized(value: string) {
+    all = value.chars()
+    if all.is_empty() { return value }
+    return all[0].to_uppercase() + text.rest(value, all[0].byte_len())
+}
+
+/// How many times `piece` occurs in `value`, without overlaps.
+pub func int occurrences(value: string, piece: string) {
+    if piece.is_empty() { return 0 }
+    mut count = 0
+    mut rest = value
+    while true {
+        at = rest.find(piece)
+        if at < 0 { break }
+        count += 1
+        rest = text.rest(rest, at + piece.byte_len())
+    }
+    return count
+}
+
+pub func bool is_number(value: json) {
+    encoded = js.stringify(value)
+    lead = encoded.byte_at(0)
+    return lead == 45 || (lead >= 48 && lead <= 57)
+}
+
+pub func Option<int> int_of(value: json) {
+    encoded = js.stringify(value)
+    digits = encoded.starts_with("-") ? text.rest(encoded, 1) : encoded
+    if !text.all_digits(digits) { return None }
+    return to_int(encoded)
+}
+
+pub func int int_or(value: json, fallback: int) {
+    return int_of(value) ?? fallback
+}
+
+pub func string joined_lines(values: Vec<string>) {
+    return join(values, "\n")
+}
+
+/// The byte offset of the last `piece` in `value`, or -1.
+pub func int last_index(value: string, piece: string) {
+    n = piece.byte_len()
+    if n == 0 { return -1 }
+    lead = piece.byte_at(0)
+    mut i = value.byte_len() - n
+    while i >= 0 {
+        if value.byte_at(i) == lead && value.slice(i, i + n) == piece { return i }
+        i -= 1
+    }
+    return -1
+}
+
+pub func string replace_first(value: string, old: string, new: string) {
+    at = value.find(old)
+    if at < 0 { return value }
+    return value.slice(0, at) + new + text.rest(value, at + old.byte_len())
+}
+
+/// The text between the first `open` and the next `close`, or empty.
+pub func string inside(value: string, open: string, close: string) {
+    at = value.find(open)
+    if at < 0 { return "" }
+    tail = text.rest(value, at + open.byte_len())
+    end = tail.find(close)
+    if end < 0 { return "" }
+    return tail.slice(0, end)
+}
+
+pub func bool starts_with_any(value: string, prefixes: Vec<string>) {
+    for p in prefixes {
+        if value.starts_with(p) { return true }
+    }
+    return false
+}
+
+/// What follows the first of `prefixes` that `value` starts with.
+pub func Option<string> after_any(value: string, prefixes: Vec<string>) {
+    for p in prefixes {
+        if value.starts_with(p) { return Some(text.rest(value, p.byte_len())) }
+    }
+    return None
+}
+
+/// What precedes the first of `suffixes` that `value` ends with.
+pub func Option<string> before_any(value: string, suffixes: Vec<string>) {
+    for s in suffixes {
+        if value.ends_with(s) { return Some(value.slice(0, value.byte_len() - s.byte_len())) }
+    }
+    return None
+}
+
+/// `value` without every repetition of `piece` at its start.
+pub func string drop_leading(value: string, piece: string) {
+    mut out = value
+    while !piece.is_empty() && out.starts_with(piece) { out = text.rest(out, piece.byte_len()) }
+    return out
+}
+
+/// `value` without every repetition of `piece` at its end.
+pub func string drop_trailing(value: string, piece: string) {
+    mut out = value
+    while !piece.is_empty() && out.ends_with(piece) { out = out.slice(0, out.byte_len() - piece.byte_len()) }
+    return out
+}
+
+/// Whether any of `values` is one of `wanted`.
+pub func bool any_of(values: Vec<string>, wanted: Vec<string>) {
+    for v in values {
+        if text.contains(wanted, v) { return true }
+    }
+    return false
+}
+
+/// The text before the first `piece`, or all of it.
+pub func string head(value: string, piece: string) {
+    at = value.find(piece)
+    return at < 0 ? value : value.slice(0, at)
+}
+
+test "shared helpers" {
+    assert last_index("a{b}c}", "}") == 5
+    assert replace_first("aaa", "a", "b") == "baa"
+    assert inside("<t>x</t>", "<t>", "</t>") == "x"
+    assert padded(7, 3) == "007"
+    assert without(["a", "b", "c"], 1) == ["a", "c"]
+    assert trim_end_of("oi!?.", "!?.") == "oi"
+    assert trim_start_of("##oi", "#") == "oi"
+    assert capitalized("égua") == "Égua"
+    assert occurrences("aaaa", "aa") == 2
+    data = js.parse("{\"n\":-4,\"f\":1.5,\"s\":\"2\"}")
+    assert int_of(data["n"]) == Some(-4)
+    assert int_of(data["f"]).is_none()
+    assert int_or(data["s"], 9) == 9
+}

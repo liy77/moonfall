@@ -1,0 +1,155 @@
+// First pairing is interactive. Only a pinned device may reconnect automatically.
+// The native library exposes QUIC sockets, but not the host's QuicPeer invite/relay protocol.
+import { CMemory } from @c
+import { Buffer } from @buffer
+import { Fs } from @fs
+import { trim } from @std
+import { mono_ms } from @time
+import { utf8_from_bytes } from @text_data
+import storage from "./storage.mika"
+import win from "./win32.mika"
+import { Signals } from "./word_signals.mika"
+
+#[link(name = "crypt32")]
+extern "system" {
+    func i32 CryptProtectData(input: *mut void, description: *const u16, extra: *mut void, reserved: *mut void, prompt: *mut void, flags: u32, output: *mut void);
+    func i32 CryptUnprotectData(input: *mut void, description: *mut void, extra: *mut void, reserved: *mut void, prompt: *mut void, flags: u32, output: *mut void);
+}
+#[link(name = "kernel32")]
+extern "system" { func isize LocalFree(memory: isize); }
+
+/// Windows DATA_BLOB has a 32-bit size, four padding bytes, then a pointer on x64.
+func Option<Vec<int>> convert(bytes: Vec<int>, seal: bool) {
+    if bytes.is_empty() || bytes.len() > 8192 { return None }
+    data = CMemory::alloc(bytes.len())
+    for i in 0..bytes.len() { data.set_u8(i,bytes[i]) }
+    input = CMemory::alloc(16)
+    output = CMemory::alloc(16)
+    input.set_u32(0,bytes.len())
+    input.set_ptr(8,data.address())
+    ok = seal ? CryptProtectData(input.address(),0,0,0,0,1,output.address()) : CryptUnprotectData(input.address(),0,0,0,0,1,output.address())
+    address = output.get_ptr(8)
+    size = output.get_u32(0)
+    for i in 0..bytes.len() { data.set_u8(i,0) }
+    data.free(); input.free(); output.free()
+    if ok == 0 || address == 0 { return None }
+    memory = CMemory::trusted(address)
+    mut copy: Vec<int> = []
+    for i in 0..size { copy.push(memory.get_u8(i)); memory.set_u8(i,0) }
+    LocalFree(address)
+    return Some(copy)
+}
+
+func string path() { return storage.file("peer.dpapi") }
+
+func Option<(string,string)> saved_pair() {
+    data = Fs::read_bytes(path(),16384)
+    if !data.valid() { return None }
+    mut bytes: Vec<int> = []
+    for i in 0..data.length() { bytes.push(data.get(i)) }
+    data.free()
+    guard let Some(opened) = convert(bytes,false) else { return None }
+    guard let Ok(saved) = utf8_from_bytes(opened) else { return None }
+    at = saved.find(":")
+    if at < 0 { return None }
+    return Some((saved.slice(0,at),saved.slice(at+1,saved.byte_len())))
+}
+
+pub class Link {
+    listener: Option<int>
+    key: string
+    pin: string
+    pending: string
+    invite: string
+    retry: Option<int>
+
+    Link() {
+        self.listener = None; self.key = ""; self.pin = ""; self.pending = ""; self.invite = ""; self.retry = None
+    }
+
+    pub void close(mut self, b: Signals) {
+        self.listener = None
+        self.pending = ""; self.invite = ""; self.key = ""; self.pin = ""
+        b.set("peerCode","")
+        b.set_i32("peerStep",0)
+    }
+
+    pub void show(mut self, b: Signals) {
+        self.close(b)
+        b.set_i32("peerPaired",0)
+        if let Some(pair) = saved_pair() { self.key = pair.0; self.pin = pair.1 }
+        if self.pin.is_empty() { b.set("peerStatus","Primeira conexão · use a mesma rede Wi-Fi") }
+        else {
+            b.set_i32("peerPaired",1)
+            b.set("peerCode",self.pin)
+            b.set("peerStatus","iPhone pareado · conexão direta ou retransmissão criptografada")
+        }
+        b.set_i32("peerStep",1)
+    }
+
+    pub bool ready() {
+        mut elapsed = true
+        if let Some(at) = self.retry { elapsed = at <= mono_ms() }
+        return self.listener.is_none() && !self.pin.is_empty() && elapsed
+    }
+
+    pub void start(mut self, b: Signals, data: Vec<int>) {
+        if !self.listener.is_none() { return }
+        self.retry = Some(mono_ms()+15000)
+        // No replacement protocol is invented for QuicPeer::listen/secret.
+        b.set("peerStatus","Não foi possível compartilhar. O limite é 2 MB por troca.")
+    }
+
+    pub void approve(mut self, b: Signals) {
+        if !same_phone(self.pending,b.get("peerIdentity")) {
+            b.set("peerStatus","O ID não confere. Copie o ID público do iPhone e tente novamente.")
+            return
+        }
+        // QuicPeer::approve is unavailable; an ID match alone never creates a pairing.
+    }
+
+    pub void copy() {
+        if !self.invite.is_empty() { win.copy_text(self.invite) }
+    }
+
+    pub void forget(mut self, b: Signals) {
+        self.close(b)
+        b.set("peerIdentity","")
+        b.set_i32("peerPaired",0)
+        if Fs::exists(path()) && Fs::remove_file(path()) != 0 { b.set("peerStatus","Não consegui remover o pareamento.") }
+        else { b.set("peerStatus","Pareamento removido deste PC.") }
+        b.set_i32("peerStep",1)
+    }
+
+    pub Option<Vec<int>> poll(mut self, b: Signals) { return None }
+    pub void tick(mut self, b: Signals) { _received = self.poll(b) }
+}
+
+func bool same_phone(actual: string, entered: string) {
+    if actual.byte_len() != 64 { return false }
+    for i in 0..actual.byte_len() {
+        c = actual.byte_at(i)
+        if !((c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)) { return false }
+    }
+    return actual.to_lowercase() == trim(entered).to_lowercase()
+}
+
+test "pairing_requires_the_full_phone_id" {
+    mut id = ""
+    repeat 64 { id += "a" }
+    mut different = ""
+    repeat 64 { different += "b" }
+    assert same_phone(id,id)
+    assert !same_phone(id,id.slice(1,id.byte_len()))
+    assert !same_phone(id,different)
+    assert !same_phone("","")
+}
+
+test "windows_pairing_vault_round_trip" {
+    bytes = [97,98,99,58,100,101,102]
+    sealed = convert(bytes,true).unwrap()
+    assert sealed != bytes
+    assert convert(sealed,false).unwrap() == bytes
+    empty: Vec<int> = []
+    assert convert(empty,true).is_none()
+}

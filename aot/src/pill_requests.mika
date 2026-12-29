@@ -3,6 +3,7 @@ import { Signals } from "./word_signals.mika"
 import { Outcome } from "./fastpath.mika"
 import { Ending } from "./journal.mika"
 import { trim } from @std
+import call from "./call.mika"
 import context from "./context.mika"
 import controls from "./controls.mika"
 import cursor from "./cursor.mika"
@@ -75,6 +76,7 @@ pub func void route(b: Signals, request: string) {
             reply = i18n.tr(reason)
             // Never write the refused sensitive text to history.
             journal.record("", Ending::Failed, reply)
+            call.heard("[redacted]", reply)
             speech.speak(reply)
             tray.notice(b, reply)
         },

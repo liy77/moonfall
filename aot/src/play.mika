@@ -1,0 +1,675 @@
+// Plays rhythm games (osu!, osu!mania and the like) from what is on the screen: a thread of its
+// own takes every frame, `rhythm` works out when each note is due, and the mouse and the keys go
+// to the game at that moment. No model is asked while a song runs.
+// Notices: THIRD_PARTY_LICENSES.txt.
+import { CMemory } from @c
+import { Fs } from @fs
+import js from @json
+import { Path } from @path
+import { env, split_words } from @std
+import { spawn_with } from @sync
+import { System } from @system
+import { sleep_ms } from @time
+import capture from "./capture.mika"
+import { Stream } from "./capture.mika"
+import cursor from "./cursor.mika"
+import { Game } from "./intent.mika"
+import live from "./live.mika"
+import o from "./overlay.mika"
+import obj from "./obj.mika"
+import read from "./json_read.mika"
+import rhythm from "./rhythm.mika"
+import { Grey, Lanes, Rings } from "./rhythm.mika"
+import storage from "./storage.mika"
+import text from "./text.mika"
+import uia from "./uia.mika"
+import util from "./util.mika"
+
+#[link(name = "winmm")]
+extern "system" {
+    func u32 timeBeginPeriod(ms: u32);
+    func u32 timeEndPeriod(ms: u32);
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    func isize GetCurrentThread();
+    func i32 SetThreadPriority(thread: isize, priority: i32);
+    func i32 QueryPerformanceCounter(count: *mut i64);
+    func i32 QueryPerformanceFrequency(rate: *mut i64);
+    func i32 SwitchToThread();
+}
+
+const KNOWN: Vec<string> = [
+    "joga", "jogar", "jogue", "jogando", "play", "osu", "mania", "standard", "o", "a", "e", "no", "na", "do", "da", "de", "essa", "esse", "isso", "this", "the",
+    "musica", "song", "mapa", "map", "beatmap", "fase", "jogo", "game", "pra", "para", "mim", "for", "me", "ai", "agora", "now", "com", "with", "usando",
+    "as", "teclas", "keys", "and", "mouse", "clique", "clicando", "voce", "pode", "luna", "in", "on",
+]
+
+/// "joga osu", "joga essa no osu com z e x", "play osu mania with d f j k", without accents and
+/// capitals. None when the request asks for more than playing.
+pub func Option<Game> asked(words: Vec<string>) {
+    if !util.any_of(words, ["joga", "jogar", "jogue", "play"]) { return None }
+    mut osu = false
+    mut at = words.len()
+    for i in 0..words.len() {
+        if util.trim_end_of(words[i], "!") == "osu" { osu = true }
+        if at == words.len() && text.contains(["com", "with", "usando"], words[i]) { at = i }
+    }
+    if !osu { return None }
+    mut keys: Vec<string> = []
+    for i in 0..words.len() {
+        w = words[i]
+        one = w.byte_len() == 1
+        if i >= at && one && !text.contains(["e", "a", "o"], w) { keys.push(w) }
+        if !text.contains(KNOWN, util.trim_end_of(w, "!")) && !(i > at && one) { return None }
+    }
+    if text.contains(words, "mania") {
+        if keys.len() >= 2 { return Some(Game::Lanes(keys)) }
+        return Some(Game::Lanes(["d", "f", "j", "k"]))
+    }
+    if keys.is_empty() && !util.any_of(words, ["mouse", "clique", "clicando"]) { return Some(Game::Rings(["z", "x"])) }
+    return Some(Game::Rings(keys))
+}
+
+static mut ACTIVE: int = 0
+static mut STOP: int = 0
+static mut SEEN: int = 0
+static mut HALTS: int = 0
+mut REPORT: Option<(string, string)> = None
+
+pub func bool active() {
+    return ACTIVE == 1
+}
+
+/// Notes found since the game started.
+pub func int seen() {
+    return SEEN
+}
+
+pub func void stop() {
+    STOP = 1
+}
+
+func bool stopped() {
+    return STOP == 1 || live.halts() != HALTS
+}
+
+/// How the last game went, once.
+pub func Option<(string, string)> take_report() {
+    out = REPORT
+    REPORT = None
+    return out
+}
+
+class Start {
+    hwnd: int
+    game: Game
+}
+
+func void runner(s: Start) {
+    defer { ACTIVE = 0 }
+    out = play(s.hwnd, s.game)
+    REPORT = Some(report(out.1, out.0))
+}
+
+/// Plays in the window `hwnd` until the song is over, the person stops it, or the window is no
+/// longer in front.
+pub func Result<bool, string> start(given: int, game: Game) {
+    hwnd = uia.root(given)
+    if hwnd == 0 || !uia.is_window(hwnd) { return Err("Não achei a janela do jogo.") }
+    if ACTIVE == 1 { return Err("Já estou jogando.") }
+    ACTIVE = 1
+    STOP = 0
+    SEEN = 0
+    HALTS = live.halts()
+    _thread = spawn_with(Start { hwnd: hwnd, game: game }, runner)
+    return Ok(true)
+}
+
+/// Presses this much before the note is due: the way of a press into the game.
+const EARLY: float = 0.006
+/// A song may have a long beginning, and the person may still be choosing it.
+const INTRO: float = 60.0
+/// Quiet for so long after the last note: the song is over. Breaks are shorter.
+const BREAK: float = 16.0
+const LONGEST: float = 900.0
+const TAU: float = 6.283185307179586
+
+enum Ended { Stopped, OtherWindow, Over, NothingSeen, Blind }
+
+func (string, string) report(ended: Ended, notes: int) {
+    match ended {
+        Ended::Blind => { return ("Não consigo ver o jogo", "Deixe o jogo em janela ou em tela cheia sem borda.") },
+        Ended::NothingSeen => { return ("Nenhuma nota apareceu", "Comece a música e me peça de novo.") },
+        Ended::OtherWindow => {
+            if notes == 0 { return ("Parei de jogar", "Outra janela veio para a frente.") }
+            return ("Parei de jogar", "♪ ${notes}")
+        },
+        Ended::Over => { return ("Música terminada", "♪ ${notes}") },
+        Ended::Stopped => { return ("Parei de jogar", "♪ ${notes}") },
+    }
+}
+
+static mut CLOCK_CELL: int = 0
+static mut CLOCK_START: int = 0
+static mut CLOCK_RATE: int = 1
+
+/// Seconds on a clock that all times here share.
+func float clock() {
+    if CLOCK_CELL == 0 {
+        cell = CMemory::alloc(8)
+        CLOCK_CELL = cell.address()
+        QueryPerformanceFrequency(CLOCK_CELL)
+        CLOCK_RATE = o.most(cell.get_i64(0), 1)
+        QueryPerformanceCounter(CLOCK_CELL)
+        CLOCK_START = cell.get_i64(0)
+    }
+    QueryPerformanceCounter(CLOCK_CELL)
+    return o.real(CMemory::trusted(CLOCK_CELL).get_i64(0) - CLOCK_START) / o.real(CLOCK_RATE)
+}
+
+func void nap(seconds: float) {
+    if seconds <= 0.0 { return }
+    ms = (seconds * 1000.0) as int
+    if ms > 0 { sleep_ms(ms) } else { SwitchToThread() }
+}
+
+/// Sleeps up to shortly before `until` and spins the rest: a sleep alone wakes up too late.
+func void wait_until(until: float) {
+    left = until - clock() - 0.0015
+    if left >= 0.001 { nap(left) }
+    while clock() < until { SwitchToThread() }
+}
+
+func int apart(a: int, b: int) {
+    return a > b ? a - b : b - a
+}
+
+/// The mouse and the keys of one game.
+class Hands {
+    keys: Vec<int>
+    held: Vec<bool>
+    placed: Option<(int, int)>
+
+    Hands(names: Vec<string>) {
+        mut keys: Vec<int> = []
+        for n in names {
+            if let Some(vk) = uia.vk_for(n) { keys.push(vk) }
+        }
+        if keys.is_empty() { keys.push(0) }
+        mut held: Vec<bool> = []
+        for _ in keys { held.push(false) }
+        self.keys = keys
+        self.held = held
+        self.placed = None
+    }
+
+    bool holds() {
+        for h in self.held { if h { return true } }
+        return false
+    }
+
+    void set(mut self, i: int, down: bool) {
+        if i < 0 || i >= self.keys.len() { return }
+        if self.held[i] != down {
+            self.held[i] = down
+            uia.quick_press(self.keys[i], down)
+        }
+    }
+
+    void let_go(mut self) {
+        for i in 0..self.keys.len() { self.set(i, false) }
+    }
+
+    /// Moves the pointer. When the person has taken the mouse, waits until they leave it alone.
+    void aim(mut self, x: int, y: int) {
+        if let Some(p) = self.placed {
+            mut n = cursor.pointer()
+            // Our own last move may still be on its way.
+            mut looks = 0
+            while o.most(apart(n.0, p.0), apart(n.1, p.1)) > 60 && looks < 5 {
+                nap(0.001)
+                n = cursor.pointer()
+                looks += 1
+            }
+            if o.most(apart(n.0, p.0), apart(n.1, p.1)) > 60 {
+                self.let_go()
+                mut still = clock()
+                while clock() - still < 0.5 && !stopped() && !uia.escape_pressed() {
+                    nap(0.02)
+                    now = cursor.pointer()
+                    if now.0 != n.0 || now.1 != n.1 {
+                        still = clock()
+                        n = now
+                    }
+                }
+                self.placed = None
+                return
+            }
+            if p.0 == x && p.1 == y { return }
+        }
+        uia.quick_aim(x, y)
+        self.placed = Some((x, y))
+    }
+}
+
+/// The window in front and the title of the game's, asked on a thread of their own.
+class Front {
+    game: int
+    window: int
+    title: string
+    open: bool
+}
+
+func void watch_front(given: Front) {
+    mut f = given
+    while f.open {
+        w = uia.root(uia.foreground())
+        t = uia.window_title(f.game)
+        f.window = w
+        f.title = t
+        sleep_ms(30)
+    }
+}
+
+/// Looks now and then whether to go on.
+class Watch {
+    hwnd: int
+    front: Front
+    checked: float
+    until: float
+
+    Option<Ended> over(mut self, now: float) {
+        if stopped() { return Some(Ended::Stopped) }
+        if now - self.checked < 0.03 { return None }
+        self.checked = now
+        if uia.escape_pressed() || now > self.until { return Some(Ended::Stopped) }
+        if self.front.window != self.hwnd { return Some(Ended::OtherWindow) }
+        return None
+    }
+}
+
+class Eyes {
+    hwnd: int
+    area: (int, int, int, int)
+    checked: float
+    stream: Stream
+
+    static Option<Eyes> open(hwnd: int) {
+        guard let Some(area) = uia.client_area(hwnd) else { return None }
+        guard let Some(stream) = Stream::open(((area.0 + area.2) / 2, (area.1 + area.3) / 2)) else { return None }
+        return Some(Eyes { hwnd: hwnd, area: area, checked: clock(), stream: stream })
+    }
+
+    /// When the next frame was shown, once it is in `out`. None until there is a new one.
+    Option<float> next(mut self, out: Grey) {
+        if clock() - self.checked > 0.25 {
+            self.checked = clock()
+            self.area = uia.client_area(self.hwnd) ?? self.area
+        }
+        mut s = self.stream
+        guard let Some(age) = s.next(self.area) else { return None }
+        guard let Some(pixels) = s.pixels else { return None }
+        shown = clock() - age
+        mut g = out
+        g.fill(pixels.address(), s.width, s.height)
+        return Some(shown)
+    }
+}
+
+func (int, Ended) play(hwnd: int, game: Game) {
+    uia.init_thread()
+    timeBeginPeriod(1)
+    SetThreadPriority(GetCurrentThread(), 15)
+    // Luna's own windows would hide notes.
+    hidden = capture.hide_own()
+    defer { capture.show_own(hidden); timeEndPeriod(1) }
+    uia.activate(hwnd)
+    // The pill gives the front back.
+    begin = clock()
+    while uia.root(uia.foreground()) != hwnd && clock() - begin < 3.0 { nap(0.03) }
+    guard let Some(eyes) = Eyes::open(hwnd) else { return (0, Ended::Blind) }
+    defer { mut s = eyes.stream; s.close() }
+    front = Front { game: hwnd, window: hwnd, title: uia.window_title(hwnd), open: true }
+    _thread = spawn_with(front, watch_front)
+    defer { mut f = front; f.open = false }
+    watch = Watch { hwnd: hwnd, front: front, checked: 0.0, until: clock() + LONGEST }
+    match game {
+        Game::Rings(keys) => {
+            mut hands = Hands::new(keys)
+            out = play_rings(eyes, hands, watch)
+            hands.let_go()
+            return out
+        },
+        Game::Lanes(keys) => {
+            mut hands = Hands::new(keys)
+            out = play_lanes(eyes, hands, watch, keys.len())
+            hands.let_go()
+            return out
+        },
+    }
+}
+
+/// Circle size and ring speed of songs played before, by window title.
+class Songs {
+    list: Vec<(string, float, float)>
+
+    static Songs load() {
+        mut list: Vec<(string, float, float)> = []
+        data = js.parse(storage.load("rhythm.json"))
+        if js.is_object(data) {
+            for k in js.keys_of(data) {
+                pair = read.elements(data[k])
+                if pair.len() == 2 {
+                    list.push((k, obj.float_of(pair[0]) ?? 0.0, obj.float_of(pair[1]) ?? 0.0))
+                }
+            }
+        }
+        return Songs { list: list }
+    }
+
+    Option<(float, float)> get(title: string) {
+        for s in self.list {
+            if s.0 == title { return Some((s.1, s.2)) }
+        }
+        return None
+    }
+
+    void learn(mut self, title: string, rings: Rings) {
+        if !rings.settled() || title.is_empty() { return }
+        mut kept: Vec<(string, float, float)> = []
+        if self.list.len() < 500 {
+            for s in self.list { if s.0 != title { kept.push(s) } }
+        }
+        kept.push((title, rings.radius, rings.speed))
+        self.list = kept
+        mut pairs: Vec<string> = []
+        for s in kept { pairs.push(obj.pair(s.0, "[${s.1},${s.2}]")) }
+        _saved = storage.store("rhythm.json", obj.wrap_object(pairs))
+    }
+}
+
+static mut TRACE: int = -1
+
+func bool tracing() {
+    if TRACE < 0 { TRACE = util.bit(!env("MOONFALL_PLAY_TRACE").is_empty()) }
+    return TRACE == 1
+}
+
+/// `MOONFALL_PLAY_TRACE=1` writes how a game went to moonfall-play.log in the temp folder.
+func void trace(line: string) {
+    _ok = Fs::append_text(Path::join(System::temp_directory(), "moonfall-play.log"), line + "\n")
+}
+
+class RingPlayer {
+    rings: Rings
+    hands: Hands
+    left: int
+    top: int
+    side: float
+    notes: int
+    key: int
+    /// The note the pointer is on its way to.
+    target: int
+    moved: float
+    angle: float
+    turned: float
+    ball: (float, float)
+
+    void go(mut self, x: float, y: float) {
+        self.hands.aim(o.rounded(x + o.real(self.left)), o.rounded(y + o.real(self.top)))
+    }
+
+    /// Between two frames: aims at the next note, presses it when due, and turns the spinner.
+    void act(mut self) {
+        loop {
+            now = clock()
+            next = self.rings.next()
+            mut wait = 9.0
+            if let Some(n) = next {
+                wait = n.due - EARLY - now
+                if wait < -0.09 {
+                    if tracing() { trace("${now} late ${n.id} due ${n.due}") }
+                    self.rings.skip(n.id)
+                    continue
+                }
+            }
+            // A button must be up for a moment before it can be pressed again.
+            if self.hands.holds() && ((wait < 0.03 && self.hands.keys.len() == 1) || now - self.moved > 0.25) {
+                self.hands.let_go()
+            }
+            reach = self.hands.holds() ? 0.05 : 0.35
+            mut aimed = false
+            if let Some(n) = next {
+                if wait < reach {
+                    if self.target != n.id {
+                        self.target = n.id
+                        self.rings.leave_slider()
+                    }
+                    self.go(n.x, n.y)
+                    aimed = true
+                }
+            }
+            if !aimed && wait > 0.25 {
+                if let Some(s) = self.rings.spin {
+                    if now < s.2 {
+                        if !self.hands.holds() {
+                            if tracing() { trace("${now} spin") }
+                            self.hands.set(self.key, true)
+                        }
+                        self.moved = now
+                        self.angle += o.low(now - self.turned, 0.03) * TAU * 7.0
+                        self.turned = now
+                        r = 0.1 * self.side
+                        self.go(s.0 + r * self.angle.cos(), s.1 + r * self.angle.sin())
+                        return
+                    }
+                }
+            }
+            guard let Some(n) = next else { return }
+            if wait > 0.016 { return }
+            if wait > 0.0 {
+                wait_until(n.due - EARLY)
+                continue
+            }
+            before = self.key
+            self.key = (self.key + 1) % self.hands.keys.len()
+            self.hands.set(self.key, false)
+            self.hands.set(self.key, true)
+            if before != self.key { self.hands.set(before, false) }
+            if tracing() { trace("${now} press ${n.id} due ${n.due}") }
+            self.rings.pressed(n.id, now)
+            self.notes += 1
+            self.moved = now
+            self.ball = (n.x, n.y)
+        }
+    }
+
+    /// Follows the ball of a slider whose button is held.
+    void follow(mut self, t: float, g: Grey) {
+        if !self.hands.holds() { return }
+        guard let Some(began) = rhythm.began(self.rings) else { return }
+        guard let Some(b) = rhythm.ball(self.rings, t, g) else { return }
+        r = self.rings.size()
+        if o.high((b.0 - self.ball.0).abs(), (b.1 - self.ball.1).abs()) > 0.12 * r {
+            self.ball = b
+            self.moved = t
+        }
+        if o.high((b.0 - began.0).abs(), (b.1 - began.1).abs()) > 0.25 * r {
+            // The frame is a little old already.
+            v = rhythm.pace(self.rings)
+            self.go(b.0 + v.0 * 0.03, b.1 + v.1 * 0.03)
+        }
+    }
+}
+
+func (int, Ended) play_rings(given: Eyes, hands: Hands, watching: Watch) {
+    mut eyes = given
+    mut watch = watching
+    mut songs = Songs::load()
+    mut title = watch.front.title
+    mut p = RingPlayer {
+        rings: Rings::new(songs.get(title)),
+        hands: hands,
+        left: 0,
+        top: 0,
+        side: 0.0,
+        notes: 0,
+        key: 0,
+        target: 0,
+        moved: 0.0,
+        angle: 0.0,
+        turned: 0.0,
+        ball: (0.0, 0.0),
+    }
+    mut g = Grey::new()
+    defer {
+        g.close()
+        p.rings.close()
+    }
+    mut quiet = clock()
+    mut asked_at = quiet
+    mut last = quiet
+    begin = quiet
+    mut frames = 0
+    loop {
+        p.act()
+        now = clock()
+        mut ended = watch.over(now)
+        if ended.is_none() {
+            if p.notes > 0 && now - quiet > BREAK {
+                ended = Some(Ended::Over)
+            } else if now - quiet > INTRO {
+                ended = Some(frames == 0 ? Ended::Blind : Ended::NothingSeen)
+            }
+        }
+        if let Some(why) = ended {
+            songs.learn(title, p.rings)
+            if tracing() { trace("rings: ${p.notes} notes, ${o.real(frames) / o.high(now - begin, 0.001)} frames/s") }
+            return (p.notes, why)
+        }
+        guard let Some(t) = eyes.next(g) else {
+            nap(0.0008)
+            continue
+        }
+        frames += 1
+        if t - last > 0.045 && tracing() { trace("${t} gap of ${(t - last) * 1000.0} ms") }
+        last = t
+        area = eyes.area
+        p.left = area.0
+        p.top = area.1
+        p.side = o.real(o.least(area.2 - area.0, area.3 - area.1))
+        p.rings.feed(t, g)
+        p.follow(t, g)
+        if p.notes > 0 { SEEN = p.notes }
+        mut busy = !p.rings.next().is_none()
+        if let Some(s) = p.rings.spin {
+            if t < s.2 { busy = true }
+        }
+        if busy {
+            quiet = t
+        } else if t - asked_at > 0.5 {
+            // The title names the song once it has loaded; a new song has its own size and speed.
+            asked_at = t
+            shown = watch.front.title
+            if shown != title {
+                songs.learn(title, p.rings)
+                title = shown
+                p.rings.close()
+                p.rings = Rings::new(songs.get(title))
+            }
+        }
+    }
+}
+
+func (int, Ended) play_lanes(given: Eyes, holding: Hands, watching: Watch, count: int) {
+    mut eyes = given
+    mut hands = holding
+    mut watch = watching
+    mut lanes = Lanes::new(count)
+    mut g = Grey::new()
+    defer {
+        g.close()
+        lanes.close()
+    }
+    // What each lane holds: the note, and when to let go of a short one.
+    mut until: Vec<Option<(int, float)>> = []
+    repeat count { until.push(None) }
+    mut notes = 0
+    mut quiet = clock()
+    mut frames = 0
+    loop {
+        // What is due between two frames.
+        loop {
+            now = clock()
+            coming = lanes.coming()
+            for lane in 0..count {
+                guard let Some(held) = until[lane] else { continue }
+                mut next = 1.0e300
+                for n in coming {
+                    if n.lane == lane {
+                        next = n.due - EARLY - 0.03
+                        break
+                    }
+                }
+                mut end = held.1
+                if let Some(e) = lanes.end_of(held.0) { end = e - EARLY }
+                if now >= o.low(end, next) {
+                    hands.set(lane, false)
+                    until[lane] = None
+                }
+            }
+            if coming.is_empty() { break }
+            n = coming[0]
+            wait = n.due - EARLY - now
+            if wait < -0.09 {
+                lanes.pressed(n.id)
+                continue
+            }
+            if wait > 0.012 { break }
+            if wait > 0.0 {
+                wait_until(n.due - EARLY)
+                continue
+            }
+            hands.set(n.lane, false)
+            hands.set(n.lane, true)
+            until[n.lane] = Some((n.id, now + 0.045))
+            lanes.pressed(n.id)
+            notes += 1
+            SEEN = notes
+        }
+        now = clock()
+        if let Some(why) = watch.over(now) { return (notes, why) }
+        if now - quiet > (notes > 0 ? BREAK : INTRO) {
+            if notes > 0 { return (notes, Ended::Over) }
+            return (notes, frames == 0 ? Ended::Blind : Ended::NothingSeen)
+        }
+        guard let Some(t) = eyes.next(g) else {
+            nap(0.0008)
+            continue
+        }
+        frames += 1
+        lanes.feed(t, g)
+        if !lanes.coming().is_empty() { quiet = t }
+    }
+}
+
+func Option<Game> said(value: string) {
+    return asked(split_words(value))
+}
+
+test "requests to play" {
+    assert said("joga osu") == Some(Game::Rings(["z", "x"]))
+    assert said("joga essa musica no osu pra mim") == Some(Game::Rings(["z", "x"]))
+    assert said("joga osu com a e s") == Some(Game::Rings(["s"]))
+    assert said("joga osu com q e w") == Some(Game::Rings(["q", "w"]))
+    none: Vec<string> = []
+    assert said("joga osu com o mouse") == Some(Game::Rings(none))
+    assert said("joga osu mania") == Some(Game::Lanes(["d", "f", "j", "k"]))
+    assert said("play osu mania with s d k l") == Some(Game::Lanes(["s", "d", "k", "l"]))
+    for other in ["pesquisa osu no google", "joga xadrez", "abre o osu", "joga osu e depois abre o discord"] {
+        assert said(other).is_none(), other
+    }
+    assert report(Ended::Over, 3) == ("Música terminada", "♪ 3")
+}

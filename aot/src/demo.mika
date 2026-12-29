@@ -1,0 +1,102 @@
+// Final test: "abre a Calculadora".
+import { CMemory } from @c
+import { mono_ms } from @time
+import { Signals } from "./word_signals.mika"
+import platform from "./platform.mika"
+
+const SNAP_PROCESS: int = 2
+const ENTRY_SIZE: int = 568
+const ENTRY_NAME: int = 44
+const WAIT_MS: int = 8000
+
+#[link(name = "kernel32")]
+extern "system" {
+    func isize CreateToolhelp32Snapshot(flags: u32, process_id: u32);
+    func i32 Process32FirstW(snapshot: isize, entry: *mut void);
+    func i32 Process32NextW(snapshot: isize, entry: *mut void);
+    #[link_name = "CloseHandle"]
+    func i32 close_snapshot(handle: isize);
+}
+
+/// Whether a process with one of these lowercase executable names is running.
+pub func bool running(names: Vec<string>) {
+    snapshot = CreateToolhelp32Snapshot(SNAP_PROCESS, 0)
+    if snapshot == -1 { return false }
+    entry = CMemory::alloc(ENTRY_SIZE)
+    entry.set_u32(0, ENTRY_SIZE)
+    mut found = false
+    mut more = Process32FirstW(snapshot, entry.address()) != 0
+    while more && !found {
+        name = entry.get_utf16(ENTRY_NAME, 260).to_lowercase()
+        for wanted in names {
+            if name == wanted { found = true }
+        }
+        if !found { more = Process32NextW(snapshot, entry.address()) != 0 }
+    }
+    entry.free()
+    close_snapshot(snapshot)
+    return found
+}
+
+/// Calculator is a Store app (CalculatorApp.exe); older Windows builds ship win32calc.exe.
+func bool calculator_running() {
+    return running(["calculatorapp.exe", "win32calc.exe"])
+}
+
+enum DemoResult { Succeeded, ActionDidNotRun, ActionFailed }
+
+func string message(result: DemoResult) {
+    return match result {
+        DemoResult::Succeeded => "A Calculadora foi aberta pelo MoonFall.",
+        DemoResult::ActionDidNotRun => "A ação não rodou. Tente de novo ou use Pular teste para continuar e refazer depois nos Ajustes.",
+        DemoResult::ActionFailed => "A ação rodou, mas a Calculadora não abriu. Confira se ela está instalada e tente de novo.",
+    }
+}
+
+func void finish(b: Signals, result: DemoResult) {
+    b.set_i32("demoRunning", 0)
+    b.set_i32("demoDone", match result { DemoResult::Succeeded => 1, _ => 0 })
+    b.set("demoNote", message(result))
+}
+
+pub class DemoHost {
+    started: int
+    checked: int
+
+    DemoHost() {
+        self.started = -1
+        self.checked = 0
+    }
+
+    pub void tick(mut self, b: Signals) {
+        now = mono_ms()
+        if self.started >= 0 && now - self.checked >= 200 {
+            self.checked = now
+            if calculator_running() {
+                self.started = -1
+                finish(b, DemoResult::Succeeded)
+            } else if now - self.started >= WAIT_MS {
+                self.started = -1
+                finish(b, DemoResult::ActionFailed)
+            }
+        }
+        if b.get_i32("demoAction") == 0 { return }
+        b.set_i32("demoAction", 0)
+        if self.started >= 0 { return }
+        b.set_i32("demoRunning", 1)
+        b.set_i32("demoDone", 0)
+        b.set("demoNote", "Abrindo a Calculadora…")
+        if !platform.launch("calc.exe", "") {
+            finish(b, DemoResult::ActionDidNotRun)
+            return
+        }
+        self.started = now
+        self.checked = now
+    }
+}
+
+test "the process list is readable" {
+    assert running(["explorer.exe", "svchost.exe", "csrss.exe"])
+    assert !running(["moonfall-missing-process.exe"])
+    assert message(DemoResult::Succeeded).contains("Calculadora")
+}

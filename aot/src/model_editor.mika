@@ -1,0 +1,178 @@
+// The model and effort controls of the provider editor.
+import i18n from "./i18n.mika"
+import { grok_priority } from "./llm.mika"
+import { ModelMenu } from "./model_picker.mika"
+import models from "./models.mika"
+import { Check } from "./models.mika"
+import txt from "./text.mika"
+import util from "./util.mika"
+import { bit } from "./util.mika"
+import { Signals } from "./word_signals.mika"
+import work from "./work.mika"
+
+pub class ModelHost {
+    name: string
+    menu: ModelMenu
+    opened: bool
+    effort_idx: int
+    /// The model whose efforts are being found out, by its cache key.
+    probe: int
+    probing: string
+    /// Models the provider could not tell about while the app runs; not asked again.
+    unknown: Vec<string>
+
+    ModelHost() {
+        self.name = ""
+        self.menu = ModelMenu::new()
+        self.opened = false
+        self.effort_idx = 0
+        self.probe = 0
+        self.probing = ""
+        self.unknown = []
+    }
+
+    void show_labels(mut self, b: Signals) {
+        chosen = models.saved(self.name)
+        model = chosen.0
+        efforts = models.efforts(self.name, model)
+        mut idx = 0
+        for i in 0..efforts.len() {
+            if efforts[i].0 == chosen.1 { idx = i }
+        }
+        most = efforts.len() - 1
+        self.effort_idx = idx
+        key = models.cache_key(self.name, model)
+        mut note = "Este modelo não tem nível de esforço."
+        if most > 0 { note = "" }
+        else if models.check(self.name) == Check::Never { note = "Este provedor não tem nível de esforço." }
+        else if self.probe != 0 && self.probing == key { note = "Verificando os níveis de esforço deste modelo…" }
+        else if txt.contains(self.unknown, key) { note = "Não consegui perguntar ao provedor. Confira a chave e abra de novo." }
+        b.set("modelName", model.is_empty() ? i18n.tr("Escolher modelo") : model)
+        b.set("modelIcon", models.icon_path(models.icon_for(self.name, model)))
+        b.set("editTitle", i18n.tr(self.name))
+        b.set("effortName", i18n.tr(efforts[idx].1))
+        b.set("effortNote", note)
+        b.set_i32("effortMax", most)
+        b.set_i32("effortIdx", idx)
+        if self.name == "Grok Build" {
+            b.set_i32("fastAvailable", 1)
+            b.set_i32("fastMode", bit(grok_priority()))
+        } else if let Some(pair) = models.fast_pair(model) {
+            b.set_i32("fastAvailable", 1)
+            b.set_i32("fastMode", bit(model == pair.1))
+        } else {
+            b.set_i32("fastAvailable", 0)
+            b.set_i32("fastMode", 0)
+        }
+    }
+
+    /// Starts finding out the current model's efforts when nobody has yet.
+    void ask_efforts(mut self) {
+        model = models.saved(self.name).0
+        key = models.cache_key(self.name, model)
+        if model.is_empty() || model.starts_with("grok-4.7") || models.check(self.name) == Check::Never || self.probe != 0 { return }
+        if txt.contains(self.unknown, key) || !models.accepted(self.name, model).is_none() { return }
+        self.probing = key
+        self.probe = work.later("efforts", [self.name, model])
+    }
+
+    void close(mut self, b: Signals) {
+        self.menu.close()
+        self.opened = false
+        b.set_i32("comboOpen", 0)
+    }
+
+    pub void tick(mut self, b: Signals) {
+        screen = b.get_i32("screen")
+        in_settings = screen == 1 && b.get_i32("tab") == 0
+        in_setup = screen == 0 && b.get_i32("page") == 3
+        if (!in_settings && !in_setup) || b.get_i32("editing") != 1 || b.get_i32("studioId") > 0 {
+            if self.opened { self.close(b) }
+            return
+        }
+        name = b.get("editName")
+        if name != self.name {
+            self.name = name
+            self.close(b)
+            self.ask_efforts()
+            self.show_labels(b)
+        }
+
+        if b.get_i32("confirmPriority") == 2 {
+            b.set_i32("confirmPriority", 0)
+            if self.name == "Grok Build" {
+                models.priority(true)
+                self.show_labels(b)
+            }
+        }
+        slider = b.get_i32("effortIdx")
+        if slider != self.effort_idx {
+            model = models.saved(self.name).0
+            efforts = models.efforts(self.name, model)
+            idx = util.between(slider, 0, efforts.len() - 1)
+            models.save(self.name, model, efforts[idx].0)
+            self.show_labels(b)
+        }
+
+        if b.get_i32("fastToggle") == 1 {
+            b.set_i32("fastToggle", 0)
+            chosen = models.saved(self.name)
+            if self.name == "Grok Build" {
+                if grok_priority() { models.priority(false) } else { b.set_i32("confirmPriority", 1) }
+                self.show_labels(b)
+            } else if let Some(pair) = models.fast_pair(chosen.0) {
+                models.save(self.name, chosen.0 == pair.1 ? pair.0 : pair.1, chosen.1)
+                self.ask_efforts()
+                self.show_labels(b)
+            }
+        }
+
+        if let Some(found) = work.take(self.probe) {
+            self.probe = 0
+            match found {
+                Err(_) => { self.unknown.push(self.probing) },
+                Ok(_) => {},
+            }
+            self.show_labels(b)
+        }
+
+        if b.get_i32("comboTap") != 0 {
+            b.set_i32("comboTap", 0)
+            if self.opened {
+                self.close(b)
+                return
+            }
+            guard let Some(p) = models.provider(self.name) else { return }
+            self.menu.open(b, p.name, models.saved(self.name).0, false, false)
+            self.opened = true
+            b.set_i32("comboOpen", 1)
+        }
+        if !self.opened { return }
+        action = b.get_i32("modelAction")
+        if action != 0 { b.set_i32("modelAction", 0) }
+        guard let Some(p) = models.provider(self.name) else { return }
+        self.menu.tick(b)
+        if action == 0 { return }
+        current = models.saved(self.name)
+        if action == 111 {
+            self.menu.open(b, p.name, current.0, true, false)
+            return
+        }
+        if action == 120 {
+            models.save(self.name, p.model, p.effort)
+        } else if action == 114 || action == 115 {
+            guard let Some(pick) = self.menu.selection(b, action) else { return }
+            models.save(self.name, pick.1, current.1)
+        } else {
+            return
+        }
+        self.ask_efforts()
+        self.show_labels(b)
+        self.close(b)
+    }
+}
+
+test "model editor starts closed" {
+    host = ModelHost::new()
+    assert !host.opened && host.probe == 0
+}

@@ -1,0 +1,290 @@
+// moonfall_native.dll: ONNX inference and the sample-level work on audio.
+import { Buffer } from @buffer
+import { CFunction, CLibrary, CMemory } from @c
+import { Fs } from @fs
+import { Path } from @path
+import { env } from @std
+import { System } from @system
+
+mut ENTRY: Option<CFunction> = None
+
+pub func bool ready() {
+    if !ENTRY.is_none() { return true }
+    given = env("MOONFALL_NATIVE_LIB")
+    path = given.is_empty() ? Path::join(Path::parent(System::executable_path()), "moonfall_native.dll") : given
+    if !Fs::exists(path) { return false }
+    lib = CLibrary::open_trusted(path)
+    ENTRY = Some(lib.bind("mf_call", "i64(i64,ptr)"))
+    return true
+}
+
+/// The arguments of one call; results beyond the return value are written back here.
+pub class Call {
+    block: CMemory
+
+    Call() {
+        self.block = CMemory::alloc(64)
+    }
+
+    pub void put(i: int, value: int) {
+        self.block.set_i64(i * 8, value)
+    }
+
+    pub int get(i: int) {
+        return self.block.get_i64(i * 8)
+    }
+
+    pub int run(op: int) {
+        if !ready() { return 0 }
+        guard let Some(entry) = ENTRY else { return 0 }
+        return entry.call2(op, self.block.address())
+    }
+
+    pub void close() {
+        self.block.free()
+    }
+}
+
+pub func int call(op: int, a: int, b: int, c: int) {
+    k = Call::new()
+    k.put(0, a)
+    k.put(1, b)
+    k.put(2, c)
+    out = k.run(op)
+    k.close()
+    return out
+}
+
+pub func void copy(source: int, target: int, size: int) {
+    if size > 0 { _done = call(26, source, target, size) }
+}
+
+/// `value` as UTF-8 in C memory, followed by a zero.
+pub func CMemory utf8(value: string) {
+    size = value.byte_len()
+    block = CMemory::alloc(size + 1)
+    if size > 0 {
+        data = Buffer::from(value)
+        data.copy_to_address(block.address(), 0, size)
+        data.free()
+    }
+    return block
+}
+
+pub func string text_at(address: int, size: int) {
+    if size <= 0 { return "" }
+    data = Buffer::alloc(size)
+    data.copy_from_address(address, 0, size)
+    out = data.is_utf8() ? data.to_string() : ""
+    data.free()
+    return out
+}
+
+pub func string error() {
+    block = CMemory::alloc(1024)
+    size = call(0, block.address(), 1024, 0)
+    out = text_at(block.address(), size)
+    block.free()
+    return out.is_empty() ? "MoonFall nativo indisponível." : out
+}
+
+/// Reads up to `size` bytes of a file from `offset` into `address`. Returns how many, or -1.
+pub func int read_file(path: string, address: int, size: int, offset: int) {
+    if !ready() { return -1 }
+    name = utf8(path)
+    defer { name.free() }
+    k = Call::new()
+    defer { k.close() }
+    k.put(0, name.address())
+    k.put(1, path.byte_len())
+    k.put(2, address)
+    k.put(3, size)
+    k.put(4, offset)
+    return k.run(27)
+}
+
+/// The SHA-256 of a file in lowercase hex, or empty.
+pub func string file_hash(path: string) {
+    if !ready() { return "" }
+    name = utf8(path)
+    defer { name.free() }
+    out = CMemory::alloc(64)
+    defer { out.free() }
+    size = call(28, name.address(), path.byte_len(), out.address())
+    return text_at(out.address(), size)
+}
+
+pub const F32: int = 1
+pub const I32: int = 6
+pub const I64: int = 7
+
+pub func int width(kind: int) {
+    return kind == I64 ? 8 : 4
+}
+
+/// A tensor in C memory of its own.
+pub class Tensor {
+    kind: int
+    shape: Vec<int>
+    memory: CMemory
+    count: int
+
+    Tensor(kind: int, shape: Vec<int>) {
+        mut n = 1
+        for d in shape { n *= d }
+        self.kind = kind
+        self.shape = shape
+        self.count = n
+        self.memory = CMemory::alloc((n > 0 ? n : 1) * width(kind))
+    }
+
+    pub static Tensor ints(kind: int, shape: Vec<int>, values: Vec<int>) {
+        t = Tensor::new(kind, shape)
+        for i in 0..values.len() { t.put(i, values[i]) }
+        return t
+    }
+
+    pub static Tensor floats(shape: Vec<int>, values: Vec<float>) {
+        t = Tensor::new(F32, shape)
+        for i in 0..values.len() { t.memory.set_f32(i * 4, values[i]) }
+        return t
+    }
+
+    pub int address() {
+        return self.memory.address()
+    }
+
+    pub int size() {
+        return self.count * width(self.kind)
+    }
+
+    pub void put(i: int, value: int) {
+        if self.kind == I64 { self.memory.set_i64(i * 8, value) } else { self.memory.set_i32(i * 4, value) }
+    }
+
+    pub int int_at(i: int) {
+        if self.kind == I64 { return self.memory.get_i64(i * 8) }
+        return self.memory.get_i32(i * 4)
+    }
+
+    pub float float_at(i: int) {
+        return self.memory.get_f32(i * 4)
+    }
+
+    pub Tensor copy() {
+        t = Tensor::new(self.kind, self.shape)
+        copy(self.address(), t.address(), self.size())
+        return t
+    }
+
+    pub void close() {
+        self.memory.free()
+    }
+}
+
+const DESCRIPTOR: int = 88
+
+pub class Outputs {
+    handle: int
+
+    /// A copy of the output named `name`, or of the first one when `name` is empty.
+    pub Option<Tensor> take(name: string) {
+        d = CMemory::alloc(DESCRIPTOR)
+        defer { d.free() }
+        key = utf8(name)
+        defer { key.free() }
+        k = Call::new()
+        defer { k.close() }
+        k.put(0, self.handle)
+        k.put(1, key.address())
+        k.put(2, name.byte_len())
+        k.put(3, d.address())
+        if k.run(4) == 0 { return None }
+        mut shape: Vec<int> = []
+        for i in 0..d.get_i64(32) { shape.push(d.get_i64(40 + i * 8)) }
+        t = Tensor::new(d.get_i64(16), shape)
+        copy(d.get_i64(24), t.address(), d.get_i64(0))
+        return Some(t)
+    }
+
+    pub Result<Tensor, string> need(name: string) {
+        guard let Some(t) = self.take(name) else { return Err("missing output ${name}") }
+        return Ok(t)
+    }
+
+    pub void close() {
+        _done = call(5, self.handle, 0, 0)
+    }
+}
+
+pub class Session {
+    handle: int
+
+    pub static Result<Session, string> open(path: string, threads: int) {
+        if !ready() { return Err("MoonFall nativo indisponível.") }
+        name = utf8(path)
+        defer { name.free() }
+        handle = call(1, name.address(), path.byte_len(), threads)
+        if handle == 0 { return Err(error()) }
+        return Ok(Session { handle: handle })
+    }
+
+    pub Result<Outputs, string> run(names: Vec<string>, inputs: Vec<Tensor>) {
+        n = names.len()
+        block = CMemory::alloc(DESCRIPTOR * n)
+        defer { block.free() }
+        mut keys: Vec<CMemory> = []
+        for i in 0..n {
+            at = i * DESCRIPTOR
+            key = utf8(names[i])
+            keys.push(key)
+            t = inputs[i]
+            block.set_i64(at, key.address())
+            block.set_i64(at + 8, names[i].byte_len())
+            block.set_i64(at + 16, t.kind)
+            block.set_i64(at + 24, t.address())
+            block.set_i64(at + 32, t.shape.len())
+            for j in 0..t.shape.len() { block.set_i64(at + 40 + j * 8, t.shape[j]) }
+        }
+        handle = call(3, self.handle, block.address(), n)
+        for key in keys { key.free() }
+        if handle == 0 { return Err(error()) }
+        return Ok(Outputs { handle: handle })
+    }
+
+    /// The names and kinds of the model's inputs.
+    pub Vec<(string, int)> inputs() {
+        mut out: Vec<(string, int)> = []
+        block = CMemory::alloc(256)
+        defer { block.free() }
+        k = Call::new()
+        defer { k.close() }
+        mut i = 0
+        loop {
+            k.put(0, self.handle)
+            k.put(1, i)
+            k.put(2, block.address())
+            k.put(3, 256)
+            size = k.run(6)
+            if size < 0 { break }
+            out.push((text_at(block.address(), size), k.get(4)))
+            i += 1
+        }
+        return out
+    }
+
+    pub void close() {
+        _done = call(2, self.handle, 0, 0)
+    }
+}
+
+test "text crosses into native memory" {
+    block = utf8("olá")
+    assert text_at(block.address(), 4) == "olá"
+    block.free()
+    t = Tensor::ints(I64, [1, 2], [5, 9])
+    u = t.copy()
+    assert u.int_at(1) == 9
+    t.close()
+    u.close()
+}

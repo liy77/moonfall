@@ -1,0 +1,132 @@
+// JSON objects whose keys are only known while the program runs.
+import js from @json
+import { join } from @std
+import read from "./json_read.mika"
+import util from "./util.mika"
+
+pub func string quote(value: string) {
+    return js.stringify(js.from_str(value))
+}
+
+/// `"key":value` for an already encoded value.
+pub func string pair(key: string, encoded: string) {
+    return quote(key) + ":" + encoded
+}
+
+pub func string wrap_object(pairs: Vec<string>) {
+    return "{" + join(pairs, ",") + "}"
+}
+
+pub func string wrap_array(items: Vec<string>) {
+    return "[" + join(items, ",") + "]"
+}
+
+pub func string texts(values: Vec<string>) {
+    mut items: Vec<string> = []
+    for v in values { items.push(quote(v)) }
+    return wrap_array(items)
+}
+
+pub func string text_map(entries: Vec<(string, string)>) {
+    mut pairs: Vec<string> = []
+    for e in entries { pairs.push(pair(e.0, quote(e.1))) }
+    return wrap_object(pairs)
+}
+
+/// The object `encoded` with `key` set to the encoded `value`.
+pub func string put(encoded: string, key: string, value: string) {
+    data = js.parse(encoded)
+    mut pairs: Vec<string> = []
+    if js.is_object(data) {
+        for k in js.keys_of(data) {
+            if k != key { pairs.push(pair(k, js.stringify(data[k]))) }
+        }
+    }
+    pairs.push(pair(key, value))
+    return wrap_object(pairs)
+}
+
+/// The strings of an array, skipping other values.
+pub func Vec<string> strings(value: json) {
+    mut out: Vec<string> = []
+    for v in read.elements(value) {
+        if read.is_text(v) { out.push(js.at_str(v, "")) }
+    }
+    return out
+}
+
+pub func Option<float> float_of(value: json) {
+    if !util.is_number(value) { return None }
+    return Some(js.at_float(value, ""))
+}
+
+/// The member `key` of an object, or null.
+pub class Fields {
+    data: json
+
+    pub string str_of(key: string) {
+        if !js.is_object(self.data) { return "" }
+        return read.text_or(self.data[key], "")
+    }
+
+    pub int num(key: string, fallback: int) {
+        if !js.is_object(self.data) { return fallback }
+        return util.int_or(self.data[key], fallback)
+    }
+
+    pub bool on(key: string, fallback: bool) {
+        if !js.is_object(self.data) { return fallback }
+        return read.flag_or(self.data[key], fallback)
+    }
+
+    pub bool holds(key: string) {
+        if !js.is_object(self.data) { return false }
+        for k in js.keys_of(self.data) {
+            if k == key { return true }
+        }
+        return false
+    }
+
+    pub Fields inner(key: string) {
+        if !js.is_object(self.data) { return Fields { data: js.parse("null") } }
+        return Fields { data: self.data[key] }
+    }
+
+    pub Vec<json> list(key: string) {
+        return read.elements(self.inner(key).data)
+    }
+
+    pub Vec<string> texts(key: string) {
+        return strings(self.inner(key).data)
+    }
+
+    pub Option<float> real(key: string) {
+        return float_of(self.inner(key).data)
+    }
+
+    pub bool null_at(key: string) {
+        return js.is_null(self.inner(key).data)
+    }
+
+    pub string encoded() {
+        return js.stringify(self.data)
+    }
+}
+
+pub func Fields fields(value: json) {
+    return Fields { data: value }
+}
+
+pub func Fields parsed(encoded: string) {
+    return Fields { data: js.parse(encoded) }
+}
+
+test "objects with computed keys" {
+    one = put("", "a.b/c", texts(["x"]))
+    two = put(one, "d", "1")
+    d = parsed(two)
+    assert d.texts("a.b/c")[0] == "x"
+    assert d.num("d", 0) == 1 && d.holds("d") && !d.holds("e")
+    assert parsed("[1]").null_at("a")
+    assert float_of(js.parse("0.25")).unwrap() == 0.25
+}

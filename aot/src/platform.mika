@@ -1,0 +1,40 @@
+// Operating-system helpers shared by the MoonFall modules.
+import { env } from @std
+import { System } from @system
+import { Path } from @path
+import { data_dir } from "./storage.mika"
+import win from "./win32.mika"
+
+pub func string home() {
+    profile = env("USERPROFILE")
+    if profile.is_empty() { return env("HOME") }
+    return profile
+}
+
+/// Opens a URL or file with the default handler.
+pub func bool open_default(target: string) {
+    if target.is_empty() || !System::is_windows() { return false }
+    return win.shell_open(target, "")
+}
+
+/// Starts a program with its arguments and leaves it running on its own.
+pub func bool launch(program: string, parameters: string) {
+    if program.is_empty() || !System::is_windows() { return false }
+    return win.shell_open(program, parameters)
+}
+
+/// The folder the interface and its pictures are unpacked into.
+pub func string app_dir() {
+    return Path::join(data_dir(), "app")
+}
+
+/// An absolute picture path, as the renderer reads pictures named by a signal.
+pub func string asset(name: string) {
+    return Path::join(app_dir(), name).replace("\\", "/")
+}
+
+test "data_dir_is_non_empty" {
+    assert !data_dir().is_empty()
+    assert asset("assets/luna/0.png").ends_with("/app/assets/luna/0.png")
+    assert !open_default("")
+}

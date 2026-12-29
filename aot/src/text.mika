@@ -1,0 +1,187 @@
+// Text helpers shared by the MoonFall modules. Characters are Unicode scalars.
+import { is_ascii_digit, is_ascii_alphabetic, is_ascii_alphanumeric } from @ascii
+import { is_unicode_whitespace, is_unicode_control, encode_utf8_scalar } from @char
+import { utf8_from_bytes } from @text_data
+import { split_words, join } from @std
+
+/// The Unicode scalar of the first character of `c`.
+pub func int scalar(c: string) {
+    lead = c.byte_at(0)
+    if lead < 128 { return lead }
+    if lead < 224 { return (lead - 192) * 64 + c.byte_at(1) - 128 }
+    if lead < 240 {
+        return (lead - 224) * 4096 + (c.byte_at(1) - 128) * 64 + c.byte_at(2) - 128
+    }
+    return (lead - 240) * 262144 + (c.byte_at(1) - 128) * 4096
+        + (c.byte_at(2) - 128) * 64 + c.byte_at(3) - 128
+}
+
+pub func string from_scalar(code: int) {
+    match encode_utf8_scalar(code) {
+        Ok(bytes) => {
+            match utf8_from_bytes(bytes) {
+                Ok(out) => { return out },
+                Err(_) => { return "" },
+            }
+        },
+        Err(_) => { return "" },
+    }
+}
+
+pub func bool is_digit(c: string) {
+    return c.byte_len() == 1 && is_ascii_digit(c.byte_at(0))
+}
+
+pub func bool is_ascii_word_char(c: string) {
+    return c.byte_len() == 1 && is_ascii_alphanumeric(c.byte_at(0))
+}
+
+pub func bool is_space(c: string) {
+    return is_unicode_whitespace(scalar(c))
+}
+
+pub func bool is_control(c: string) {
+    return is_unicode_control(scalar(c))
+}
+
+func bool within(code: int, low: int, high: int) {
+    return code >= low && code <= high
+}
+
+/// Letters of the scripts people write in; punctuation and symbols are left out.
+pub func bool is_letter(c: string) {
+    code = scalar(c)
+    if code < 128 { return is_ascii_alphabetic(code) }
+    if code == 0xAA || code == 0xB5 || code == 0xBA { return true }
+    if code < 0xC0 || code == 0xD7 || code == 0xF7 { return false }
+    if is_unicode_whitespace(code) || is_unicode_control(code) { return false }
+    if within(code, 0x0300, 0x036F) { return false }
+    if within(code, 0x2000, 0x2BFF) { return false }
+    if within(code, 0x3000, 0x3004) || within(code, 0x3008, 0x3020) { return false }
+    if within(code, 0xFE00, 0xFE6F) || code == 0xFEFF { return false }
+    if within(code, 0xFF00, 0xFF20) || within(code, 0xFF3B, 0xFF40) || within(code, 0xFF5B, 0xFF65) { return false }
+    if within(code, 0x1F000, 0x1FAFF) || code >= 0xE0000 { return false }
+    return true
+}
+
+pub func bool is_word_char(c: string) {
+    code = scalar(c)
+    if code < 128 { return is_ascii_alphanumeric(code) }
+    return is_letter(c)
+}
+
+pub func bool has_word_char(value: string) {
+    for c in value.chars() {
+        if is_word_char(c) { return true }
+    }
+    return false
+}
+
+pub func int digit_count(value: string) {
+    mut count = 0
+    for i in 0..value.byte_len() {
+        if is_ascii_digit(value.byte_at(i)) { count += 1 }
+    }
+    return count
+}
+
+pub func bool all_digits(value: string) {
+    return !value.is_empty() && digit_count(value) == value.byte_len()
+}
+
+/// Runs of letters and digits.
+pub func Vec<string> words(value: string) {
+    mut out: Vec<string> = []
+    mut start = -1
+    mut at = 0
+    for c in value.chars() {
+        if is_word_char(c) {
+            if start < 0 { start = at }
+        } else if start >= 0 {
+            out.push(value.slice(start, at))
+            start = -1
+        }
+        at += c.byte_len()
+    }
+    if start >= 0 { out.push(value.slice(start, at)) }
+    return out
+}
+
+/// Whitespace-separated words joined by single spaces.
+pub func string spaced(value: string) {
+    return join(split_words(value), " ")
+}
+
+/// The byte offset of character `count`.
+pub func int offset_of(value: string, count: int) {
+    size = value.byte_len()
+    mut at = 0
+    mut seen = 0
+    while at < size {
+        if seen >= count { return at }
+        b = value.byte_at(at)
+        at += b < 128 ? 1 : (b < 224 ? 2 : (b < 240 ? 3 : 4))
+        seen += 1
+    }
+    return size
+}
+
+pub func string first_chars(value: string, count: int) {
+    if count <= 0 { return "" }
+    if value.byte_len() <= count { return value }
+    return value.slice(0, offset_of(value, count))
+}
+
+/// The characters from `from`, at most `count` of them.
+pub func string chars_from(value: string, from: int, count: int) {
+    start = offset_of(value, from)
+    tail = value.slice(start, value.byte_len())
+    return first_chars(tail, count)
+}
+
+pub func string rest(value: string, from: int) {
+    return value.slice(from, value.byte_len())
+}
+
+pub func string item(values: Vec<string>, index: int, fallback: string) {
+    if index < 0 || index >= values.len() { return fallback }
+    return values[index]
+}
+
+pub func bool contains(values: Vec<string>, wanted: string) {
+    for value in values {
+        if value == wanted { return true }
+    }
+    return false
+}
+
+/// Whether `value` holds any of the given pieces.
+pub func bool holds_any(value: string, pieces: Vec<string>) {
+    for piece in pieces {
+        if value.contains(piece) { return true }
+    }
+    return false
+}
+
+pub func Vec<string> copy(values: Vec<string>) {
+    mut out: Vec<string> = []
+    for value in values { out.push(value) }
+    return out
+}
+
+pub func float lower(a: float, b: float) {
+    return a < b ? a : b
+}
+
+pub func float higher(a: float, b: float) {
+    return a > b ? a : b
+}
+
+test "text helpers" {
+    assert scalar("é") == 233
+    assert from_scalar(233) == "é"
+    assert words("olá, mundo 2!") == ["olá", "mundo", "2"]
+    assert spaced("  a   b ") == "a b"
+    assert first_chars("ação", 2) == "aç"
+    assert !is_word_char("“")
+}

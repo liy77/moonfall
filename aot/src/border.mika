@@ -1,0 +1,79 @@
+// A glowing frame around the monitor MoonFall uses while an agent turn runs.
+import { spawn_with } from @sync
+import { mono_ms, sleep_ms } from @time
+import o from "./overlay.mika"
+import { Surface } from "./overlay.mika"
+import shell from "./shell.mika"
+import tray from "./tray.mika"
+import win32 from "./win32.mika"
+
+const TAU: float = 6.283185307179586
+
+class Flag {
+    stop: bool
+    ended: bool
+}
+
+pub class Session {
+    flag: Flag
+
+    pub static Session start() {
+        flag = Flag { stop: false, ended: false }
+        _thread = spawn_with(flag, run)
+        return Session { flag: flag }
+    }
+
+    pub void close() {
+        mut flag = self.flag
+        flag.stop = true
+        end = mono_ms() + 2000
+        while !flag.ended && mono_ms() < end { sleep_ms(5) }
+    }
+}
+
+func float seconds(since: int) {
+    return o.real(mono_ms() - since) / 1000.0
+}
+
+func float breathe(t: float) {
+    return (0.78 + 0.22 * (t * TAU / 2.4).sin()) * o.unit(t / 0.25)
+}
+
+func void run(given: Flag) {
+    mut flag = given
+    defer { flag.ended = true }
+    o.begin()
+    main = tray.main_window()
+    guard let Some(screen) = o.screen_of(main != 0 ? main : win32.foreground()) else { return }
+    r = screen.0
+    w = r[2] - r[0]
+    h = r[3] - r[1]
+    if w <= 0 || h <= 0 { return }
+    guard let Some(surface) = Surface::create(w, h) else { return }
+    defer { surface.close() }
+    surface.exclude()
+    shell.border(surface.canvas.bits, w, h, screen.1)
+    surface.present(r[0], r[1], 0.0, true)
+    surface.show()
+    began = mono_ms()
+    while !flag.stop {
+        surface.present(r[0], r[1], breathe(seconds(began)), false)
+        o.pump()
+        sleep_ms(33)
+    }
+    start = breathe(seconds(began))
+    leaving = mono_ms()
+    loop {
+        k = o.unit(seconds(leaving) / 0.22)
+        surface.present(r[0], r[1], start * (1.0 - k), false)
+        o.pump()
+        if k >= 1.0 { break }
+        sleep_ms(16)
+    }
+}
+
+test "the border fades in and breathes" {
+    assert breathe(0.0) == 0.0
+    assert breathe(0.6) > 0.99
+    assert breathe(1.8) < 0.6
+}

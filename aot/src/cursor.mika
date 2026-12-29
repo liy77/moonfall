@@ -1,0 +1,410 @@
+// The agent's own pointer: a click-through layer that glides to each target and ripples on a
+// click, with short comment balloons beside it.
+import { join, split_words } from @std
+import { spawn_with } from @sync
+import { mono_ms, sleep_ms } from @time
+import o from "./overlay.mika"
+import { Label, Surface } from "./overlay.mika"
+import shell from "./shell.mika"
+import text from "./text.mika"
+import tray from "./tray.mika"
+import util from "./util.mika"
+import win32 from "./win32.mika"
+
+pub const PER_MONITOR_AWARE_V2: int = -4
+const REST: float = 0.87
+const LEAN: float = 1.1
+const PI: float = 3.141592653589793
+const FRAME: int = 8
+
+enum Cmd { Glide(int, int, int), Follow(int, int), Tap, Note(string) }
+
+class Queue {
+    cmds: Vec<Cmd>
+    closed: bool
+    ended: bool
+    sent: int
+    arrived: int
+}
+
+mut QUEUE: Option<Queue> = None
+
+pub func (int, int) pointer() {
+    return win32.pointer()
+}
+
+/// Shows the pointer for one agent turn.
+pub class Session {
+    queue: Queue
+
+    pub static Session start() {
+        q = Queue { cmds: [], closed: false, ended: false, sent: 0, arrived: 0 }
+        QUEUE = Some(q)
+        _thread = spawn_with(q, run)
+        return Session { queue: q }
+    }
+
+    /// Fades the pointer out and waits for its thread.
+    pub void close() {
+        mut q = self.queue
+        q.closed = true
+        if let Some(now) = QUEUE {
+            if now.closed { QUEUE = None }
+        }
+        end = mono_ms() + 2000
+        while !q.ended && mono_ms() < end { sleep_ms(5) }
+    }
+}
+
+func bool send(cmd: Cmd) {
+    guard let Some(found) = QUEUE else { return false }
+    mut q = found
+    if q.ended || q.closed { return false }
+    q.cmds.push(cmd)
+    return true
+}
+
+/// Moves the agent's pointer to a screen point and waits until it arrives.
+pub func void glide(x: int, y: int) {
+    guard let Some(found) = QUEUE else { return }
+    mut q = found
+    q.sent += 1
+    ticket = q.sent
+    if !send(Cmd::Glide(x, y, ticket)) { return }
+    end = mono_ms() + 1500
+    while q.arrived < ticket && !q.ended && mono_ms() < end { sleep_ms(4) }
+}
+
+pub func void follow(x: int, y: int) {
+    send(Cmd::Follow(x, y))
+}
+
+pub func void tap() {
+    send(Cmd::Tap)
+}
+
+pub func void note(value: string) {
+    clean = join(split_words(value), " ")
+    if clean.is_empty() { return }
+    if send(Cmd::Note(clean)) { return }
+    _thread = spawn_with(clean, alone)
+}
+
+pub func Option<string> recent_note() {
+    return None
+}
+
+func void alone(value: string) {
+    o.begin()
+    guard let Some(made) = Balloon::create(pointer(), value) else { return }
+    mut b = made
+    while b.update(mono_ms()) {
+        o.pump()
+        sleep_ms(FRAME)
+    }
+    b.surface.close()
+}
+
+func float elapsed(since: int) {
+    return o.real(mono_ms() - since)
+}
+
+func float wrap(angle: float) {
+    turn = 2.0 * PI
+    shifted = angle + PI
+    return shifted - turn * (shifted / turn).floor() - PI
+}
+
+class Layer {
+    surface: Surface
+    scale: float
+    side: int
+    x: float
+    y: float
+    lean: float
+    alpha: float
+
+    static Option<Layer> create(start: (int, int)) {
+        s = o.scale_at(start.0, start.1)
+        side = o.px(64.0, s)
+        guard let Some(surface) = Surface::create(side, side) else { return None }
+        mut layer = Layer { surface: surface, scale: s, side: side, x: o.real(start.0), y: o.real(start.1), lean: 0.0, alpha: 0.0 }
+        layer.draw(1.0, 0.0, -1.0)
+        layer.surface.show()
+        return Some(layer)
+    }
+
+    void present(drawn: bool) {
+        tip = 22.0 * self.scale
+        self.surface.present(o.rounded(self.x - tip), o.rounded(self.y - tip), self.alpha, drawn)
+    }
+
+    void draw(press: float, radius: float, opacity: float) {
+        shell.arrow(self.surface.canvas.bits, self.side, [self.scale, press, REST + self.lean, radius, opacity])
+        self.present(true)
+    }
+
+    void fade(mut self, start: float, finish: float, ms: float) {
+        began = mono_ms()
+        loop {
+            t = o.unit(elapsed(began) / ms)
+            self.alpha = start + (finish - start) * t
+            self.present(false)
+            o.pump()
+            if t >= 1.0 { break }
+            sleep_ms(FRAME)
+        }
+    }
+
+    void glide(mut self, x: int, y: int) {
+        self.surface.raise()
+        fx = self.x
+        fy = self.y
+        tx = o.real(x)
+        ty = o.real(y)
+        dx = tx - fx
+        dy = ty - fy
+        far = (dx * dx + dy * dy).sqrt()
+        if far >= 1.0 {
+            bend = o.low(far * 0.12, 70.0)
+            cx = (fx + tx) / 2.0 - dy / far * bend
+            cy = (fy + ty) / 2.0 + dx / far * bend
+            ms = o.low(o.high(70.0 + far * 0.12, 90.0), 220.0)
+            swing = o.low(o.high(wrap((-dy).atan2(-dx) - REST), -LEAN), LEAN)
+            behind = swing * o.low(far / 240.0, 1.0)
+            began = mono_ms()
+            loop {
+                t = o.unit(elapsed(began) / ms)
+                back = -2.0 * t + 2.0
+                e = t < 0.5 ? 4.0 * t * t * t : 1.0 - back * back * back / 2.0
+                u = 1.0 - e
+                self.x = u * u * fx + 2.0 * u * e * cx + e * e * tx
+                self.y = u * u * fy + 2.0 * u * e * cy + e * e * ty
+                self.lean = t >= 1.0 ? 0.0 : behind * (PI * t).sin()
+                self.draw(1.0, 0.0, -1.0)
+                o.pump()
+                if t >= 1.0 { break }
+                sleep_ms(FRAME)
+            }
+        }
+        self.x = tx
+        self.y = ty
+        s = o.scale_at(x, y)
+        if (s - self.scale).abs() >= 0.01 {
+            side = o.px(64.0, s)
+            if let Some(surface) = Surface::create(side, side) {
+                self.surface.close()
+                self.surface = surface
+                self.scale = s
+                self.side = side
+                self.draw(1.0, 0.0, -1.0)
+                self.surface.show()
+                return
+            }
+        }
+        self.present(false)
+    }
+
+    void tap() {
+        began = mono_ms()
+        loop {
+            t = o.unit(elapsed(began) / 300.0)
+            press = t < 0.35 ? 1.0 - 0.12 * (t / 0.35) : 0.88 + 0.12 * ((t - 0.35) / 0.65)
+            r = 1.0 - t
+            grow = 1.0 - r * r * r
+            self.draw(press, 4.0 + 16.0 * grow, 0.9 * r)
+            o.pump()
+            if t >= 1.0 { break }
+            sleep_ms(FRAME)
+        }
+        self.draw(1.0, 0.0, -1.0)
+    }
+}
+
+class Balloon {
+    surface: Surface
+    x: int
+    y: int
+    anchor: (int, int)
+    born: int
+    leave_at: int
+    alpha: float
+
+    static Option<Balloon> create(anchor: (int, int), value: string) {
+        s = o.scale_at(anchor.0, anchor.1)
+        guard let Some(label) = Label::create(text.first_chars(value, 140), s, o.px(250.0, s)) else { return None }
+        defer { label.close() }
+        tw = o.most(label.w, o.px(20.0, s))
+        th = o.most(label.h, o.px(14.0, s))
+        m = o.px(6.0, s)
+        tail = o.px(10.0, s)
+        pad_x = o.px(12.0, s)
+        pad_y = o.px(8.0, s)
+        body_w = tw + 2 * pad_x
+        body_h = th + 2 * pad_y
+        w = body_w + tail + 2 * m
+        h = body_h + 2 * m
+        work = o.work_at(anchor.0, anchor.1)
+        apex_y = m + o.least(o.px(14.0, s), body_h / 2)
+        mut flip = false
+        mut x = anchor.0 + o.px(20.0, s) - m
+        if x + w > work[2] {
+            flip = true
+            x = anchor.0 - o.px(8.0, s) - w + m
+        }
+        mut y = util.between(anchor.1 + o.px(6.0, s) - apex_y, work[1], o.most(work[3] - h, work[1]))
+        if let Some(pill) = tray.pill_bounds() {
+            if x < pill[2] && x + w > pill[0] && y < pill[3] && y + h > pill[1] {
+                y = pill[3] + h <= work[3] ? pill[3] : pill[1] - h
+            }
+        }
+        tip_y = anchor.1 + o.px(6.0, s) - y
+        left = flip ? m : m + tail
+        guard let Some(glyphs) = label.glyphs(w, h, left + pad_x, m + pad_y, tw, th) else { return None }
+        defer { glyphs.close() }
+        guard let Some(surface) = Surface::create(w, h) else { return None }
+        bl = o.real(left)
+        br = o.real(left + body_w)
+        apex_x = flip ? o.real(w) - 0.5 : 0.5
+        base = flip ? br - 1.0 : bl + 1.0
+        shell.balloon(surface.canvas.bits, glyphs.bits, [o.real(x), o.real(y), o.real(w), o.real(h), s, bl, o.real(m), br, o.real(m + body_h), apex_x, o.real(tip_y), base])
+        surface.present(x, y, 0.0, true)
+        surface.show()
+        return Some(Balloon { surface: surface, x: x, y: y, anchor: anchor, born: mono_ms(), leave_at: -1, alpha: 0.0 })
+    }
+
+    void leave(mut self) {
+        if self.leave_at < 0 { self.leave_at = mono_ms() }
+    }
+
+    bool update(mut self, now: int) {
+        age = o.real(now - self.born)
+        fade_in = o.unit(age / 160.0)
+        out_from = self.leave_at < 0 ? 6500.0 : o.real(self.leave_at - self.born)
+        fade_out = 1.0 - o.unit((age - out_from) / 450.0)
+        alpha = o.low(fade_in, fade_out)
+        if (alpha - self.alpha).abs() > 0.004 {
+            self.alpha = alpha
+            self.surface.present(self.x, self.y, alpha, false)
+        }
+        return fade_out > 0.0
+    }
+}
+
+func void place(balloons: Vec<Balloon>, layer: Layer, value: string) {
+    anchor = (o.rounded(layer.x), o.rounded(layer.y))
+    mut staying = 0
+    for i in 0..balloons.len() {
+        mut b = balloons[i]
+        if (b.anchor.0 - anchor.0).abs() < 24 && (b.anchor.1 - anchor.1).abs() < 24 { b.leave() }
+        if b.leave_at < 0 { staying += 1 }
+    }
+    if staying >= 4 {
+        for i in 0..balloons.len() {
+            mut b = balloons[i]
+            if b.leave_at < 0 {
+                b.leave()
+                break
+            }
+        }
+    }
+    mut all = balloons
+    if let Some(b) = Balloon::create(anchor, value) { all.push(b) }
+    layer.surface.raise()
+}
+
+func void run(given: Queue) {
+    mut q = given
+    defer { q.ended = true }
+    o.begin()
+    guard let Some(made) = Layer::create(pointer()) else { return }
+    mut layer = made
+    layer.fade(0.0, 1.0, 140.0)
+    mut balloons: Vec<Balloon> = []
+    mut pending: Option<(string, int)> = None
+    while !q.closed {
+        o.pump()
+        if q.cmds.is_empty() {
+            wait = balloons.is_empty() && pending.is_none() ? 50 : 16
+            end = mono_ms() + wait
+            while q.cmds.is_empty() && !q.closed && mono_ms() < end { sleep_ms(4) }
+        }
+        if !q.cmds.is_empty() {
+            cmd = q.cmds.remove(0)
+            match cmd {
+                Cmd::Glide(x, y, ticket) => {
+                    layer.glide(x, y)
+                    q.arrived = ticket
+                    if let Some(p) = pending {
+                        pending = None
+                        place(balloons, layer, p.0)
+                    }
+                },
+                Cmd::Follow(x, y) => {
+                    mut ax = x
+                    mut ay = y
+                    while !q.cmds.is_empty() {
+                        match q.cmds[0] {
+                            Cmd::Follow(nx, ny) => {
+                                ax = nx
+                                ay = ny
+                                _gone = q.cmds.remove(0)
+                            },
+                            _ => { break },
+                        }
+                    }
+                    layer.x = o.real(ax)
+                    layer.y = o.real(ay)
+                    layer.present(false)
+                },
+                Cmd::Tap => { layer.tap() },
+                Cmd::Note(value) => {
+                    if let Some(p) = pending { place(balloons, layer, p.0) }
+                    pending = Some((value, mono_ms()))
+                },
+            }
+        }
+        if let Some(p) = pending {
+            if mono_ms() - p.1 >= 700 {
+                pending = None
+                place(balloons, layer, p.0)
+            }
+        }
+        now = mono_ms()
+        mut kept: Vec<Balloon> = []
+        for i in 0..balloons.len() {
+            mut b = balloons[i]
+            if b.update(now) { kept.push(b) } else { b.surface.close() }
+        }
+        balloons = kept
+    }
+    began = mono_ms()
+    mut fading: Vec<float> = []
+    for b in balloons { fading.push(b.alpha) }
+    loop {
+        t = o.unit(elapsed(began) / 220.0)
+        layer.alpha = 1.0 - t
+        layer.present(false)
+        for i in 0..balloons.len() {
+            b = balloons[i]
+            b.surface.present(b.x, b.y, fading[i] * (1.0 - t), false)
+        }
+        o.pump()
+        if t >= 1.0 { break }
+        sleep_ms(FRAME)
+    }
+    for b in balloons { b.surface.close() }
+    layer.surface.close()
+}
+
+func bool near(a: float, b: float) {
+    return (a - b).abs() < 0.0001
+}
+
+test "angles wrap into one turn" {
+    assert near(wrap(0.5), 0.5)
+    assert near(wrap(2.0 * PI + 0.5), 0.5)
+    assert near(wrap(-PI - 0.5), PI - 0.5)
+    glide(10, 10)
+    tap()
+}

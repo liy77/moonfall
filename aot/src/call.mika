@@ -1,0 +1,116 @@
+// A call owns a thread even if the user returns to a different chat before the reply.
+import { trim } from @std
+import safety from "./safety.mika"
+import txt from "./text.mika"
+
+pub class Spoken {
+    question: string
+    answer: string
+    who: string
+    model: string
+    profile: Vec<int>
+    steps: int
+    events: Vec<string>
+}
+
+pub class Call {
+    id: int
+    history: string
+    profile: Vec<int>
+    who: string
+    model: string
+    steps: int
+    events: Vec<string>
+    turns: Vec<Spoken>
+    ending: bool
+}
+
+mut CALL: Option<Call> = None
+static mut NEXT_CALL: int = 1
+
+func Vec<int> blank() {
+    return [0, 0, 0, 0, 0, 0, 0]
+}
+
+pub func int next_key() {
+    id = NEXT_CALL
+    NEXT_CALL += 1
+    return id
+}
+
+pub func Option<Call> current() {
+    return CALL
+}
+
+pub func void drop_call() {
+    CALL = None
+}
+
+pub func int begin(history: string) {
+    if let Some(c) = CALL {
+        mut on = c
+        on.ending = false
+        return on.id
+    }
+    id = next_key()
+    none: Vec<string> = []
+    turns: Vec<Spoken> = []
+    CALL = Some(Call { id: id, history: history, profile: blank(), who: "", model: "", steps: 0, events: none, turns: turns, ending: false })
+    return id
+}
+
+pub func void end() {
+    if let Some(c) = CALL {
+        mut on = c
+        on.ending = true
+    }
+}
+
+pub func Option<string> history() {
+    if let Some(c) = CALL { return Some(c.history) }
+    return None
+}
+
+pub func void voice_profile(who: string, model: string, profile: Vec<int>, steps: int) {
+    if let Some(c) = CALL {
+        mut on = c
+        on.steps = steps
+        on.profile = profile
+        on.who = who
+        on.model = model
+    }
+}
+
+pub func void voice_event(kind: string, description: string) {
+    if let Some(c) = CALL {
+        mut on = c
+        if on.events.len() < 16 { on.events.push("${kind}|${txt.first_chars(safety.redact(description), 70)}") }
+    }
+}
+
+pub func void heard(request: string, reply: string) {
+    if trim(request).is_empty() || trim(reply).is_empty() { return }
+    if let Some(c) = CALL {
+        mut on = c
+        on.turns.push(Spoken { question: request, answer: reply, who: on.who.is_empty() ? "Luna" : on.who, model: on.model, profile: on.profile, steps: on.steps, events: on.events })
+        on.who = ""
+        on.model = ""
+        on.profile = blank()
+        on.events = []
+        on.steps = 0
+    }
+}
+
+test "a call keeps what was said" {
+    id = begin("h")
+    assert begin("other") == id
+    voice_profile("Grok Build", "m", [1, 0, 0, 0, 0, 0, 0], 2)
+    voice_event("web", "x")
+    heard("oi", "olá")
+    on = CALL.unwrap()
+    assert on.turns.len() == 1 && on.turns[0].who == "Grok Build" && on.turns[0].events[0] == "web|x"
+    assert on.who.is_empty() && on.events.is_empty()
+    end()
+    assert history() == Some("h")
+    drop_call()
+}

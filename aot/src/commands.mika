@@ -1,0 +1,284 @@
+// Slash commands are local UI actions. Skill files supply text only.
+import { Fs, read_text_bounded } from @fs
+import { Path } from @path
+import { join, trim } from @std
+import { mono_ms } from @time
+import { min, max } from @cmp
+import i18n from "./i18n.mika"
+import live from "./live.mika"
+import notes from "./notes.mika"
+import platform from "./platform.mika"
+import storage from "./storage.mika"
+import safety from "./safety.mika"
+import text from "./text.mika"
+import util from "./util.mika"
+import win32 from "./win32.mika"
+import { Index } from "./table.mika"
+import { Signals } from "./word_signals.mika"
+
+class Item {
+    name: string
+    hint: string
+    steps: string
+    file: string
+}
+
+func string slug(value: string) {
+    mut out: Vec<string> = []
+    mut part = ""
+    for c in value.to_lowercase().chars() {
+        if c == "_" || text.is_word_char(c) {
+            part += c
+        } else if !part.is_empty() {
+            out.push(part)
+            part = ""
+        }
+    }
+    if !part.is_empty() { out.push(part) }
+    return join(out, "-")
+}
+
+func Vec<(string, string)> builtins() {
+    return [
+        ("goal", "Definir ou editar a meta da conversa"), ("plan", "Planejar sem executar"),
+        ("model", "Escolher modelo ou definir /model ID"), ("effort", "Ajustar esforço · baixo, médio, alto ou máximo"),
+        ("fast", "Modo rápido"), ("compact", "Compactar o contexto da conversa"), ("context", "Gerenciar o contexto"),
+        ("rename", "Renomear esta conversa"), ("provider", "Trocar o provedor desta conversa"), ("new", "Nova conversa"),
+        ("voice", "Falar com a Luna"), ("mcp", "Servidores MCP"), ("history", "Histórico"), ("settings", "Configurações"),
+        ("connections", "Conexões"), ("skills", "Habilidades"), ("status", "Contexto da conversa"), ("agenda", "Calendários"),
+        ("usage", "Consultar limites dos modelos ativos"), ("web", "Pesquisar na web"), ("code", "Propor alterações em um arquivo"),
+        ("browser", "Abrir o navegador"), ("git", "Ver a conta do GitHub")
+    ]
+}
+
+func Vec<Item> catalog() {
+    mut items: Vec<Item> = []
+    mut taken = Index::new()
+    for pair in builtins() {
+        taken.place(pair.0)
+        items.push(Item { name: pair.0, hint: pair.1, steps: "", file: "" })
+    }
+    mut extra: Vec<Item> = []
+    mut order = Index::new()
+    for skill in notes.skills() {
+        if !skill.on { continue }
+        name = slug(skill.name)
+        if name.is_empty() || taken.has(name) { continue }
+        taken.place(name)
+        order.place(name)
+        extra.push(Item { name: name, hint: text.spaced(skill.steps), steps: skill.steps, file: "" })
+    }
+    mut roots = [Path::join(storage.data_dir(), "skills")]
+    home = platform.home()
+    if !home.is_empty() {
+        for dir in [".agents/skills", ".codex/skills", ".claude/skills"] { roots.push(Path::join(home, dir)) }
+    }
+    for root in roots {
+        folders = win32.folders(root)
+        for i in 0..min(folders.len(), 512) {
+            raw = Path::file_name(folders[i])
+            if raw.starts_with(".") { continue }
+            name = slug(raw)
+            if name.is_empty() || taken.has(name) { continue }
+            file = Path::join(folders[i], "SKILL.md")
+            if !Fs::stat(file).is_file() { continue }
+            taken.place(name)
+            order.place(name)
+            extra.push(Item { name: name, hint: "Skill instalada · usar as instruções nesta mensagem", steps: "", file: file })
+        }
+    }
+    for name in order.keys.sorted() { items.push(extra[order.find(name)]) }
+    return items
+}
+
+func int navigation() {
+    main = live.main_window()
+    if main == 0 || win32.foreground() != main { return 0 }
+    for key in [38, 40, 9, 27] {
+        if win32.key_down(key) { return key }
+    }
+    return 0
+}
+
+func bool immediate(name: string) {
+    return text.contains([
+        "new", "voice", "mcp", "settings", "connections", "skills", "history", "status", "fast", "context", "compact",
+        "rename", "model", "provider", "effort", "goal", "usage", "code", "browser", "git", "github"
+    ], name)
+}
+
+func string glyph(name: string) {
+    return match name {
+        "model" => "sidebar/cube",
+        "provider" => "sidebar/providers",
+        "compact" => "sidebar/downloads",
+        "context" | "status" => "sidebar/memory",
+        "browser" => "sidebar/remote",
+        "web" => "ui/chat_search",
+        "code" => "sidebar/code",
+        "git" => "brands/github",
+        "mcp" => "sidebar/mcp",
+        "fast" => "ui/bolt",
+        "new" => "ui/chat_auto",
+        "goal" => "sidebar/actions",
+        "plan" => "sidebar/rules",
+        "voice" => "sidebar/call",
+        "connections" => "sidebar/connections",
+        "history" => "sidebar/history",
+        "settings" => "ui/chat_config",
+        "usage" => "sidebar/server",
+        "agenda" => "brands/google_calendar",
+        "effort" => "sidebar/general",
+        "rename" => "sidebar/messages",
+        _ => "sidebar/skills",
+    }
+}
+
+pub class SlashMenu {
+    catalog: Vec<Item>
+    filtered: Vec<int>
+    last: string
+    selected: int
+    key: int
+    again_at: int
+    drawn: int
+
+    SlashMenu() {
+        self.catalog = []
+        self.filtered = []
+        self.last = ""
+        self.selected = 0
+        self.key = 0
+        self.again_at = -1
+        self.drawn = -1
+    }
+
+    pub Result<string, string> steps(mut self, name: string) {
+        if self.catalog.is_empty() { self.catalog = catalog() }
+        for item in self.catalog {
+            if item.name != name { continue }
+            if item.file.is_empty() { return Ok(item.steps) }
+            info = Fs::stat(item.file)
+            if !info.is_file() || info.size > 131072 { return Err("Verifique o arquivo SKILL.md (até 128 KB).") }
+            match read_text_bounded(item.file, 131072) {
+                Ok(data) => {
+                    if trim(data).is_empty() || safety.redact(data) != data { return Err("Skill vazia ou com dados sensíveis.") }
+                    return Ok(text.first_chars(data, 6000))
+                },
+                Err(_) => { return Err("Não consegui ler essa skill.") },
+            }
+        }
+        return Err("Comando desconhecido. Digite / para ver as opções.")
+    }
+
+    void open(mut self, b: Signals) {
+        self.drawn = -1
+        self.selected = 0
+        b.set_i32("slashCount", min(self.filtered.len(), 5))
+    }
+
+    pub void skills(mut self, b: Signals) {
+        self.catalog = catalog()
+        self.last = "/"
+        self.filtered = []
+        for i in 0..self.catalog.len() {
+            item = self.catalog[i]
+            if !item.file.is_empty() || !item.steps.is_empty() { self.filtered.push(i) }
+        }
+        self.open(b)
+        if self.filtered.is_empty() {
+            b.set("chatDraft", "")
+            b.set_i32("tab", 9)
+        } else {
+            self.tick(b, 0)
+        }
+    }
+
+    pub void hide(mut self, b: Signals) {
+        self.filtered = []
+        self.last = ""
+        self.key = 0
+        b.set_i32("slashCount", 0)
+    }
+
+    void dismiss(mut self, b: Signals) {
+        self.hide(b)
+        self.last = b.get("chatDraft")
+    }
+
+    pub int tick(mut self, b: Signals, action: int) {
+        if action == 109 {
+            self.dismiss(b)
+            return 0
+        }
+        draft = b.get("chatDraft")
+        if !draft.starts_with("/") || util.has_space(draft) || b.get_i32("chatPanel") != 0 || b.get_i32("goalEdit") != 0 {
+            if !self.last.is_empty() { self.hide(b) }
+            return action
+        }
+        if self.last != draft {
+            refresh = self.last.is_empty()
+            self.last = draft
+            if refresh && self.catalog.is_empty() { self.catalog = catalog() }
+            prefix = text.rest(draft, 1).to_lowercase()
+            self.filtered = []
+            for i in 0..self.catalog.len() {
+                if self.catalog[i].name.starts_with(prefix) { self.filtered.push(i) }
+            }
+            self.open(b)
+        }
+        count = self.filtered.len()
+        if count == 0 { return action }
+        key = navigation()
+        now = mono_ms()
+        fresh = self.key != key
+        changed = fresh || (self.again_at >= 0 && now >= self.again_at)
+        if changed {
+            self.again_at = key == 38 || key == 40 ? now + (fresh ? 175 : 44) : -1
+        }
+        self.key = key
+        if changed && key == 27 {
+            self.dismiss(b)
+            return 0
+        }
+        if changed && key == 40 { self.selected = (self.selected + 1) % count }
+        if changed && key == 38 { self.selected = (self.selected + count - 1) % count }
+        start = max(self.selected - 4, 0)
+        if action == 1 || (action >= 100 && action <= 104) || (changed && key == 9) {
+            row = action >= 100 ? start + (action - 100) : self.selected
+            if row >= count { return 0 }
+            name = self.catalog[self.filtered[row]].name
+            self.hide(b)
+            b.set("chatDraft", "/${name} ")
+            return util.bit(immediate(name))
+        }
+        b.set_i32("slashIndex", self.selected - start)
+        if self.drawn == start { return action }
+        self.drawn = start
+        for n in 0..min(count - start, 5) {
+            item = self.catalog[self.filtered[start + n]]
+            b.set("slashIcon${n}", "assets/${glyph(item.name)}.png")
+            b.set("slashName${n}", "/${item.name}")
+            b.set("slashHint${n}", i18n.tr(item.hint))
+        }
+        return action
+    }
+}
+
+test "skill_names_are_commands" {
+    assert slug("Revisar texto!") == "revisar-texto"
+    assert slug(" /../ ") == ""
+    assert slug("a_b c") == "a_b-c"
+}
+
+test "chat_shortcuts_are_unique_and_reachable" {
+    choices = catalog()
+    for command in ["goal", "plan", "compact", "web", "git", "model", "effort", "browser", "fast", "mcp"] {
+        mut seen = 0
+        for item in choices {
+            if item.name == command { seen += 1 }
+        }
+        assert seen == 1, command
+    }
+    assert glyph("status") == "sidebar/memory"
+}

@@ -1,0 +1,186 @@
+// Providers that speak OpenAI's chat format: hosted ones, the ones that run on this computer,
+// and any address the person types.
+import { AiClient } from @ai
+import { TcpSocket } from @net
+import js from @json
+import { trim, split, split_once, strip_prefix, strip_suffix, to_int } from @std
+import { cred_read, cred_write } from "./credentials.mika"
+import text from "./text.mika"
+
+pub const CUSTOM_HOST: string = "custom.endpoint"
+const CUSTOM_URL: string = "custom.endpoint.url"
+
+pub class Service {
+    id: string
+    name: string
+    icon: string
+    /// The host its key is kept under.
+    host: string
+    /// Empty for the address the person types.
+    address: string
+    model: string
+    /// Runs on this computer and asks for no key.
+    local: bool
+
+    pub string base() {
+        if self.address.is_empty() { return custom_url() }
+        return self.address
+    }
+
+    pub string key() {
+        if self.local { return "" }
+        return trim(cred_read(self.host) ?? "")
+    }
+
+    /// Whether a request can go out now: a key is saved, the program is open, or an address
+    /// was typed.
+    pub bool ready() {
+        if self.local { return self.listening() }
+        if self.address.is_empty() { return !custom_url().is_empty() }
+        return !self.key().is_empty()
+    }
+
+    bool listening() {
+        rest = strip_prefix(self.address, "http://") ?? self.address
+        socket = TcpSocket::connect(strip_suffix(rest, "/v1") ?? rest, 80)
+        if !socket.valid() { return false }
+        socket.close()
+        return true
+    }
+
+    /// Asks for the quickest answer: no reasoning unless the person chose some, and the host
+    /// that starts first where there are several.
+    pub void tune(ai: AiClient, effort: string) {
+        if self.id == "openrouter" {
+            ai.header("X-Title", "MoonFall")
+            mut reasoning = json { "enabled": false }
+            if !effort.is_empty() { reasoning = json { "effort": effort } }
+            ai.extra(js.stringify(json { "reasoning": reasoning, "provider": { "sort": "latency" } }))
+        } else if self.id == "deepseek" {
+            kind = effort.is_empty() ? "disabled" : "enabled"
+            ai.extra(js.stringify(json { "thinking": { "type": kind } }))
+        } else {
+            ai.effort(effort)
+        }
+    }
+}
+
+func Service hosted(id: string, name: string, host: string, address: string, model: string) {
+    return Service { id: id, name: name, icon: id, host: host, address: address, model: model, local: false }
+}
+
+func Service nearby(id: string, name: string, port: int) {
+    return Service {
+        id: id, name: name, icon: id, host: "local.${id}",
+        address: "http://127.0.0.1:${port}/v1", model: "", local: true
+    }
+}
+
+pub func Vec<Service> services() {
+    return [
+        hosted("openrouter", "OpenRouter", "openrouter.ai", "https://openrouter.ai/api/v1", "deepseek/deepseek-v4.1-flash-1214"),
+        hosted("deepseek", "DeepSeek", "api.deepseek.com", "https://api.deepseek.com", "deepseek-flash"),
+        hosted("groq", "Groq", "api.groq.com", "https://api.groq.com/openai/v1", ""),
+        hosted("moonshot", "Moonshot Kimi", "api.moonshot.ai", "https://api.moonshot.ai/v1", "kimi-k3.2-flash"),
+        hosted("fireworks", "Fireworks", "api.fireworks.ai", "https://api.fireworks.ai/inference/v1", ""),
+        nearby("ollama", "Ollama", 11434),
+        nearby("lmstudio", "LM Studio", 1234),
+        Service { id: "custom", name: "Outro endereço", icon: "server", host: CUSTOM_HOST, address: "", model: "", local: false }
+    ]
+}
+
+pub func Option<Service> by_id(id: string) {
+    for s in services() {
+        if s.id == id { return Some(s) }
+    }
+    return None
+}
+
+pub func Option<Service> by_host(host: string) {
+    for s in services() {
+        if s.host == host { return Some(s) }
+    }
+    return None
+}
+
+pub func string custom_url() {
+    return trim(cred_read(CUSTOM_URL) ?? "")
+}
+
+/// Keeps the typed address. An error when a key sent there could be read on the way.
+pub func Result<string, string> save_custom_url(typed: string) {
+    match clean_url(typed) {
+        Ok(url) => {
+            if cred_write(CUSTOM_URL, url) { return Ok(url) }
+            return Err("Não foi possível salvar o endereço.")
+        },
+        Err(why) => { return Err(why) },
+    }
+}
+
+func string without_slashes(value: string) {
+    mut end = value.byte_len()
+    while end > 0 && value.byte_at(end - 1) == 47 { end -= 1 }
+    return value.slice(0, end)
+}
+
+func Result<string, string> clean_url(typed: string) {
+    mut url = without_slashes(trim(typed))
+    while url.ends_with("/chat/completions") {
+        url = url.slice(0, url.byte_len() - 17)
+    }
+    url = without_slashes(url)
+    if !url.contains("://") {
+        url = (near(url) ? "http://" : "https://") + url
+    }
+    pair = split_once(url, "://") ?? ("", "")
+    scheme = pair.0
+    rest = pair.1
+    mut spaced = false
+    for c in rest.chars() {
+        if text.is_space(c) { spaced = true }
+    }
+    if rest.is_empty() || spaced || rest.contains("@") || (scheme != "http" && scheme != "https") {
+        return Err("Escreva um endereço como https://servidor/v1.")
+    }
+    if scheme == "http" && !near(rest) {
+        return Err("Fora da sua rede o endereço precisa começar com https://.")
+    }
+    return Ok(url)
+}
+
+/// This computer or the home network, where plain http is usual.
+func bool near(address: string) {
+    authority = split(address, "/")[0]
+    if authority.starts_with("[::1]") { return true }
+    host = split(authority, ":")[0]
+    parts = split(host, ".")
+    if parts.len() == 4 {
+        mut octets: Vec<int> = []
+        for part in parts {
+            if !text.all_digits(part) || part.byte_len() > 3 { break }
+            if part.byte_len() > 1 && part.starts_with("0") { break }
+            value = to_int(part) ?? 256
+            if value > 255 { break }
+            octets.push(value)
+        }
+        if octets.len() == 4 {
+            a = octets[0]
+            b = octets[1]
+            return a == 127 || a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168)
+        }
+    }
+    return host == "localhost" || host.ends_with(".local")
+}
+
+test "typed_addresses_are_cleaned_and_kept_safe" {
+    assert clean_url("api.exemplo.com/v1/") == Ok("https://api.exemplo.com/v1")
+    assert clean_url("https://a.com/v1/chat/completions") == Ok("https://a.com/v1")
+    assert clean_url("localhost:8080/v1") == Ok("http://localhost:8080/v1")
+    assert clean_url("http://192.168.0.7:1234/v1") == Ok("http://192.168.0.7:1234/v1")
+    for bad in ["http://api.exemplo.com/v1", "", "ftp://a.com", "https://a b", "http://localhost@mau.com/v1", "http://127.0.0.1.mau.com/v1"] {
+        assert match clean_url(bad) { Ok(_) => false, Err(_) => true }, bad
+    }
+    assert by_id("ollama").unwrap().local
+    assert by_host("api.groq.com").unwrap().name == "Groq"
+}

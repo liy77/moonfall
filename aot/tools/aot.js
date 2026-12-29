@@ -1,0 +1,38 @@
+// Compiles the aot/src modules to x64 and runs their named tests.
+const fs = require('fs'), path = require('path'), cp = require('child_process');
+const root = path.resolve(__dirname, '../..');
+const src = path.join(root, 'aot/src');
+const mikasa = process.env.MIKASA_MANAGED_ROOT || path.resolve(root, '../Projects/mikasa-aot');
+const compiler = process.env.MIKASA_MANAGED || ['release', 'debug']
+  .map(p => path.join(mikasa, 'target', p, 'mikasa-managed.exe'))
+  .filter(f => fs.existsSync(f))
+  .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
+if (!compiler) {
+  console.error(`mikasa-managed.exe not found in ${mikasa}; run cargo build --release -p mikasa-managed there`);
+  process.exit(2);
+}
+const files = process.argv.length > 2
+  ? process.argv.slice(2).map(f => f.endsWith('.mika') && fs.existsSync(f) ? path.resolve(f) : path.join(src, f.endsWith('.mika') ? f : `${f}.mika`))
+  : fs.readdirSync(src).filter(f => f.endsWith('.mika')).map(f => path.join(src, f));
+const env = { ...process.env };
+env.MOONFALL_NATIVE_LIB ||= path.join(root, 'dist/rust/target/release/moonfall_native.dll');
+let bad = 0, passed = 0;
+for (const file of files) {
+  const name = path.basename(file);
+  if (!/^test "/m.test(fs.readFileSync(file, 'utf8'))) {
+    console.log(`${name}: no tests`);
+    continue;
+  }
+  const r = cp.spawnSync(compiler, ['test', file], { cwd: root, env, encoding: 'utf8', timeout: 180000 });
+  const out = `${r.stdout || ''}${r.stderr || ''}`.trim();
+  const count = Number((out.match(/(\d+) tests passed/) || [0, 0])[1]);
+  if (r.status === 0 && count > 0) {
+    passed += count;
+    console.log(`${name}: ${count} ok`);
+  } else {
+    bad++;
+    console.log(`${name}: FAILED\n${out || r.error}`);
+  }
+}
+console.log(`${passed} tests passed, ${bad} modules failed`);
+process.exit(bad ? 1 : 0);

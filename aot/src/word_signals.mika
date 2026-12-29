@@ -1,32 +1,31 @@
-// The managed word editor uses named signals on the live Mocida window.
-import { Window, SignalRead, SignalText } from @uikit
+// Named signals on the live Mocida window.
+import { UiHost } from @uikit
 
-pub class SignalBridge {
-    window: Window
+pub class Signals {
+    window: UiHost
 
-    SignalBridge(window: Window) {
+    Signals(window: UiHost) {
         self.window = window
     }
 
-    pub int get_i32(name: str) {
-        read = self.window.get_named_i32(name)
-        if !read.ok() { return 0 }
-        return read.value()
+    pub int get_i32(name: string) {
+        return self.window.get_i32(name)
     }
 
-    pub Option<str> get(name: str) {
-        read = self.window.get_named_string(name)
-        if !read.ok() { return None }
-        text = read.text()
-        read.close()
-        return Some(text)
+    pub string get(name: string) {
+        return self.window.get(name)
     }
 
-    pub void set_i32(name: str, value: int) {
-        self.window.set_named_i32(name, value)
+    pub void set_i32(name: string, value: int) {
+        self.window.set_i32(name, value)
     }
 
-    pub void set(name: str, value: str) {
-        self.window.set_named_string(name, value)
+    pub void set(name: string, value: string) {
+        self.window.set(name, value)
+    }
+
+    /// Keeps the renderer ticking while something is in motion.
+    pub void animate() {
+        self.window.keep_animating()
     }
 }

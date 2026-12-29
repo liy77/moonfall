@@ -1,0 +1,660 @@
+// Ajustes › Conexões: Slack, Discord and Microsoft Teams through incoming webhooks, e-mail
+// through SMTP with an app password, and WhatsApp through its own app with the message ready.
+// Webhook addresses and the SMTP login are secrets: they live in the Windows Credential
+// Manager, only their start and length are ever shown, and they reach curl.exe through its
+// config on stdin, never the command line. The agent sends only after the person confirms the
+// exact message in the pill; WhatsApp even then waits for the person to press send.
+import { base64_encode } from @crypto
+import { CMemory } from @c
+import { Fs } from @fs
+import js from @json
+import { Path } from @path
+import { join, split, split_once, strip_prefix, to_int, trim } from @std
+import { spawn_with } from @sync
+import { System } from @system
+import { now_nanos } from @time
+import { encode_component } from @url
+import { max, min } from @cmp
+import child from "./child.mika"
+import { cred_delete, cred_read, cred_write } from "./credentials.mika"
+import i18n from "./i18n.mika"
+import obj from "./obj.mika"
+import { fields, parsed } from "./obj.mika"
+import platform from "./platform.mika"
+import read from "./json_read.mika"
+import safety from "./safety.mika"
+import storage from "./storage.mika"
+import txt from "./text.mika"
+import util from "./util.mika"
+import web from "./web.mika"
+import win32 from "./win32.mika"
+import { Signals } from "./word_signals.mika"
+import work from "./work.mika"
+
+const MESSAGE_MAX: int = 1800
+const SUBJECT_MAX: int = 140
+const EMAIL_CREDENTIAL: string = "email-smtp"
+pub const CONTACTS_MAX: int = 6
+
+#[link(name = "shlwapi")]
+extern "system" {
+    func i32 AssocQueryStringW(flags: u32, kind: u32, assoc: *const u16, extra: *const u16, out: *mut u16, size: *mut u32);
+}
+
+pub func bool graphic(value: string) {
+    for i in 0..value.byte_len() {
+        b = value.byte_at(i)
+        if b < 33 || b > 126 { return false }
+    }
+    return true
+}
+
+func bool alnum_or(value: string, extra: string) {
+    for i in 0..value.byte_len() {
+        b = value.byte_at(i)
+        alnum = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        if !alnum && !extra.contains(value.slice(i, i + 1)) { return false }
+    }
+    return true
+}
+
+pub func string b64(value: string) {
+    return base64_encode(value)
+}
+
+pub class Service {
+    id: string
+
+    pub string name() {
+        return match self.id {
+            "slack" => "Slack",
+            "discord" => "Discord",
+            _ => "Microsoft Teams",
+        }
+    }
+
+    string credential() {
+        return "${self.id}-webhook"
+    }
+
+    string signal(suffix: string) {
+        return self.id + suffix
+    }
+
+    bool valid(url: string) {
+        if !graphic(url) || url.byte_len() >= 900 { return false }
+        if self.id == "slack" { return util.starts_with_any(url, ["https://hooks.slack.com/services/", "https://hooks.slack.com/workflows/"]) }
+        if self.id == "discord" {
+            return util.starts_with_any(url, ["https://discord.com/api/webhooks/", "https://discordapp.com/api/webhooks/", "https://ptb.discord.com/api/webhooks/", "https://canary.discord.com/api/webhooks/"])
+        }
+        // Teams Workflows (Power Automate) and the older Office 365 connectors.
+        guard let Some(rest) = strip_prefix(url, "https://") else { return false }
+        mut end = 0
+        while end < rest.byte_len() {
+            c = rest.byte_at(end)
+            if c == 47 || c == 63 || c == 35 { break }
+            end += 1
+        }
+        host = txt.item(split(rest.slice(0, end), ":"), 0, "").to_lowercase()
+        slash = rest.find("/")
+        path = slash < 0 ? "" : txt.rest(rest, slash)
+        return ((host.ends_with(".logic.azure.com") || host.ends_with(".api.powerplatform.com")) && path.contains("/workflows/")) || (host.ends_with(".webhook.office.com") && path.starts_with("/webhookb2/"))
+    }
+
+    string help() {
+        return match self.id {
+            "slack" => "Esse não parece um webhook do Slack (começa com https://hooks.slack.com/).",
+            "discord" => "Esse não parece um webhook do Discord (começa com https://discord.com/api/webhooks/).",
+            _ => "Esse não parece um webhook do Teams (um fluxo do Workflows em logic.azure.com ou powerplatform.com).",
+        }
+    }
+}
+
+pub func Vec<Service> all() {
+    return [Service { id: "slack" }, Service { id: "discord" }, Service { id: "teams" }]
+}
+
+pub func Option<Service> from_id(id: string) {
+    for s in all() {
+        if s.id == id.to_lowercase() { return Some(s) }
+    }
+    return None
+}
+
+func Option<string> url(service: Service) {
+    guard let Some(saved) = cred_read(service.credential()) else { return None }
+    u = trim(saved)
+    if !service.valid(u) { return None }
+    return Some(u)
+}
+
+/// The webhook services with a saved address, for the planner.
+pub func Vec<Service> connected() {
+    mut out: Vec<Service> = []
+    for s in all() {
+        if !url(s).is_none() { out.push(s) }
+    }
+    return out
+}
+
+/// "Conectado (hooks.slack.com/servi…, 81 caracteres)": the start and the length only.
+func string status(service: Service) {
+    guard let Some(u) = url(service) else { return "Não conectado" }
+    start = txt.first_chars(strip_prefix(u, "https://") ?? u, 18)
+    return "Conectado (${start}…, ${u.byte_len()} caracteres)"
+}
+
+func string body(service: Service, value: string) {
+    message = txt.first_chars(value, MESSAGE_MAX)
+    if service.id == "slack" {
+        // Slack reads <!channel> and <@id> as mentions: the person's text stays plain.
+        return js.stringify(json { "text": message.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") })
+    }
+    if service.id == "discord" {
+        // Discord: no @everyone, role or user pings from a message the agent writes.
+        return js.stringify(json { "content": message, "allowed_mentions": { "parse": [] } })
+    }
+    // Teams Workflows post an Adaptive Card; a TextBlock has no mentions.
+    schema = "$" + "schema"
+    card = obj.wrap_object([
+        obj.pair(schema, obj.quote("http://adaptivecards.io/schemas/adaptive-card.json")),
+        obj.pair("type", obj.quote("AdaptiveCard")),
+        obj.pair("version", obj.quote("1.4")),
+        obj.pair("body", obj.wrap_array([js.stringify(json { "type": "TextBlock", "text": message, "wrap": true })]))
+    ])
+    attachment = obj.wrap_object([obj.pair("contentType", obj.quote("application/vnd.microsoft.card.adaptive")), obj.pair("contentUrl", "null"), obj.pair("content", card)])
+    return obj.wrap_object([obj.pair("type", obj.quote("message")), obj.pair("attachments", obj.wrap_array([attachment]))])
+}
+
+/// Sends `value` to the service's channel. Errors never carry the address.
+pub func Result<string, string> post(service: Service, value: string) {
+    name = service.name()
+    guard let Some(address) = url(service) else { return Err("O ${name} não está conectado. Conecte em Ajustes › Conexões.") }
+    none: Vec<string> = []
+    reply = web.send(web.post_json(address, none, body(service, value), 15))
+    code = reply.valid() ? reply.status() : 0
+    reply.close()
+    if code >= 200 && code <= 299 { return Ok("") }
+    if code <= 0 { return Err("Sem resposta do ${name}. Verifique sua internet.") }
+    return Err(match code {
+        401 | 403 | 404 | 410 => "O ${name} recusou o webhook. Gere outro e conecte de novo.",
+        429 => "O ${name} pediu para esperar um pouco antes de enviar de novo.",
+        _ => "O ${name} respondeu HTTP ${code}.",
+    })
+}
+
+/// The SMTP login, kept whole in the Credential Manager.
+class Mail {
+    server: string
+    sender: string
+    password: string
+}
+
+/// A plain address: no display name, no spaces, nothing that could add a header.
+pub func bool valid_address(address: string) {
+    guard let Some(parts) = split_once(address, "@") else { return false }
+    user = parts.0
+    domain = parts.1
+    return address.byte_len() <= 254 && !user.is_empty() && alnum_or(user, "._%+-'") && domain.contains(".") && !domain.starts_with(".") && !domain.ends_with(".") && alnum_or(domain, ".-")
+}
+
+/// "smtp.gmail.com" or "smtp.office365.com:587" → the curl URL: implicit TLS on 465, STARTTLS
+/// (required) on any other port.
+func Option<string> smtp_url(given: string) {
+    mut server = trim(given)
+    while server.starts_with("smtps://") { server = txt.rest(server, 8) }
+    while server.starts_with("smtp://") { server = txt.rest(server, 7) }
+    server = util.trim_end_of(server, "/")
+    mut host = server
+    mut port = 465
+    at = util.last_index(server, ":")
+    if at >= 0 {
+        host = server.slice(0, at)
+        digits = txt.rest(server, at + 1)
+        if !txt.all_digits(digits) || digits.byte_len() > 5 { return None }
+        port = to_int(digits) ?? 0
+    }
+    if host.byte_len() < 3 || !host.contains(".") || !alnum_or(host, ".-") || port <= 0 || port > 65535 { return None }
+    scheme = port == 465 ? "smtps" : "smtp"
+    return Some("${scheme}://${host}:${port}")
+}
+
+func Option<Mail> mail() {
+    guard let Some(saved) = cred_read(EMAIL_CREDENTIAL) else { return None }
+    f = parsed(saved)
+    m = Mail { server: f.str_of("server"), sender: f.str_of("from"), password: f.str_of("password") }
+    if smtp_url(m.server).is_none() || !valid_address(m.sender) || m.password.is_empty() { return None }
+    return Some(m)
+}
+
+/// The sender address when e-mail is connected, for the planner ("me").
+pub func Option<string> email_from() {
+    if let Some(m) = mail() { return Some(m.sender) }
+    return None
+}
+
+func string email_status() {
+    if let Some(m) = mail() { return "Conectado como ${m.sender} (${m.server})" }
+    return "Não conectado"
+}
+
+func string base64_lines(value: string) {
+    encoded = b64(value)
+    mut lines: Vec<string> = []
+    mut i = 0
+    while i < encoded.byte_len() {
+        lines.push(encoded.slice(i, min(i + 76, encoded.byte_len())))
+        i += 76
+    }
+    return join(lines, "\r\n")
+}
+
+/// The message as UTF-8 text in base64, with the subject as an encoded word: nothing the agent
+/// writes can become a header.
+func string mime(sender: string, to: string, subject: string, value: string) {
+    mut kept: Vec<string> = []
+    for c in subject.chars() {
+        if kept.len() < SUBJECT_MAX && !txt.is_control(c) { kept.push(c) }
+    }
+    content = txt.first_chars(value, MESSAGE_MAX * 4).replace("\r\n", "\n").replace("\n", "\r\n")
+    title = b64(join(kept, ""))
+    lines = base64_lines(content)
+    return "From: <${sender}>\r\nTo: <${to}>\r\nSubject: =?UTF-8?B?${title}?=\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\nX-Mailer: MoonFall\r\n\r\n${lines}\r\n"
+}
+
+func string config_string(value: string) {
+    mut out = ["\""]
+    for c in value.chars() {
+        out.push(match c {
+            "\\" => "\\\\",
+            "\"" => "\\\"",
+            "\n" => "\\n",
+            "\r" => "\\r",
+            "\t" => "\\t",
+            _ => c,
+        })
+    }
+    out.push("\"")
+    return join(out, "")
+}
+
+/// Sends an e-mail from the connected account. Errors never carry the password.
+pub func Result<string, string> send_email(given: string, subject: string, value: string) {
+    guard let Some(m) = mail() else { return Err("O e-mail não está conectado. Conecte em Ajustes › Conexões.") }
+    to = given.to_lowercase() == "me" ? m.sender : trim(given)
+    if !valid_address(to) { return Err("Esse endereço de e-mail não parece válido.") }
+    guard let Some(address) = smtp_url(m.server) else { return Err("O servidor SMTP salvo não é válido.") }
+    // curl reads its config, with the login, from stdin, so the message goes in a file of its own
+    // that is removed right after.
+    path = Path::join(System::temp_directory(), "moonfall-mail-${System::process_id()}-${now_nanos()}.eml")
+    if Fs::write_text(path, mime(m.sender, to, subject, value)) < 0 { return Err("Não consegui preparar o e-mail.") }
+    defer { Fs::remove_file(path) }
+    login = config_string("${m.sender}:${m.password}")
+    config = "url = ${config_string(address)}\nmail-from = ${config_string(m.sender)}\nmail-rcpt = ${config_string(to)}\nuser = ${login}\nupload-file = ${config_string(path)}\nssl-reqd\n"
+    mut curl = child.interactive("curl.exe", ["-sS", "--max-time", "30", "--connect-timeout", "10", "-K", "-"], [])
+    if !curl.valid() { return Err("curl não encontrado neste computador.") }
+    _w = curl.write(config)
+    curl.end_input()
+    result = child.finish(curl, 65536)
+    curl.close()
+    code = result.0
+    if code == 0 { return Ok("") }
+    return Err(match code {
+        67 => "O servidor recusou o login. Use uma senha de app, não a senha normal da conta.",
+        6 | 7 => "Não encontrei o servidor SMTP. Confira o endereço e a porta.",
+        28 => "O servidor de e-mail não respondeu a tempo.",
+        35 | 60 | 64 => "A conexão segura com o servidor falhou. Tente a porta 465 ou 587.",
+        55 | 26 => "O servidor recusou a mensagem.",
+        _ => "O envio do e-mail falhou (curl ${code}).",
+    })
+}
+
+pub class Contact {
+    name: string
+    /// Digits with the country code, as WhatsApp wants them.
+    phone: string
+}
+
+pub func Vec<Contact> contacts() {
+    mut out: Vec<Contact> = []
+    for item in read.elements(js.parse(storage.load("whatsapp.json"))) {
+        c = fields(item)
+        name = trim(c.str_of("name"))
+        if name.is_empty() || out.len() >= CONTACTS_MAX { continue }
+        if let Some(phone) = phone_digits(c.str_of("phone")) { out.push(Contact { name: name, phone: phone }) }
+    }
+    return out
+}
+
+func bool save_contacts(list: Vec<Contact>) {
+    mut items: Vec<string> = []
+    for c in list { items.push(js.stringify(json { "name": c.name, "phone": c.phone })) }
+    return storage.store("whatsapp.json", obj.wrap_array(items))
+}
+
+/// "+55 (11) 98765-4321" → "5511987654321"; WhatsApp numbers have 8 to 15 digits.
+pub func Option<string> phone_digits(raw: string) {
+    mut digits: Vec<string> = []
+    for c in raw.chars() {
+        if txt.is_digit(c) {
+            digits.push(c)
+        } else if !" +-().".contains(c) {
+            return None
+        }
+    }
+    if digits.len() < 8 || digits.len() > 15 { return None }
+    return Some(join(digits, ""))
+}
+
+/// The saved contact a name means: same name, then the only one that starts with it.
+pub func Option<Contact> find_contact(name: string) {
+    wanted = safety.fold(trim(name))
+    list = contacts()
+    for c in list {
+        if safety.fold(c.name) == wanted { return Some(c) }
+    }
+    mut starts: Vec<Contact> = []
+    for c in list {
+        if safety.fold(c.name).starts_with(wanted) { starts.push(c) }
+    }
+    if starts.len() == 1 && !wanted.is_empty() { return Some(starts[0]) }
+    return None
+}
+
+pub func Option<string> protocol_handler(protocol: string, kind: int) {
+    assoc = win32.wide(protocol)
+    verb = win32.wide("open")
+    block = CMemory::alloc(1048)
+    defer {
+        assoc.free()
+        verb.free()
+        block.free()
+    }
+    block.set_u32(0, 520)
+    if AssocQueryStringW(0x1000, kind, assoc.address(), verb.address(), block.address() + 8, block.address()) != 0 { return None }
+    found = trim(block.get_utf16(8, 520))
+    if found.is_empty() { return None }
+    return Some(found)
+}
+
+/// The WhatsApp app when installed, otherwise WhatsApp Web through wa.me.
+func bool whatsapp_installed() {
+    return !protocol_handler("whatsapp", 2).is_none()
+}
+
+/// Opens the chat with the message typed in; the person reviews it and presses send.
+pub func Result<string, string> open_whatsapp(contact: Contact, value: string) {
+    encoded = encode_component(txt.first_chars(value, MESSAGE_MAX))
+    link = whatsapp_installed() ? "whatsapp://send?phone=${contact.phone}&text=${encoded}" : "https://wa.me/${contact.phone}?text=${encoded}"
+    if platform.open_default(link) { return Ok("") }
+    return Err("Não consegui abrir o WhatsApp neste PC.")
+}
+
+/// "+55 11 9••••-4321": enough to recognize, not the whole number.
+func string masked(phone: string) {
+    n = phone.byte_len()
+    cut = max(n - 4, 0)
+    head = phone.slice(0, min(4, cut))
+    return "+${head} •••• ${txt.rest(phone, cut)}"
+}
+
+func void settle(id: int, result: Result<string, string>) {
+    match result {
+        Ok(v) => { work.finish(id, v, false) },
+        Err(e) => { work.finish(id, e, true) },
+    }
+}
+
+func void test_hook(job: (int, string, string)) {
+    settle(job.0, post(Service { id: job.1 }, job.2))
+}
+
+func void test_mail(job: (int, string, string)) {
+    settle(job.0, send_email("me", job.1, job.2))
+}
+
+func void show(b: Signals, service: Service) {
+    b.set_i32(service.signal("On"), util.bit(!url(service).is_none()))
+    b.set(service.signal("Status"), status(service))
+}
+
+func void show_email(b: Signals) {
+    saved = mail()
+    b.set_i32("emailOn", util.bit(!saved.is_none()))
+    b.set("emailStatus", email_status())
+    if let Some(m) = saved {
+        b.set("emailServer", m.server)
+        b.set("emailFrom", m.sender)
+    }
+}
+
+func void show_whatsapp(b: Signals) {
+    list = contacts()
+    b.set_i32("waCount", list.len())
+    b.set_i32("waOn", util.bit(!list.is_empty()))
+    for i in 0..CONTACTS_MAX {
+        b.set("waN${i + 1}", i < list.len() ? list[i].name : "")
+        b.set("waP${i + 1}", i < list.len() ? masked(list[i].phone) : "")
+    }
+    n = list.len()
+    b.set("waStatus", match n { 0 => "Nenhum contato", 1 => "1 contato", _ => "${n} contatos" })
+    b.set("waApp", whatsapp_installed() ? "Abre no app do WhatsApp deste PC, com a mensagem pronta. Você confere e aperta enviar." : "O app do WhatsApp não está instalado: abre o WhatsApp Web (wa.me) no navegador, com a mensagem pronta.")
+}
+
+pub class ConnectionsHost {
+    initialized: bool
+    tests: Vec<int>
+    email_test: int
+
+    ConnectionsHost() {
+        self.initialized = false
+        self.tests = [0, 0, 0]
+        self.email_test = 0
+    }
+
+    pub void tick(mut self, b: Signals) {
+        services = all()
+        if !self.initialized {
+            self.initialized = true
+            for s in services {
+                show(b, s)
+                b.set(s.signal("Note"), "")
+            }
+            show_email(b)
+            show_whatsapp(b)
+            b.set("emailNote", "")
+            b.set("waNote", "")
+        }
+        for i in 0..services.len() {
+            service = services[i]
+            action_signal = service.signal("Action")
+            action = b.get_i32(action_signal)
+            note_signal = service.signal("Note")
+            if action != 0 {
+                b.set_i32(action_signal, 0)
+                if action == 1 {
+                    typed = trim(b.get(service.signal("Url")))
+                    b.set(service.signal("Url"), "")
+                    if !service.valid(typed) {
+                        b.set(note_signal, service.help())
+                    } else if cred_write(service.credential(), typed) {
+                        b.set(note_signal, "Conectado. Use “Enviar teste” para conferir.")
+                    } else {
+                        b.set(note_signal, "Não foi possível salvar no Gerenciador de Credenciais.")
+                    }
+                } else if action == 2 && self.tests[i] == 0 {
+                    if url(service).is_none() {
+                        b.set(note_signal, "Cole o webhook e clique em Conectar primeiro.")
+                    } else {
+                        b.set(note_signal, "Enviando teste…")
+                        id = work.open()
+                        self.tests[i] = id
+                        _t = spawn_with((id, service.id, i18n.tr("MoonFall conectado. Este é um teste.")), test_hook)
+                    }
+                } else if action == 3 {
+                    cred_delete(service.credential())
+                    b.set(note_signal, "Desconectado. O webhook foi apagado deste PC.")
+                }
+                show(b, service)
+            }
+            if self.tests[i] != 0 {
+                if let Some(result) = work.take(self.tests[i]) {
+                    self.tests[i] = 0
+                    b.set(note_signal, match result { Ok(_) => "Teste enviado ao ${service.name()}.", Err(e) => e })
+                } else {
+                    b.animate()
+                }
+            }
+        }
+        self.tick_email(b)
+        tick_whatsapp(b)
+    }
+
+    void tick_email(mut self, b: Signals) {
+        action = b.get_i32("emailAction")
+        if action != 0 {
+            b.set_i32("emailAction", 0)
+            if action == 1 {
+                server = trim(b.get("emailServer"))
+                sender = trim(b.get("emailFrom"))
+                mut kept: Vec<string> = []
+                for c in b.get("emailPass").chars() {
+                    // Gmail shows app passwords in groups of four letters.
+                    if !txt.is_space(c) { kept.push(c) }
+                }
+                mut password = join(kept, "")
+                if password.is_empty() {
+                    if let Some(m) = mail() { password = m.password }
+                }
+                b.set("emailPass", "")
+                mut note = ""
+                if smtp_url(server).is_none() {
+                    note = "Servidor SMTP inválido. Exemplo: smtp.gmail.com ou smtp.office365.com:587."
+                } else if !valid_address(sender) {
+                    note = "Esse endereço de e-mail não parece válido."
+                } else if password.is_empty() {
+                    note = "Cole a senha de app da sua conta."
+                } else if cred_write(EMAIL_CREDENTIAL, js.stringify(json { "server": server, "from": sender, "password": password })) {
+                    note = "Conectado. Use “Enviar teste” para mandar um e-mail para você mesmo."
+                } else {
+                    note = "Não foi possível salvar no Gerenciador de Credenciais."
+                }
+                b.set("emailNote", note)
+            } else if action == 2 && self.email_test == 0 {
+                if mail().is_none() {
+                    b.set("emailNote", "Preencha os campos e clique em Conectar primeiro.")
+                } else {
+                    b.set("emailNote", "Enviando teste…")
+                    self.email_test = work.open()
+                    _t = spawn_with((self.email_test, i18n.tr("MoonFall conectado"), i18n.tr("MoonFall conectado. Este é um teste.")), test_mail)
+                }
+            } else if action == 3 {
+                cred_delete(EMAIL_CREDENTIAL)
+                b.set("emailNote", "Desconectado. O login foi apagado deste PC.")
+            }
+            show_email(b)
+        }
+        if self.email_test != 0 {
+            if let Some(result) = work.take(self.email_test) {
+                self.email_test = 0
+                b.set("emailNote", match result { Ok(_) => "Teste enviado. Confira sua caixa de entrada.", Err(e) => e })
+            } else {
+                b.animate()
+            }
+        }
+    }
+}
+
+func void tick_whatsapp(b: Signals) {
+    action = b.get_i32("waAction")
+    if action == 0 { return }
+    b.set_i32("waAction", 0)
+    mut list = contacts()
+    mut note = ""
+    if action == 1 {
+        name = trim(b.get("waName"))
+        phone = phone_digits(b.get("waPhone"))
+        if name.is_empty() {
+            note = "Escreva o nome do contato."
+        } else if let Some(digits) = phone {
+            if list.len() >= CONTACTS_MAX {
+                note = "Cabem até ${CONTACTS_MAX} contatos. Remova um primeiro."
+            } else {
+                mut kept: Vec<Contact> = []
+                for c in list {
+                    if safety.fold(c.name) != safety.fold(name) { kept.push(c) }
+                }
+                kept.push(Contact { name: txt.first_chars(name, 40), phone: digits })
+                b.set("waName", "")
+                b.set("waPhone", "")
+                note = save_contacts(kept) ? "Contato salvo." : "Não consegui salvar o contato."
+            }
+        } else {
+            note = "Número inválido. Use o código do país, como +55 11 98765-4321."
+        }
+    } else if action >= 11 && action <= 16 {
+        index = action - 11
+        if index < list.len() {
+            _gone = list.remove(index)
+            _saved = save_contacts(list)
+        }
+        note = "Contato removido."
+    }
+    b.set("waNote", note)
+    show_whatsapp(b)
+}
+
+test "only_real_webhooks_and_plain_text" {
+    slack = Service { id: "slack" }
+    discord = Service { id: "discord" }
+    assert slack.valid("https://hooks.slack.com/services/T000/B000/XXXX")
+    assert !slack.valid("https://evil.example/hooks.slack.com/services/x")
+    assert discord.valid("https://discord.com/api/webhooks/1/abc")
+    assert !discord.valid("http://discord.com/api/webhooks/1/abc")
+    assert !discord.valid("https://discord.com/api/webhooks/1/a b")
+    s = body(slack, "oi <!channel> & tchau")
+    assert s.contains("&lt;!channel&gt;") && s.contains("&amp;")
+    assert body(discord, "@everyone oi").contains("\"parse\":[]")
+    assert from_id("Slack").unwrap().id == "slack"
+}
+
+test "teams_workflows_and_adaptive_card" {
+    teams = Service { id: "teams" }
+    assert teams.valid("https://prod-12.westus.logic.azure.com:443/workflows/abc/triggers/manual/paths/invoke?api-version=2016-06-01&sig=x")
+    assert teams.valid("https://default1.environment.api.powerplatform.com:443/powerautomate/automations/direct/workflows/abc/triggers/manual/paths/invoke?sig=x")
+    assert teams.valid("https://contoso.webhook.office.com/webhookb2/abc/IncomingWebhook/def")
+    assert !teams.valid("https://logic.azure.com.evil.example/workflows/x")
+    assert !teams.valid("https://evil.example/?x=.logic.azure.com/workflows/")
+    card = js.parse(body(teams, "Reunião às 15h"))
+    assert js.at_str(card, "attachments.0.content.body.0.text") == "Reunião às 15h"
+    assert js.at_str(card, "attachments.0.contentType") == "application/vnd.microsoft.card.adaptive"
+}
+
+test "email_addresses_servers_and_headers" {
+    assert valid_address("ana.souza+work@gmail.com")
+    assert !valid_address("Ana <ana@x.com>")
+    assert !valid_address("ana@x.com\r\nBcc: y@z.com")
+    assert !valid_address("ana@localhost")
+    assert smtp_url("smtp.gmail.com") == Some("smtps://smtp.gmail.com:465")
+    assert smtp_url("smtp.office365.com:587") == Some("smtp://smtp.office365.com:587")
+    assert smtp_url("smtp.gmail.com; rm").is_none()
+    m = mime("a@x.com", "b@y.com", "Oi\r\nBcc: c@z.com", "Olá,\nmundo")
+    headers = split_once(m, "\r\n\r\n").unwrap().0
+    assert !headers.contains("Bcc")
+    assert headers.contains("Subject: =?UTF-8?B?")
+    assert m.contains(b64("Olá,\r\nmundo"))
+}
+
+test "whatsapp_numbers_and_links" {
+    assert phone_digits("+55 (11) 98765-4321") == Some("5511987654321")
+    assert phone_digits("1234").is_none()
+    assert phone_digits("+55 11 9876a").is_none()
+    assert encode_component("Oi, tudo bem? 15h&") == "Oi%2C%20tudo%20bem%3F%2015h%26"
+    assert masked("5511987654321") == "+5511 •••• 4321"
+    assert protocol_handler("moonfall-no-such-protocol", 2).is_none()
+    id = work.open()
+    _t = spawn_with((id, "none", ""), test_hook)
+    while !work.finished(id) { _r = work.rest(5, 0) }
+    assert match work.result(id) { Ok(_) => false, Err(_) => true }
+    work.close(id)
+}

@@ -1,0 +1,224 @@
+// Brazilian Portuguese Piper voice. Use MoonFall's PT-BR pronunciation
+// rules and ONNX runtime, without running a downloaded program.
+import { min } from @cmp
+import { Fs, read_text_bounded } from @fs
+import js from @json
+import { Path } from @path
+import { trim } from @std
+import { spawn_with } from @sync
+import { sleep_ms } from @time
+import { Floats, Wav } from "./audio.mika"
+import kokoro from "./kokoro.mika"
+import native from "./native.mika"
+import { Session, Tensor } from "./native.mika"
+import obj from "./obj.mika"
+import read from "./json_read.mika"
+import storage from "./storage.mika"
+import { Index } from "./table.mika"
+import util from "./util.mika"
+import web from "./web.mika"
+import { Progress } from "./web.mika"
+import { Signals } from "./word_signals.mika"
+
+const BASE: string = "https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx"
+const NET: string = "75e913eb463db0b6ac7ddf68d3e4c9ac19ace36dc3b710a81039b448352b8ffc"
+const CONFIG: string = "6b6801319e5a70aa4d75c63343515f55d1cd671ecd1ac511586bc16216812261"
+
+func string directory() {
+    return storage.file("piper-faber")
+}
+
+func bool installed() {
+    p = directory()
+    return Fs::stat(Path::join(p, "faber.onnx")).is_file() && Fs::stat(Path::join(p, "faber.onnx.json")).is_file()
+}
+
+func bool verified(p: string, expected: string) {
+    return Fs::stat(p).is_file() && native.file_hash(p) == expected
+}
+
+func Result<bool, string> download(progress: Progress) {
+    p = directory()
+    if Fs::mkdir(p, true) != 0 { return Err("Não foi possível criar a pasta do Piper.") }
+    for part in [(".json", CONFIG), ("", NET)] {
+        target = Path::join(p, "faber.onnx" + part.0)
+        if verified(target, part.1) { continue }
+        tmp = Path::join(p, "faber.part")
+        ok = web.fetch_file(BASE + part.0, tmp, progress)
+        if !ok || progress.cancelled || !verified(tmp, part.1) {
+            if Fs::exists(tmp) { Fs::remove_file(tmp) }
+            return Err("Download interrompido ou dados inválidos.")
+        }
+        if Fs::exists(target) { Fs::remove_file(target) }
+        if Fs::rename(tmp, target) != 0 { return Err("Não foi possível instalar a voz.") }
+    }
+    return Ok(true)
+}
+
+class Alphabet {
+    keys: Index
+    rows: Vec<Vec<int>>
+
+    Alphabet(map: json) {
+        mut keys = Index::new()
+        mut rows: Vec<Vec<int>> = []
+        if js.is_object(map) {
+            for k in js.keys_of(map) {
+                row = map[k]
+                if !js.is_array(row) { continue }
+                mut ids: Vec<int> = []
+                for v in read.elements(row) {
+                    if let Some(n) = util.int_of(v) { ids.push(n) }
+                }
+                _at = keys.place(k)
+                rows.push(ids)
+            }
+        }
+        self.keys = keys
+        self.rows = rows
+    }
+
+    Vec<int> symbols(ipa: string) {
+        mut out = [1]
+        for c in ipa.chars() {
+            at = self.keys.find(c)
+            if at < 0 { continue }
+            for id in self.rows[at] { out.push(id) }
+            out.push(0)
+        }
+        out.push(2)
+        return out
+    }
+}
+
+class Faber {
+    network: Session
+    alphabet: Alphabet
+}
+
+mut MODEL: Option<Faber> = None
+static mut BUSY: int = 0
+
+func Result<Faber, string> load(p: string) {
+    config = Path::join(p, "faber.onnx.json")
+    file = Path::join(p, "faber.onnx")
+    if !verified(config, CONFIG) || !verified(file, NET) { return Err("Baixe a voz do Piper em Ajustes › Voz.") }
+    guard let Ok(contents) = read_text_bounded(config, 1048576) else { return Err("Configuração do Piper ausente.") }
+    cfg = obj.parsed(contents)
+    if !js.is_object(cfg.data) { return Err("Configuração do Piper inválida.") }
+    network = Session::open(file, 3)?
+    return Ok(Faber { network: network, alphabet: Alphabet::new(cfg.inner("phoneme_id_map").data) })
+}
+
+func Vec<string> phrases(ipa: string) {
+    mut out: Vec<string> = []
+    mut current = ""
+    for c in ipa.chars() {
+        current += c
+        if c == "." || c == "!" || c == "?" || c == ":" || c == ";" {
+            out.push(current)
+            current = ""
+        }
+    }
+    if !current.is_empty() { out.push(current) }
+    return out
+}
+
+func Result<Tensor, string> speak(m: Faber, ids: Vec<int>) {
+    n = ids.len()
+    tokens = Tensor::ints(native.I64, [1, n], ids)
+    defer { tokens.close() }
+    sizes = Tensor::ints(native.I64, [1], [n])
+    defer { sizes.close() }
+    scales = Tensor::floats([3], [0.5, 1.0, 0.333])
+    defer { scales.close() }
+    output = m.network.run(["input", "input_lengths", "scales"], [tokens, sizes, scales])?
+    defer { output.close() }
+    return output.need("")
+}
+
+func Result<Wav, string> render(m: Faber, value: string) {
+    mut samples = Floats::new()
+    defer { samples.close() }
+    for phrase in phrases(kokoro.phonemize(value)) {
+        ids = m.alphabet.symbols(trim(phrase))
+        if ids.len() < 4 { continue }
+        pcm = speak(m, ids)?
+        samples.extend(pcm)
+        pcm.close()
+        if samples.length > 2646000 { break }
+    }
+    if samples.length == 0 { return Err("O Piper não reconheceu este texto.") }
+    return Ok(samples.wav(22050))
+}
+
+pub func Result<Wav, string> synthesize(value: string) {
+    while BUSY == 1 { sleep_ms(5) }
+    BUSY = 1
+    defer { BUSY = 0 }
+    if MODEL.is_none() { MODEL = Some(load(directory())?) }
+    guard let Some(m) = MODEL else { return Err("Piper indisponível.") }
+    return render(m, value)
+}
+
+class Job {
+    progress: Progress
+    result: Option<string>
+}
+
+func void install(given: Job) {
+    mut job = given
+    match download(job.progress) {
+        Ok(_) => { job.result = Some("Voz instalada.") },
+        Err(why) => { job.result = Some(why) },
+    }
+}
+
+pub class Panel {
+    loaded: bool
+    job: Option<Job>
+
+    Panel() {
+        self.loaded = false
+        self.job = None
+    }
+
+    pub void tick(mut self, b: Signals) {
+        if !self.loaded {
+            self.loaded = true
+            b.set_i32("piperReady", util.bit(installed()))
+        }
+        action = b.get_i32("piperAction")
+        if action != 0 {
+            b.set_i32("piperAction", 0)
+            if action == 1 && self.job.is_none() {
+                job = Job { progress: Progress::new(), result: None }
+                self.job = Some(job)
+                b.set_i32("piperBusy", 1)
+                b.set("piperStatus", "Baixando e verificando a voz…")
+                _thread = spawn_with(job, install)
+            } else if action == 2 {
+                if let Some(job) = self.job {
+                    mut p = job.progress
+                    p.cancelled = true
+                }
+            }
+        }
+        guard let Some(job) = self.job else { return }
+        guard let Some(status) = job.result else {
+            b.set_i32("piperProgress", min(job.progress.received / 632220, 99))
+            b.animate()
+            return
+        }
+        self.job = None
+        b.set_i32("piperBusy", 0)
+        b.set_i32("piperReady", util.bit(installed()))
+        b.set("piperStatus", status)
+    }
+}
+
+test "padding only for mapped sounds" {
+    map = Alphabet::new(json { "a": [10], "b": [11] })
+    assert map.symbols("a?b") == [1, 10, 0, 11, 0, 2]
+    assert phrases("a. b") == ["a.", " b"]
+}

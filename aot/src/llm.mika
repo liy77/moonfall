@@ -1,0 +1,1055 @@
+// Streaming text generation for every Texto provider, through Mikasa's `@ai`: xAI (Grok) and
+// OpenAI-compatible chat completions, the ChatGPT plan through the Responses API, Anthropic
+// messages and Gemini. The person's own Claude Code is a program and gets the prompt on stdin.
+// History, if enabled, receives only request metadata from this layer. Each call may carry one screen picture.
+import { AiClient, AiRequest, AiResult } from @ai
+import { Fs } from @fs
+import js from @json
+import { Path } from @path
+import { System } from @system
+import { env, join, split, strip_prefix, trim } from @std
+import { mono_ms, sleep_ms } from @time
+import { encode_component } from @url
+import child from "./child.mika"
+import { Child } from "./child.mika"
+import { cred_read, cred_write, cred_delete } from "./credentials.mika"
+import journal from "./journal.mika"
+import { Ending } from "./journal.mika"
+import { Picture } from "./shot.mika"
+import policy from "./policy.mika"
+import prefs from "./prefs.mika"
+import read from "./json_read.mika"
+import safety from "./safety.mika"
+import { Service, by_id, CUSTOM_HOST } from "./services.mika"
+import storage from "./storage.mika"
+import txt from "./text.mika"
+import util from "./util.mika"
+import web from "./web.mika"
+import work from "./work.mika"
+
+const MAX_TOKENS: int = 4000
+/// What `failure()` gives when the time ran out.
+const TIMED_OUT: int = -4
+/// How long a provider may stay silent before the next one is asked as well.
+const SPARE_AFTER: int = 4000
+
+pub enum Kind { Grok, ChatGPT, Claude, Gemini, Anthropic, OpenAI, Service(string) }
+
+pub func string label(kind: Kind) {
+    return match kind {
+        Kind::Grok => "Grok (xAI)",
+        Kind::ChatGPT => "ChatGPT",
+        Kind::Claude => "Claude Code",
+        Kind::Gemini => "Gemini",
+        Kind::Anthropic => "Anthropic",
+        Kind::OpenAI => "OpenAI",
+        Kind::Service(id) => service_name(id),
+    }
+}
+
+func string service_name(id: string) {
+    if let Some(s) = by_id(id) { return s.name }
+    return "OpenAI"
+}
+
+func Option<Service> service_of(kind: Kind) {
+    match kind {
+        Kind::Service(id) => { return by_id(id) },
+        _ => { return None },
+    }
+}
+
+enum Retry { No, WithoutImage, WithoutEffort, NewToken }
+
+/// Why a provider could not answer. Any failure before the first piece of text lets the next
+/// provider in the person's list take the request.
+pub class Failure {
+    message: string
+    retry: Retry
+
+    static Failure plain(message: string) {
+        return Failure { message: message, retry: Retry::No }
+    }
+
+    /// The model refused the picture; it is now remembered as text-only, so the same provider
+    /// can be asked again with a prompt that says no image is attached.
+    pub bool image_refused() {
+        return self.retry == Retry::WithoutImage
+    }
+}
+
+/// Models that answered an image with a refusal while the app runs: they get text only.
+mut TEXT_ONLY: Option<Vec<string>> = None
+/// What has answered while the app runs, by provider, model, effort and picture. Only these get a
+/// spare: a first refusal has to be seen, since it tells what the model cannot take.
+mut PROVEN: Option<Vec<string>> = None
+
+func bool listed(set: Option<Vec<string>>, key: string) {
+    if let Some(all) = set { return txt.contains(all, key) }
+    return false
+}
+
+func Vec<string> with(set: Option<Vec<string>>, key: string) {
+    mut all: Vec<string> = []
+    if let Some(old) = set { all = txt.copy(old) }
+    if !txt.contains(all, key) { all.push(key) }
+    return all
+}
+
+func void mark_text_only(kind: Kind, model: string) {
+    TEXT_ONLY = Some(with(TEXT_ONLY, "${label(kind)}/${model}"))
+}
+
+/// Whether a picture can go to this provider and model now.
+pub func bool sees_images(kind: Kind, model: string) {
+    return !listed(TEXT_ONLY, "${label(kind)}/${model}")
+}
+
+/// One question to a provider.
+pub class Ask {
+    kind: Kind
+    model: string
+    effort: string
+    system: string
+    user: string
+    picture: Option<Picture>
+    /// Provider, model and effort that are asked too when this one stays silent or fails.
+    spare: Option<(Kind, string, string)>
+    /// No other provider follows, so a busy one is asked again.
+    last: bool
+}
+
+/// Where streamed text goes. What arrived is kept under `id` until `close`.
+pub class Sink {
+    id: int
+    /// The job that receives the pieces, or 0 to only collect them.
+    job: int
+    /// Stop after this many characters; 0 for no limit.
+    limit: int
+    /// Put before the first piece.
+    lead: string
+    /// Activity line told when the provider is asked again.
+    retry: string
+    /// A reply that opens with this mark is only collected.
+    gate: string
+
+    pub static Sink to(job: int, lead: string, retry: string) {
+        return Sink { id: work.open(), job: job, limit: 0, lead: lead, retry: retry, gate: "" }
+    }
+
+    pub static Sink up_to(limit: int) {
+        return Sink { id: work.open(), job: 0, limit: limit, lead: "", retry: "", gate: "" }
+    }
+
+    pub static Sink gated(job: int, gate: string) {
+        return Sink { id: work.open(), job: job, limit: 0, lead: "", retry: "", gate: gate }
+    }
+
+    /// Whether the collected reply is still held back by the gate.
+    pub bool holding() {
+        if self.gate.is_empty() { return false }
+        start = opened(work.held(self.id))
+        return self.gate.starts_with(start) || start.starts_with(self.gate)
+    }
+
+    bool take(piece: string, cancel: int) {
+        if piece.is_empty() { return true }
+        if work.cancelled(cancel) { return false }
+        if !self.gate.is_empty() {
+            before = opened(work.held(self.id))
+            if self.gate.starts_with(before) && before != self.gate {
+                _size = work.hold(self.id, piece)
+                now = work.held(self.id)
+                start = opened(now)
+                if self.gate.starts_with(start) { return true }
+                if start.starts_with(self.gate) { return now.byte_len() < 12000 }
+                if !work.tell(self.job, "text", now, "") {
+                    work.cancel(cancel)
+                    return false
+                }
+                return true
+            }
+            if before.starts_with(self.gate) {
+                _size = work.hold(self.id, piece)
+                return work.held(self.id).byte_len() < 12000
+            }
+        }
+        mut shown = piece
+        if !self.lead.is_empty() && work.held(self.id).is_empty() { shown = self.lead + piece }
+        size = work.hold(self.id, shown)
+        if self.job != 0 && !work.tell(self.job, "text", shown, "") {
+            work.cancel(cancel)
+            return false
+        }
+        return self.limit == 0 || size < self.limit
+    }
+
+    void retried() {
+        if self.job != 0 && !self.retry.is_empty() { work.tell(self.job, "note", self.retry, "") }
+    }
+
+    /// Everything that arrived, releasing the sink.
+    pub string close() {
+        out = work.held(self.id)
+        work.close(self.id)
+        return out
+    }
+}
+
+func string opened(value: string) {
+    mut i = 0
+    while i < value.byte_len() {
+        c = value.byte_at(i)
+        if c != 32 && c != 9 && c != 10 && c != 13 { break }
+        i += 1
+    }
+    return txt.rest(value, i)
+}
+
+func string proof(ask: Ask, effort: string) {
+    return "${label(ask.kind)}/${ask.model}/${effort}/${!ask.picture.is_none()}"
+}
+
+func void log_call(kind: Kind, start: int, ok: bool, cancel: int) {
+    if !prefs.history_on() { return }
+    mut status = ok ? Ending::Answer : Ending::Failed
+    if work.cancelled(cancel) { status = Ending::Cancelled }
+    journal.record("API · ${label(kind)}", status, "${mono_ms() - start} ms")
+}
+
+/// Streams the reply into `sink`. Returns who answered.
+pub func Result<Kind, Failure> stream(ask: Ask, cancel: int, sink: Sink) {
+    start = mono_ms()
+    result = stream_inner(ask, cancel, sink)
+    match result {
+        Ok(who) => { log_call(who, start, true, cancel) },
+        Err(_) => { log_call(ask.kind, start, false, cancel) },
+    }
+    return result
+}
+
+func Result<Kind, Failure> stream_inner(given: Ask, cancel: int, sink: Sink) {
+    mut ask = given
+    if !sees_images(ask.kind, ask.model) { ask.picture = None }
+    if ask.kind == Kind::Claude {
+        match claude_code(ask, cancel, sink) {
+            Ok(_) => { return Ok(Kind::Claude) },
+            Err(f) => { return Err(f) },
+        }
+    }
+    // The ChatGPT plan steps its effort down on a refusal: the chosen one, then low, then none.
+    mut efforts = [ask.effort]
+    if !ask.effort.is_empty() {
+        if ask.kind == Kind::ChatGPT && ask.effort != "low" { efforts.push("low") }
+        efforts.push("")
+    }
+    mut effort_index = 0
+    mut refreshed = false
+    while true {
+        match http(ask, efforts[effort_index], 0, cancel, sink) {
+            Ok(who) => { return Ok(who) },
+            Err(f) => {
+                if work.cancelled(cancel) { return Err(f) }
+                if f.retry == Retry::WithoutImage {
+                    mark_text_only(ask.kind, ask.model)
+                    return Err(f)
+                }
+                if f.retry == Retry::WithoutEffort && effort_index + 1 < efforts.len() {
+                    effort_index += 1
+                } else if f.retry == Retry::NewToken && !refreshed {
+                    refreshed = true
+                    if !chatgpt_refresh() { return Err(Failure::plain("Entre de novo com o ChatGPT em Ajustes › Provedores.")) }
+                } else {
+                    return Err(f)
+                }
+            },
+        }
+    }
+    return Err(Failure::plain(""))
+}
+
+/// Asks the provider once, with a few output tokens, whether `model` takes `effort`.
+/// Some(false) when it refuses that effort; None when the answer says nothing about it.
+pub func Option<bool> accepts_effort(kind: Kind, model: string, effort: string) {
+    if effort.is_empty() || (kind != Kind::Grok && kind != Kind::OpenAI && kind != Kind::Anthropic) { return None }
+    ask = Ask { kind: kind, model: model, effort: effort, system: "Reply with: ok", user: "ok", picture: None, spare: None, last: true }
+    probe = Sink::up_to(1)
+    result = http(ask, effort, 16, 0, probe)
+    probe.close()
+    match result {
+        Ok(_) => { return Some(true) },
+        Err(f) => {
+            if f.retry == Retry::WithoutEffort { return Some(false) }
+            return None
+        },
+    }
+}
+
+// --- ChatGPT sign-in renewal ---
+
+static mut REFRESHING: int = 0
+
+pub func string form_encode(fields: Vec<(string, string)>) {
+    mut parts: Vec<string> = []
+    for f in fields { parts.push(encode_component(f.0) + "=" + encode_component(f.1)) }
+    return join(parts, "&")
+}
+
+pub func (int, string) post_form(url: string, body: string) {
+    return web.fetch(web.post(url, ["Accept: application/json"], "application/x-www-form-urlencoded", body, 30))
+}
+
+pub func bool chatgpt_refresh() {
+    before = cred_read("chatgpt.com") ?? ""
+    while REFRESHING == 1 { sleep_ms(20) }
+    now = cred_read("chatgpt.com") ?? ""
+    if !now.is_empty() && now != before { return true }
+    REFRESHING = 1
+    ok = refresh_now()
+    REFRESHING = 0
+    return ok
+}
+
+func bool refresh_now() {
+    guard let Some(refresh) = cred_read("chatgpt.com.refresh") else { return false }
+    client_id = cred_read("chatgpt.com.client_id") ?? "dynamic_agent_client"
+    body = form_encode([("grant_type", "refresh_token"), ("client_id", client_id), ("refresh_token", refresh), ("resource", "https://api.openai.com/v1")])
+    reply = post_form("https://auth.openai.com/api/accounts/oauth/token", body)
+    if reply.0 == 200 {
+        data = js.parse(reply.1)
+        access = read.text_or(js.at(data, "access_token"), "")
+        if access.is_empty() || !cred_write("chatgpt.com", access) { return false }
+        next = read.text_or(js.at(data, "refresh_token"), "")
+        if !next.is_empty() { cred_write("chatgpt.com.refresh", next) }
+        return true
+    }
+    if txt.holds_any(reply.1, ["invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused"]) {
+        cred_delete("chatgpt.com")
+        cred_delete("chatgpt.com.refresh")
+    }
+    return false
+}
+
+// --- HTTP wires ---
+
+/// The OpenAI-compatible base for the saved key: an OpenRouter key goes to OpenRouter.
+func string openai_base(key: string) {
+    return key.starts_with("sk-or-") ? "https://openrouter.ai/api/v1" : "https://api.openai.com/v1"
+}
+
+/// Opens the connection to a provider before the question is known.
+pub func void warm(kind: Kind) {
+    if let Some(key) = credential(kind) {
+        ai = client(kind, key, "-", "")
+        ai.warm()
+        ai.close()
+    }
+}
+
+func void enable_priority(ai: AiClient) {
+    _set = ai.extra("{\"service_tier\":\"priority\"}")
+}
+
+pub func bool grok_priority() {
+    return Fs::stat(storage.file("grok-priority.enabled")).is_file()
+}
+
+func AiClient client(kind: Kind, key: string, model: string, effort: string) {
+    service = service_of(kind)
+    mut base = match kind {
+        Kind::Grok => "https://api.x.ai/v1",
+        Kind::ChatGPT => "https://api.openai.com/v1",
+        Kind::Anthropic => "https://api.anthropic.com/v1",
+        Kind::Gemini => "https://generativelanguage.googleapis.com/v1beta",
+        _ => openai_base(key),
+    }
+    if let Some(s) = service { base = s.base() }
+    ai = web.model(base, strip_prefix(model, "models/") ?? model, key, 75)
+    // Reasoning tokens count against it too. The ChatGPT plan has its own limit.
+    if kind != Kind::ChatGPT { ai.max_tokens(MAX_TOKENS) }
+    match service {
+        Some(s) => { s.tune(ai, effort) },
+        None => { ai.effort(effort) },
+    }
+    if kind == Kind::Grok || kind == Kind::Gemini {
+        ai.temperature_milli(0)
+    } else if kind == Kind::ChatGPT {
+        ai.wire("responses")
+    } else if kind == Kind::Anthropic {
+        // The system prompt is the same bytes on every call.
+        ai.cache_system(true)
+        if trim(model).to_lowercase().starts_with("claude-haiku-5") {
+            ai.extra("{\"thinking\":{\"type\":\"disabled\"}}")
+        }
+    }
+    return ai
+}
+
+/// The model to ask. When the person chose none, on their own server it is the first one that can
+/// talk, since it often has just one.
+func Option<string> model_for(kind: Kind, key: string, chosen: string) {
+    if !chosen.is_empty() { return Some(chosen) }
+    guard let Some(service) = service_of(kind) else { return None }
+    if !service.local && service.host != CUSTOM_HOST { return None }
+    ai = web.model(service.base(), "-", key, 10)
+    answer = ai.models()
+    names = read.elements(js.parse(answer.models_json()))
+    answer.close()
+    ai.close()
+    for n in names {
+        name = read.text_or(n, "")
+        if !name.is_empty() && !txt.holds_any(name.to_lowercase(), ["embed", "minilm", "bge-", "rerank", "whisper", "tts"]) { return Some(name) }
+    }
+    return None
+}
+
+func AiRequest question(ai: AiClient, system: string, user: string, picture: Option<Picture>) {
+    request = ai.request()
+    request.system(system)
+    request.user(user)
+    if let Some(p) = picture { request.image("image/jpeg", p.base64) }
+    return request
+}
+
+pub func Option<string> credential(kind: Kind) {
+    if let Some(s) = service_of(kind) { return Some(s.key()) }
+    host = match kind {
+        Kind::Grok => "api.x.ai",
+        Kind::ChatGPT => "chatgpt.com",
+        Kind::Gemini => "generativelanguage.googleapis.com",
+        Kind::Anthropic => "api.anthropic.com",
+        Kind::OpenAI => "api.openai.com",
+        _ => "",
+    }
+    if host.is_empty() { return None }
+    key = trim(cred_read(host) ?? "")
+    if key.is_empty() { return None }
+    return Some(key)
+}
+
+func string error_text(e: json) {
+    mut raw = read.text_or(e, "")
+    if raw.is_empty() { raw = read.text_or(js.at(e, "message"), "") }
+    if raw.is_empty() { raw = read.text_or(js.at(e, "code"), "") }
+    return txt.first_chars(safety.redact(raw), 120)
+}
+
+// --- Request quotas reported by providers ---
+
+pub func string service_host(who: Kind) {
+    if let Some(s) = service_of(who) { return s.host }
+    return match who {
+        Kind::Anthropic => "api.anthropic.com",
+        Kind::OpenAI => "api.openai.com",
+        Kind::Grok => "api.cursor.sh",
+        Kind::Gemini => "generativelanguage.googleapis.com",
+        Kind::ChatGPT => "chatgpt.com",
+        Kind::Claude => "claude.ai",
+        _ => "",
+    }
+}
+
+class Rate {
+    host: string
+    model: string
+    left: int
+    total: int
+    at: int
+}
+
+mut RATES: Option<Vec<Rate>> = None
+
+func void note_rate(who: Kind, model: string, answer: AiResult) {
+    left = answer.quota_left()
+    total = answer.quota_total()
+    if left < 0 || total <= 0 { return }
+    host = service_host(who)
+    now = mono_ms()
+    mut kept: Vec<Rate> = []
+    if let Some(all) = RATES {
+        for r in all {
+            if (r.host != host || r.model != model) && now - r.at < 3600000 { kept.push(r) }
+        }
+    }
+    kept.push(Rate { host: host, model: model, left: left, total: total, at: now })
+    RATES = Some(kept)
+}
+
+/// Requests left and the limit, as last reported within the hour.
+pub func Option<(int, int)> rate_of(host: string, model: string) {
+    if let Some(all) = RATES {
+        for r in all {
+            if r.host == host && r.model == model && mono_ms() - r.at < 3600000 { return Some((r.left, r.total)) }
+        }
+    }
+    return None
+}
+
+/// The newest quota of any model of `host`: left, limit and its age in seconds.
+pub func Option<(int, int, int)> latest_rate(host: string) {
+    mut found: Option<(int, int, int)> = None
+    if let Some(all) = RATES {
+        for r in all {
+            age = mono_ms() - r.at
+            if r.host == host && age < 3600000 { found = Some((r.left, r.total, age / 1000)) }
+        }
+    }
+    return found
+}
+
+/// Runs a request as a stream, feeding `sink`, and returns the whole answer.
+func AiResult follow(request: AiRequest, cancel: int, sink: Sink) {
+    flow = request.start()
+    mut stopped = false
+    while !stopped {
+        if work.cancelled(cancel) {
+            flow.cancel()
+            break
+        }
+        state = flow.wait(0)
+        if state == 0 {
+            sleep_ms(5)
+            continue
+        }
+        if state < 0 || !flow.next() { break }
+        if flow.kind() == 1 && !sink.take(flow.text(), cancel) {
+            stopped = true
+            flow.cancel()
+        }
+    }
+    answer = flow.finish()
+    flow.close()
+    return answer
+}
+
+func Result<Kind, Failure> http(ask: Ask, effort: string, tokens: int, cancel: int, sink: Sink) {
+    kind = ask.kind
+    guard let Some(key) = credential(kind) else {
+        return Err(Failure::plain("Falta a chave de ${label(kind)}. Salve em Ajustes › Provedores."))
+    }
+    guard let Some(model) = model_for(kind, key, ask.model) else {
+        return Err(Failure::plain("Escolha um modelo de ${label(kind)} em Ajustes › Provedores."))
+    }
+    ai = client(kind, key, model, effort)
+    defer { ai.close() }
+    if kind == Kind::Grok && tokens == 0 && grok_priority() { enable_priority(ai) }
+    if ask.last { ai.retries(2) }
+    if tokens > 0 { ai.max_tokens(tokens) }
+    request = question(ai, ask.system, ask.user, ask.picture)
+    defer { request.close() }
+    mark = proof(ask, effort)
+    mut spare_client: Option<AiClient> = None
+    mut spare_request: Option<AiRequest> = None
+    if let Some(spare) = ask.spare {
+        if listed(PROVEN, mark) && (ask.picture.is_none() || sees_images(spare.0, spare.1)) {
+            if let Some(other_key) = credential(spare.0) {
+                if let Some(other_model) = model_for(spare.0, other_key, spare.1) {
+                    other = client(spare.0, other_key, other_model, spare.2)
+                    backup = question(other, ask.system, ask.user, ask.picture)
+                    request.backup(backup, SPARE_AFTER)
+                    spare_client = Some(other)
+                    spare_request = Some(backup)
+                }
+            }
+        }
+    }
+    answer = follow(request, cancel, sink)
+    defer { answer.close() }
+    if let Some(b) = spare_request { b.close() }
+    if let Some(c) = spare_client { c.close() }
+    mut who = kind
+    mut actual = model
+    if answer.winner() != 0 {
+        if let Some(spare) = ask.spare {
+            who = spare.0
+            actual = spare.1
+        }
+    }
+    note_rate(who, actual, answer)
+    spoke = !answer.text().is_empty()
+    // A cut stream after some text: what arrived was already acted on.
+    if answer.ok() || spoke || work.cancelled(cancel) {
+        if spoke && who == kind { PROVEN = Some(with(PROVEN, mark)) }
+        return Ok(who)
+    }
+    return Err(failure(kind, answer, model, !ask.picture.is_none(), !effort.is_empty()))
+}
+
+func Failure failure(kind: Kind, answer: AiResult, model: string, had_image: bool, had_effort: bool) {
+    name = label(kind)
+    code = answer.failure()
+    if code == TIMED_OUT { return Failure::plain("${name} demorou demais para responder.") }
+    status = answer.status()
+    // An address the library does not take is told in its own words too.
+    if status == 200 || (status == 0 && code == 0) {
+        error = answer.error()
+        said = safety.redact(strip_prefix(error, "AI: ") ?? error)
+        if code != 0 || said.is_empty() { return Failure::plain("${name} não mandou resposta. Tente de novo.") }
+        return Failure::plain("${name} recusou: ${txt.first_chars(said, 120)}")
+    }
+    return http_failure(kind, status, answer.raw_json(), model, had_image, had_effort)
+}
+
+func Failure http_failure(kind: Kind, status: int, body: string, model: string, had_image: bool, had_effort: bool) {
+    mut data = js.parse(body)
+    if js.is_array(data) && js.len_at(data, "") > 0 { data = data[0] }
+    detail = js.has_path(data, "error") ? error_text(js.at(data, "error")) : error_text(data)
+    lower = (detail + " " + txt.first_chars(body, 600)).to_lowercase()
+    name = label(kind)
+    if status == 400 || status == 422 {
+        if had_image && txt.holds_any(lower, ["image", "vision", "multimodal", "unsupported_capability"]) {
+            return Failure { message: "${name} não aceita imagem com ${model}.", retry: Retry::WithoutImage }
+        }
+        if had_effort && txt.holds_any(lower, ["reasoning", "effort", "thinking"]) {
+            return Failure { message: "O modelo ${model} não aceita esse esforço.", retry: Retry::WithoutEffort }
+        }
+        if kind == Kind::ChatGPT && had_effort {
+            return Failure { message: "O ChatGPT recusou o pedido (${status}).", retry: Retry::WithoutEffort }
+        }
+    }
+    if kind == Kind::ChatGPT {
+        if status == 401 || lower.contains("subscription_sharing_invalid_user") {
+            return Failure { message: "Entre de novo com o ChatGPT em Ajustes › Provedores.", retry: Retry::NewToken }
+        }
+        if lower.contains("subscription_sharing_usage_limit_exceeded") || status == 429 {
+            return Failure::plain("Você chegou ao limite de uso do ChatGPT. Confira o limite do plano nos ajustes de uso do ChatGPT.")
+        }
+        if lower.contains("subscription_sharing_user_not_eligible") || status == 403 {
+            return Failure::plain("O ChatGPT não liberou o uso do plano para esta conta. Confira seu plano, o workspace e a região, ou use uma chave de API.")
+        }
+    }
+    bad_key = txt.holds_any(lower, ["api key", "api_key", "invalid x-api-key"])
+    if status == 401 || status == 403 || (status == 400 && bad_key) { return Failure::plain("${name} recusou a chave. Confira em Ajustes › Provedores.") }
+    if status == 402 { return Failure::plain("${name} está sem créditos nesta conta.") }
+    if status == 404 { return Failure::plain("${name} não encontrou o modelo ${model}. Escolha outro em Ajustes › Provedores.") }
+    if status == 429 { return Failure::plain("Limite de ${name} atingido agora. Tente de novo em instantes.") }
+    if status <= 0 { return Failure::plain("Sem resposta de ${name}. Verifique sua internet.") }
+    if status >= 500 { return Failure::plain("${name} está instável agora. Tente de novo em instantes.") }
+    if detail.is_empty() { return Failure::plain("${name} respondeu HTTP ${status}.") }
+    return Failure::plain("${name} respondeu HTTP ${status}: ${detail}")
+}
+
+// --- Conversations with tools ---
+
+/// One tool a model may ask for: name, purpose and the JSON Schema of its arguments.
+pub class Offer {
+    name: string
+    about: string
+    schema: string
+}
+
+/// What a model asked to be run.
+pub class Call {
+    id: string
+    name: string
+    args: json
+}
+
+pub class Step {
+    text: string
+    calls: Vec<Call>
+    /// The answer was cut by the output limit or a dropped connection.
+    cut: bool
+    answer: AiResult
+
+    pub void release() {
+        _closed = self.answer.close()
+    }
+}
+
+pub enum Trouble { TooLong, Refused, Effort, Renewed, Busy, Other }
+
+pub class Mishap {
+    message: string
+    trouble: Trouble
+}
+
+func Trouble trouble_of(status: int, code: int, said: string) {
+    lower = said.to_lowercase()
+    if status == 400 || status == 413 || status == 422 || status == 200 || status == 0 {
+        if txt.holds_any(lower, ["context length", "context_length", "context window", "too long", "maximum context", "too many tokens", "input is too", "prompt is too", "exceeds the maximum", "maximum prompt"]) {
+            return Trouble::TooLong
+        }
+    }
+    if code == -12 || code == -16 { return Trouble::Other }
+    if status <= 0 || status == 408 || status == 409 || status == 429 || status >= 500 { return Trouble::Busy }
+    if status == 400 || status == 404 || status == 422 { return Trouble::Refused }
+    return Trouble::Other
+}
+
+/// A conversation that goes on over several model calls, tools included.
+pub class Session {
+    kind: Kind
+    model: string
+    effort: string
+    ai: AiClient
+    request: AiRequest
+    pictured: bool
+    /// No other provider follows this one.
+    last: bool
+
+    /// An error when this provider cannot hold such a conversation.
+    pub static Result<Session, string> open(kind: Kind, chosen: string, effort: string, system: string, tools: Vec<Offer>, last: bool) {
+        if kind == Kind::Claude { return Err("O Claude Code não usa ferramentas aqui.") }
+        guard let Some(key) = credential(kind) else { return Err("Falta a chave de ${label(kind)}. Salve em Ajustes › Provedores.") }
+        guard let Some(model) = model_for(kind, key, chosen) else { return Err("Escolha um modelo de ${label(kind)} em Ajustes › Provedores.") }
+        ai = client(kind, key, model, effort)
+        if kind == Kind::Grok && grok_priority() { enable_priority(ai) }
+        if kind != Kind::ChatGPT {
+            // Long answers need room; reasoning counts against it too.
+            ai.max_tokens(effort.is_empty() || effort == "none" ? 8000 : 16000)
+        }
+        ai.timeout(180000)
+        ai.idle_timeout(90000)
+        request = ai.request()
+        request.system(system)
+        for tool in tools { request.tool(tool.name, tool.about, tool.schema) }
+        return Ok(Session { kind: kind, model: model, effort: effort, ai: ai, request: request, pictured: false, last: last })
+    }
+
+    pub void close() {
+        self.request.close()
+        _closed = self.ai.close()
+    }
+
+    pub void user(mut self, value: string, picture: Option<Picture>) {
+        self.request.user(value)
+        if let Some(p) = picture {
+            self.pictured = true
+            self.request.image("image/jpeg", p.base64)
+        }
+    }
+
+    pub void said(question: string, answer: string) {
+        if !trim(question).is_empty() { self.request.user(question) }
+        if !trim(answer).is_empty() { self.request.assistant(answer) }
+    }
+
+    /// Puts an answer into the conversation, so that results follow it.
+    pub void keep(step: Step) {
+        if step.cut || !step.answer.ok() || self.request.reply(step.answer) != 0 {
+            if !trim(step.text).is_empty() { self.request.assistant(step.text) }
+        }
+    }
+
+    pub void result(call: Call, value: string) {
+        _added = self.request.tool_result(call.id, value)
+    }
+
+    /// One model call. `allow` false keeps the tools from running.
+    pub Result<Step, Mishap> step(allow: bool, cancel: int, sink: Sink) {
+            if !allow { self.request.tool_choice("none") }
+        mut tries = 0
+        while true {
+            start = mono_ms()
+            answer = follow(self.request, cancel, sink)
+            note_rate(self.kind, self.model, answer)
+            words = answer.text()
+            spoke = !trim(words).is_empty()
+            log_call(self.kind, start, answer.ok() || spoke, cancel)
+            if answer.ok() || spoke {
+                // Never dispatch an incomplete tool batch, even if some arguments parse.
+                cut = !answer.ok() || answer.finish_reason() == "length"
+                mut calls: Vec<Call> = []
+                if !cut {
+                    for i in 0..answer.tool_count() {
+                        raw = answer.tool_arguments(i)
+                        mut args = json {}
+                        if !trim(raw).is_empty() { args = js.parse(raw) }
+                        calls.push(Call { id: answer.tool_id(i), name: answer.tool_name(i), args: args })
+                    }
+                }
+                return Ok(Step { text: words, calls: calls, cut: cut, answer: answer })
+            }
+            why = failure(self.kind, answer, self.model, self.pictured, !self.effort.is_empty())
+            status = answer.status()
+            code = answer.failure()
+            wait = answer.retry_after()
+            said = "${answer.error()} ${answer.error_code()} " + txt.first_chars(answer.raw_json(), 800)
+            answer.close()
+            if work.cancelled(cancel) { return Err(Mishap { message: why.message, trouble: Trouble::Other }) }
+            if why.retry == Retry::WithoutEffort && !self.effort.is_empty() {
+                return Err(Mishap { message: why.message, trouble: Trouble::Effort })
+            }
+            if why.retry == Retry::WithoutImage { mark_text_only(self.kind, self.model) }
+            if why.retry == Retry::NewToken && chatgpt_refresh() {
+                return Err(Mishap { message: why.message, trouble: Trouble::Renewed })
+            }
+            trouble = trouble_of(status, code, said)
+            allowance = why.retry == Retry::NewToken ? 0 : policy.retries_for(status, code == TIMED_OUT, self.last)
+            if trouble == Trouble::Busy && tries < allowance {
+                tries += 1
+                if tries == 1 { sink.retried() }
+                if work.rest(policy.backoff(tries, wait), cancel) { continue }
+            }
+            return Err(Mishap { message: why.message, trouble: trouble })
+        }
+        return Err(Mishap { message: "", trouble: Trouble::Other })
+    }
+}
+
+// --- Claude Code (the person's own Claude plan) ---
+
+/// Where the `claude` program is and how to start it: the native installer's exe, or the npm
+/// package's script run by node directly (never through cmd.exe, which would re-read arguments).
+pub class ClaudeProgram {
+    program: string
+    prefix: Vec<string>
+}
+
+func bool is_file(path: string) {
+    return Fs::stat(path).is_file()
+}
+
+func string on_path(file: string) {
+    for dir in split(env("PATH"), ";") {
+        if dir.is_empty() { continue }
+        p = Path::join(dir, file)
+        if is_file(p) { return p }
+    }
+    return ""
+}
+
+pub func Option<ClaudeProgram> find_claude() {
+    none: Vec<string> = []
+    home = env("USERPROFILE")
+    if !home.is_empty() {
+        for candidate in [Path::join(home, ".local\\bin\\claude.exe"), Path::join(home, ".claude\\local\\claude.exe")] {
+            if is_file(candidate) { return Some(ClaudeProgram { program: candidate, prefix: none }) }
+        }
+    }
+    found = on_path("claude.exe")
+    if !found.is_empty() { return Some(ClaudeProgram { program: found, prefix: none }) }
+    roaming = env("APPDATA")
+    if roaming.is_empty() { return None }
+    script = Path::join(roaming, "npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js")
+    if !is_file(script) { return None }
+    mut node = on_path("node.exe")
+    if node.is_empty() {
+        node = Path::join(env("ProgramFiles"), "nodejs\\node.exe")
+        if !is_file(node) { return None }
+    }
+    return Some(ClaudeProgram { program: node, prefix: [script] })
+}
+
+/// The child sees only what it needs to run and find its own login; never an Anthropic key,
+/// token or base URL from this PC's environment, so it can only use the person's plan.
+func Vec<string> claude_env() {
+    mut vars: Vec<string> = []
+    for name in [
+        "PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+        "TEMP", "TMP", "USERNAME", "USERDOMAIN", "COMPUTERNAME", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "CLAUDE_CONFIG_DIR",
+        "HOME", "USER", "LANG", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"
+    ] {
+        value = env(name)
+        if !value.is_empty() { vars.push("${name}=${value}") }
+    }
+    return vars
+}
+
+func Child run_claude(program: ClaudeProgram, args: Vec<string>, input: string) {
+    dir = Path::join(System::temp_directory(), "moonfall-claude-code")
+    Fs::mkdir(dir, true)
+    mut all = txt.copy(program.prefix)
+    for a in args { all.push(a) }
+    return child.start(program.program, all, dir, claude_env(), input)
+}
+
+/// A model name is a short token ("claude-haiku-5-5", "sonnet", "opus[1m]"), never a flag.
+pub func bool valid_claude_model(model: string) {
+    if model.is_empty() || model.byte_len() > 64 { return false }
+    for i in 0..model.byte_len() {
+        b = model.byte_at(i)
+        alnum = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        if alnum { continue }
+        if i == 0 || b >= 128 || !".-_[]:@".contains(model.slice(i, i + 1)) { return false }
+    }
+    return true
+}
+
+pub enum ClaudeState { NotInstalled, SignedOut, Ready }
+
+/// Asks `claude auth status --json` (a second or so); never reads the login itself.
+pub func ClaudeState claude_state() {
+    guard let Some(program) = find_claude() else { return ClaudeState::NotInstalled }
+    mut c = run_claude(program, ["auth", "status", "--json"], "")
+    if !c.valid() { return ClaudeState::NotInstalled }
+    mut out = ""
+    end = mono_ms() + 20000
+    while mono_ms() < end {
+        piece = c.read()
+        out += piece
+        if piece.is_empty() {
+            if !c.running() {
+                out += c.read()
+                break
+            }
+            sleep_ms(20)
+        }
+    }
+    c.close()
+    signed_in = read.flag_or(js.at(js.parse(trim(out)), "loggedIn"), false)
+    return signed_in ? ClaudeState::Ready : ClaudeState::SignedOut
+}
+
+func string claude_message(user: string, picture: Option<Picture>) {
+    mut blocks: Vec<json> = []
+    if let Some(p) = picture {
+        blocks.push(json { "type": "image", "source": { "type": "base64", "media_type": "image/jpeg", "data": p.base64 } })
+    }
+    blocks.push(json { "type": "text", "text": user })
+    return js.stringify(json { "type": "user", "message": { "role": "user", "content": blocks } })
+}
+
+func string claude_error(code: string, status: int, limit_rejected: bool) {
+    sign_in = "O Claude Code não está conectado. Abra o Terminal, rode claude uma vez e entre na sua conta."
+    limit = "Você chegou ao limite de uso do seu plano do Claude. Espere o limite renovar ou use outro provedor."
+    rejected = "O Claude Code recusou o pedido. Confira o modelo escolhido em Ajustes › Provedores."
+    down = "O Claude está indisponível agora. Tente de novo em instantes."
+    if code == "authentication_failed" || code == "oauth_org_not_allowed" { return sign_in }
+    if code == "rate_limit" || code == "billing_error" { return limit }
+    if code == "invalid_request" || code == "model_not_found" { return rejected }
+    if code == "server_error" || code == "overloaded" || code == "api_error" { return down }
+    if limit_rejected { return limit }
+    if status == 401 || status == 403 { return sign_in }
+    if status == 429 { return limit }
+    if status >= 400 && status < 500 { return rejected }
+    return down
+}
+
+pub func bool claude_consent() {
+    return read.flag_or(js.at(js.parse(storage.load("providers.json")), "claudeConsent"), false)
+}
+
+func Result<bool, Failure> claude_code(ask: Ask, cancel: int, sink: Sink) {
+    if !claude_consent() {
+        return Err(Failure::plain("Para usar a sua assinatura do Claude, aceite antes o aviso em Ajustes › Provedores."))
+    }
+    if !valid_claude_model(ask.model) {
+        return Err(Failure::plain("O Claude Code recusou o pedido. Confira o modelo escolhido em Ajustes › Provedores."))
+    }
+    missing = "O Claude Code não está instalado. Instale com o comando que está em claude.com/claude-code e tente de novo."
+    guard let Some(program) = find_claude() else { return Err(Failure::plain(missing)) }
+    args = [
+        "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+        "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--safe-mode", "--disable-slash-commands",
+        "--no-session-persistence", "--permission-prompts", "none", "--model", ask.model, "--system-prompt", ask.system
+    ]
+    mut c = run_claude(program, args, claude_message(ask.user, ask.picture) + "\n")
+    if !c.valid() { return Err(Failure::plain(missing)) }
+    defer { c.close() }
+    end = mono_ms() + 90000
+    mut buffer = ""
+    mut error_code = ""
+    mut limit_rejected = false
+    while true {
+        if work.cancelled(cancel) { return Ok(true) }
+        if mono_ms() >= end { return Err(Failure::plain("O Claude demorou demais para responder.")) }
+        mut piece = c.read()
+        if piece.is_empty() {
+            if c.running() {
+                sleep_ms(15)
+                continue
+            }
+            piece = c.read()
+            if piece.is_empty() { break }
+        }
+        buffer += piece
+        lines = split(buffer, "\n")
+        buffer = lines[lines.len() - 1]
+        for i in 0..lines.len() - 1 {
+            v = js.parse(lines[i])
+            kind = read.text_or(js.at(v, "type"), "")
+            if kind == "stream_event" {
+                if read.text_or(js.at(v, "event.type"), "") == "content_block_delta" && read.text_or(js.at(v, "event.delta.type"), "") == "text_delta" {
+                    t = read.text_or(js.at(v, "event.delta.text"), "")
+                    if !sink.take(t, cancel) { return Ok(true) }
+                }
+            } else if kind == "assistant" {
+                code = read.text_or(js.at(v, "error"), "")
+                if !code.is_empty() { error_code = code }
+            } else if kind == "rate_limit_event" {
+                if read.text_or(js.at(v, "rate_limit_info.status"), "") == "rejected" { limit_rejected = true }
+            } else if kind == "result" {
+                if read.flag_or(js.at(v, "is_error"), false) {
+                    return Err(Failure::plain(claude_error(error_code, util.int_or(js.at(v, "api_error_status"), 0), limit_rejected)))
+                }
+                return Ok(true)
+            }
+        }
+    }
+    return Err(Failure::plain("O Claude Code fechou antes de terminar a resposta. Tente de novo."))
+}
+
+func Picture sample() {
+    return Picture { base64: "QUJD", width: 10, height: 10, origin: (0, 0), scale: 1.0 }
+}
+
+func string body_of(kind: Kind, key: string, model: string, effort: string, pictured: bool) {
+    ai = client(kind, key, model, effort)
+    mut p: Option<Picture> = None
+    if pictured { p = Some(sample()) }
+    request = question(ai, "S", "U", p)
+    out = request.body_json()
+    request.close()
+    ai.close()
+    return out
+}
+
+func string field_of(body: string, path: string) {
+    return js.at_str(js.parse(body), path)
+}
+
+test "priority_keeps_original_model_and_custom_reasoning" {
+    ai = client(Kind::Grok, "test", "grok-4.7", "high")
+    enable_priority(ai)
+    request = question(ai, "S", "U", None)
+    payload = request.body_json()
+    request.close()
+    ai.close()
+    assert field_of(payload, "model") == "grok-4.7"
+    assert field_of(payload, "reasoning_effort") == "high"
+    assert field_of(payload, "service_tier") == "priority"
+}
+
+test "wires_carry_the_picture_their_way" {
+    grok = body_of(Kind::Grok, "xai-k", "grok-4.7", "low", true)
+    assert field_of(grok, "messages.0.content") == "S"
+    assert field_of(grok, "messages.1.content.1.image_url.url") == "data:image/jpeg;base64,QUJD"
+    assert field_of(grok, "reasoning_effort") == "low"
+    assert field_of(grok, "max_tokens") == "4000"
+    openai = body_of(Kind::OpenAI, "sk-1", "gpt-6-luna", "", false)
+    assert !js.has_path(js.parse(openai), "temperature") && field_of(openai, "max_completion_tokens") == "4000"
+    router = body_of(Kind::Service("openrouter"), "sk-or-1", "m", "", true)
+    assert field_of(router, "reasoning.enabled") == "false"
+    assert field_of(router, "provider.sort") == "latency"
+    assert field_of(body_of(Kind::Service("deepseek"), "k", "m", "", false), "thinking.type") == "disabled"
+    chatgpt = body_of(Kind::ChatGPT, "tok", "gpt-6.2-sol", "none", true)
+    assert field_of(chatgpt, "input.0.content.1.type") == "input_image"
+    assert field_of(chatgpt, "instructions") == "S" && field_of(chatgpt, "reasoning.effort") == "none"
+    claude = body_of(Kind::Anthropic, "k", "claude-haiku-5-5", "", true)
+    assert field_of(claude, "messages.0.content.1.source.data") == "QUJD"
+    assert field_of(claude, "thinking.type") == "disabled"
+    assert field_of(claude, "system.0.cache_control.type") == "ephemeral"
+    gemini = body_of(Kind::Gemini, "k", "models/gemini-3.5-flash-lite", "low", true)
+    assert field_of(gemini, "contents.0.parts.1.inlineData.mimeType") == "image/jpeg"
+    assert field_of(gemini, "generationConfig.thinkingConfig.thinkingLevel") == "low"
+}
+
+test "refusals_choose_the_retry" {
+    f = http_failure(Kind::OpenAI, 400, "{\"error\":{\"message\":\"This model does not support image input\"}}", "m", true, false)
+    assert f.retry == Retry::WithoutImage
+    g = http_failure(Kind::Grok, 400, "{\"error\":\"Model grok-x does not support parameter reasoning_effort\"}", "grok-x", false, true)
+    assert g.retry == Retry::WithoutEffort
+    assert http_failure(Kind::ChatGPT, 401, "", "m", false, false).retry == Retry::NewToken
+    assert http_failure(Kind::Anthropic, 404, "", "claude-x", false, false).message.contains("claude-x")
+}
+
+test "claude_models_and_errors" {
+    assert valid_claude_model("claude-haiku-5-5") && valid_claude_model("opus[1m]")
+    assert !valid_claude_model("--dangerously") && !valid_claude_model("a b")
+    assert claude_error("authentication_failed", 0, false).contains("não está conectado")
+    assert claude_error("", 429, false).contains("limite")
+    line = claude_message("oi", Some(sample()))
+    assert line.contains("\"type\":\"user\"") && line.contains("\"media_type\":\"image/jpeg\"")
+}

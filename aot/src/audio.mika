@@ -1,0 +1,375 @@
+// Sound held in memory: 16-bit samples, WAV files and the microphone.
+import { Buffer } from @buffer
+import { Fs } from @fs
+import { HttpResponse } from @http
+import { CMemory } from @c
+import { min, max } from @cmp
+import native from "./native.mika"
+import { Call, Tensor } from "./native.mika"
+
+/// 16-bit mono samples.
+pub class Pcm {
+    memory: CMemory
+    length: int
+    room: int
+
+    Pcm() {
+        self.room = 16000
+        self.length = 0
+        self.memory = CMemory::alloc(self.room * 2)
+    }
+
+    pub static Pcm of(address: int, count: int) {
+        p = Pcm { memory: CMemory::alloc(max(count, 1) * 2), length: count, room: max(count, 1) }
+        native.copy(address, p.memory.address(), count * 2)
+        return p
+    }
+
+    pub static Pcm silence(count: int) {
+        return Pcm { memory: CMemory::alloc(max(count, 1) * 2), length: count, room: max(count, 1) }
+    }
+
+    pub int address() {
+        return self.memory.address()
+    }
+
+    pub void reserve(mut self, more: int) {
+        need = self.length + more
+        if need <= self.room { return }
+        room = max(need, self.room * 2)
+        next = CMemory::alloc(room * 2)
+        native.copy(self.memory.address(), next.address(), self.length * 2)
+        self.memory.free()
+        self.memory = next
+        self.room = room
+    }
+
+    pub void append(mut self, address: int, count: int) {
+        if count <= 0 { return }
+        self.reserve(count)
+        native.copy(address, self.memory.address() + self.length * 2, count * 2)
+        self.length += count
+    }
+
+    pub void extend(mut self, other: Pcm) {
+        self.append(other.address(), other.length)
+    }
+
+    pub Pcm slice(start: int, end: int) {
+        a = max(0, min(start, self.length))
+        b = max(a, min(end, self.length))
+        return Pcm::of(self.address() + a * 2, b - a)
+    }
+
+    pub Pcm copy() {
+        return self.slice(0, self.length)
+    }
+
+    pub void drop_front(mut self, count: int) {
+        cut = min(count, self.length)
+        if cut <= 0 { return }
+        native.copy(self.address() + cut * 2, self.address(), (self.length - cut) * 2)
+        self.length -= cut
+    }
+
+    pub void clear(mut self) {
+        self.length = 0
+    }
+
+    pub void fill(start: int, end: int, value: int) {
+        for i in start..end { self.memory.set_i16(i * 2, value) }
+    }
+
+    pub Tensor floats() {
+        t = Tensor::new(native.F32, [1, self.length])
+        if self.length > 0 { _done = native.call(20, self.address(), t.address(), self.length) }
+        return t
+    }
+
+    pub void close(mut self) {
+        self.memory.free()
+        self.length = 0
+        self.room = 0
+    }
+}
+
+/// Samples as 32-bit floats, gathered before they become a WAV.
+pub class Floats {
+    memory: CMemory
+    length: int
+    room: int
+
+    Floats() {
+        self.room = 24000
+        self.length = 0
+        self.memory = CMemory::alloc(self.room * 4)
+    }
+
+    pub void extend(mut self, t: Tensor) {
+        need = self.length + t.count
+        if need > self.room {
+            room = max(need, self.room * 2)
+            next = CMemory::alloc(room * 4)
+            native.copy(self.memory.address(), next.address(), self.length * 4)
+            self.memory.free()
+            self.memory = next
+            self.room = room
+        }
+        native.copy(t.address(), self.memory.address() + self.length * 4, t.count * 4)
+        self.length = need
+    }
+
+    pub Wav wav(rate: int) {
+        w = wav_of(self.length, rate)
+        if self.length > 0 { _done = native.call(21, self.memory.address(), w.address() + 44, self.length) }
+        return w
+    }
+
+    pub void close() {
+        self.memory.free()
+    }
+}
+
+pub class Wav {
+    memory: CMemory
+    size: int
+
+    pub static Wav of(data: Buffer, size: int) {
+        memory = CMemory::alloc(max(size, 1))
+        if size > 0 { data.copy_to_address(memory.address(), 0, size) }
+        return Wav { memory: memory, size: size }
+    }
+
+    pub int address() {
+        return self.memory.address()
+    }
+
+    pub string tag(at: int) {
+        if at + 4 > self.size { return "" }
+        return native.text_at(self.address() + at, 4)
+    }
+
+    /// Where the samples begin, or -1.
+    pub int data_at() {
+        mut at = 12
+        while at + 8 <= self.size {
+            if self.tag(at) == "data" { return at + 8 }
+            size = self.memory.get_u32(at + 4)
+            at += 8 + size + (size & 1)
+        }
+        return -1
+    }
+
+    /// xAI sends a streaming WAV whose header claims an unknown length; Windows would read past
+    /// the buffer, so the RIFF and data sizes are set to what actually arrived.
+    pub bool fix() {
+        if self.size < 44 || self.tag(0) != "RIFF" || self.tag(8) != "WAVE" { return false }
+        start = self.data_at()
+        if start < 0 { return false }
+        data = (self.size - start) & (1 ^ -1)
+        self.memory.set_u32(start - 4, data)
+        self.memory.set_u32(4, start + data - 8)
+        return data > 0
+    }
+
+    pub Pcm pcm() {
+        start = self.data_at()
+        if start < 0 { return Pcm::new() }
+        return Pcm::of(self.address() + start, (self.size - start) / 2)
+    }
+
+    pub void close() {
+        self.memory.free()
+    }
+}
+
+func void put_tag(m: CMemory, at: int, tag: string) {
+    for i in 0..4 { m.set_u8(at + i, tag.byte_at(i)) }
+}
+
+/// An empty 16-bit mono WAV for `count` samples.
+pub func Wav wav_of(count: int, rate: int) {
+    data = count * 2
+    m = CMemory::alloc(44 + data)
+    put_tag(m, 0, "RIFF")
+    m.set_u32(4, 36 + data)
+    put_tag(m, 8, "WAVE")
+    put_tag(m, 12, "fmt ")
+    m.set_u32(16, 16)
+    m.set_u16(20, 1)
+    m.set_u16(22, 1)
+    m.set_u32(24, rate)
+    m.set_u32(28, rate * 2)
+    m.set_u16(32, 2)
+    m.set_u16(34, 16)
+    put_tag(m, 36, "data")
+    m.set_u32(40, data)
+    return Wav { memory: m, size: 44 + data }
+}
+
+pub func Wav wav_from(t: Tensor, rate: int) {
+    w = wav_of(t.count, rate)
+    if t.count > 0 { _done = native.call(21, t.address(), w.address() + 44, t.count) }
+    return w
+}
+
+/// Plays a whole WAV and waits for its end. False when it could not play.
+pub func bool play(wav: Wav) {
+    return native.call(29, wav.address(), 0, 0) == 1
+}
+
+/// Ends whatever `play` is playing.
+pub func void silence() {
+    _stopped = native.call(29, 0, 0, 0)
+}
+
+/// A WAV file read whole from disk.
+pub func Option<Wav> read_wav(path: string) {
+    info = Fs::stat(path)
+    if !info.is_file() || info.size <= 0 || info.size > 67108864 { return None }
+    wav = Wav { memory: CMemory::alloc(info.size), size: info.size }
+    if native.read_file(path, wav.address(), info.size, 0) != info.size {
+        wav.close()
+        return None
+    }
+    return Some(wav)
+}
+
+/// The body of a finished response as a WAV.
+pub func Option<Wav> wav_body(reply: HttpResponse) {
+    size = reply.body_length()
+    if size <= 0 || size > 67108864 { return None }
+    mut wav = Wav { memory: CMemory::alloc(size), size: size }
+    chunk = Buffer::alloc(65536)
+    defer { chunk.free() }
+    mut used = 0
+    while used < size {
+        count = reply.read_into(chunk)
+        if count <= 0 { break }
+        take = min(count, size - used)
+        chunk.copy_to_address(wav.address() + used, 0, take)
+        used += take
+    }
+    if used == 0 {
+        wav.close()
+        return None
+    }
+    wav.size = used
+    return Some(wav)
+}
+
+/// The span of `samples` that holds speech, with a short margin.
+pub func (int, int) speech_span(samples: Pcm, margin: int) {
+    if samples.length == 0 { return (0, 0) }
+    k = Call::new()
+    defer { k.close() }
+    k.put(0, samples.address())
+    k.put(1, samples.length)
+    k.put(2, margin)
+    start = k.run(22)
+    return (start, k.get(3))
+}
+
+pub const DEFAULT_MIC: string = "Padrão do sistema"
+
+/// Capture devices in waveIn order. Index 0 of the result is the system default.
+pub func Vec<string> microphones() {
+    mut names = [DEFAULT_MIC]
+    if !native.ready() { return names }
+    block = CMemory::alloc(256)
+    defer { block.free() }
+    count = native.call(10, 0, 0, 0)
+    for id in 0..count {
+        size = native.call(11, id, block.address(), 256)
+        names.push(native.text_at(block.address(), size))
+    }
+    return names
+}
+
+/// Whether anything is coming out of the default speakers now; None when Windows cannot say.
+pub func Option<bool> sound_playing() {
+    if !native.ready() { return None }
+    on = native.call(16, 0, 0, 0)
+    if on < 0 { return None }
+    return Some(on == 1)
+}
+
+pub class Mic {
+    handle: int
+    capture: Option<Pcm>
+    level: int
+    error: Option<string>
+
+    /// `choice` 0 is the Windows default; `k` opens waveIn device `k - 1`.
+    pub static Mic start(choice: int, capture: Option<Pcm>, cancel_echo: bool, reduce_noise: bool) {
+        mut flags = 0
+        if cancel_echo { flags |= 1 }
+        if reduce_noise { flags |= 2 }
+        if !capture.is_none() { flags |= 4 }
+        handle = native.call(12, choice, flags, 0)
+        mut error: Option<string> = None
+        if handle == 0 { error = Some("Não foi possível abrir o microfone. Verifique as Configurações do sistema.") }
+        return Mic { handle: handle, capture: capture, level: 0, error: error }
+    }
+
+    /// Brings what was heard since the last look into `capture`.
+    pub int poll(mut self) {
+        if self.handle == 0 { return 0 }
+        k = Call::new()
+        defer { k.close() }
+        k.put(0, self.handle)
+        self.level = k.run(14)
+        code = k.get(1)
+        waiting = k.get(2)
+        if code == 1 { self.error = Some("Nenhum microfone encontrado neste PC.") }
+        if code == 2 { self.error = Some("Não foi possível abrir o microfone. Verifique as Configurações do sistema.") }
+        if code == 3 { self.error = Some("A captura do microfone foi interrompida.") }
+        if waiting > 0 {
+            if let Some(given) = self.capture {
+                mut p = given
+                p.reserve(waiting)
+                got = native.call(15, self.handle, p.address() + p.length * 2, waiting)
+                p.length += got
+            }
+        }
+        return self.level
+    }
+
+    pub void stop(mut self) {
+        if self.handle == 0 { return }
+        _level = self.poll()
+        _done = native.call(13, self.handle, 0, 0)
+        self.handle = 0
+        self.level = 0
+    }
+}
+
+test "samples and wav headers" {
+    mut p = Pcm::silence(16000)
+    mut loud = Pcm::silence(8000)
+    loud.fill(0, 8000, 8000)
+    p.extend(loud)
+    mut quiet = Pcm::silence(16000)
+    p.extend(quiet)
+    span = speech_span(p, 4000)
+    assert span.0 > 8000 && span.0 < 16000
+    assert span.1 > 24000 && span.1 < 32000
+    assert speech_span(quiet, 4000) == (0, 16000)
+    p.drop_front(16000)
+    assert p.length == 24000 && p.memory.get_i16(0) == 8000
+    w = wav_of(50, 24000)
+    w.memory.set_u32(40, 0x7FFFFFFF)
+    w.memory.set_u32(4, 0x80000023)
+    assert w.fix()
+    assert w.memory.get_u32(40) == 100
+    assert w.memory.get_u32(4) == w.size - 8
+    data = Buffer::from("not a wav file at all, but long enough to check")
+    bad = Wav::of(data, data.length())
+    assert !bad.fix()
+    data.free()
+    bad.close()
+    w.close()
+    p.close()
+    loud.close()
+    quiet.close()
+}

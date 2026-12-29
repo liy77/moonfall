@@ -1,0 +1,232 @@
+// Background jobs: each has an id, a cancel flag and a queue of events for the UI.
+import { mono_ms, sleep_ms } from @time
+import { min } from @cmp
+
+/// One thing a job tells the UI.
+pub class Note {
+    kind: string
+    text: string
+    more: string
+}
+
+class Slot {
+    id: int
+    cancelled: bool
+    finished: bool
+    notes: Vec<Note>
+    result: string
+    failed: bool
+    held: string
+    size: int
+}
+
+static mut NEXT: int = 1
+mut SLOTS: Option<Vec<Slot>> = None
+
+func Vec<Slot> slots() {
+    if let Some(all) = SLOTS { return all }
+    empty: Vec<Slot> = []
+    SLOTS = Some(empty)
+    return empty
+}
+
+func int at(id: int) {
+    all = slots()
+    for i in 0..all.len() {
+        if all[i].id == id { return i }
+    }
+    return -1
+}
+
+func void put(i: int, slot: Slot) {
+    mut all = slots()
+    all[i] = slot
+    SLOTS = Some(all)
+}
+
+pub func int open() {
+    id = NEXT
+    NEXT += 1
+    mut all = slots()
+    none: Vec<Note> = []
+    all.push(Slot { id: id, cancelled: false, finished: false, notes: none, result: "", failed: false, held: "", size: 0 })
+    SLOTS = Some(all)
+    return id
+}
+
+pub func void cancel(id: int) {
+    i = at(id)
+    if i < 0 { return }
+    mut slot = slots()[i]
+    slot.cancelled = true
+    put(i, slot)
+}
+
+/// A job that was dropped counts as cancelled.
+pub func bool cancelled(id: int) {
+    i = at(id)
+    if i < 0 { return id != 0 }
+    return slots()[i].cancelled
+}
+
+/// Queues an event. False once the job was cancelled.
+pub func bool tell(id: int, kind: string, value: string, more: string) {
+    i = at(id)
+    if i < 0 { return false }
+    mut slot = slots()[i]
+    if slot.cancelled { return false }
+    last = slot.notes.len() - 1
+    if kind == "text" && last >= 0 && slot.notes[last].kind == "text" {
+        mut note = slot.notes[last]
+        note.text += value
+        slot.notes[last] = note
+    } else {
+        slot.notes.push(Note { kind: kind, text: value, more: more })
+    }
+    put(i, slot)
+    return true
+}
+
+pub func Vec<Note> drain(id: int) {
+    none: Vec<Note> = []
+    i = at(id)
+    if i < 0 { return none }
+    mut slot = slots()[i]
+    notes = slot.notes
+    slot.notes = none
+    put(i, slot)
+    return notes
+}
+
+/// Keeps text for the worker itself. Returns how many characters are held.
+pub func int hold(id: int, value: string) {
+    i = at(id)
+    if i < 0 { return 0 }
+    mut slot = slots()[i]
+    slot.held += value
+    slot.size += value.len()
+    put(i, slot)
+    return slot.size
+}
+
+pub func string held(id: int) {
+    i = at(id)
+    if i < 0 { return "" }
+    return slots()[i].held
+}
+
+pub func void finish(id: int, result: string, failed: bool) {
+    i = at(id)
+    if i < 0 { return }
+    mut slot = slots()[i]
+    slot.finished = true
+    slot.result = result
+    slot.failed = failed
+    put(i, slot)
+}
+
+pub func bool finished(id: int) {
+    i = at(id)
+    return i < 0 || slots()[i].finished
+}
+
+pub func Result<string, string> result(id: int) {
+    i = at(id)
+    if i < 0 { return Err("cancelled") }
+    slot = slots()[i]
+    if slot.failed { return Err(slot.result) }
+    return Ok(slot.result)
+}
+
+pub func void close(id: int) {
+    mut kept: Vec<Slot> = []
+    for slot in slots() {
+        if slot.id != id { kept.push(slot) }
+    }
+    SLOTS = Some(kept)
+}
+
+/// A piece of background work waiting for a thread.
+pub class Task {
+    id: int
+    kind: string
+    args: Vec<string>
+    /// Nobody waits for the result.
+    detached: bool
+}
+
+mut TASKS: Option<Vec<Task>> = None
+
+/// Queues background work of `kind`. The app's dispatcher runs it and finishes the returned job.
+pub func int later(kind: string, args: Vec<string>) {
+    return queue(kind, args, false)
+}
+
+/// Background work whose result nobody reads.
+pub func void detach(kind: string, args: Vec<string>) {
+    _id = queue(kind, args, true)
+}
+
+func int queue(kind: string, args: Vec<string>, detached: bool) {
+    id = open()
+    mut all: Vec<Task> = []
+    if let Some(old) = TASKS { all = old }
+    all.push(Task { id: id, kind: kind, args: args, detached: detached })
+    TASKS = Some(all)
+    return id
+}
+
+pub func Vec<Task> pending() {
+    none: Vec<Task> = []
+    if let Some(all) = TASKS {
+        TASKS = None
+        return all
+    }
+    return none
+}
+
+/// The result of a finished job, releasing it.
+pub func Option<Result<string, string>> take(id: int) {
+    if id == 0 || !finished(id) { return None }
+    out = result(id)
+    close(id)
+    return Some(out)
+}
+
+/// Waits unless cancelled. False when cancelled.
+pub func bool rest(wait: int, id: int) {
+    end = mono_ms() + wait
+    while mono_ms() < end {
+        if cancelled(id) { return false }
+        sleep_ms(min(25, max_wait(end)))
+    }
+    return !cancelled(id)
+}
+
+func int max_wait(end: int) {
+    left = end - mono_ms()
+    return left > 0 ? left : 0
+}
+
+test "jobs queue events until cancelled" {
+    id = open()
+    assert tell(id, "text", "a", "")
+    assert tell(id, "text", "b", "")
+    notes = drain(id)
+    assert notes.len() == 1 && notes[0].text == "ab"
+    assert drain(id).is_empty()
+    cancel(id)
+    assert !tell(id, "status", "x", "")
+    assert !rest(1000, id)
+    finish(id, "ok", false)
+    assert finished(id) && result(id) == Ok("ok")
+    close(id)
+    assert cancelled(id)
+    assert !cancelled(0)
+    job = later("x", ["y"])
+    queued = pending()
+    assert queued.len() == 1 && queued[0].id == job && pending().is_empty()
+    assert take(job).is_none(), "pending"
+    finish(job, "z", false)
+    assert take(job).unwrap() == Ok("z"), "done"
+}

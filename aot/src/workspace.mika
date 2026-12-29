@@ -1,0 +1,381 @@
+// The UI owns the path, URL and approval. Model output is data, never a command.
+import js from @json
+import { Fs } from @fs
+import { join, split, split_words, strip_prefix, strip_suffix, to_int, trim } from @std
+import { now_iso, now_nanos } from @time
+import { min } from @cmp
+import date from "./date.mika"
+import html from "./html.mika"
+import { public_link } from "./html.mika"
+import platform from "./platform.mika"
+import read from "./json_read.mika"
+import storage from "./storage.mika"
+import txt from "./text.mika"
+import tools from "./tools.mika"
+import util from "./util.mika"
+import web from "./web.mika"
+
+pub class Edit {
+    path: string
+    before: string
+    after: string
+    original: string
+}
+
+pub func Result<Edit, string> proposal(path: string, original: string, response: string) {
+    mut raw = trim(response)
+    raw = strip_prefix(raw, "```json") ?? raw
+    raw = strip_prefix(raw, "```") ?? raw
+    raw = trim(strip_suffix(raw, "```") ?? raw)
+    if !js.is_valid(raw) { return Err("A resposta não trouxe uma alteração válida.") }
+    value = js.parse(raw)
+    old = js.at(value, "old")
+    new = js.at(value, "new")
+    if !read.is_text(old) { return Err("Faltou o trecho anterior.") }
+    if !read.is_text(new) { return Err("Faltou o novo trecho.") }
+    before = read.text_or(old, "")
+    after = read.text_or(new, "")
+    if before.is_empty() || before == after || before.byte_len() + after.byte_len() > 12000 || util.occurrences(original, before) != 1 {
+        return Err("O trecho a alterar precisa ser único e diferente do novo.")
+    }
+    return Ok(Edit { path: path, before: before, after: after, original: original })
+}
+
+func Vec<string> occasions() {
+    return ["restaurante", "jantar", "almoço", "reunião", "consulta", "encontro", "dentista", "aniversário", "meeting", "dinner", "lunch", "appointment"]
+}
+
+func bool digit(b: int) {
+    return b >= 48 && b <= 57
+}
+
+pub func bool appointment(value: string) {
+    t = value.to_lowercase()
+    if txt.holds_any(t, ["cancel", "não vou", "não quero", "não agend", "don't"]) { return false }
+    if !txt.holds_any(t, occasions()) { return false }
+    if txt.holds_any(t, ["hoje", "amanhã", "amanha", "dia ", "às ", "segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo", "today", "tomorrow", "next ", "friday", "saturday", "sunday"]) {
+        return true
+    }
+    for word in split_words(t) {
+        if digit(word.byte_at(0)) && txt.holds_any(word, ["/", ":", "h"]) { return true }
+    }
+    return false
+}
+
+pub func Option<string> query(value: string, explicit: bool) {
+    if value.contains("\n") || value.len() > 300 || trim(value).is_empty() { return None }
+    if let Some(q) = tools.web_query(value) { return Some(q) }
+    lower = value.to_lowercase()
+    for prefix in ["pesquise ", "pesquisar ", "busque ", "procure na web ", "procure ", "pesquisa sobre ", "pesquisa ", "busca por ", "encontre ", "procura ", "compare preços de ", "search for "] {
+        if let Some(q) = strip_prefix(lower, prefix) {
+            if !q.is_empty() { return Some(q) }
+        }
+    }
+    if explicit { return Some(trim(value)) }
+    return None
+}
+
+pub func Vec<string> sources(cards: string) {
+    mut out: Vec<string> = []
+    for line in cards.lines() {
+        if out.len() == 3 { break }
+        if !line.starts_with("  https://") { continue }
+        link = trim(line)
+        if public_link(link) { out.push(link) }
+    }
+    return out
+}
+
+pub func string compact_results(cards: string) {
+    lines = cards.lines()
+    mut out: Vec<string> = []
+    for n in 0..min(lines.len() / 3, 3) {
+        i = n * 3
+        host = txt.item(split(lines[i + 1], "/"), 2, "")
+        out.push("[${n + 1}] ${txt.first_chars(lines[i], 130)} (${host}) ${txt.first_chars(lines[i + 2], 300)}")
+    }
+    return join(out, "\n")
+}
+
+pub func Result<bool, string> editor(path: string) {
+    match tools.shareable(path) {
+        Ok(p) => {
+            if platform.launch("notepad.exe", "\"${p}\"") { return Ok(true) }
+            return Err("Não foi possível abrir o editor de texto.")
+        },
+        Err(why) => { return Err(why) },
+    }
+}
+
+pub class Event {
+    title: string
+    date: string
+    day: string
+    month: string
+    detail: string
+}
+
+pub func Event event_draft(question: string) {
+    return plan_on(question, date.today())
+}
+
+/// Whitespace-separated pieces without surrounding punctuation.
+func Vec<string> tokens(value: string) {
+    mut out: Vec<string> = []
+    for word in split_words(value) {
+        clean = util.trim_end_of(util.trim_start_of(word, "(¿¡\"'"), ",.?!;:)\"'")
+        if !clean.is_empty() { out.push(clean) }
+    }
+    return out
+}
+
+func int small(value: string) {
+    if !txt.all_digits(value) || value.byte_len() > 2 { return -1 }
+    return to_int(value) ?? -1
+}
+
+func bool slash_date(token: string) {
+    parts = split(token, "/")
+    if parts.len() < 2 || parts.len() > 3 { return false }
+    if small(parts[0]) < 0 || small(parts[1]) < 0 { return false }
+    if parts.len() == 3 {
+        y = parts[2]
+        return txt.all_digits(y) && (y.byte_len() == 2 || y.byte_len() == 4)
+    }
+    return true
+}
+
+func Option<int> day_in(t: string, words: Vec<string>, today: int) {
+    now = date.civil(today)
+    for w in words {
+        if !slash_date(w) { continue }
+        parts = split(w, "/")
+        d = small(parts[0])
+        m = small(parts[1])
+        if parts.len() == 3 {
+            y = to_int(parts[2]) ?? 0
+            return date.of(parts[2].byte_len() == 2 ? y + 2000 : y, m, d)
+        }
+        found = date.of(now.0, m, d)
+        if let Some(v) = found {
+            if v < today { return date.of(now.0 + 1, m, d) }
+        }
+        return found
+    }
+    for i in 1..words.len() {
+        if words[i - 1] != "dia" { continue }
+        d = small(words[i])
+        if d < 0 { continue }
+        if d < now.2 {
+            return now.1 == 12 ? date.of(now.0 + 1, 1, d) : date.of(now.0, now.1 + 1, d)
+        }
+        return date.of(now.0, now.1, d)
+    }
+    if txt.holds_any(t, ["amanhã", "amanha", "tomorrow"]) {
+        return Some(today + (t.contains("depois de") ? 2 : 1))
+    }
+    if txt.holds_any(t, ["hoje", "today"]) { return Some(today) }
+    days = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+    for i in 0..days.len() {
+        if !t.contains(days[i]) { continue }
+        offset = (i % 7 + 7 - date.weekday(today)) % 7
+        return Some(today + (offset == 0 ? 7 : offset))
+    }
+    return None
+}
+
+/// Hour and minute written in one token, or (-1, -1).
+func (int, int) clock_in(token: string, introduced: bool) {
+    mut end = 0
+    while end < token.byte_len() && digit(token.byte_at(end)) { end += 1 }
+    if end == 0 || end > 2 { return (-1, -1) }
+    hour = small(token.slice(0, end))
+    rest = txt.rest(token, end)
+    if rest.is_empty() { return introduced ? (hour, 0) : (-1, -1) }
+    mark = rest.slice(0, 1)
+    tail = txt.rest(rest, 1)
+    if mark == "h" && tail.is_empty() { return (hour, 0) }
+    if (mark == "h" || mark == ":") && tail.byte_len() == 2 && small(tail) >= 0 { return (hour, small(tail)) }
+    return (-1, -1)
+}
+
+func string time_in(words: Vec<string>) {
+    for i in 0..words.len() {
+        mut token = words[i]
+        mut marker = ""
+        for m in ["am", "pm"] {
+            if token.ends_with(m) && token.byte_len() > 2 && digit(token.byte_at(token.byte_len() - 3)) {
+                marker = m
+                token = token.slice(0, token.byte_len() - 2)
+            }
+        }
+        introduced = i > 0 && txt.contains(["às", "as", "at"], words[i - 1])
+        clock = clock_in(token, introduced)
+        if clock.0 < 0 { continue }
+        if marker.is_empty() && i + 1 < words.len() && (words[i + 1] == "am" || words[i + 1] == "pm") { marker = words[i + 1] }
+        mut h = clock.0
+        if !marker.is_empty() { h = h % 12 + (marker == "pm" ? 12 : 0) }
+        if h < 24 && clock.1 < 60 { return "${util.padded(h, 2)}:${util.padded(clock.1, 2)}" }
+        return ""
+    }
+    return ""
+}
+
+func bool cuts_title(word: string, next: string) {
+    if digit(word.byte_at(0)) { return true }
+    if word == "as" { return !next.is_empty() && digit(next.byte_at(0)) }
+    return util.starts_with_any(word, ["dia", "hoje", "amanhã", "amanha", "às", "segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo", "tomorrow", "today", "at"]) || (word == "depois" && next == "de")
+}
+
+func string title_of(question: string) {
+    words = split_words(question)
+    kinds = occasions()
+    mut start = 0
+    for i in 0..words.len() {
+        parts = txt.words(words[i].to_lowercase())
+        if !parts.is_empty() && txt.contains(kinds, parts[0]) {
+            start = i
+            break
+        }
+    }
+    mut kept: Vec<string> = []
+    for i in start..words.len() {
+        lower = words[i].to_lowercase()
+        next = txt.item(words, i + 1, "").to_lowercase()
+        if i > start {
+            if cuts_title(lower, next) { break }
+            if txt.contains(["no", "na", "para", "de", "nesta", "nessa"], lower) && !next.is_empty() {
+                if cuts_title(next, txt.item(words, i + 2, "").to_lowercase()) { break }
+            }
+        }
+        kept.push(words[i])
+    }
+    title = util.trim_end_of(join(kept, " "), ",.?! ")
+    return util.capitalized(txt.first_chars(title, 79))
+}
+
+func Event plan_on(question: string, today: int) {
+    t = question.to_lowercase()
+    words = tokens(t)
+    time = time_in(words)
+    mut event = Event { title: title_of(question), date: "", day: "–", month: "DATA", detail: "Escolher data" }
+    if let Some(d) = day_in(t, words, today) {
+        c = date.civil(d)
+        event.day = "${c.2}"
+        event.month = ["JAN", "FEV", "MAR", "ABR", "MAI", "JUN", "JUL", "AGO", "SET", "OUT", "NOV", "DEZ"][c.1 - 1]
+        weekday = ["Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo"][date.weekday(d)]
+        shown = date.brazilian(d)
+        event.detail = "${weekday}, ${shown}"
+        event.date = "${shown} ${time}"
+    }
+    event.detail += "   ·   " + (time.is_empty() ? "Definir horário" : time)
+    return event
+}
+
+// Format a floating local time. The calendar app owns the final save and timezone.
+func Option<string> event_start(input: string) {
+    if input.byte_len() != 16 { return None }
+    if input.slice(2, 3) != "/" || input.slice(5, 6) != "/" || input.slice(10, 11) != " " || input.slice(13, 14) != ":" { return None }
+    parts = [input.slice(0, 2), input.slice(3, 5), input.slice(6, 10), input.slice(11, 13), input.slice(14, 16)]
+    mut n: Vec<int> = []
+    for p in parts {
+        if !txt.all_digits(p) { return None }
+        n.push(to_int(p) ?? 0)
+    }
+    if n[2] < 1900 || !date.valid(n[2], n[1], n[0]) || n[3] > 23 || n[4] > 59 { return None }
+    return Some("${parts[2]}${parts[1]}${parts[0]}T${parts[3]}${parts[4]}00")
+}
+
+pub func Result<bool, string> calendar(title: string, when: string) {
+    guard let Some(start) = event_start(trim(when)) else { return Err("Use DD/MM/AAAA HH:MM, com uma data válida.") }
+    name = txt.spaced(title).replace("\\", "\\\\").replace(",", "\\,").replace(";", "\\;")
+    if name.is_empty() { return Err("Dê um título ao compromisso.") }
+    stamp = now_nanos()
+    path = storage.file("agenda-${stamp}.ics")
+    created = now_iso().replace("-", "").replace(":", "")
+    data = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//MoonFall//Luna//PT\r\nBEGIN:VEVENT\r\nUID:${stamp}@moonfall\r\nDTSTAMP:${created}\r\nDTSTART:${start}\r\nDURATION:PT1H\r\nSUMMARY:${name}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    if Fs::write_text(path, data) < 0 { return Err("Não consegui preparar o convite.") }
+    if !platform.open_default(path) { return Err("Abra o convite em ${path}") }
+    return Ok(true)
+}
+
+pub class Page {
+    text: string
+    links: Vec<string>
+}
+
+func Result<Page, string> render(address: string, body: string) {
+    if !address.contains("://") { return Err("Endereço inválido.") }
+    page = html.readable(body, address, 18000)
+    if trim(page.0).is_empty() { return Err("Página vazia ou dependente de JavaScript.") }
+    mut notes: Vec<string> = []
+    for i in 0..page.1.len() { notes.push("[${i + 1}]: ${page.1[i]}") }
+    shown = notes.is_empty() ? page.0 : page.0 + "\n\n" + join(notes, "\n")
+    clipped = txt.first_chars(shown, 18000)
+    return Ok(Page { text: clipped, links: page.1 })
+}
+
+pub func Result<Page, string> browse(address: string) {
+    if !public_link(address) { return Err("Use um endereço HTTPS público.") }
+    mut here = address
+    // Each hop is checked again, so a redirect never leads into a private network.
+    for _ in 0..5 {
+        request = web.get(here, ["Accept: text/html, text/plain", "User-Agent: ${web.BROWSER}"], 10)
+        request.redirects(0)
+        request.limit(2000000)
+        reply = web.send(request)
+        status = reply.status()
+        if status >= 300 && status < 400 {
+            if let Some(to) = web.header(reply, "location") {
+                if let Some(next) = html.resolve(here, to) {
+                    if public_link(next) {
+                        reply.close()
+                        here = next
+                        continue
+                    }
+                }
+            }
+        }
+        if !reply.ok() {
+            reply.close()
+            return Err("Não consegui abrir a página (HTTP ${status}). Verifique o endereço final.")
+        }
+        body = web.body(reply)
+        reply.close()
+        return render(here, body)
+    }
+    return Err("A página redirecionou vezes demais.")
+}
+
+test "preview_preserves_missing_time" {
+    base = date.days_from(2026, 12, 31)
+    plan = plan_on("Vou jantar no Porto amanhã às 19h30", base)
+    assert plan.title == "Jantar no Porto", plan.title
+    assert plan.date == "01/01/2027 19:30", plan.date
+    assert plan_on("Consulta dia 4", base).date == "04/01/2027 "
+    assert plan_on("Reunião 31/02/2027", base).date == ""
+    assert plan_on("Meeting tomorrow at 7 pm", base).date == "01/01/2027 19:00"
+}
+
+test "calendar_requires_real_dates_and_plans" {
+    assert appointment("Vou jantar no restaurante sexta às 19h")
+    assert !appointment("Não vou ao restaurante sexta")
+    assert !appointment("Quais são os melhores restaurantes?")
+    assert event_start("29/02/2028 18:45") == Some("20280229T184500")
+    assert event_start("29/02/2027 18:45").is_none()
+    assert event_start("01/13/2027 00:02").is_none()
+}
+
+test "web_and_edits_are_separate" {
+    assert query("vamos jantar hoje?", false).is_none()
+    assert query("pesquise gatos", false) == Some("gatos")
+    patch = "{\"old\":\"a\",\"new\":\"b\",\"path\":\"evil\"}"
+    assert proposal("kept", "a", patch).unwrap().path == "kept"
+    assert match proposal("kept", "aa", patch) { Ok(_) => false, Err(_) => true }
+}
+
+test "reader_keeps_text_and_resolves_relative_links" {
+    page = render("https://example.org/a/", "<p>Hello</p><script>bad()</script><a href='../read'>Next</a>").unwrap()
+    assert page.text.contains("Hello") && !page.text.contains("bad()")
+    assert page.links == ["https://example.org/read"]
+}

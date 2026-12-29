@@ -1,0 +1,816 @@
+// Local speech-to-text with Parakeet TDT 0.6B v3 (ONNX export by istupakov), run on the CPU
+// with ONNX Runtime. Three graphs: log-mel preprocessor, Conformer encoder, and the
+// prediction/joint network for greedy TDT decoding. Errors never carry audio or text.
+//
+// The graphs stay loaded between dictations (loading the encoder from disk takes longer than
+// running it) and `warm` loads them while the person is still speaking. After `KEEP_LOADED`
+// without use they are released by a thread that only sleeps, so an idle app costs no CPU.
+import { min, max } from @cmp
+import { read_text_bounded } from @fs
+import { Path } from @path
+import { join, split_words, to_int, trim } from @std
+import { spawn, spawn_with } from @sync
+import { System } from @system
+import { mono_ms, sleep_ms } from @time
+import audio from "./audio.mika"
+import { Pcm } from "./audio.mika"
+import called from "./called.mika"
+import native from "./native.mika"
+import { Call, Session, Tensor } from "./native.mika"
+import { Index } from "./table.mika"
+import text from "./text.mika"
+import util from "./util.mika"
+import words from "./words.mika"
+import { SoundKey } from "./words.mika"
+
+/// Prediction network state: 2 LSTM layers of 640 units (input_states_1 / input_states_2).
+const STATE_LAYERS: int = 2
+const STATE_SIZE: int = 640
+/// Symbols the decoder may emit on one encoder frame before it must move on.
+const MAX_TOKENS_PER_STEP: int = 10
+const KEEP_LOADED: int = 600000
+/// Silence kept around the speech when the quiet ends are trimmed (16 kHz samples).
+const MARGIN: int = 4000
+const NEVER: float = -1.0e30
+
+/// vocab.txt lines are "<token> <id>"; "▁" marks a word start and `<blk>` is the blank.
+func Result<(Vec<string>, int), string> parse_vocab(contents: string) {
+    mut tokens: Vec<string> = []
+    mut blank = -1
+    for line in contents.lines() {
+        at = util.last_index(line, " ")
+        if at < 0 { continue }
+        number = trim(text.rest(line, at + 1))
+        if !text.all_digits(number) { continue }
+        guard let Some(id) = to_int(number) else { continue }
+        token = line.slice(0, at)
+        while tokens.len() <= id { tokens.push("") }
+        if token == "<blk>" { blank = id }
+        tokens[id] = token.replace("▁", " ")
+    }
+    if tokens.is_empty() { return Err("empty vocabulary") }
+    return Ok((tokens, blank < 0 ? tokens.len() - 1 : blank))
+}
+
+class Pieces {
+    index: Index
+    ids: Vec<int>
+    longest: int
+
+    Pieces(vocab: Vec<string>, skip_special: bool) {
+        mut index = Index::new()
+        mut ids: Vec<int> = []
+        mut longest = 1
+        for i in 0..vocab.len() {
+            p = vocab[i]
+            if p.is_empty() || (skip_special && p.starts_with("<")) { continue }
+            at = index.place(p)
+            if at == ids.len() { ids.push(i) } else { ids[at] = i }
+            longest = max(longest, p.len())
+        }
+        self.index = index
+        self.ids = ids
+        self.longest = longest
+    }
+
+    int find(piece: string) {
+        at = self.index.find(piece)
+        return at < 0 ? -1 : self.ids[at]
+    }
+
+    /// The pieces that write `value`, longest first; None when a letter has no piece.
+    Option<Vec<int>> spell(value: string) {
+        mut out: Vec<int> = []
+        for word in split_words(value) {
+            chars = (" " + word).chars()
+            mut at = 0
+            while at < chars.len() {
+                mut n = min(self.longest, chars.len() - at)
+                mut id = -1
+                while n > 0 {
+                    mut piece = ""
+                    for k in at..(at + n) { piece += chars[k] }
+                    id = self.find(piece)
+                    if id >= 0 { break }
+                    n -= 1
+                }
+                if id < 0 { return None }
+                out.push(id)
+                at += n
+            }
+        }
+        if out.is_empty() { return None }
+        return Some(out)
+    }
+
+    Vec<Vec<int>> paths(all: Vec<Vec<string>>) {
+        mut out: Vec<Vec<int>> = []
+        for path in all {
+            mut ids: Vec<int> = []
+            for p in path {
+                id = self.find(p)
+                if id < 0 { break }
+                ids.push(id)
+            }
+            if ids.len() == path.len() { out.push(ids) }
+        }
+        return out
+    }
+}
+
+// TDT may emit " P" + "are" even when " Par" + "e" is the
+// longest-match spelling. Resolve both paths once for this model.
+class Stops {
+    short: Vec<Vec<int>>
+    named: Vec<Vec<int>>
+    urgent: Vec<Vec<int>>
+
+    Stops(pieces: Pieces) {
+        self.short = pieces.paths([
+            [" P", "are", "."], [" Para", "."], [" Para"], [" Par", "e", "."],
+            [" pare", "."], [" P", "are"], [" P", "ara", "."], [" Stop", "."],
+            [" St", "op", "."], [" P", "ARE"],
+        ])
+        self.named = pieces.paths([
+            [" L", "una", " pare"], [" L", "una", " pare", "."],
+            [" L", "una", " Para", "."], [" L", "una", " para"],
+            [" Lu", "na", " pare", "."], [" Lu", "na", " pare"],
+        ])
+        self.urgent = pieces.paths([
+            [" Para", " agora"], [" Para", " agora", "."],
+            [" P", "are", " agora"], [" P", "are", " agora", "."],
+        ])
+    }
+}
+
+class Models {
+    dir: string
+    vocab: Vec<string>
+    pieces: Pieces
+    stops: Stops
+    blank: int
+    pre: Session
+    encoder: Session
+    decoder: Session
+
+    static Result<Models, string> load(dir: string) {
+        threads = util.between(System::available_parallelism(), 1, 8)
+        guard let Ok(contents) = read_text_bounded(Path::join(dir, "vocab.txt"), 4194304) else { return Err("missing vocabulary") }
+        parsed = parse_vocab(contents)?
+        pre = Session::open(Path::join(dir, "nemo128.onnx"), 2)?
+        match Session::open(Path::join(dir, "encoder-model.int8.onnx"), threads) {
+            Ok(encoder) => {
+                // One small step per token: extra threads only add hand-off time.
+                match Session::open(Path::join(dir, "decoder_joint-model.int8.onnx"), 1) {
+                    Ok(decoder) => {
+                        pieces = Pieces::new(parsed.0, true)
+                        return Ok(Models {
+                            dir: dir, vocab: parsed.0, pieces: pieces, stops: Stops::new(pieces), blank: parsed.1,
+                            pre: pre, encoder: encoder, decoder: decoder,
+                        })
+                    },
+                    Err(why) => {
+                        encoder.close()
+                        pre.close()
+                        return Err(why)
+                    },
+                }
+            },
+            Err(why) => {
+                pre.close()
+                return Err(why)
+            },
+        }
+    }
+
+    void close() {
+        self.pre.close()
+        self.encoder.close()
+        self.decoder.close()
+    }
+
+    string written(ids: Vec<int>) {
+        mut out: Vec<string> = []
+        for id in ids { out.push(self.vocab[id]) }
+        return join(out, "")
+    }
+}
+
+mut MODELS: Option<Models> = None
+static mut BUSY: int = 0
+static mut USED: int = 0
+static mut WATCHING: int = 0
+/// "Manter a voz sempre pronta": loads the models now and never releases them while on.
+static mut KEEP: int = 0
+/// Listening for the name, or for a spoken answer, holds the models too.
+static mut HOLD: int = 0
+
+pub func void hold(on: bool, dir: string) {
+    HOLD = util.bit(on)
+    if on { warm(dir) }
+}
+
+pub func void keep_loaded(on: bool, dir: string) {
+    KEEP = util.bit(on)
+    if on { warm(dir) }
+}
+
+/// Sleeps until the models have gone `KEEP_LOADED` without use, then frees their memory.
+func void release_when_unused() {
+    loop {
+        sleep_ms(30000)
+        guard let Some(m) = MODELS else { break }
+        if BUSY == 1 || KEEP == 1 || HOLD == 1 || mono_ms() - USED < KEEP_LOADED { continue }
+        MODELS = None
+        m.close()
+        break
+    }
+    WATCHING = 0
+}
+
+func Result<Models, string> acquire(dir: string) {
+    while BUSY == 1 { sleep_ms(5) }
+    BUSY = 1
+    USED = mono_ms()
+    if let Some(m) = MODELS {
+        if m.dir == dir { return Ok(m) }
+        MODELS = None
+        m.close()
+    }
+    match Models::load(dir) {
+        Ok(m) => {
+            MODELS = Some(m)
+            USED = mono_ms()
+            if WATCHING == 0 {
+                WATCHING = 1
+                _thread = spawn(release_when_unused)
+            }
+            return Ok(m)
+        },
+        Err(why) => {
+            BUSY = 0
+            return Err(why)
+        },
+    }
+}
+
+func void release() {
+    USED = mono_ms()
+    BUSY = 0
+}
+
+func void warm_worker(dir: string) {
+    if let Ok(_) = acquire(dir) { release() }
+}
+
+/// Loads the models in the background (dictation started); a no-op when already loaded.
+pub func void warm(dir: string) {
+    _thread = spawn_with(dir, warm_worker)
+}
+
+/// Transcribes 16 kHz mono PCM. Returns the recognised text (may be empty).
+pub func Result<string, string> transcribe(samples: Pcm, dir: string) {
+    return recognize(samples, dir, false)
+}
+
+/// A short interruption has little linguistic context. Only the active-turn listener
+/// may check alternate stop hypotheses. Dictation and approvals always use transcribe.
+pub func Result<string, string> interrupt(samples: Pcm, dir: string) {
+    return recognize(samples, dir, true)
+}
+
+func Result<string, string> recognize(samples: Pcm, dir: string, interrupting: bool) {
+    // Preserve the consonants around short interruptions. This uses only the
+    // audio we already received, without waiting for more silence.
+    span = audio.speech_span(samples, interrupting ? 4800 : MARGIN)
+    if span.1 - span.0 < 1600 { return Ok("") }
+    mut clip = samples.slice(span.0, span.1)
+    defer { clip.close() }
+    m = acquire(dir)?
+    defer { release() }
+    return run(m, clip, interrupting)
+}
+
+/// What the prediction network has read: its LSTM states and the last piece it was given.
+class DecState {
+    s1: Tensor
+    s2: Tensor
+    last: int
+}
+
+/// What the model says at one frame from one state.
+class Answer {
+    token: int
+    duration: int
+    logs: Tensor
+    next: DecState
+}
+
+/// The encoder output of one dictation, frame by frame, and every tensor made while reading it.
+class Reading {
+    m: Models
+    data: Tensor
+    dim: int
+    total: int
+    frames: int
+    frame: Tensor
+    target: Tensor
+    length: Tensor
+    kept: Vec<Tensor>
+    call: Call
+
+    Tensor keep(t: Tensor) {
+        self.kept.push(t)
+        return t
+    }
+
+    void drop_last(count: int) {
+        repeat count { _t = self.kept.pop() }
+    }
+
+    Result<Answer, string> ask(t: int, state: DecState) {
+        k = self.call
+        k.put(0, self.data.address())
+        k.put(1, self.frame.address())
+        k.put(2, self.dim)
+        k.put(3, self.total)
+        k.put(4, t)
+        _copied = k.run(25)
+        self.target.put(0, state.last)
+        outputs = self.m.decoder.run(
+            ["encoder_outputs", "targets", "target_length", "input_states_1", "input_states_2"],
+            [self.frame, self.target, self.length, state.s1, state.s2],
+        )?
+        defer { outputs.close() }
+        logits = self.keep(outputs.need("outputs")?)
+        v = self.m.vocab.len()
+        if logits.count <= v { return Err("unexpected decoder output") }
+        duration = native.call(24, logits.address() + v * 4, logits.count - v, 0)
+        token = native.call(23, logits.address(), v, 0)
+        s1 = self.keep(outputs.need("output_states_1")?)
+        s2 = self.keep(outputs.need("output_states_2")?)
+        return Ok(Answer { token: token, duration: duration, logs: logits, next: DecState { s1: s1, s2: s2, last: state.last } })
+    }
+
+    void close() {
+        for t in self.kept { t.close() }
+        self.data.close()
+        self.frame.close()
+        self.target.close()
+        self.length.close()
+        self.call.close()
+    }
+}
+
+/// A piece the reading wrote: where, and from which state.
+class Timed {
+    id: int
+    frame: int
+    start: DecState
+}
+
+/// A decision of the reading: at `frame`, with `written` pieces before it, and its log-probability.
+class Step {
+    frame: int
+    written: int
+    log: float
+}
+
+func Result<Reading, string> encode(m: Models, samples: Pcm) {
+    wave = samples.floats()
+    defer { wave.close() }
+    wave_len = Tensor::ints(native.I64, [1], [samples.length])
+    defer { wave_len.close() }
+    // 1. Log-mel features [1, 128, T].
+    pre = m.pre.run(["waveforms", "waveforms_lens"], [wave, wave_len])?
+    defer { pre.close() }
+    features = pre.need("features")?
+    defer { features.close() }
+    feature_len = pre.need("features_lens")?
+    defer { feature_len.close() }
+    // 2. Encoder output [1, D, T'].
+    out = m.encoder.run(["audio_signal", "length"], [features, feature_len])?
+    defer { out.close() }
+    lens = out.need("encoded_lengths")?
+    defer { lens.close() }
+    data = out.need("outputs")?
+    if data.shape.len() != 3 {
+        data.close()
+        return Err("unexpected encoder output")
+    }
+    dim = data.shape[1]
+    total = data.shape[2]
+    none: Vec<Tensor> = []
+    return Ok(Reading {
+        m: m, data: data, dim: dim, total: total, frames: util.between(lens.int_at(0), 0, total),
+        frame: Tensor::new(native.F32, [1, dim, 1]), target: Tensor::new(native.I32, [1, 1]),
+        length: Tensor::ints(native.I32, [1], [1]), kept: none, call: Call::new(),
+    })
+}
+
+func Vec<int> ids_of(tokens: Vec<Timed>, start: int, end: int) {
+    mut out: Vec<int> = []
+    for i in start..end { out.push(tokens[i].id) }
+    return out
+}
+
+func Result<string, string> run(m: Models, samples: Pcm, interrupting: bool) {
+    r = encode(m, samples)?
+    defer { r.close() }
+    // 3. Greedy TDT decoding: each step predicts a token and how many frames to skip.
+    shape = [STATE_LAYERS, 1, STATE_SIZE]
+    mut state = DecState { s1: r.keep(Tensor::new(native.F32, shape)), s2: r.keep(Tensor::new(native.F32, shape)), last: m.blank }
+    mut tokens: Vec<Timed> = []
+    mut steps: Vec<Step> = []
+    mut t = 0
+    mut emitted = 0
+    while t < r.frames {
+        answer = r.ask(t, state)?
+        token = answer.token
+        steps.push(Step { frame: t, written: tokens.len(), log: answer.logs.float_at(token) })
+        r.drop_last(3)
+        answer.logs.close()
+        if token != m.blank {
+            tokens.push(Timed { id: token, frame: t, start: state })
+            state = DecState { s1: r.keep(answer.next.s1), s2: r.keep(answer.next.s2), last: token }
+            emitted += 1
+        } else {
+            answer.next.s1.close()
+            answer.next.s2.close()
+        }
+        if answer.duration > 0 {
+            t += answer.duration
+            emitted = 0
+        } else if token == m.blank || emitted >= MAX_TOKENS_PER_STEP {
+            t += 1
+            emitted = 0
+        }
+    }
+    plain = ids_of(tokens, 0, tokens.len())
+    if interrupting && samples.length <= 24000 && !tokens.is_empty() && tokens.len() <= 7 {
+        first = m.written(plain)
+        if called.stop_command(first) { return Ok(trim(first)) }
+        // Do not turn a sentence or a negation into a command. Reuse the encoded
+        // frames, never transcribe a second time or send any audio elsewhere.
+        if split_words(first).len() <= 2 && !util.any_of(words.plain_words(first), ["nao", "no", "not", "dont", "non", "nein"]) {
+            if let Ok(true) = stop_likely(r, tokens, steps, first) { return Ok("Pare") }
+        }
+    }
+    list = words.list()
+    ids = list.is_empty() ? plain : fix(r, tokens, steps, list)?
+    return Ok(text.spaced(m.written(ids)))
+}
+
+// Puts the person's words where the model heard something else.
+//
+// The model takes no list of words, so it is asked afterwards. Where it was unsure of what it
+// wrote and that sounds like a word of the list, the word is scored over the same stretch of
+// audio, already encoded: how likely would the model have been to write it there? It goes in
+// only when that is close to what was written. The limits are the macOS app's (WordsBench): no
+// word that was not said, at the price of leaving some mistakes alone.
+
+/// The model is sure of a word it knows ("Discorda": -0.01), and then nobody asks it again.
+const DOUBT: float = -0.25
+/// How much less likely the word may be than what was written, when they sound 70% the same…
+const GREATEST_LOSS: float = 5.0
+/// …and what each further 100% allows.
+const LOSS_PER_SIMILARITY: float = 20.0
+/// Two words of the list this close for one stretch: nobody knows which, so neither.
+const TIE: float = 2.0
+const LONGEST_STRETCH: int = 3
+/// A sentence full of doubts must not cost without end.
+const MOST_CALLS: int = 32
+/// Model calls one dictation may spend on the list (a few ms each on the CPU).
+const MOST_ASKS: int = 400
+/// Past the last piece, how many frames a longer word may still need.
+const FRAMES_AFTER_THE_END: int = 10
+const MOST_DURATION: int = 8
+
+class Entry {
+    words: Vec<string>
+    key: SoundKey
+    /// As the person wrote it, and in small letters, which is how the model writes a name it
+    /// does not know.
+    spellings: Vec<Vec<int>>
+    least: float
+}
+
+func Vec<Entry> entries(pieces: Pieces, list: Vec<string>) {
+    mut out: Vec<Entry> = []
+    for word in list {
+        guard let Some(written) = pieces.spell(word) else { continue }
+        mut spellings = [written]
+        if let Some(small) = pieces.spell(word.to_lowercase()) {
+            if small != written { spellings.push(small) }
+        }
+        key = SoundKey::new(word)
+        least = 0.6 + 0.2 * text.higher(4.0 - key.weight, 0.0)
+        out.push(Entry { words: words.plain_words(word), key: key, spellings: spellings, least: least })
+    }
+    return out
+}
+
+func bool is_in(list: Vec<Entry>, heard: Vec<string>) {
+    for e in list {
+        n = e.words.len()
+        if n == 0 || n > heard.len() { continue }
+        for at in 0..(heard.len() - n + 1) {
+            mut same = true
+            for k in 0..n {
+                if heard[at + k] != e.words[k] {
+                    same = false
+                    break
+                }
+            }
+            if same { return true }
+        }
+    }
+    return false
+}
+
+/// What the reading of these pieces added up to, with the wait after them.
+func float sum(steps: Vec<Step>, start: int, stop: int, end: int) {
+    mut total = 0.0
+    for s in steps {
+        if (s.written >= start && s.written < stop) || (s.written == stop && s.frame < end) { total += s.log }
+    }
+    return total
+}
+
+func string path_key(start: int, ids: Vec<int>, count: int) {
+    mut key = "${start}:"
+    for i in 0..count { key += "${ids[i]}," }
+    return key
+}
+
+/// Answers of the model, kept for one dictation: branches that begin alike share them.
+class Scorer {
+    r: Reading
+    tokens: Vec<Timed>
+    answer_keys: Index
+    answers: Vec<Answer>
+    parent_keys: Index
+    parents: Vec<Answer>
+    state_keys: Index
+    states: Vec<DecState>
+    asks: int
+
+    Scorer(r: Reading, tokens: Vec<Timed>) {
+        self.r = r
+        self.tokens = tokens
+        self.answer_keys = Index::new()
+        self.answers = []
+        self.parent_keys = Index::new()
+        self.parents = []
+        self.state_keys = Index::new()
+        self.states = []
+        self.asks = 0
+    }
+
+    Option<DecState> state_for(start: int, ids: Vec<int>, written: int, path: string) {
+        if written == 0 { return Some(self.tokens[start].start) }
+        known = self.state_keys.find(path)
+        if known >= 0 { return Some(self.states[known]) }
+        parent = self.parent_keys.find(path_key(start, ids, written - 1))
+        if parent < 0 { return None }
+        next = self.parents[parent].next
+        state = DecState { s1: next.s1, s2: next.s2, last: ids[written - 1] }
+        _at = self.state_keys.place(path)
+        self.states.push(state)
+        return Some(state)
+    }
+
+    Result<Option<Answer>, string> answer(mut self, start: int, ids: Vec<int>, written: int, frame: int) {
+        path = path_key(start, ids, written)
+        key = "${path}@${frame}"
+        known = self.answer_keys.find(key)
+        if known >= 0 { return Ok(Some(self.answers[known])) }
+        guard let Some(state) = self.state_for(start, ids, written, path) else { return Ok(None) }
+        if self.asks >= MOST_ASKS { return Ok(None) }
+        self.asks += 1
+        made = self.r.ask(frame, state)?
+        _at = self.answer_keys.place(key)
+        self.answers.push(made)
+        if !self.parent_keys.has(path) {
+            _p = self.parent_keys.place(path)
+            self.parents.push(made)
+        }
+        return Ok(Some(made))
+    }
+
+    /// The best log-probability of writing exactly `ids` in these frames, walking them the
+    /// way the model does, with its own durations. Walks at or below `floor` are dropped.
+    Result<float, string> score(mut self, ids: Vec<int>, start: int, from: int, to: int, floor: float) {
+        blank = self.r.m.blank
+        span = to - from
+        n = ids.len()
+        width = n + 1
+        rows = span + MOST_DURATION + 1
+        mut best: Vec<float> = []
+        repeat rows * width { best.push(NEVER) }
+        best[0] = 0.0
+        for t in 0..span {
+            for written in 0..width {
+                here = best[t * width + written]
+                if here <= floor { continue }
+                guard let Some(a) = self.answer(start, ids, written, from + t)? else { return Ok(NEVER) }
+                duration = min(a.duration, MOST_DURATION)
+                waited = (t + max(duration, 1)) * width + written
+                best[waited] = text.higher(best[waited], here + a.logs.float_at(blank))
+                if written < n {
+                    next = (t + duration) * width + written + 1
+                    best[next] = text.higher(best[next], here + a.logs.float_at(ids[written]))
+                }
+            }
+        }
+        mut end = NEVER
+        for t in span..rows { end = text.higher(end, best[t * width + n]) }
+        return Ok(end > floor ? end : NEVER)
+    }
+}
+
+// A correction must explain the entire clip, including a possible wake
+// word. Matching the onset alone never interrupts a confident reading.
+func Result<bool, string> stop_likely(r: Reading, tokens: Vec<Timed>, steps: Vec<Step>, raw: string) {
+    mut was = 0.0
+    for s in steps { was += s.log }
+    heard = trim(raw).to_lowercase()
+    named = heard.starts_with("luna")
+    if !named && (was > -1.0 || was < -10.0) { return Ok(false) }
+    stops = r.m.stops
+    // Short words are often confused across languages. Allow a wider
+    // search only for uncertain labial onsets or a recognized wake name.
+    weak = was <= -3.0 && (heard.starts_with("p") || heard.starts_with("b"))
+    floor = named ? text.higher(was - 12.0, -14.0) : (weak ? text.higher(was - 13.0, -17.0) : text.higher(was - 8.0, -10.6))
+    mut paths: Vec<Vec<int>> = []
+    for p in (named ? stops.named : stops.short) { paths.push(p) }
+    if !named && split_words(heard).len() == 2 {
+        for p in stops.urgent { paths.push(p) }
+    }
+    mut scorer = Scorer::new(r, tokens)
+    for ids in paths {
+        value = scorer.score(ids, 0, tokens[0].frame, r.frames, floor)?
+        if value > floor { return Ok(true) }
+    }
+    return Ok(false)
+}
+
+class Question {
+    start: int
+    end: int
+    mark: Vec<int>
+    from: int
+    to: int
+    was: float
+    entry: int
+    bonus: float
+}
+
+class Candidate {
+    start: int
+    end: int
+    entry: int
+    value: float
+}
+
+func bool overlaps(a: int, b: int, c: int, d: int) {
+    return a < d && c < b
+}
+
+func Result<Vec<int>, string> fix(r: Reading, tokens: Vec<Timed>, steps: Vec<Step>, wanted: Vec<string>) {
+    m = r.m
+    plain = ids_of(tokens, 0, tokens.len())
+    list = entries(m.pieces, wanted)
+    if list.is_empty() || tokens.is_empty() { return Ok(plain) }
+    mut starts: Vec<int> = []
+    for i in 0..tokens.len() {
+        if starts.is_empty() || m.vocab[tokens[i].id].starts_with(" ") { starts.push(i) }
+    }
+    starts.push(tokens.len())
+    count = starts.len() - 1
+
+    mut questions: Vec<Question> = []
+    for first in 0..count {
+        for last in first..min(count, first + LONGEST_STRETCH) {
+            start = starts[first]
+            stop = starts[last + 1]
+            mut end = stop
+            // A comma or a full stop after the word stays, and counts the same for both.
+            while end - start > 1 && words.plain_words(m.vocab[tokens[end - 1].id]).is_empty() { end -= 1 }
+            mut begin = 0
+            for s in steps {
+                if s.written == start {
+                    begin = s.frame
+                    break
+                }
+            }
+            finish = stop < tokens.len() ? tokens[stop].frame : min(r.frames, tokens[stop - 1].frame + FRAMES_AFTER_THE_END)
+            before = end == stop ? finish : tokens[end].frame
+            if begin >= finish || sum(steps, start, end, before) >= DOUBT { continue }
+            was = sum(steps, start, stop, finish)
+            heard = words.plain_words(m.written(ids_of(tokens, start, end)))
+            key = SoundKey::of_words(heard)
+            if key.sounds.len() <= 1 || is_in(list, heard) { continue }
+            for index in 0..list.len() {
+                entry = list[index]
+                similarity = entry.key.similarity(key)
+                if similarity >= entry.least {
+                    questions.push(Question {
+                        start: start, end: end, mark: ids_of(tokens, end, stop), from: begin, to: finish,
+                        was: was, entry: index, bonus: LOSS_PER_SIMILARITY * (similarity - 0.7),
+                    })
+                }
+            }
+        }
+    }
+    if questions.is_empty() { return Ok(plain) }
+
+    // The most alike first: once one fits, most of the others over the same audio cannot win
+    // or tie, and are not asked.
+    mut ordered: Vec<Question> = []
+    for q in questions {
+        mut at = ordered.len()
+        while at > 0 && ordered[at - 1].bonus < q.bonus { at -= 1 }
+        ordered.insert(at, q)
+    }
+    mut scorer = Scorer::new(r, tokens)
+    mut candidates: Vec<Candidate> = []
+    mut unheard: Vec<Question> = []
+    mut calls = 0
+    for q in ordered {
+        mut least = -GREATEST_LOSS - TIE
+        for other in candidates {
+            if overlaps(other.start, other.end, q.start, q.end) { least = text.higher(least, other.value - TIE) }
+        }
+        mut best = q.was - q.bonus + least
+        // No text is likelier than certain.
+        if best >= 0.0 { continue }
+        if calls >= MOST_CALLS {
+            unheard.push(q)
+            continue
+        }
+        mut fits = false
+        for spelling in list[q.entry].spellings {
+            calls += 1
+            mut ids: Vec<int> = []
+            for id in spelling { ids.push(id) }
+            for id in q.mark { ids.push(id) }
+            value = scorer.score(ids, q.start, q.from, q.to, best)?
+            if value > best {
+                best = value
+                fits = true
+            }
+        }
+        if fits {
+            c = Candidate { start: q.start, end: q.end, entry: q.entry, value: best - q.was + q.bonus }
+            mut at = candidates.len()
+            while at > 0 && candidates[at - 1].value < c.value { at -= 1 }
+            candidates.insert(at, c)
+        }
+    }
+
+    mut chosen: Vec<Candidate> = []
+    mut taken: Vec<Candidate> = []
+    for c in candidates {
+        if c.value <= -GREATEST_LOSS { break }
+        mut busy = false
+        for t in taken {
+            if overlaps(t.start, t.end, c.start, c.end) { busy = true }
+        }
+        if busy { continue }
+        taken.push(c)
+        mut tied = false
+        for o in candidates {
+            if o.entry != c.entry && overlaps(o.start, o.end, c.start, c.end) && o.value > c.value - TIE { tied = true }
+        }
+        for q in unheard {
+            if q.entry != c.entry && overlaps(q.start, q.end, c.start, c.end) && q.bonus - q.was > c.value - TIE { tied = true }
+        }
+        if !tied {
+            mut at = chosen.len()
+            while at > 0 && chosen[at - 1].start < c.start { at -= 1 }
+            chosen.insert(at, c)
+        }
+    }
+    mut result = plain
+    for c in chosen {
+        mut next: Vec<int> = []
+        for i in 0..c.start { next.push(result[i]) }
+        for id in list[c.entry].spellings[0] { next.push(id) }
+        for i in c.end..result.len() { next.push(result[i]) }
+        result = next
+    }
+    return Ok(result)
+}
+
+test "vocabulary and alternate stop spellings" {
+    parsed = parse_vocab("▁P 0\nare 1\n. 2\n▁Para 3\n<blk> 4\n").unwrap()
+    assert parsed.0[0] == " P" && parsed.1 == 4
+    pieces = Pieces::new(parsed.0, true)
+    paths = Stops::new(pieces)
+    assert paths.short.contains([0, 1, 2])
+    assert paths.short.contains([3, 2])
+    assert paths.named.is_empty() && paths.urgent.is_empty()
+    assert pieces.spell("Pare") == Some([0, 1])
+    assert pieces.spell("Xyz").is_none()
+}

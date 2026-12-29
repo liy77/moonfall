@@ -1,0 +1,725 @@
+// Ajustes › MCP: Model Context Protocol servers that give the planner tools. A local server is
+// a program speaking JSON-RPC over its stdin and stdout; a remote one answers Streamable HTTP.
+// Nothing runs until a server is tested or a request uses one of its tools, and a server left
+// unused for a while is stopped. The token and the environment variables live in the Windows
+// Credential Manager; `mcp.json` keeps the rest and the tool list of the last test.
+import { Fs, read_text_bounded } from @fs
+import js from @json
+import { Path } from @path
+import { env, join, split, split_once, strip_prefix, trim } from @std
+import { mono_ms, sleep_ms } from @time
+import { sha256 } from @crypto
+import child from "./child.mika"
+import { Child } from "./child.mika"
+import { cred_read, cred_write } from "./credentials.mika"
+import html from "./html.mika"
+import obj from "./obj.mika"
+import { Fields, fields, parsed } from "./obj.mika"
+import read from "./json_read.mika"
+import storage from "./storage.mika"
+import txt from "./text.mika"
+import { CURRENT_VERSION } from "./updates.mika"
+import util from "./util.mika"
+import web from "./web.mika"
+import work from "./work.mika"
+
+const PROTOCOL: string = "2025-06-18"
+const CLOSED: string = "O servidor fechou."
+const NOT_FOUND: string = "Esse endereço não tem um servidor MCP (HTTP 404)."
+const CALL_SECONDS: int = 60
+const IDLE_MS: int = 900000
+/// Rows in the list on the MCP tab.
+pub const ROWS: int = 6
+/// Tools the planner is told about, all servers together.
+const PROMPT_TOOLS: int = 40
+/// Characters of a tool result handed back to the planner.
+pub const RESULT_MAX: int = 6000
+
+pub class Tool {
+    name: string
+    description: string
+    /// The argument names and types, short: "path: string, recursive?: boolean".
+    args: string
+    /// The server says it only reads (annotations.readOnlyHint).
+    read_only: bool
+}
+
+pub class Server {
+    /// Lowercase letters, digits and hyphens: what the planner writes before the dot.
+    id: string
+    name: string
+    /// A command line for a local server; empty for a remote one.
+    command: string
+    /// The address of a remote server; empty for a local one.
+    url: string
+    on: bool
+    /// Ask before every tool, not only the ones that change something.
+    confirm: bool
+    tools: Vec<Tool>
+    /// The last test's result for the list ("12 ferramentas" or why it failed).
+    checked: string
+
+    Server(id: string) {
+        self.id = id
+        self.name = ""
+        self.command = ""
+        self.url = ""
+        self.on = true
+        self.confirm = true
+        self.tools = []
+        self.checked = ""
+    }
+
+    pub bool remote() {
+        return !self.url.is_empty()
+    }
+
+    pub string token_key() {
+        return "mcp-token:${self.id}"
+    }
+
+    pub string env_key() {
+        return "mcp-env:${self.id}"
+    }
+}
+
+pub func Vec<Server> load() {
+    mut out: Vec<Server> = []
+    for item in parsed(storage.load("mcp.json")).list("servers") {
+        s = fields(item)
+        id = s.str_of("id")
+        if id.is_empty() { continue }
+        mut tools: Vec<Tool> = []
+        for t in s.list("tools") {
+            f = fields(t)
+            tools.push(Tool { name: f.str_of("name"), description: f.str_of("description"), args: f.str_of("args"), read_only: f.on("readOnly", false) })
+        }
+        out.push(Server {
+            id: id, name: s.str_of("name"), command: s.str_of("command"), url: s.str_of("url"),
+            on: s.on("on", true), confirm: s.on("confirm", true), tools: tools, checked: s.str_of("checked")
+        })
+    }
+    return out
+}
+
+pub func void save(servers: Vec<Server>) {
+    mut list: Vec<json> = []
+    for s in servers {
+        mut tools: Vec<json> = []
+        for t in s.tools {
+            tools.push(json { "name": t.name, "description": t.description, "args": t.args, "readOnly": t.read_only })
+        }
+        list.push(json {
+            "id": s.id, "name": s.name, "command": s.command, "url": s.url, "on": s.on, "confirm": s.confirm,
+            "checked": s.checked, "tools": tools
+        })
+    }
+    storage.store("mcp.json", js.stringify_pretty(json { "servers": list }) + "\n")
+}
+
+pub func int index_of(servers: Vec<Server>, id: string) {
+    for i in 0..servers.len() {
+        if servers[i].id == id { return i }
+    }
+    return -1
+}
+
+pub func Vec<string> ids(servers: Vec<Server>) {
+    mut out: Vec<string> = []
+    for s in servers { out.push(s.id) }
+    return out
+}
+
+func bool alnum(c: string) {
+    if c.byte_len() != 1 { return false }
+    b = c.byte_at(0)
+    return (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+/// "Meu GitHub!" -> "meu-github"; unique among `taken`.
+pub func string slug(name: string, taken: Vec<string>) {
+    mut base = ""
+    for c in name.to_lowercase().chars() {
+        if alnum(c) { base += c }
+        else if !base.is_empty() && !base.ends_with("-") { base += "-" }
+    }
+    base = txt.first_chars(util.trim_end_of(base, "-"), 24)
+    if base.is_empty() { base = "mcp" }
+    mut id = base
+    mut n = 2
+    while txt.contains(taken, id) {
+        id = "${base}-${n}"
+        n += 1
+    }
+    return id
+}
+
+/// Splits a command line the way a shell would: spaces apart, double quotes kept together.
+func Vec<string> split_command(line: string) {
+    mut out: Vec<string> = []
+    mut cur = ""
+    mut quoted = false
+    mut any = false
+    for c in line.chars() {
+        if c == "\"" {
+            quoted = !quoted
+            any = true
+        } else if txt.is_space(c) && !quoted {
+            if any {
+                out.push(cur)
+                cur = ""
+                any = false
+            }
+        } else {
+            cur += c
+            any = true
+        }
+    }
+    if any { out.push(cur) }
+    return out
+}
+
+/// "KEY=value" per line or separated by ";".
+func Vec<(string, string)> parse_env(value: string) {
+    mut out: Vec<(string, string)> = []
+    for part in split(value.replace(";", "\n"), "\n") {
+        guard let Some(pair) = split_once(part, "=") else { continue }
+        key = trim(pair.0)
+        if key.is_empty() { continue }
+        mut ok = true
+        for c in key.chars() {
+            if !alnum(c) && c != "_" { ok = false }
+        }
+        if ok { out.push((key, trim(pair.1))) }
+    }
+    return out
+}
+
+// --- Sessions ---
+
+class Session {
+    remote: bool
+    process: Child
+    buffer: string
+    url: string
+    token: string
+    session: string
+    next: int
+
+    bool alive() {
+        return self.remote || self.process.running()
+    }
+
+    string heard(mut self) {
+        mut p = self.process
+        out = p.read()
+        self.process = p
+        return out
+    }
+
+    void close() {
+        if !self.remote { self.process.close() }
+    }
+
+    Result<Fields, string> request(mut self, method: string, params: string, seconds: int) {
+        id = self.next
+        self.next += 1
+        body = obj.wrap_object([
+            obj.pair("jsonrpc", obj.quote("2.0")), obj.pair("id", "${id}"),
+            obj.pair("method", obj.quote(method)), obj.pair("params", params)
+        ])
+        mut reply = parsed("null")
+        if self.remote {
+            mut answer = ("", "")
+            match http_post(self.url, self.token, self.session, body, seconds) {
+                Ok(got) => { answer = got },
+                Err(why) => { return Err(why) },
+            }
+            if !answer.1.is_empty() { self.session = answer.1 }
+            guard let Some(found) = find_reply(answer.0, id) else { return Err("Resposta inesperada do servidor.") }
+            reply = found
+        } else {
+            if !self.process.write(body + "\n") { return Err(CLOSED) }
+            deadline = mono_ms() + seconds * 1000
+            mut done = false
+            while !done {
+                at = self.buffer.find("\n")
+                if at < 0 {
+                    piece = self.heard()
+                    if !piece.is_empty() {
+                        self.buffer += piece
+                        continue
+                    }
+                    if !self.process.running() {
+                        last = self.heard()
+                        if last.is_empty() { return Err("O servidor fechou antes de responder.") }
+                        self.buffer += last
+                        continue
+                    }
+                    if mono_ms() >= deadline { return Err("O servidor demorou demais para responder.") }
+                    sleep_ms(5)
+                    continue
+                }
+                line = self.buffer.slice(0, at)
+                self.buffer = txt.rest(self.buffer, at + 1)
+                v = parsed(line)
+                if !js.is_object(v.data) { continue }
+                if v.holds("method") {
+                    // A request from the server (ping, sampling, roots): answered empty.
+                    if v.holds("id") {
+                        their = v.inner("id").data
+                        mut answer = js.stringify(json { "jsonrpc": "2.0", "id": their, "error": { "code": -32601, "message": "not supported" } })
+                        if v.str_of("method") == "ping" { answer = js.stringify(json { "jsonrpc": "2.0", "id": their, "result": {} }) }
+                        self.process.write(answer + "\n")
+                    }
+                    continue
+                }
+                if v.num("id", -1) == id {
+                    reply = v
+                    done = true
+                }
+            }
+        }
+        if reply.holds("error") {
+            m = read.text_or(reply.inner("error").inner("message").data, "erro")
+            return Err("O servidor respondeu: ${txt.first_chars(m, 160)}")
+        }
+        return Ok(reply.inner("result"))
+    }
+
+    Result<Vec<Tool>, string> list_tools(mut self) {
+        mut tools: Vec<Tool> = []
+        mut params = "{}"
+        for _ in 0..20 {
+            mut result = parsed("null")
+            match self.request("tools/list", params, 30) {
+                Ok(r) => { result = r },
+                Err(why) => { return Err(why) },
+            }
+            for item in result.list("tools") {
+                t = fields(item)
+                name = t.str_of("name")
+                if name.is_empty() { continue }
+                tools.push(Tool {
+                    name: name,
+                    description: txt.first_chars(txt.spaced(t.str_of("description")), 200),
+                    args: describe_args(t.inner("inputSchema")),
+                    read_only: t.inner("annotations").on("readOnlyHint", false)
+                })
+            }
+            cursor = result.inner("nextCursor").data
+            if !read.is_text(cursor) { break }
+            params = js.stringify(json { "cursor": cursor })
+        }
+        return Ok(tools)
+    }
+
+    void notify(method: string) {
+        body = js.stringify(json { "jsonrpc": "2.0", "method": method })
+        if self.remote {
+            _sent = http_post(self.url, self.token, self.session, body, 10)
+        } else {
+            _sent = self.process.write(body + "\n")
+        }
+    }
+}
+
+func Result<Session, string> start(server: Server) {
+    if server.remote() {
+        token = trim(cred_read(server.token_key()) ?? "")
+        return Ok(Session { remote: true, process: Child::none(), buffer: "", url: server.url, token: token, session: "", next: 1 })
+    }
+    parts = split_command(server.command)
+    if parts.is_empty() { return Err("Falta o comando do servidor.") }
+    program = parts[0]
+    extra = parse_env(cred_read(server.env_key()) ?? "")
+    // npx, uvx and other scripts are .cmd files that only cmd.exe runs.
+    direct = program.to_lowercase().ends_with(".exe") || Fs::stat(program).is_file()
+    mut process = direct ? child.interactive(program, util.without(parts, 0), extra) : child.interactive("cmd.exe", util.inserted(util.inserted(parts, 0, "/c"), 0, "/d"), extra)
+    if !process.valid() { return Err("Não consegui iniciar “${program}”. Confira se ele está instalado.") }
+    return Ok(Session { remote: false, process: process, buffer: "", url: "", token: "", session: "", next: 1 })
+}
+
+/// The reply with `id` in a JSON body or an event stream.
+func Option<Fields> find_reply(value: string, id: int) {
+    whole = trim(value)
+    if js.is_valid(whole) {
+        data = js.parse(whole)
+        if js.is_array(data) {
+            for item in read.elements(data) {
+                f = fields(item)
+                if f.num("id", -1) == id { return Some(f) }
+            }
+            return None
+        }
+        f = fields(data)
+        if f.num("id", -1) == id { return Some(f) }
+        return None
+    }
+    mut data = ""
+    for line in split(value + "\n", "\n") {
+        if let Some(d) = strip_prefix(line, "data:") {
+            data += trim(d)
+        } else if trim(line).is_empty() && !data.is_empty() {
+            f = parsed(data)
+            if f.num("id", -1) == id { return Some(f) }
+            data = ""
+        }
+    }
+    return None
+}
+
+/// One Streamable HTTP POST: the body and the session id that come back.
+func Result<(string, string), string> http_post(url: string, token: string, session: string, body: string, seconds: int) {
+    mut headers = ["Accept: application/json, text/event-stream", "MCP-Protocol-Version: ${PROTOCOL}"]
+    if !token.is_empty() { headers.push("Authorization: Bearer ${token}") }
+    if !session.is_empty() { headers.push("Mcp-Session-Id: ${session}") }
+    reply = web.send(web.post_json(url, headers, body, seconds))
+    status = reply.status()
+    mut out = ("", "")
+    if status >= 200 && status < 300 { out = (web.body(reply), web.header(reply, "mcp-session-id") ?? "") }
+    reply.close()
+    if status >= 200 && status < 300 { return Ok(out) }
+    if status <= 0 { return Err("Sem resposta do servidor. Verifique o endereço e a internet.") }
+    if status == 401 || status == 403 { return Err("O servidor recusou o acesso (HTTP ${status}). Confira o token.") }
+    if status == 404 { return Err(NOT_FOUND) }
+    return Err("O servidor respondeu HTTP ${status}.")
+}
+
+// --- Running servers ---
+
+class Pooled {
+    id: string
+    session: Session
+    used: int
+}
+
+mut POOL: Option<Vec<Pooled>> = None
+
+func Option<Session> unpool(id: string) {
+    guard let Some(all) = POOL else { return None }
+    mut kept: Vec<Pooled> = []
+    mut found: Option<Session> = None
+    for p in all {
+        if p.id == id { found = Some(p.session) } else { kept.push(p) }
+    }
+    POOL = Some(kept)
+    return found
+}
+
+func void keep(id: string, session: Session) {
+    stop(id)
+    mut all: Vec<Pooled> = []
+    if let Some(old) = POOL { all = old }
+    all.push(Pooled { id: id, session: session, used: mono_ms() })
+    POOL = Some(all)
+}
+
+pub func void stop(id: string) {
+    if let Some(s) = unpool(id) { s.close() }
+}
+
+/// Stops servers left unused.
+pub func void reap() {
+    guard let Some(all) = POOL else { return }
+    if all.is_empty() { return }
+    now = mono_ms()
+    mut kept: Vec<Pooled> = []
+    for p in all {
+        if now - p.used >= IDLE_MS { p.session.close() } else { kept.push(p) }
+    }
+    POOL = Some(kept)
+}
+
+func Result<Session, string> connect(server: Server) {
+    match start(server) {
+        Err(why) => { return Err(why) },
+        Ok(made) => {
+            mut s = made
+            params = js.stringify(json {
+                "protocolVersion": PROTOCOL,
+                "capabilities": {},
+                "clientInfo": { "name": "MoonFall", "version": CURRENT_VERSION },
+            })
+            match s.request("initialize", params, 30) {
+                Err(why) => {
+                    s.close()
+                    return Err(why)
+                },
+                Ok(info) => {
+                    cache_mark(server, info.inner("serverInfo"))
+                    s.notify("notifications/initialized")
+                    return Ok(s)
+                },
+            }
+        },
+    }
+}
+
+/// A session for `server` and whether it was reused.
+func Result<(Session, bool), string> acquire(server: Server) {
+    if let Some(s) = unpool(server.id) {
+        if s.alive() { return Ok((s, true)) }
+        s.close()
+    }
+    match connect(server) {
+        Ok(s) => { return Ok((s, false)) },
+        Err(why) => { return Err(why) },
+    }
+}
+
+func bool retryable(why: string) {
+    return why == CLOSED || why == NOT_FOUND
+}
+
+/// "path: string, recursive?: boolean" from a JSON schema.
+func string describe_args(schema: Fields) {
+    required = schema.texts("required")
+    props = schema.inner("properties")
+    if !js.is_object(props.data) { return "" }
+    mut out: Vec<string> = []
+    for k in js.keys_of(props.data) {
+        if out.len() >= 12 { break }
+        kind_of = props.inner(k).inner("type").data
+        mut kind = read.text_or(kind_of, "")
+        if kind.is_empty() { kind = txt.item(obj.strings(kind_of), 0, "any") }
+        mark = txt.contains(required, k) ? "" : "?"
+        out.push("${k}${mark}: ${kind}")
+    }
+    return join(out, ", ")
+}
+
+func Result<Vec<Tool>, string> tools_of(server: Server) {
+    match acquire(server) {
+        Err(why) => { return Err(why) },
+        Ok(got) => {
+            mut s = got.0
+            mut result = s.list_tools()
+            match result {
+                Err(why) => {
+                    s.close()
+                    if !got.1 || !retryable(why) { return Err(why) }
+                    match connect(server) {
+                        Ok(again) => { s = again },
+                        Err(e) => { return Err(e) },
+                    }
+                    result = s.list_tools()
+                },
+                Ok(_) => {},
+            }
+            match result {
+                Ok(_) => { keep(server.id, s) },
+                Err(_) => { s.close() },
+            }
+            return result
+        },
+    }
+}
+
+func Result<Fields, string> run_tool(server: Server, params: string) {
+    match acquire(server) {
+        Err(why) => { return Err(why) },
+        Ok(got) => {
+            mut s = got.0
+            mut result = s.request("tools/call", params, CALL_SECONDS)
+            match result {
+                Err(why) => {
+                    s.close()
+                    if !got.1 || !retryable(why) { return Err(why) }
+                    match connect(server) {
+                        Ok(again) => { s = again },
+                        Err(e) => { return Err(e) },
+                    }
+                    result = s.request("tools/call", params, CALL_SECONDS)
+                },
+                Ok(_) => {},
+            }
+            match result {
+                Ok(_) => { keep(server.id, s) },
+                Err(_) => { s.close() },
+            }
+            return result
+        },
+    }
+}
+
+/// Connects to the server, keeps its tool list and returns how many tools it has.
+pub func Result<string, string> refresh(id: string) {
+    before = load()
+    at = index_of(before, id)
+    if at < 0 { return Err("Servidor não encontrado.") }
+    stop(id)
+    result = tools_of(before[at])
+    mut servers = load()
+    i = index_of(servers, id)
+    if i < 0 { return Err("Servidor não encontrado.") }
+    mut s = servers[i]
+    match result {
+        Ok(tools) => {
+            s.tools = tools
+            n = tools.len()
+            s.checked = n == 1 ? "1 ferramenta" : "${n} ferramentas"
+            servers[i] = s
+            save(servers)
+            return Ok("${n}")
+        },
+        Err(why) => {
+            s.checked = why
+            servers[i] = s
+            save(servers)
+            return Err(why)
+        },
+    }
+}
+
+/// Lists the tools of servers that are on but were never tested (imported
+/// or added by hand), so the planner knows about them without a trip to Ajustes.
+pub func Result<string, string> refresh_missing() {
+    for server in load() {
+        if server.on && server.tools.is_empty() && server.checked.is_empty() { _done = refresh(server.id) }
+    }
+    return Ok("")
+}
+
+/// The tools the planner may use: on servers, as listed at their last test.
+pub func Vec<(Server, Tool)> available() {
+    mut out: Vec<(Server, Tool)> = []
+    for s in load() {
+        if !s.on { continue }
+        for t in s.tools {
+            if out.len() >= PROMPT_TOOLS { return out }
+            out.push((s, t))
+        }
+    }
+    return out
+}
+
+/// The planner's list: "- github.create_issue: Create an issue (args: repo: string, title: string)".
+pub func string prompt_list() {
+    mut lines: Vec<string> = []
+    for pair in available() {
+        t = pair.1
+        mut line = "- ${pair.0.id}.${t.name}"
+        if !t.description.is_empty() { line += ": " + txt.first_chars(t.description, 160) }
+        if !t.args.is_empty() { line += " (args: ${t.args})" }
+        lines.push(line)
+    }
+    return join(lines, "\n")
+}
+
+/// Runs one tool and returns its text result, cut short.
+pub func Result<string, string> call(server: Server, tool: string, args: json) {
+    params = js.stringify(json { "name": tool, "arguments": args })
+    mut result = parsed("null")
+    match run_tool(server, params) {
+        Ok(r) => { result = r },
+        Err(why) => { return Err(why) },
+    }
+    mut out = ""
+    for item in result.list("content") {
+        part = fields(item)
+        kind = part.str_of("type")
+        if kind == "text" { out += part.str_of("text") }
+        else if kind == "resource" { out += part.inner("resource").str_of("text") }
+        else if !kind.is_empty() { out += "[${kind}]" }
+        out += "\n"
+    }
+    if trim(out).is_empty() && result.holds("structuredContent") { out = result.inner("structuredContent").encoded() }
+    out = txt.first_chars(trim(out), RESULT_MAX)
+    if result.on("isError", false) { return Err("A ferramenta falhou: ${txt.first_chars(out, 200)}") }
+    return Ok(out.is_empty() ? "(sem texto)" : out)
+}
+
+func string wrapped(value: string) {
+    return value.contains(" ") ? "\"${value}\"" : value
+}
+
+/// The servers in Claude Desktop's and Cursor's settings that are not here yet.
+pub func (int, int) import_others() {
+    mut files: Vec<string> = []
+    appdata = env("APPDATA")
+    if !appdata.is_empty() { files.push(Path::join(appdata, "Claude\\claude_desktop_config.json")) }
+    home = env("USERPROFILE")
+    if !home.is_empty() { files.push(Path::join(home, ".cursor\\mcp.json")) }
+    mut servers = load()
+    mut added = 0
+    mut found = 0
+    for file in files {
+        guard let Ok(contents) = read_text_bounded(file, 4194304) else { continue }
+        map = parsed(contents).inner("mcpServers")
+        if !js.is_object(map.data) { continue }
+        for name in js.keys_of(map.data) {
+            cfg = map.inner(name)
+            found += 1
+            url = read.text_or(cfg.inner("url").data, cfg.str_of("serverUrl"))
+            mut command = ""
+            if read.is_text(cfg.inner("command").data) {
+                mut parts = [wrapped(cfg.str_of("command"))]
+                for a in cfg.texts("args") { parts.push(wrapped(a)) }
+                command = join(parts, " ")
+            }
+            if command.is_empty() && url.is_empty() { continue }
+            mut known = false
+            for s in servers {
+                if s.name == name || (!command.is_empty() && s.command == command) || (!url.is_empty() && s.url == url) { known = true }
+            }
+            if known { continue }
+            mut server = Server::new(slug(name, ids(servers)))
+            server.name = name
+            server.command = command
+            server.url = url
+            server.checked = "Não testado"
+            vars = cfg.inner("env")
+            if js.is_object(vars.data) {
+                mut lines: Vec<string> = []
+                for k in js.keys_of(vars.data) {
+                    v = vars.inner(k).data
+                    if read.is_text(v) { lines.push(k + "=" + js.at_str(v, "")) }
+                }
+                if !lines.is_empty() { cred_write(server.env_key(), join(lines, "\n")) }
+            }
+            auth = cfg.inner("headers").str_of("Authorization")
+            if !auth.is_empty() { cred_write(server.token_key(), trim(strip_prefix(auth, "Bearer ") ?? auth)) }
+            servers.push(server)
+            added += 1
+        }
+    }
+    save(servers)
+    return (added, found)
+}
+
+// Cache only bounded, same-origin server artwork, never a redirect or an authenticated request.
+pub func string mark_path(s: Server) {
+    hash = txt.first_chars(sha256("${s.id}\n${s.url}\n${s.command}"), 16)
+    return storage.file("mcp-${hash}.png")
+}
+
+func string origin(url: string) {
+    return txt.item(split(url, "/"), 2, "").to_lowercase()
+}
+
+func void cache_mark(s: Server, info: Fields) {
+    path = mark_path(s)
+    if Fs::stat(path).is_file() { return }
+    icons = info.list("icons")
+    if icons.is_empty() { return }
+    src = fields(icons[0]).str_of("src")
+    if !html.public_link(src) || !s.url.starts_with("https://") || origin(src) != origin(s.url) { return }
+    work.detach("mark", [src, path])
+}
+
+test "commands_ids_and_replies" {
+    parts = split_command("npx -y \"@scope/server\" \"C:\\My Docs\"")
+    assert join(parts, "|") == "npx|-y|@scope/server|C:\\My Docs"
+    none: Vec<string> = []
+    assert slug("Meu GitHub!", none) == "meu-github"
+    assert slug("Meu GitHub!", ["meu-github"]) == "meu-github-2"
+    vars = parse_env("A=1; B_2 = dois\nbad key=x")
+    assert vars.len() == 2 && vars[1].0 == "B_2" && vars[1].1 == "dois"
+    sse = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"ok\":true}}\n\n"
+    assert find_reply(sse, 3).unwrap().inner("result").on("ok", false)
+    assert find_reply("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}", 3).is_none()
+    schema = fields(json { "properties": { "path": { "type": "string" }, "deep": { "type": "boolean" } }, "required": ["path"] })
+    args = describe_args(schema)
+    assert args.contains("path: string") && args.contains("deep?: boolean"), args
+}

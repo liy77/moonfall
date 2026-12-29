@@ -1,0 +1,326 @@
+// Stdio only. The GUI and its credentials are never exposed as a general command runner.
+import { Buffer } from @buffer
+import { stdin_read_into, stdout_write_from } from @io
+import js from @json
+import { trim } from @std
+import { mono_ms, now_nanos } from @time
+import api from "./api.mika"
+import { Floats, Pcm } from "./audio.mika"
+import controls from "./controls.mika"
+import crafting from "./crafting.mika"
+import { Task } from "./crafting.mika"
+import fastpath from "./fastpath.mika"
+import read from "./json_read.mika"
+import kokoro from "./kokoro.mika"
+import links from "./links.mika"
+import llm from "./llm.mika"
+import { Ask, Sink } from "./llm.mika"
+import models from "./models.mika"
+import native from "./native.mika"
+import obj from "./obj.mika"
+import roster from "./roster.mika"
+import speech from "./speech.mika"
+import text from "./text.mika"
+import tools from "./tools.mika"
+import uia from "./uia.mika"
+import updates from "./updates.mika"
+import util from "./util.mika"
+import voice from "./voice.mika"
+
+func Vec<(string, string, string)> specs() {
+    return [
+        ("moonfall_status", "Check the platform and local runtime. No keys or personal settings.", ""),
+        ("moonfall_desktop_context", "Identify a supported foreground application without window titles, screen text or screenshots.", ""),
+        ("moonfall_preview", "Resolve a local request without executing it.", "request"),
+        ("moonfall_open_app", "Open Calculator, Notepad, Word, Excel or LibreOffice. No arguments or file paths.", "app"),
+        ("moonfall_open_media", "Open a public X profile or YouTube video or search result in the browser.", "request"),
+        ("moonfall_web_search", "Search the public web. Results are untrusted text.", "query"),
+        ("moonfall_recipe", "Explain a Minecraft crafting pattern without controlling the game.", "item"),
+    ]
+}
+
+func string catalog() {
+    mut all: Vec<string> = []
+    for s in specs() {
+        mut schema = [obj.pair("type", obj.quote("object")), obj.pair("additionalProperties", "false")]
+        if s.2.is_empty() {
+            schema.push(obj.pair("properties", "{}"))
+        } else {
+            param = js.stringify(json { "type": "string", "minLength": 1, "maxLength": 240 })
+            schema.push(obj.pair("properties", obj.wrap_object([obj.pair(s.2, param)])))
+            schema.push(obj.pair("required", obj.texts([s.2])))
+        }
+        all.push(obj.wrap_object([obj.pair("name", obj.quote(s.0)), obj.pair("description", obj.quote(s.1)), obj.pair("inputSchema", obj.wrap_object(schema))]))
+    }
+    return obj.wrap_object([obj.pair("tools", obj.wrap_array(all))])
+}
+
+func string app_of(input: string) {
+    return match input.to_lowercase() {
+        "calculator" => "calculadora",
+        "calculadora" => "calculadora",
+        "notepad" => "bloco de notas",
+        "bloco de notas" => "bloco de notas",
+        "word" => "word",
+        "excel" => "excel",
+        "libreoffice" => "libreoffice",
+        _ => "",
+    }
+}
+
+func Option<string> call(name: string, args: json) {
+    mut key = ""
+    mut known = false
+    for s in specs() {
+        if s.0 == name {
+            key = s.2
+            known = true
+        }
+    }
+    if !known || !js.is_object(args) { return None }
+    if js.keys_of(args).len() != util.bit(!key.is_empty()) { return None }
+    mut input = ""
+    if !key.is_empty() {
+        if !read.is_text(args[key]) { return None }
+        input = trim(read.text_or(args[key], ""))
+        if input.is_empty() || input.byte_len() > 240 { return None }
+        for c in input.chars() {
+            if text.is_control(c) { return None }
+        }
+        if !links.allowed(input) { return None }
+    }
+    match name {
+        "moonfall_status" => { return Some("MoonFall · windows · stdio") },
+        "moonfall_desktop_context" => {
+            app = uia.process_name(uia.window_process(uia.foreground())).to_lowercase()
+            supported = ["notepad", "excel", "winword", "powerpnt", "soffice", "soffice.bin", "calculatorapp", "textedit"]
+            if text.contains(supported, app) && links.allowed(app) { return Some(app) }
+            return Some("Private or unsupported window")
+        },
+        "moonfall_preview" => {
+            if let Some(url) = links.address(input) { return Some(url) }
+            return Some(fastpath.instant_request(input) ? "local" : "unresolved")
+        },
+        "moonfall_open_media" => {
+            guard let Some(url) = links.address(input) else { return None }
+            if links.allowed(url) && fastpath.open_url(url) { return Some(url) }
+            return None
+        },
+        "moonfall_open_app" => {
+            app = app_of(input)
+            if app.is_empty() || !links.allowed(app) { return None }
+            return fastpath.open_app(app)
+        },
+        "moonfall_web_search" => {
+            if let Ok(found) = tools.web_search(input) { return Some(found) }
+            return None
+        },
+        "moonfall_recipe" => {
+            if let Some(Task::Recipe(i, true)) = crafting.parse("como fazer ${input} no minecraft") { return Some(crafting.guide(i)) }
+            return None
+        },
+        _ => { return None },
+    }
+}
+
+class Server {
+    ready: bool
+}
+
+func string envelope(id: string, key: string, value: string) {
+    return obj.wrap_object([obj.pair("jsonrpc", obj.quote("2.0")), obj.pair("id", id), obj.pair(key, value)])
+}
+
+func string fail(id: string, code: int, message: string) {
+    return envelope(id, "error", js.stringify(json { "code": code, "message": message }))
+}
+
+func Option<string> reply(given: Server, req: json) {
+    mut server = given
+    d = obj.fields(req)
+    if !d.holds("id") { return None }
+    raw = d.inner("id").data
+    id = js.stringify(raw)
+    if d.str_of("jsonrpc") != "2.0" || !(util.is_number(raw) || read.is_text(raw)) { return Some(fail(id, -32600, "Invalid Request")) }
+    method_value = d.inner("method").data
+    if !read.is_text(method_value) { return None }
+    method = read.text_or(method_value, "")
+    params = d.inner("params")
+    if method == "initialize" {
+        server.ready = true
+        asked = params.str_of("protocolVersion")
+        version = text.contains(["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"], asked) ? asked : "2025-06-18"
+        info = js.stringify(json { "name": "moonfall", "version": updates.CURRENT_VERSION })
+        result = obj.wrap_object([obj.pair("protocolVersion", obj.quote(version)), obj.pair("capabilities", "{\"tools\":{}}"), obj.pair("serverInfo", info)])
+        return Some(envelope(id, "result", result))
+    }
+    if method == "ping" { return Some(envelope(id, "result", "{}")) }
+    if !server.ready { return Some(fail(id, -32002, "Initialize first")) }
+    if method == "tools/list" { return Some(envelope(id, "result", catalog())) }
+    if method == "tools/call" {
+        named = params.inner("name").data
+        if !read.is_text(named) { return Some(fail(id, -32602, "Missing tool name")) }
+        args = params.holds("arguments") ? params.inner("arguments").data : js.parse("{}")
+        answer = call(read.text_or(named, ""), args)
+        failed = answer.is_none()
+        shown = answer ?? "Unsupported, unavailable or blocked by a safeguard."
+        result = js.stringify(json { "isError": failed, "content": [{ "type": "text", "text": shown }] })
+        return Some(envelope(id, "result", result))
+    }
+    return Some(fail(id, -32601, "Method not found"))
+}
+
+func Option<string> answer_line(server: Server, line: string) {
+    if !js.is_valid(line) { return Some(fail("null", -32700, "Parse error")) }
+    return reply(server, js.parse(line))
+}
+
+func bool send(packet: string) {
+    data = Buffer::from(packet + "\n")
+    defer { data.free() }
+    return stdout_write_from(data) == data.length()
+}
+
+func void serve() {
+    server = Server { ready: false }
+    chunk = Buffer::alloc(4096)
+    defer { chunk.free() }
+    line = Buffer::alloc(65536)
+    defer { line.free() }
+    mut used = 0
+    loop {
+        count = stdin_read_into(chunk)
+        if count <= 0 { break }
+        mut start = 0
+        for i in 0..count {
+            if chunk.get(i) != 10 { continue }
+            size = i - start
+            if used + size > 65536 { return }
+            if size > 0 { chunk.copy_to(line, used, start, size) }
+            used += size
+            piece = line.slice(0, used)
+            value = piece.is_utf8() ? piece.to_string() : ""
+            piece.free()
+            used = 0
+            start = i + 1
+            if let Some(packet) = answer_line(server, value) {
+                if !send(packet) { return }
+            }
+        }
+        rest = count - start
+        if used + rest > 65536 { return }
+        if rest > 0 { chunk.copy_to(line, used, start, rest) }
+        used += rest
+    }
+}
+
+func void bench() {
+    println("BYOK xAI configured=${!api.xai_key().is_none()} text_routes=${roster.text_chain().len()}")
+    for phrase in ["abra o perfil @brianrhudy no X", "abra o vídeo Me at the zoo no YouTube", "abra o Excel", "abra o LibreOffice", "undo that", "sleep", "pare", "como fazer picareta no Minecraft"] {
+        mut samples: Vec<int> = []
+        mut hits = 0
+        repeat 1000 {
+            start = now_nanos()
+            if !controls.command(phrase).is_none() || fastpath.instant_request(phrase) || !crafting.parse(phrase).is_none() { hits += 1 }
+            samples.push(now_nanos() - start)
+        }
+        sorted = samples.sorted()
+        println("${phrase}: p50=${sorted[500]}ns p95=${sorted[950]}ns hits=${hits}")
+    }
+}
+
+func void analyze() {
+    chain = roster.text_chain()
+    if chain.is_empty() {
+        println("No ready text provider")
+        return
+    }
+    kind = chain[0].0
+    model = models.choice(chain[0].1).0
+    ask = Ask {
+        kind: kind, model: model, effort: "", picture: None, spare: None, last: false,
+        system: "Responda apenas com o número inteiro. Sem ferramentas.",
+        user: "Analise as latências fictícias 10, 15, 20, 25 e 90 ms. Qual é a mediana?",
+    }
+    start = mono_ms()
+    sink = Sink::to(0, "", "")
+    result = llm.stream(ask, 0, sink)
+    answer = sink.close()
+    correct = trim(answer) == "20"
+    println("${llm.label(kind)} ok=${!result.is_err()} correct=${correct} total_ms=${mono_ms() - start}")
+}
+
+func Option<Pcm> spoken(phrase: string, cloud: bool) {
+    if cloud {
+        guard let Some(key) = api.xai_key() else {
+            println("xAI unavailable")
+            return None
+        }
+        guard let Ok(wav) = speech.synthesize(key, "ara", phrase) else {
+            println("xAI voice unavailable")
+            return None
+        }
+        defer { wav.close() }
+        return Some(wav.pcm())
+    }
+    mut all = Floats::new()
+    defer { all.close() }
+    for ids in kokoro.chunks(phrase) {
+        if let Ok(chunk) = kokoro.synthesize(ids) {
+            all.extend(chunk)
+            chunk.close()
+        }
+    }
+    if all.length == 0 {
+        println("No audio")
+        return None
+    }
+    wav = all.wav(24000)
+    defer { wav.close() }
+    return Some(wav.pcm())
+}
+
+// Deterministic speaker-to-ASR test. No microphone, playback or desktop actions.
+func void speech_bench(cloud: bool) {
+    for phrase in ["Abra o perfil arroba Brian Rhudy no X.", "Abra o vídeo Me at the zoo no YouTube.", "Abra a calculadora.", "Pare.", "Desfazer.", "Abra o primeiro vídeo do YouTube.", "Luna, pare."] {
+        start = mono_ms()
+        guard let Some(given) = spoken(phrase, cloud) else { return }
+        mut source = given
+        n = source.length / 3 * 2
+        mut samples = Pcm::silence(n + 6400)
+        _done = native.call(30, source.address(), samples.address() + 6400, source.length)
+        source.close()
+        tts = mono_ms() - start
+        mut heard = ""
+        if let Ok(value) = voice.transcribe_now(samples) { heard = value }
+        samples.close()
+        println("${phrase} | ${heard} | tts_ms=${tts} asr_ms=${mono_ms() - start - tts}")
+    }
+}
+
+pub func bool cli(given: Vec<string>) {
+    // @std.args omits the executable path.
+    match text.item(given, 0, "") {
+        "--mcp" => { serve() },
+        "--bench" => { bench() },
+        "--bench-voice" => { speech_bench(false) },
+        "--bench-voice-xai" => { speech_bench(true) },
+        "--benchmark-cloud" => { analyze() },
+        _ => { return false },
+    }
+    return true
+}
+
+test "notifications are silent and calls need initialization" {
+    s = Server { ready: false }
+    assert answer_line(s, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}").is_none()
+    early = obj.parsed(answer_line(s, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}").unwrap())
+    assert early.inner("error").num("code", 0) == -32002
+    _init = answer_line(s, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\"}")
+    listed = obj.parsed(answer_line(s, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}").unwrap())
+    assert listed.inner("result").list("tools").len() == 7
+    assert call("moonfall_open_app", json { "app": "cmd.exe" }).is_none()
+    assert call("moonfall_open_media", json { "request": "file:///a" }).is_none()
+    assert call("moonfall_status", js.parse("{}")) == Some("MoonFall · windows · stdio")
+    assert obj.parsed(answer_line(s, "{").unwrap()).inner("error").num("code", 0) == -32700
+}

@@ -1,0 +1,825 @@
+// "Acionar pela voz": while idle, the app listens for its name and opens the pill when called,
+// with the rest of the sentence as the request ("MoonFall, abre o YouTube").
+//
+// Off by default: listening keeps the microphone on, so the person turns it on knowingly. The
+// microphone goes through Windows' voice DSP with the music filter, so what the PC plays does
+// not wake it. What is heard is transcribed on this PC by Parakeet and kept only in memory;
+// nothing is logged. The phrases are data: the suggested ones only start the list.
+import { min, max } from @cmp
+import { Fs } from @fs
+import js from @json
+import { Path } from @path
+import { env, join, trim } from @std
+import { spawn_with } from @sync
+import { System } from @system
+import { mono_ms, sleep_ms } from @time
+import approval from "./approval.mika"
+import { Mic, Pcm } from "./audio.mika"
+import called from "./called.mika"
+import { Reading, Spoken } from "./called.mika"
+import capture from "./capture.mika"
+import controls from "./controls.mika"
+import fastpath from "./fastpath.mika"
+import i18n from "./i18n.mika"
+import live from "./live.mika"
+import obj from "./obj.mika"
+import safety from "./safety.mika"
+import speech from "./speech.mika"
+import storage from "./storage.mika"
+import text from "./text.mika"
+import tray from "./tray.mika"
+import turn from "./turn.mika"
+import util from "./util.mika"
+import voice from "./voice.mika"
+import { Utterances } from "./voice.mika"
+import { Signals } from "./word_signals.mika"
+
+pub const MAXIMUM_PHRASES: int = 8
+const MAXIMUM_PHRASE_LENGTH: int = 40
+const MAXIMUM_PHRASE_WORDS: int = 4
+/// A phrase made only of short words ("oi", "ok") would wake on ordinary speech.
+const MINIMUM_NAME_LETTERS: int = 4
+const FOLLOW_UP_LOW: int = 10
+const FOLLOW_UP_HIGH: int = 300
+/// How many filler words may come before the phrase.
+const MAXIMUM_LEAD_INS: int = 2
+/// The pause that ends what was said, and the longest stretch heard at once.
+const END_PAUSE: int = 720
+const TURN_PAUSE: int = 450
+const LONGEST: int = 10000
+/// Through the voice DSP a quiet microphone speaks at 30–37 on the meter, under the request
+/// threshold, so the name listener counts speech from just above the room's own noise.
+const SPEECH_ABOVE_FLOOR: int = 14
+
+/// Only the phrase as written (case and accents ignored).
+pub const STRICT: int = 0
+/// Also the usual recognizer spellings of the name (the default).
+pub const BALANCED: int = 1
+/// Also spellings a little further from the name. More false wakes in a noisy room.
+pub const LENIENT: int = 2
+const SENSITIVITIES: Vec<string> = ["strict", "balanced", "lenient"]
+
+func int sensitivity_of(i: int) {
+    return i == STRICT || i == LENIENT ? i : BALANCED
+}
+
+/// The phrases the list starts with, by the app's language.
+func Vec<string> suggested_phrases() {
+    lang = i18n.current()
+    if lang <= 1 { return ["Oi Luna", "Oi MoonFall", "Acorda, Luna", "Olá Luna", "Ei Luna"] }
+    if lang == 3 { return ["Hey Luna", "Hey MoonFall", "Wach auf, Luna", "Hallo Luna"] }
+    if lang == 4 { return ["Привет Луна", "Эй Луна", "Проснись, Луна", "Привет MoonFall"] }
+    if lang == 5 { return ["Salut Luna", "Hey MoonFall", "Réveille-toi, Luna", "Bonjour Luna"] }
+    if lang == 6 { return ["ねえルナ", "ヘイムーンフォール", "起きてルナ", "こんにちはルナ"] }
+    if lang == 7 { return ["嘿露娜", "嘿MoonFall", "醒醒露娜", "你好露娜"] }
+    return ["Hey Luna", "Hey MoonFall", "Wake Up, Luna", "Hello Luna"]
+}
+
+pub class Settings {
+    enabled: bool
+    phrases: Vec<string>
+    follow_up: bool
+    follow_up_seconds: int
+    sensitivity: int
+    /// "Aprovar falando": a "sim" said aloud confirms an action (click only when off).
+    spoken_approval: bool
+
+    Settings() {
+        self.enabled = false
+        self.phrases = suggested_phrases()
+        self.follow_up = true
+        self.follow_up_seconds = 60
+        self.sensitivity = BALANCED
+        self.spoken_approval = false
+    }
+
+    pub static Settings load() {
+        return Settings::parse(storage.load("wake.json"))
+    }
+
+    static Settings parse(contents: string) {
+        mut s = Settings::new()
+        d = obj.parsed(contents)
+        if !js.is_object(d.data) { return s }
+        s.enabled = d.on("enabled", s.enabled)
+        if js.is_array(d.inner("phrases").data) { s.phrases = sanitized(d.texts("phrases")) }
+        s.follow_up = d.on("followUp", s.follow_up)
+        s.follow_up_seconds = util.between(d.num("followUpSeconds", s.follow_up_seconds), FOLLOW_UP_LOW, FOLLOW_UP_HIGH)
+        s.sensitivity = sensitivity_of(util.index_of(SENSITIVITIES, d.str_of("sensitivity")))
+        s.spoken_approval = d.on("spokenApproval", false)
+        return s
+    }
+
+    string encoded() {
+        return obj.wrap_object([
+            obj.pair("enabled", "${self.enabled}"),
+            obj.pair("phrases", obj.texts(self.phrases)),
+            obj.pair("followUp", "${self.follow_up}"),
+            obj.pair("followUpSeconds", "${self.follow_up_seconds}"),
+            obj.pair("sensitivity", obj.quote(SENSITIVITIES[self.sensitivity])),
+            obj.pair("spokenApproval", "${self.spoken_approval}"),
+        ])
+    }
+
+    /// Saves every choice, the phrase list included, so a later change of language does not
+    /// replace phrases the person already has.
+    pub void save() {
+        _saved = storage.store("wake.json", self.encoded() + "\n")
+    }
+
+    pub bool active() {
+        return self.enabled && !self.phrases.is_empty()
+    }
+}
+
+func bool edge(c: string) {
+    if text.is_space(c) || "“”‘’«»…¡¿".contains(c) { return true }
+    code = text.scalar(c)
+    return code > 32 && code < 127 && !text.is_word_char(c)
+}
+
+func string cleaned(phrase: string) {
+    value = text.spaced(phrase)
+    chars = value.chars()
+    mut a = 0
+    mut start = 0
+    while a < chars.len() && edge(chars[a]) {
+        start += chars[a].byte_len()
+        a += 1
+    }
+    mut z = chars.len()
+    mut end = value.byte_len()
+    while z > a && edge(chars[z - 1]) {
+        z -= 1
+        end -= chars[z].byte_len()
+    }
+    return value.slice(start, end)
+}
+
+func Vec<string> norms(value: string) {
+    mut out: Vec<string> = []
+    for t in tokens(value) { out.push(t.norm) }
+    return out
+}
+
+/// Why `phrase` cannot join `existing`, or None when it can. Ajustes shows the reason.
+pub func Option<string> problem(phrase: string, existing: Vec<string>) {
+    clean = cleaned(phrase)
+    if clean.is_empty() { return Some("Escreva a frase que vai chamar o MoonFall.") }
+    if clean.len() > MAXIMUM_PHRASE_LENGTH { return Some("Frase longa demais (até 40 letras).") }
+    words = norms(clean)
+    if words.is_empty() { return Some("Escreva a frase que vai chamar o MoonFall.") }
+    if words.len() > MAXIMUM_PHRASE_WORDS { return Some("Use no máximo 4 palavras.") }
+    mut named = false
+    for w in words {
+        if w.len() >= MINIMUM_NAME_LETTERS { named = true }
+    }
+    if !named { return Some("Inclua um nome de pelo menos 4 letras.") }
+    key = join(words, " ")
+    for p in existing {
+        if join(norms(p), " ") == key { return Some("Essa frase já está na lista.") }
+    }
+    return None
+}
+
+/// Trims and drops invalid or repeated phrases, keeping the order and at most 8.
+pub func Vec<string> sanitized(list: Vec<string>) {
+    mut kept: Vec<string> = []
+    for phrase in list {
+        if kept.len() >= MAXIMUM_PHRASES { break }
+        if problem(phrase, kept).is_none() { kept.push(cleaned(phrase)) }
+    }
+    return kept
+}
+
+/// One word of a transcript: its comparison form and its place in the original text.
+class Token {
+    /// Lowercased, accents removed.
+    norm: string
+    start: int
+    end: int
+}
+
+func string normalize(word: string) {
+    return safety.fold(word).replace("’", "'")
+}
+
+/// The words of `value`: runs of letters and digits, keeping an apostrophe between letters.
+func Vec<Token> tokens(value: string) {
+    chars = value.chars()
+    n = chars.len()
+    mut out: Vec<Token> = []
+    mut i = 0
+    mut at = 0
+    while i < n {
+        if !text.is_word_char(chars[i]) {
+            at += chars[i].byte_len()
+            i += 1
+            continue
+        }
+        start = at
+        while i < n {
+            c = chars[i]
+            if text.is_word_char(c) || ((c == "'" || c == "’") && i + 1 < n && text.is_letter(chars[i + 1])) {
+                at += c.byte_len()
+                i += 1
+            } else {
+                break
+            }
+        }
+        out.push(Token { norm: normalize(value.slice(start, at)), start: start, end: at })
+    }
+    return out
+}
+
+func string digraph(a: string, b: string) {
+    pair = a + b
+    if pair == "ph" { return "f" }
+    if pair == "lh" { return "l" }
+    if pair == "nh" { return "n" }
+    if pair == "ch" || pair == "sh" { return "x" }
+    if pair == "qu" || pair == "ck" { return "k" }
+    return ""
+}
+
+/// A rough sound skeleton: digraphs folded, soft and hard "c" told apart, silent "h"
+/// dropped, vowels after the first letter dropped and repeated consonants collapsed.
+/// "versailles", "versalhes" and "versales" all give "vrsls".
+func string sound_key(normalized: string) {
+    mut letters: Vec<string> = []
+    for c in normalized.chars() {
+        if text.is_letter(c) { letters.push(c) }
+    }
+    mut folded: Vec<string> = []
+    mut i = 0
+    while i < letters.len() {
+        letter = letters[i]
+        next = text.item(letters, i + 1, "")
+        two = next.is_empty() ? "" : digraph(letter, next)
+        if !two.is_empty() {
+            folded.push(two)
+            i += 2
+            continue
+        }
+        i += 1
+        if letter == "c" && !next.is_empty() && "eiy".contains(next) {
+            folded.push("s")
+        } else if letter == "c" || letter == "q" {
+            folded.push("k")
+        } else if letter == "z" {
+            folded.push("s")
+        } else if letter == "w" {
+            folded.push("v")
+        } else if letter == "y" {
+            folded.push("i")
+        } else if letter != "h" {
+            folded.push(letter)
+        }
+    }
+    if folded.is_empty() { return "" }
+    mut key = folded[0]
+    mut last = key
+    for k in 1..folded.len() {
+        c = folded[k]
+        if !"aeiou".contains(c) && c != last {
+            key += c
+            last = c
+        }
+    }
+    return key
+}
+
+/// Which sound a word starts with, so names never match words that start differently.
+func string initial_sound_class(normalized: string) {
+    key = sound_key(normalized)
+    if key.is_empty() { return "" }
+    first = text.first_chars(key, 1)
+    if "bv".contains(first) { return "v" }
+    if "kg".contains(first) { return "k" }
+    if "sxj".contains(first) { return "s" }
+    if "aeiou".contains(first) { return "a" }
+    return first
+}
+
+/// Optimal string alignment distance (edits, with adjacent swaps counting once).
+func int edit_distance(lhs: string, rhs: string) {
+    a = lhs.chars()
+    b = rhs.chars()
+    if a.is_empty() { return b.len() }
+    if b.is_empty() { return a.len() }
+    w = b.len() + 1
+    mut d: Vec<int> = []
+    repeat (a.len() + 1) * w { d.push(0) }
+    for j in 0..w { d[j] = j }
+    for i in 1..(a.len() + 1) {
+        d[i * w] = i
+        for j in 1..w {
+            cost = util.bit(a[i - 1] != b[j - 1])
+            mut value = min(min(d[(i - 1) * w + j] + 1, d[i * w + j - 1] + 1), d[(i - 1) * w + j - 1] + cost)
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                value = min(value, d[(i - 2) * w + j - 2] + 1)
+            }
+            d[i * w + j] = value
+        }
+    }
+    return d[a.len() * w + b.len()]
+}
+
+/// Fillers that may come before the name without making it a mention ("ok", "um", "então"),
+/// and the greetings that may come between the name said twice.
+const LEAD_INS: Vec<string> = [
+    "oi", "ola", "ei", "o", "ok", "okay", "entao", "bom", "ta", "ah", "eh", "hum", "hm", "e", "alo", "ai", "hey", "hi", "hello", "um", "uh", "so",
+    "well", "oh", "yo", "alright", "and", "please",
+]
+const GREETINGS: Vec<string> = ["oi", "ola", "ei", "alo", "ok", "okay", "hey", "hi", "hello"]
+/// How the recognizer writes a short greeting before the name ("Ei" often comes out as "Ai").
+const GREETING_SOUNDS: Vec<string> = ["oi", "ola", "ei", "alo", "ok", "okay", "hey", "hi", "hello", "ai", "ae", "eh", "hei", "hay", "ey"]
+
+func bool paused(gap: string) {
+    for c in gap.chars() {
+        if ",:;.!?—–-".contains(c) { return true }
+    }
+    return false
+}
+
+/// Finds a wake phrase at the start of what was heard.
+///
+/// - Direct call only: the phrase must open the utterance, after at most two fillers. A name in
+///   the middle never wakes, and neither does the name as the subject of a sentence.
+/// - Said again: the name in a row, with or without a greeting between, is one call.
+/// - Recognizer mistakes: long words match by sound and spelling distance, bounded by the
+///   sensitivity, and a name split in two ("Ver sailles") is tried joined.
+pub class Detector {
+    sensitivity: int
+    phrases: Vec<Vec<string>>
+
+    Detector(phrases: Vec<string>, sensitivity: int) {
+        mut compiled: Vec<Vec<string>> = []
+        for p in phrases {
+            words = norms(p)
+            if words.is_empty() { continue }
+            // Longest first, so "Oi MoonFall" wins over "MoonFall" on "Oi MoonFall, …".
+            mut at = compiled.len()
+            while at > 0 && compiled[at - 1].len() < words.len() { at -= 1 }
+            compiled.insert(at, words)
+        }
+        self.sensitivity = sensitivity
+        self.phrases = compiled
+    }
+
+    /// Some(request) when `heard` calls the app: the rest of the speech, empty when there is none.
+    pub Option<string> evaluate(heard: string) {
+        all = tokens(heard)
+        if all.is_empty() { return None }
+        mut start = 0
+        loop {
+            for phrase in self.phrases {
+                first = self.match_phrase(phrase, all, start)
+                if first < 0 { continue }
+                end = self.end_of_repeated_name(first, all)
+                if end >= all.len() { return Some("") }
+                request = trim(text.rest(heard, all[end].start))
+                if request.is_empty() { return Some("") }
+                gap = heard.slice(all[end - 1].end, all[end].start)
+                if called.reading(request, paused(gap)) == Reading::Request { return Some(request) }
+            }
+            if start < all.len() && start < MAXIMUM_LEAD_INS && text.contains(LEAD_INS, all[start].norm) {
+                start += 1
+                if start == all.len() { return None }
+            } else {
+                return None
+            }
+        }
+    }
+
+    /// Whether `heard` opens with the name only to talk about it ("MoonFall é lindo").
+    pub bool only_mentions(heard: string) {
+        if !self.evaluate(heard).is_none() { return false }
+        all = tokens(heard)
+        for p in self.phrases {
+            if self.match_phrase(p, all, 0) >= 0 { return true }
+        }
+        return false
+    }
+
+    int match_phrase(phrase: Vec<string>, all: Vec<Token>, start: int) {
+        end = self.match_words(phrase, all, start)
+        if end >= 0 { return end }
+        // The recognizer wrote the whole phrase as one word ("Ei MoonFall" heard as "Aimonfall").
+        if phrase.len() > 1 && start < all.len() {
+            joined = join(phrase, "")
+            first = all[start].norm
+            if self.word_matches(first, joined) { return start + 1 }
+            if start + 1 < all.len() && self.word_matches(first + all[start + 1].norm, joined) { return start + 2 }
+        }
+        return -1
+    }
+
+    int match_words(phrase: Vec<string>, all: Vec<Token>, start: int) {
+        mut position = start
+        for word in phrase {
+            if position >= all.len() { return -1 }
+            candidate = all[position].norm
+            if self.word_matches(candidate, word) || (text.contains(GREETINGS, word) && text.contains(GREETING_SOUNDS, candidate)) {
+                position += 1
+                continue
+            }
+            // A name split in two by the recognizer ("ver sailles").
+            if word.len() >= MINIMUM_NAME_LETTERS && position + 1 < all.len() && self.word_matches(candidate + all[position + 1].norm, word) {
+                position += 2
+                continue
+            }
+            return -1
+        }
+        return position
+    }
+
+    /// Somebody who got no answer calls again: "MoonFall, MoonFall", "MoonFall… oi
+    /// MoonFall". Returns where the last of the names said in a row ends.
+    int end_of_repeated_name(first: int, all: Vec<Token>) {
+        mut end = first
+        while end < all.len() {
+            starts = text.contains(GREETINGS, all[end].norm) ? [end, end + 1] : [end]
+            mut next = end
+            for s in starts {
+                for p in self.phrases { next = max(next, self.match_phrase(p, all, s)) }
+            }
+            if next <= end { break }
+            end = next
+        }
+        return end
+    }
+
+    /// Whether a heard word is the phrase word, within the sensitivity.
+    pub bool word_matches(candidate: string, word: string) {
+        if candidate == word { return true }
+        // A possessive ("MoonFall's") is a mention, never a call.
+        if candidate.contains("'") && !word.contains("'") { return false }
+        cl = candidate.len()
+        wl = word.len()
+        if wl < MINIMUM_NAME_LETTERS || self.sensitivity == STRICT || cl < 3 { return false }
+        if max(cl, wl) - min(cl, wl) > max(2, wl / 3) { return false }
+        if initial_sound_class(candidate) != initial_sound_class(word) { return false }
+        distance = edit_distance(candidate, word)
+        wk = sound_key(word)
+        key_distance = edit_distance(sound_key(candidate), wk)
+        if self.sensitivity == BALANCED {
+            if key_distance == 0 { return distance <= max(1, wl / 3) }
+            if key_distance == 1 && wl >= 5 && wk.len() >= 3 { return distance <= 2 }
+            return false
+        }
+        if key_distance == 0 { return distance <= max(2, wl / 3 + 1) }
+        if key_distance == 1 && wl >= 5 { return distance <= max(2, wl / 3) }
+        return false
+    }
+}
+
+const OFF: int = 0
+/// Idle: waiting for the name.
+const NAME: int = 1
+/// A request is running: what is said corrects or stops it.
+const TURN: int = 2
+
+/// When the person last talked over a spoken reply: what they are saying is still wanted.
+static mut BARGED: int = -1
+/// Loud frames in a row (40 ms each) that count as the person and not leftover echo.
+const BARGE_FRAMES: int = 4
+
+func bool barged() {
+    return BARGED >= 0 && mono_ms() - BARGED < 10000
+}
+
+func bool running_turn() {
+    return live.busy() || speech.speaking() || fastpath.scrolling()
+}
+
+func int mode(s: Settings) {
+    if approval.listening() { return OFF }
+    if barged() { return TURN }
+    // A request running or a reply being spoken can be corrected or stopped aloud at any time.
+    if running_turn() { return TURN }
+    if tray.pill_open() || !s.active() { return OFF }
+    return NAME
+}
+
+/// `MOONFALL_WAKE_TRACE=1` writes what the listener heard to %TEMP%\moonfall-wake.log.
+func void trace(message: string) {
+    if env("MOONFALL_WAKE_TRACE").is_empty() { return }
+    _ok = Fs::append_text(Path::join(System::temp_directory(), "moonfall-wake.log"), message + "\n")
+}
+
+/// The thread that listens for the name while the setting is on, and for corrections while a
+/// request runs, whenever nothing else uses the microphone (the pill's own dictation, a spoken
+/// approval, a reply being spoken).
+class Listener {
+    running: bool
+    settings: Settings
+}
+
+func void heard_in_turn(detector: Detector, heard: string) {
+    // The name is optional mid-request: "MoonFall, não, o outro" counts as "não, o outro".
+    mut said = heard
+    if let Some(rest) = detector.evaluate(heard) {
+        if rest.is_empty() { return }
+        said = rest
+    }
+    if let Some(cmd) = controls.command(said) {
+        controls.queue(cmd)
+        turn.heard_during_turn(Spoken::Stop)
+        return
+    }
+    guard let Some(spoken) = called.during_turn(said) else { return }
+    stopping = spoken == Spoken::Stop
+    // The pill hears it whole; a piece cut here would become a second request.
+    if !stopping && !live.busy() && voice.capturing() { return }
+    if stopping {
+        fastpath.stop_scrolling()
+        speech.stop()
+    }
+    trace("turn: ${spoken}")
+    turn.heard_during_turn(spoken)
+}
+
+func void heard_idle(detector: Detector, s: Settings, heard: string) {
+    if let Some(request) = detector.evaluate(heard) {
+        tray.wake_with(request.is_empty() ? None : Some(request))
+        return
+    }
+    if !s.follow_up { return }
+    guard let Some(since) = tray.since_request() else { return }
+    if since >= s.follow_up_seconds * 1000 { return }
+    if (called.is_request(heard) || !controls.command(heard).is_none()) && !detector.only_mentions(heard) {
+        // The open window: right after a request the name is optional.
+        tray.wake_with(Some(heard))
+    }
+}
+
+func void close_mic(mic: Option<Mic>) {
+    if let Some(given) = mic {
+        mut m = given
+        m.stop()
+    }
+}
+
+func void listen(l: Listener) {
+    mut buffer = Pcm::new()
+    buffer.reserve(64000)
+    mut mic: Option<Mic> = None
+    mut utterances = Utterances::new()
+    mut floor = 15.0
+    mut was = OFF
+    mut loud = 0
+    while l.running {
+        now = mode(l.settings)
+        if now != was {
+            live.set_holding(false)
+            utterances.reset()
+            // The echo canceller depends on the mode: the name listens with the music filter.
+            close_mic(mic)
+            mic = None
+            buffer.clear()
+            loud = 0
+            was = now
+        }
+        if now == OFF {
+            sleep_ms(250)
+            continue
+        }
+        guard let Some(given) = mic else {
+            buffer.clear()
+            mut options = voice.mic_options(now == NAME)
+            // Talking over the reply only works with her own voice taken out of the microphone.
+            if now == TURN { options.cancel_echo = true }
+            mic = Some(voice.open_mic(options, buffer))
+            continue
+        }
+        mut m = given
+        sleep_ms(40)
+        level = m.poll()
+        if let Some(error) = m.error {
+            live.set_holding(false)
+            utterances.reset()
+            loud = 0
+            trace("mic error: ${error}")
+            m.stop()
+            mic = None
+            sleep_ms(3000)
+            continue
+        }
+        lv = level as f64
+        floor = lv < floor ? floor * 0.8 + lv * 0.2 : floor + (lv - floor) * 0.004
+        base = floor.round() as int
+        talking = util.between(base + SPEECH_ABOVE_FLOOR, 22, 38)
+        pause = now == TURN ? TURN_PAUSE : END_PAUSE
+        ready = utterances.feed_at(level, buffer, pause, LONGEST, talking, max(talking - 10, 6))
+        // Talking over a running request pauses it at once, before the words are recognized.
+        live.set_holding(now == TURN && (utterances.hearing() || !ready.is_none()))
+        // Don't wait for the sentence to end: the reply goes quiet as soon as they talk over it.
+        loud = now == TURN && speech.speaking() && level >= talking ? loud + 1 : 0
+        if loud == BARGE_FRAMES {
+            trace("talked over the reply")
+            BARGED = mono_ms()
+            speech.stop()
+            // An open pill goes straight back to listening, waves and all.
+            voice.barge()
+        }
+        guard let Some(clip) = ready else { continue }
+        mut utterance = clip
+        result = now == TURN ? voice.transcribe_turn(utterance) : voice.transcribe_now(utterance)
+        utterance.close()
+        guard let Ok(heard) = result else {
+            live.set_holding(false)
+            continue
+        }
+        if !l.running { break }
+        trace("${now} heard: ${heard}")
+        BARGED = -1
+        current = l.settings
+        if trim(heard).is_empty() || (now != TURN && mode(current) != now) { continue }
+        // The reply's own voice, coming back through the microphone, is not the person speaking.
+        if now == TURN && speech.echo_of_reply(heard) { continue }
+        detector = Detector::new(current.phrases, current.sensitivity)
+        if now == TURN { heard_in_turn(detector, heard) } else { heard_idle(detector, current, heard) }
+    }
+    close_mic(mic)
+    buffer.close()
+}
+
+func void show(b: Signals, s: Settings) {
+    b.set_i32("wakeOn", util.bit(s.enabled))
+    b.set_i32("wakeSens", s.sensitivity)
+    b.set_i32("wakeFollow", util.bit(s.follow_up))
+    b.set_i32("wakeSecs", s.follow_up_seconds)
+    b.set_i32("spokenApproval", util.bit(s.spoken_approval))
+    b.set_i32("wakeCount", s.phrases.len())
+    for i in 0..MAXIMUM_PHRASES { b.set("wakeP${i}", text.item(s.phrases, i, "")) }
+}
+
+func int wake_top(words: int) {
+    if words <= 0 { return 1110 }
+    if words <= 3 { return 1150 }
+    if words <= 6 { return 1190 }
+    if words <= 9 { return 1230 }
+    if words <= 12 { return 1270 }
+    return 1310
+}
+
+/// Ajustes › Voz › Acionar pela voz.
+pub class WakeHost {
+    initialized: bool
+    shown: Settings
+    listener: Option<Listener>
+    parakeet: bool
+    checked: int
+
+    WakeHost() {
+        self.initialized = false
+        self.shown = Settings::new()
+        self.listener = None
+        self.parakeet = false
+        self.checked = -10000
+    }
+
+    pub void tick(mut self, b: Signals) {
+        if !self.initialized {
+            self.initialized = true
+            self.shown = Settings::load()
+            approval.set_spoken(self.shown.spoken_approval)
+            show(b, self.shown)
+        }
+        old = self.shown
+        mut s = Settings {
+            enabled: b.get_i32("wakeOn") == 1, phrases: text.copy(old.phrases), follow_up: b.get_i32("wakeFollow") == 1,
+            follow_up_seconds: util.between(b.get_i32("wakeSecs"), FOLLOW_UP_LOW, FOLLOW_UP_HIGH),
+            sensitivity: sensitivity_of(b.get_i32("wakeSens")), spoken_approval: b.get_i32("spokenApproval") == 1,
+        }
+
+        if b.get_i32("wakeAdd") == 1 {
+            b.set_i32("wakeAdd", 0)
+            phrase = b.get("wakeNew")
+            if s.phrases.len() >= MAXIMUM_PHRASES {
+                b.set("wakeNote", i18n.tr("A lista já tem 8 frases."))
+            } else if let Some(why) = problem(phrase, s.phrases) {
+                b.set("wakeNote", i18n.tr(why))
+            } else {
+                s.phrases.push(cleaned(phrase))
+                b.set("wakeNew", "")
+                b.set("wakeNote", "")
+            }
+        }
+        remove = b.get_i32("wakeDel")
+        if remove > 0 {
+            b.set_i32("wakeDel", 0)
+            if remove <= s.phrases.len() { s.phrases = util.without(s.phrases, remove - 1) }
+            b.set("wakeNote", "")
+        }
+
+        if s.encoded() != old.encoded() {
+            s.save()
+            approval.set_spoken(s.spoken_approval)
+            show(b, s)
+            self.shown = s
+            if let Some(given) = self.listener {
+                mut l = given
+                l.settings = s
+            }
+        }
+
+        // Parakeet may be downloaded while Ajustes is open: looked at again now and then.
+        now = mono_ms()
+        if now - self.checked > 5000 {
+            self.checked = now
+            self.parakeet = voice.parakeet_ready()
+        }
+        // Also on while a request runs or a reply is spoken, wake or not, so the person can
+        // correct or stop it aloud.
+        should = (s.active() || running_turn() || barged()) && self.parakeet
+        if should != !self.listener.is_none() {
+            voice.hold_parakeet(should)
+            if should {
+                l = Listener { running: true, settings: self.shown }
+                self.listener = Some(l)
+                _thread = spawn_with(l, listen)
+            } else if let Some(given) = self.listener {
+                // Not joined: a transcription in flight would hold the UI thread when a request ends.
+                mut l = given
+                l.running = false
+                live.set_holding(false)
+                self.listener = None
+            }
+        }
+        mut state = "Ouvindo o nome. O microfone fica ligado neste PC; nada sai dele."
+        if !s.enabled {
+            state = ""
+        } else if !self.parakeet {
+            state = "Baixe o Parakeet acima para acionar pela voz."
+        } else if s.phrases.is_empty() {
+            state = "Adicione uma frase para acionar."
+        }
+        b.set("wakeState", i18n.tr(state))
+        wake_y = wake_top(b.get_i32("wordsCount"))
+        b.set_i32("wakeY", wake_y)
+        b.set_i32("voiceStackH", wake_y + (s.enabled ? 470 : 80))
+
+        if b.get_i32("screen") == 1 && b.get_i32("tab") == 6 {
+            source = match capture.last_source() {
+                1 => "Última captura: gravação de tela do Windows.",
+                2 => "Última captura: método clássico do Windows (GDI), porque a gravação de tela não estava disponível.",
+                _ => "Nenhuma captura de tela desde que o app abriu.",
+            }
+            b.set("captureSource", i18n.tr(source))
+        }
+    }
+}
+
+test "sound keys" {
+    assert sound_key("versailles") == "vrsls"
+    assert sound_key("versalhes") == "vrsls"
+    assert sound_key("versales") == "vrsls"
+    assert edit_distance("ca", "ac") == 1
+}
+
+test "calls and mentions" {
+    d = Detector::new(["Versailles", "Oi Versailles"], BALANCED)
+    assert d.evaluate("Versailles, abre o YouTube.") == Some("abre o YouTube.")
+    assert d.evaluate("Versalhes abre a calculadora") == Some("abre a calculadora")
+    assert d.evaluate("Oi, Versailles.") == Some("")
+    assert d.evaluate("Versailles") == Some("")
+    assert d.evaluate("Ver sailles, que horas são?") == Some("que horas são?")
+    assert d.evaluate("Versailles, Versailles, pausa a música") == Some("pausa a música")
+    assert d.evaluate("Versailles recebeu dez milhões de visitantes").is_none()
+    assert d.evaluate("Versailles é lindo").is_none()
+    assert d.evaluate("o time do Versailles ganhou").is_none()
+    assert d.evaluate("Versailles abre às nove").is_none()
+    assert d.only_mentions("Versailles é lindo")
+}
+
+test "phrase heard as one word or other greeting" {
+    d = Detector::new(["Ei MoonFall"], BALANCED)
+    assert d.evaluate("Aimonfall.") == Some("")
+    assert d.evaluate("Ai MoonFall, abre o YouTube") == Some("abre o YouTube")
+    assert d.evaluate("Hey Moon Fall") == Some("")
+    assert d.evaluate("Moonlight").is_none()
+    luna = Detector::new(["Oi Luna", "Hey Luna"], BALANCED)
+    assert luna.evaluate("Ei Luna") == Some("")
+    assert luna.evaluate("Ei Luna, abre o navegador") == Some("abre o navegador")
+}
+
+test "strict takes only the phrase" {
+    d = Detector::new(["Versailles"], STRICT)
+    assert d.evaluate("Versalhes, abre o Paint").is_none()
+    assert !d.evaluate("versailles, abre o Paint").is_none()
+}
+
+test "phrase rules and settings" {
+    none: Vec<string> = []
+    assert !problem("ok", none).is_none()
+    assert !problem("Oi Versailles", ["oi versailles"]).is_none()
+    assert problem("Ei Jarvis", none).is_none()
+    assert sanitized(["  Versailles! ", "versailles"]) == ["Versailles"]
+    mut s = Settings::new()
+    s.enabled = true
+    s.sensitivity = LENIENT
+    s.phrases = ["Oi Jarvis"]
+    assert Settings::parse(s.encoded()).encoded() == s.encoded()
+}

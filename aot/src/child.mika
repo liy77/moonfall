@@ -1,0 +1,393 @@
+// Hidden child processes with a chosen environment and a streamed output.
+import { CMemory } from @c
+import { Buffer } from @buffer
+import { File, Fs } from @fs
+import { Path } from @path
+import { System } from @system
+import { join } from @std
+import { now_ms, sleep_ms } from @time
+import win32 from "./win32.mika"
+
+#[link(name = "kernel32")]
+extern "system" {
+    func i32 CreatePipe(read: *mut isize, write: *mut isize, security: *mut void, size: u32);
+    func i32 SetHandleInformation(handle: isize, mask: u32, flags: u32);
+    func i32 CreateProcessW(app: *const u16, line: *mut u16, pa: *mut void, ta: *mut void, inherit: i32, flags: u32, env: *mut void, dir: *const u16, start: *mut void, info: *mut void);
+    func i32 PeekNamedPipe(pipe: isize, data: *mut void, size: u32, read: *mut u32, available: *mut u32, left: *mut u32);
+    func i32 ReadFile(file: isize, data: *mut void, size: u32, read: *mut u32, overlapped: *mut void);
+    func isize CreateFileW(name: *const u16, access: u32, share: u32, security: *mut void, disposition: u32, flags: u32, template: isize);
+    func u32 WaitForSingleObject(handle: isize, milliseconds: u32);
+    func i32 WriteFile(file: isize, data: *const void, size: u32, written: *mut u32, overlapped: *mut void);
+    func isize GetEnvironmentStringsW();
+    func i32 FreeEnvironmentStringsW(block: isize);
+    func i32 TerminateProcess(handle: isize, code: u32);
+    func i32 CloseHandle(handle: isize);
+    func i32 GetExitCodeProcess(handle: isize, code: *mut u32);
+}
+
+static mut COUNT: int = 0
+
+/// One argument quoted for the Windows command line.
+pub func string quoted(value: string) {
+    if !value.is_empty() && !value.contains(" ") && !value.contains("\"") && !value.contains("\t") && !value.contains("\n") {
+        return value
+    }
+    mut out = ["\""]
+    mut slashes = 0
+    for c in value.chars() {
+        if c == "\\" {
+            slashes += 1
+            continue
+        }
+        times = c == "\"" ? slashes * 2 + 1 : slashes
+        repeat times { out.push("\\") }
+        slashes = 0
+        out.push(c)
+    }
+    repeat slashes * 2 { out.push("\\") }
+    out.push("\"")
+    return join(out, "")
+}
+
+func int open_file(path: string, access: int, disposition: int, security: int) {
+    name = win32.wide(path)
+    handle = CreateFileW(name.address(), access, 7, security, disposition, 0x80, 0)
+    name.free()
+    return handle
+}
+
+pub class Child {
+    process: int
+    output: int
+    input: int
+    input_path: string
+    block: CMemory
+    held: int
+
+    /// A child that runs nothing.
+    pub static Child none() {
+        return Child { process: 0, output: 0, input: 0, input_path: "", block: CMemory::trusted(0), held: 0 }
+    }
+
+    pub bool valid() {
+        return self.process != 0
+    }
+
+    pub bool running() {
+        return self.process != 0 && WaitForSingleObject(self.process, 0) == 258
+    }
+
+    /// Output that arrived since the last call, cut between characters.
+    pub string read(mut self) {
+        if self.output == 0 { return "" }
+        cell = CMemory::alloc(8)
+        defer { cell.free() }
+        if PeekNamedPipe(self.output, 0, 0, 0, cell.address(), 0) == 0 { return "" }
+        available = cell.get_u32(0)
+        if available == 0 { return "" }
+        size = available < 65532 ? available : 65532
+        if ReadFile(self.output, self.block.address() + self.held, size, cell.address() + 4, 0) == 0 { return "" }
+        total = self.held + cell.get_u32(4)
+        if total == 0 { return "" }
+        mut end = total
+        mut back = 1
+        while back <= 3 && back <= total {
+            b = self.block.get_u8(total - back)
+            if b < 128 { break }
+            if b >= 192 {
+                width = b >= 240 ? 4 : (b >= 224 ? 3 : 2)
+                if back < width { end = total - back }
+                break
+            }
+            back += 1
+        }
+        out = end > 0 ? self.block.get_text(0, end) : ""
+        self.held = total - end
+        for i in 0..self.held { self.block.set_u8(i, self.block.get_u8(end + i)) }
+        return out
+    }
+
+    /// Sends text to an interactive child.
+    pub bool write(value: string) {
+        if self.input == 0 { return false }
+        size = value.byte_len()
+        if size == 0 { return true }
+        data = CMemory::alloc(size + 16)
+        defer { data.free() }
+        data.set_text(8, value)
+        if WriteFile(self.input, data.address() + 8, size, data.address(), 0) == 0 { return false }
+        return data.get_u32(0) == size
+    }
+
+    /// Closes the input of an interactive child.
+    pub void end_input(mut self) {
+        if self.input != 0 { CloseHandle(self.input) }
+        self.input = 0
+    }
+
+    pub void close() {
+        if self.process != 0 {
+            if self.running() { TerminateProcess(self.process, 1) }
+            CloseHandle(self.process)
+        }
+        if self.input != 0 { CloseHandle(self.input) }
+        if self.output != 0 {
+            CloseHandle(self.output)
+            self.block.free()
+        }
+        if !self.input_path.is_empty() { Fs::remove_file(self.input_path) }
+    }
+}
+
+/// Waits for a child to end, reading its output. Returns the exit code and the output.
+pub func (int, string) finish(given: Child, limit: int) {
+    mut c = given
+    if c.process == 0 { return (-1, "") }
+    mut out: Vec<string> = []
+    mut size = 0
+    loop {
+        piece = c.read()
+        if !piece.is_empty() {
+            size += piece.byte_len()
+            if size > limit { return (-2, "") }
+            out.push(piece)
+            continue
+        }
+        if !c.running() {
+            last = c.read()
+            if !last.is_empty() { out.push(last) }
+            break
+        }
+        sleep_ms(10)
+    }
+    cell = CMemory::alloc(4)
+    GetExitCodeProcess(c.process, cell.address())
+    code = cell.get_u32(0)
+    cell.free()
+    return (code, join(out, ""))
+}
+
+/// The current environment plus `extra`. A name that starts with "-" is removed.
+func Vec<string> merged(extra: Vec<(string, string)>) {
+    mut vars: Vec<string> = []
+    mut names: Vec<string> = []
+    for e in extra {
+        if e.0.starts_with("-") {
+            names.push(e.0.slice(1, e.0.byte_len()).to_lowercase() + "=")
+            continue
+        }
+        names.push(e.0.to_lowercase() + "=")
+        vars.push("${e.0}=${e.1}")
+    }
+    at = GetEnvironmentStringsW()
+    if at == 0 { return vars }
+    block = CMemory::trusted(at)
+    mut offset = 0
+    while block.get_u16(offset) != 0 {
+        mut units = 0
+        while block.get_u16(offset + units * 2) != 0 { units += 1 }
+        line = block.get_utf16(offset, units)
+        offset += units * 2 + 2
+        lower = line.to_lowercase()
+        mut replaced = false
+        for n in names {
+            if lower.starts_with(n) { replaced = true }
+        }
+        if !replaced { vars.push(line) }
+    }
+    FreeEnvironmentStringsW(at)
+    return vars
+}
+
+func CMemory environment(vars: Vec<string>) {
+    mut size = 4
+    for v in vars { size += v.byte_len() * 2 + 2 }
+    block = CMemory::alloc(size)
+    mut at = 0
+    for v in vars.sorted() {
+        block.set_utf16(at, v)
+        while block.get_u16(at) != 0 { at += 2 }
+        at += 2
+    }
+    return block
+}
+
+/// Starts `program` hidden. `vars` are "NAME=value" lines that replace the environment; an empty
+/// list keeps the current one.
+pub func Child start(program: string, args: Vec<string>, dir: string, vars: Vec<string>, input: string) {
+    return spawn_child(program, args, dir, vars, input, false)
+}
+
+/// Starts `program` with a writable input and the current environment plus `extra`.
+pub func Child interactive(program: string, args: Vec<string>, extra: Vec<(string, string)>) {
+    mut vars: Vec<string> = []
+    if !extra.is_empty() { vars = merged(extra) }
+    return spawn_child(program, args, "", vars, "", true)
+}
+
+/// Starts a windowed program on its own with the current environment plus `extra`. Returns its
+/// process id, or 0.
+pub func int launch(program: string, args: Vec<string>, extra: Vec<(string, string)>) {
+    startup = CMemory::alloc(104)
+    defer { startup.free() }
+    startup.set_u32(0, 104)
+    info = CMemory::alloc(24)
+    defer { info.free() }
+    mut parts = [quoted(program)]
+    for a in args { parts.push(quoted(a)) }
+    line = win32.wide(join(parts, " "))
+    defer { line.free() }
+    env = environment(merged(extra))
+    defer { env.free() }
+    if CreateProcessW(0, line.address(), 0, 0, 0, 0x400, env.address(), 0, startup.address(), info.address()) == 0 { return 0 }
+    CloseHandle(info.get_ptr(0))
+    CloseHandle(info.get_ptr(8))
+    return info.get_u32(16)
+}
+
+/// Starts `program` hidden with the current environment plus `extra`.
+pub func Child start_with(program: string, args: Vec<string>, extra: Vec<(string, string)>) {
+    return spawn_child(program, args, "", merged(extra), "", false)
+}
+
+/// Runs `program` in a console window of its own and waits for it. Returns its exit code.
+pub func int console(program: string, args: Vec<string>, extra: Vec<(string, string)>) {
+    startup = CMemory::alloc(104)
+    defer { startup.free() }
+    startup.set_u32(0, 104)
+    info = CMemory::alloc(24)
+    defer { info.free() }
+    mut parts = [quoted(program)]
+    for a in args { parts.push(quoted(a)) }
+    line = win32.wide(join(parts, " "))
+    defer { line.free() }
+    env = environment(merged(extra))
+    defer { env.free() }
+    if CreateProcessW(0, line.address(), 0, 0, 0, 0x410, env.address(), 0, startup.address(), info.address()) == 0 { return -1 }
+    CloseHandle(info.get_ptr(8))
+    process = info.get_ptr(0)
+    while WaitForSingleObject(process, 0) == 258 { sleep_ms(50) }
+    GetExitCodeProcess(process, info.address() + 20)
+    code = info.get_u32(20)
+    CloseHandle(process)
+    return code
+}
+
+func Child spawn_child(program: string, args: Vec<string>, dir: string, vars: Vec<string>, input: string, piped: bool) {
+    none = Child::none()
+    security = CMemory::alloc(24)
+    defer { security.free() }
+    security.set_u32(0, 24)
+    security.set_i32(16, 1)
+    pipes = CMemory::alloc(16)
+    defer { pipes.free() }
+    if CreatePipe(pipes.address(), pipes.address() + 8, security.address(), 0) == 0 { return none }
+    reader = pipes.get_ptr(0)
+    writer = pipes.get_ptr(8)
+    SetHandleInformation(reader, 1, 0)
+    mut input_path = ""
+    mut source = 0
+    mut feed = 0
+    if piped {
+        if CreatePipe(pipes.address(), pipes.address() + 8, security.address(), 65536) == 0 {
+            CloseHandle(reader)
+            CloseHandle(writer)
+            return none
+        }
+        source = pipes.get_ptr(0)
+        feed = pipes.get_ptr(8)
+        SetHandleInformation(feed, 1, 0)
+    } else if input.is_empty() {
+        source = open_file("NUL", 0x80000000, 3, security.address())
+    } else {
+        COUNT += 1
+        input_path = Path::join(System::temp_directory(), "moonfall-in-${System::process_id()}-${now_ms()}-${COUNT}.tmp")
+        data = Buffer::from(input)
+        file = File::open_write(input_path)
+        file.write_from(data)
+        file.close()
+        data.free()
+        source = open_file(input_path, 0x80000000, 3, security.address())
+    }
+    sink = open_file("NUL", 0x40000000, 3, security.address())
+    startup = CMemory::alloc(104)
+    defer { startup.free() }
+    startup.set_u32(0, 104)
+    startup.set_u32(60, 0x100)
+    startup.set_ptr(80, source)
+    startup.set_ptr(88, writer)
+    startup.set_ptr(96, sink)
+    info = CMemory::alloc(24)
+    defer { info.free() }
+    mut parts = [quoted(program)]
+    for a in args { parts.push(quoted(a)) }
+    line = win32.wide(join(parts, " "))
+    defer { line.free() }
+    folder = win32.wide(dir)
+    defer { folder.free() }
+    env = environment(vars)
+    defer { env.free() }
+    ok = CreateProcessW(0, line.address(), 0, 0, 1, 0x08000400, vars.is_empty() ? 0 : env.address(), dir.is_empty() ? 0 : folder.address(), startup.address(), info.address())
+    CloseHandle(writer)
+    CloseHandle(source)
+    CloseHandle(sink)
+    if ok == 0 {
+        if feed != 0 { CloseHandle(feed) }
+        CloseHandle(reader)
+        if !input_path.is_empty() { Fs::remove_file(input_path) }
+        return none
+    }
+    CloseHandle(info.get_ptr(8))
+    return Child { process: info.get_ptr(0), output: reader, input: feed, input_path: input_path, block: CMemory::alloc(65536), held: 0 }
+}
+
+test "child processes stream their output" {
+    assert quoted("a b") == "\"a b\""
+    assert quoted("") == "\"\""
+    assert quoted("a\"b\\") == "\"a\\\"b\\\\\""
+    none: Vec<string> = []
+    mut c = start("cmd.exe", ["/c", "echo", "hello"], "", none, "")
+    assert c.valid()
+    mut out = ""
+    for _ in 0..200 {
+        out += c.read()
+        if !c.running() {
+            out += c.read()
+            break
+        }
+        WaitForSingleObject(c.process, 10)
+    }
+    c.close()
+    assert out.contains("hello"), out
+    mut fed = start("findstr.exe", ["x"], "", ["SystemRoot=C:\\Windows"], "xyz\n")
+    mut seen = ""
+    for _ in 0..200 {
+        seen += fed.read()
+        if !fed.running() {
+            seen += fed.read()
+            break
+        }
+        WaitForSingleObject(fed.process, 10)
+    }
+    fed.close()
+    assert seen.contains("xyz"), seen
+    mut talk = interactive("cmd.exe", ["/q"], [("MOONFALL_PROBE", "42")])
+    assert talk.write("echo %MOONFALL_PROBE%\r\nexit\r\n")
+    mut heard = ""
+    for _ in 0..200 {
+        heard += talk.read()
+        if !talk.running() {
+            heard += talk.read()
+            break
+        }
+        WaitForSingleObject(talk.process, 10)
+    }
+    talk.close()
+    assert heard.contains("42"), heard
+    mut piped = interactive("findstr.exe", ["q"], [])
+    assert piped.write("quiet\r\n")
+    piped.end_input()
+    done = finish(piped, 4096)
+    piped.close()
+    assert done.0 == 0 && done.1.contains("quiet"), done.1
+}

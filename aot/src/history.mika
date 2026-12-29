@@ -1,0 +1,498 @@
+// The sites this PC's browsers already know, from their own history, so a short name that is
+// no installed app ("abre o X") opens the site the person visits.
+//
+// Read only and local only: each history database is opened read-only and immutable, and
+// nothing leaves the PC. With the switch off no history file is opened.
+import { CMemory } from @c
+import { Fs } from @fs
+import { Path } from @path
+import { System } from @system
+import { env, split, split_once, join } from @std
+import win32 from "./win32.mika"
+import { mono_ms } from @time
+import { max } from @cmp
+import safety from "./safety.mika"
+import storage from "./storage.mika"
+import text from "./text.mika"
+import util from "./util.mika"
+import { Index } from "./table.mika"
+import { Signals } from "./word_signals.mika"
+
+#[link(name = "winsqlite3")]
+extern "C" {
+    func i32 sqlite3_open_v2(filename: *const u8, db: *mut void, flags: i32, vfs: *const u8);
+    func i32 sqlite3_close_v2(db: *mut void);
+    func i32 sqlite3_prepare_v2(db: *mut void, sql: *const u8, len: i32, stmt: *mut void, tail: *mut void);
+    func i32 sqlite3_bind_int(stmt: *mut void, index: i32, value: i32);
+    func i32 sqlite3_step(stmt: *mut void);
+    func *const u8 sqlite3_column_text(stmt: *mut void, col: i32);
+    func i32 sqlite3_column_bytes(stmt: *mut void, col: i32);
+    func i64 sqlite3_column_int64(stmt: *mut void, col: i32);
+    func i32 sqlite3_finalize(stmt: *mut void);
+}
+
+const SQLITE_ROW: int = 100
+const OPEN_FLAGS: int = 0x41
+const REFRESH_MS: int = 600000
+const ROWS_PER_HISTORY: int = 20000
+const OFF_FILE: string = "browser-history-off"
+
+class Site {
+    host: string
+    secure: bool
+    visits: int
+}
+
+class Sites {
+    keys: Index
+    list: Vec<Site>
+}
+
+static mut ALLOWED: int = 0
+static mut BUILT_AT: int = -1
+mut STATE: Option<Sites> = None
+mut BUILD: Option<Build> = None
+
+func bool chosen() {
+    return !Fs::stat(storage.file(OFF_FILE)).is_file()
+}
+
+func bool allowed() {
+    if ALLOWED == 1 && Fs::stat(storage.file("onboarded")).is_file() { return true }
+    STATE = None
+    BUILD = None
+    BUILT_AT = -1
+    return false
+}
+
+/// The name people say for a host: the label before its public suffix ("x.com" → "x",
+/// "www.mercadolivre.com.br" → "mercadolivre"). Only a site's own host, with at most "www." or
+/// "m." before it.
+func Option<string> key_for_host(host: string) {
+    mut labels = split(host, ".")
+    if labels.len() < 2 { return None }
+    for l in labels {
+        if l.is_empty() { return None }
+    }
+    if text.all_digits(labels[labels.len() - 1]) { return None }
+    if labels.len() >= 3 && (labels[0] == "www" || labels[0] == "m") { labels = util.without(labels, 0) }
+    n = labels.len()
+    suffix = n >= 3 && labels[n - 1].byte_len() == 2 && labels[n - 2].byte_len() <= 3 ? 2 : 1
+    if n != suffix + 1 { return None }
+    name = labels[0]
+    for c in name.chars() {
+        if c != "-" && !text.is_word_char(c) { return None }
+    }
+    return Some(name.replace("-", ""))
+}
+
+func Option<string> spoken_key(name: string) {
+    key = join(text.words(name.to_lowercase()), "")
+    if key.is_empty() { return None }
+    return Some(key)
+}
+
+func string host_of(rest: string) {
+    mut end = 0
+    size = rest.byte_len()
+    while end < size {
+        b = rest.byte_at(end)
+        if b == 47 || b == 63 || b == 35 { break }
+        end += 1
+    }
+    parts = split(rest.slice(0, end), "@")
+    return split(parts[parts.len() - 1], ":")[0].to_lowercase()
+}
+
+func Sites build_index(entries: Vec<(string, int)>) {
+    mut hosts = Index::new()
+    mut found: Vec<Site> = []
+    mut skipped = Index::new()
+    for entry in entries {
+        guard let Some(pair) = split_once(entry.0, "://") else { continue }
+        scheme = pair.0.to_lowercase()
+        if scheme != "http" && scheme != "https" { continue }
+        host = host_of(pair.1)
+        if skipped.has(host) { continue }
+        mut at = hosts.find(host)
+        if at < 0 {
+            if key_for_host(host).is_none() {
+                skipped.place(host)
+                continue
+            }
+            at = hosts.place(host)
+            found.push(Site { host: host, secure: false, visits: 0 })
+        }
+        mut site = found[at]
+        site.visits += max(entry.1, 1)
+        if scheme == "https" { site.secure = true }
+        found[at] = site
+    }
+    mut keys = Index::new()
+    mut list: Vec<Site> = []
+    for site in found {
+        guard let Some(key) = key_for_host(site.host) else { continue }
+        at = keys.place(key)
+        if at == list.len() {
+            list.push(site)
+        } else if list[at].visits < site.visits {
+            list[at] = site
+        }
+    }
+    return Sites { keys: keys, list: list }
+}
+
+func Option<Site> lookup(sites: Sites, key: string) {
+    at = sites.keys.find(key)
+    if at < 0 { return None }
+    return Some(sites.list[at])
+}
+
+func Vec<string> dirs(path: string) {
+    return win32.folders(path)
+}
+
+func bool is_file(path: string) {
+    return Fs::stat(path).is_file()
+}
+
+func Vec<string> profiles_in(dir: string) {
+    mut out: Vec<string> = []
+    for p in dirs(dir) {
+        name = Path::file_name(p)
+        if name == "Default" || name.starts_with("Profile ") || name.ends_with(" Stable") {
+            file = Path::join(p, "History")
+            if is_file(file) { out.push(file) }
+        }
+    }
+    return out
+}
+
+func Vec<string> places_in(dir: string) {
+    mut out: Vec<string> = []
+    for p in dirs(Path::join(dir, "Profiles")) {
+        file = Path::join(p, "places.sqlite")
+        if is_file(file) { out.push(file) }
+    }
+    return out
+}
+
+func Vec<string> vendors() {
+    mut out: Vec<string> = []
+    skip = ["packages", "temp", "versailles", "moonfall", "crashdumps"]
+    for variable in ["LOCALAPPDATA", "APPDATA"] {
+        root = env(variable)
+        if root.is_empty() { continue }
+        for vendor in dirs(root) {
+            if !text.contains(skip, Path::file_name(vendor).to_lowercase()) { out.push(vendor) }
+        }
+    }
+    return out
+}
+
+func Vec<string> histories_in(vendor: string) {
+    mut found = profiles_in(Path::join(vendor, "User Data"))
+    for f in places_in(vendor) { found.push(f) }
+    for product in dirs(vendor) {
+        // Opera keeps its profile right under the vendor ("Opera Stable").
+        if Path::file_name(product).ends_with(" Stable") {
+            file = Path::join(product, "History")
+            if is_file(file) { found.push(file) }
+        }
+        for f in profiles_in(Path::join(product, "User Data")) { found.push(f) }
+        for f in places_in(product) { found.push(f) }
+    }
+    return found
+}
+
+func Vec<string> unique(found: Vec<string>) {
+    mut out: Vec<string> = []
+    for f in found.sorted() {
+        if out.is_empty() || out[out.len() - 1] != f { out.push(f) }
+    }
+    return out
+}
+
+/// Chromium profiles under %LOCALAPPDATA% and %APPDATA% and Firefox-family profiles.
+func Vec<string> locate() {
+    mut found: Vec<string> = []
+    for vendor in vendors() {
+        for f in histories_in(vendor) { found.push(f) }
+    }
+    return unique(found)
+}
+
+func CMemory c_text(value: string) {
+    block = CMemory::alloc(value.byte_len() + 1)
+    block.set_text(0, value)
+    return block
+}
+
+/// `immutable`: no lock is taken and no journal is read, so the running browser is never disturbed.
+func int open_db(file: string) {
+    path = file.replace("\\", "/").replace("%", "%25").replace("?", "%3f").replace("#", "%23")
+    uri = c_text("file:///" + util.trim_start_of(path, "/") + "?immutable=1")
+    slot = CMemory::alloc(8)
+    code = sqlite3_open_v2(uri.address(), slot.address(), OPEN_FLAGS, 0)
+    db = slot.get_ptr(0)
+    slot.free()
+    uri.free()
+    if code != 0 {
+        sqlite3_close_v2(db)
+        return 0
+    }
+    return db
+}
+
+func int prepare(db: int, queries: Vec<string>) {
+    for query in queries {
+        sql = c_text(query)
+        slot = CMemory::alloc(8)
+        code = sqlite3_prepare_v2(db, sql.address(), -1, slot.address(), 0)
+        stmt = slot.get_ptr(0)
+        slot.free()
+        sql.free()
+        if code != 0 {
+            sqlite3_finalize(stmt)
+            continue
+        }
+        sqlite3_bind_int(stmt, 1, ROWS_PER_HISTORY)
+        return stmt
+    }
+    return 0
+}
+
+func string column(stmt: int, i: int) {
+    at = sqlite3_column_text(stmt, i)
+    if at == 0 { return "" }
+    size = sqlite3_column_bytes(stmt, i)
+    if size <= 0 { return "" }
+    return CMemory::trusted(at).get_text(0, size < 4096 ? size : 4096)
+}
+
+func Option<Vec<(string, int)>> read_db(file: string) {
+    db = open_db(file)
+    if db == 0 { return None }
+    stmt = prepare(db, [
+        "SELECT url, visit_count FROM urls WHERE visit_count > 0 ORDER BY visit_count DESC LIMIT ?",
+        "SELECT url, visit_count FROM moz_places WHERE visit_count > 0 ORDER BY visit_count DESC LIMIT ?"
+    ])
+    if stmt == 0 {
+        sqlite3_close_v2(db)
+        return None
+    }
+    mut rows: Vec<(string, int)> = []
+    while sqlite3_step(stmt) == SQLITE_ROW {
+        url = column(stmt, 0)
+        if !url.is_empty() { rows.push((url, sqlite3_column_int64(stmt, 1))) }
+    }
+    sqlite3_finalize(stmt)
+    sqlite3_close_v2(db)
+    return Some(rows)
+}
+
+func string scratch(kind: string) {
+    path = Path::join(System::temp_directory(), "moonfall-${kind}-${System::process_id()}.db")
+    if is_file(path) { Fs::remove_file(path) }
+    return path
+}
+
+/// (address, title, last visit in Unix seconds) of one history, newest first.
+func Vec<(string, string, int)> pages(file: string) {
+    // Always a private copy: the newest visits sit in a journal the immutable open skips.
+    copy = scratch("p")
+    source = Fs::copy(file, copy) >= 0 ? copy : file
+    mut rows: Vec<(string, string, int)> = []
+    db = open_db(source)
+    if db != 0 {
+        stmt = prepare(db, [
+            "SELECT url, title, last_visit_time / 1000000 - 11644473600 FROM urls ORDER BY last_visit_time DESC LIMIT ?",
+            "SELECT url, title, last_visit_date / 1000000 FROM moz_places WHERE last_visit_date IS NOT NULL ORDER BY last_visit_date DESC LIMIT ?"
+        ])
+        if stmt != 0 {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                rows.push((column(stmt, 0), column(stmt, 1), max(sqlite3_column_int64(stmt, 2), 0)))
+            }
+            sqlite3_finalize(stmt)
+        }
+        sqlite3_close_v2(db)
+    }
+    if is_file(copy) { Fs::remove_file(copy) }
+    return rows
+}
+
+/// Visited pages whose title or address holds every word of `query`, most recent first:
+/// (address, title, last visit). Empty when the history switch is off.
+pub func Vec<(string, string, int)> search(query: string, limit: int) {
+    mut out: Vec<(string, string, int)> = []
+    if !allowed() { return out }
+    skip = ["de", "do", "da", "o", "a", "os", "as", "um", "uma", "sobre", "the", "about"]
+    mut wanted: Vec<string> = []
+    for w in text.words(safety.fold(query)) {
+        if !text.contains(skip, w) { wanted.push(w) }
+    }
+    mut hits: Vec<(string, string, int)> = []
+    mut order: Vec<int> = []
+    for file in locate() {
+        for row in pages(file) {
+            if !row.0.starts_with("http") { continue }
+            all = safety.fold("${row.1} ${row.0}")
+            mut every = true
+            for w in wanted {
+                if !all.contains(w) {
+                    every = false
+                    break
+                }
+            }
+            if !every { continue }
+            order.push(row.2 * 1048576 + hits.len())
+            hits.push(row)
+        }
+    }
+    sorted = order.sorted()
+    mut seen = Index::new()
+    mut i = sorted.len() - 1
+    while i >= 0 && out.len() < limit {
+        row = hits[sorted[i] % 1048576]
+        i -= 1
+        if seen.has(row.0) { continue }
+        seen.place(row.0)
+        out.push(row)
+    }
+    return out
+}
+
+/// Reads one history; when the browser holds the file so it cannot be opened, a private copy
+/// in the temp folder is read and deleted at once.
+func Vec<(string, int)> visits(file: string) {
+    if let Some(rows) = read_db(file) {
+        if !rows.is_empty() { return rows }
+    }
+    copy = scratch("h")
+    mut rows: Vec<(string, int)> = []
+    if Fs::copy(file, copy) >= 0 {
+        if let Some(read) = read_db(copy) { rows = read }
+    }
+    if is_file(copy) { Fs::remove_file(copy) }
+    return rows
+}
+
+/// An index rebuild spread over several UI ticks.
+class Build {
+    pending: Vec<string>
+    found: Vec<string>
+    files: Vec<string>
+    reading: bool
+    entries: Vec<(string, int)>
+
+    /// Works for about `budget` milliseconds. True when the index is ready.
+    bool advance(mut self, budget: int) {
+        end = mono_ms() + budget
+        while !self.reading {
+            guard let Some(vendor) = self.pending.pop() else {
+                self.files = unique(self.found)
+                self.reading = true
+                break
+            }
+            for f in histories_in(vendor) { self.found.push(f) }
+            if mono_ms() >= end { return false }
+        }
+        while true {
+            guard let Some(file) = self.files.pop() else { break }
+            for row in visits(file) { self.entries.push(row) }
+            if mono_ms() >= end { return false }
+        }
+        STATE = Some(build_index(self.entries))
+        BUILT_AT = mono_ms()
+        return true
+    }
+}
+
+func void step_build(budget: int) {
+    guard let Some(current) = BUILD else { return }
+    mut build = current
+    if build.advance(budget) {
+        BUILD = None
+    } else {
+        BUILD = Some(build)
+    }
+}
+
+/// Starts a rebuild when the index is missing or older than ten minutes; HistoryHost carries it on.
+pub func void refresh_if_stale() {
+    if !allowed() || !BUILD.is_none() { return }
+    if BUILT_AT >= 0 && mono_ms() - BUILT_AT < REFRESH_MS { return }
+    none: Vec<string> = []
+    empty: Vec<(string, int)> = []
+    BUILD = Some(Build { pending: vendors(), found: none, files: text.copy(none), reading: false, entries: empty })
+}
+
+/// The home page of the site the histories know by `name` ("x", "mercado livre"), or None.
+/// Only the very first build is waited for, 600 ms at most.
+pub func Option<string> site(name: string) {
+    if !allowed() { return None }
+    guard let Some(key) = spoken_key(name) else { return None }
+    if BUILT_AT < 0 {
+        refresh_if_stale()
+        step_build(600)
+    }
+    guard let Some(sites) = STATE else { return None }
+    guard let Some(found) = lookup(sites, key) else { return None }
+    scheme = found.secure ? "https" : "http"
+    return Some("${scheme}://${found.host}")
+}
+
+/// Bridges the "Usar o histórico do navegador" switch.
+pub class HistoryHost {
+    initialized: bool
+    shown: int
+
+    HistoryHost() {
+        self.initialized = false
+        self.shown = 0
+    }
+
+    pub void tick(mut self, b: Signals) {
+        if !self.initialized {
+            self.initialized = true
+            ALLOWED = util.bit(chosen())
+            self.shown = ALLOWED
+            b.set_i32("browserHistory", self.shown)
+            refresh_if_stale()
+            return
+        }
+        if !BUILD.is_none() { step_build(4) }
+        value = b.get_i32("browserHistory")
+        if value == self.shown { return }
+        self.shown = value
+        ALLOWED = util.bit(value == 1)
+        if ALLOWED == 1 {
+            storage.forget(OFF_FILE)
+            refresh_if_stale()
+        } else {
+            storage.store(OFF_FILE, "1")
+            allowed()
+        }
+    }
+}
+
+test "spoken_names_map_to_hosts" {
+    assert key_for_host("x.com") == Some("x")
+    assert key_for_host("www.mercadolivre.com.br") == Some("mercadolivre")
+    assert key_for_host("m.youtube.com") == Some("youtube")
+    assert key_for_host("mail.google.com").is_none()
+    assert key_for_host("192.168.0.1").is_none()
+    index = build_index([
+        ("https://www.mercadolivre.com.br/ofertas", 9),
+        ("http://mercadolivre.com.br/", 2),
+        ("https://x.com/home", 40),
+        ("javascript:alert(1)", 99)
+    ])
+    assert lookup(index, "mercadolivre").unwrap().host == "www.mercadolivre.com.br"
+    assert spoken_key("Mercado Livre") == Some("mercadolivre")
+    assert lookup(index, "x").unwrap().secure
+}
+
+test "a missing history database reads as nothing" {
+    assert read_db(Path::join(System::temp_directory(), "moonfall-none.db")).is_none()
+}

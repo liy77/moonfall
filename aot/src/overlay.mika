@@ -1,0 +1,302 @@
+// Click-through layered windows for the agent's pointer, balloons and border.
+import { CLibrary, CMemory } from @c
+import win32 from "./win32.mika"
+
+#[link(name = "user32")]
+extern "system" {
+    func u16 RegisterClassExW(desc: *const void);
+    func isize CreateWindowExW(ex: u32, kind: *const u16, title: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize, instance: isize, param: *mut void);
+    func i32 DestroyWindow(window: isize);
+    func i32 ShowWindow(window: isize, cmd: i32);
+    func i32 SetWindowPos(window: isize, after: isize, x: i32, y: i32, w: i32, h: i32, flags: u32);
+    func i32 UpdateLayeredWindow(window: isize, dst_dc: isize, dst: *const void, size: *const void, src_dc: isize, src: *const void, key: u32, blend: *const void, flags: u32);
+    func i32 PeekMessageW(msg: *mut void, window: isize, low: u32, high: u32, remove: u32);
+    func i32 TranslateMessage(msg: *const void);
+    func isize DispatchMessageW(msg: *const void);
+    func isize GetDC(window: isize);
+    func i32 ReleaseDC(window: isize, dc: isize);
+    func isize MonitorFromPoint(point: i64, flags: u32);
+    func isize MonitorFromWindow(window: isize, flags: u32);
+    func i32 GetMonitorInfoW(monitor: isize, info: *mut void);
+    func isize SetThreadDpiAwarenessContext(context: isize);
+    func i32 SetWindowDisplayAffinity(window: isize, affinity: u32);
+    func i32 DrawTextW(dc: isize, value: *const u16, count: i32, rect: *mut i32, format: u32);
+}
+
+#[link(name = "shcore")]
+extern "system" {
+    func i32 GetDpiForMonitor(monitor: isize, kind: i32, x: *mut u32, y: *mut u32);
+}
+
+#[link(name = "gdi32")]
+extern "system" {
+    func isize CreateCompatibleDC(dc: isize);
+    func isize CreateDIBSection(dc: isize, info: *const void, usage: u32, bits: *mut isize, section: isize, offset: u32);
+    func isize SelectObject(dc: isize, object: isize);
+    func i32 DeleteObject(object: isize);
+    func i32 DeleteDC(dc: isize);
+    func isize CreateFontW(height: i32, width: i32, escapement: i32, orientation: i32, weight: i32, italic: u32, underline: u32, strike: u32, charset: u32, precision: u32, clip: u32, quality: u32, pitch: u32, face: *const u16);
+    func u32 SetTextColor(dc: isize, color: u32);
+    func i32 SetBkMode(dc: isize, mode: i32);
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    func isize GetModuleHandleW(name: *const u16);
+}
+
+pub const PER_MONITOR_AWARE_V2: int = -4
+static mut REGISTERED: int = 0
+
+pub func int rounded(v: float) {
+    out = v.round() as int
+    return out
+}
+
+pub func float real(v: int) {
+    out = v as f64
+    return out
+}
+
+pub func float unit(v: float) {
+    if v < 0.0 { return 0.0 }
+    if v > 1.0 { return 1.0 }
+    return v
+}
+
+pub func float low(a: float, b: float) {
+    return a < b ? a : b
+}
+
+pub func float high(a: float, b: float) {
+    return a > b ? a : b
+}
+
+pub func int least(a: int, b: int) {
+    return a < b ? a : b
+}
+
+pub func int most(a: int, b: int) {
+    return a > b ? a : b
+}
+
+pub func int px(v: float, s: float) {
+    return rounded(v * s)
+}
+
+pub func void begin() {
+    SetThreadDpiAwarenessContext(PER_MONITOR_AWARE_V2)
+}
+
+func int monitor_at(x: int, y: int) {
+    return MonitorFromPoint((x & 0xFFFFFFFF) | ((y & 0xFFFFFFFF) << 32), 2)
+}
+
+func int dpi_for(monitor: int) {
+    cell = CMemory::alloc(8)
+    defer { cell.free() }
+    if GetDpiForMonitor(monitor, 0, cell.address(), cell.address() + 4) != 0 { return 96 }
+    return most(cell.get_u32(0), 96)
+}
+
+pub func float scale_at(x: int, y: int) {
+    return real(dpi_for(monitor_at(x, y))) / 96.0
+}
+
+func Option<Vec<int>> monitor_rect(monitor: int, at: int) {
+    info = CMemory::alloc(40)
+    defer { info.free() }
+    info.set_u32(0, 40)
+    if GetMonitorInfoW(monitor, info.address()) == 0 { return None }
+    return Some([info.get_i32(at), info.get_i32(at + 4), info.get_i32(at + 8), info.get_i32(at + 12)])
+}
+
+pub func Vec<int> work_at(x: int, y: int) {
+    return monitor_rect(monitor_at(x, y), 20) ?? [-1000000, -1000000, 1000000, 1000000]
+}
+
+/// The monitor of a window and its DPI.
+pub func Option<(Vec<int>, int)> screen_of(window: int) {
+    monitor = MonitorFromWindow(window, 2)
+    guard let Some(r) = monitor_rect(monitor, 4) else { return None }
+    return Some((r, dpi_for(monitor)))
+}
+
+pub func void pump() {
+    msg = CMemory::alloc(48)
+    defer { msg.free() }
+    while PeekMessageW(msg.address(), 0, 0, 0, 1) != 0 {
+        TranslateMessage(msg.address())
+        DispatchMessageW(msg.address())
+    }
+}
+
+/// A 32-bit top-down bitmap selected into its own memory DC.
+pub class Canvas {
+    dc: int
+    bitmap: int
+    previous: int
+    bits: int
+    w: int
+    h: int
+
+    pub static Option<Canvas> create(w: int, h: int) {
+        info = CMemory::alloc(40)
+        out = CMemory::alloc(8)
+        defer { info.free(); out.free() }
+        info.set_u32(0, 40)
+        info.set_i32(4, w)
+        info.set_i32(8, -h)
+        info.set_u16(12, 1)
+        info.set_u16(14, 32)
+        screen = GetDC(0)
+        dc = CreateCompatibleDC(screen)
+        bitmap = CreateDIBSection(screen, info.address(), 0, out.address(), 0, 0)
+        ReleaseDC(0, screen)
+        bits = out.get_ptr(0)
+        if dc == 0 || bitmap == 0 || bits == 0 {
+            if bitmap != 0 { DeleteObject(bitmap) }
+            if dc != 0 { DeleteDC(dc) }
+            return None
+        }
+        previous = SelectObject(dc, bitmap)
+        return Some(Canvas { dc: dc, bitmap: bitmap, previous: previous, bits: bits, w: w, h: h })
+    }
+
+    pub void close() {
+        SelectObject(self.dc, self.previous)
+        DeleteObject(self.bitmap)
+        DeleteDC(self.dc)
+    }
+}
+
+func int layer_window() {
+    kind = win32.wide("MoonFallAgentCursor")
+    defer { kind.free() }
+    instance = GetModuleHandleW(0)
+    if REGISTERED == 0 {
+        REGISTERED = 1
+        wc = CMemory::alloc(80)
+        wc.set_u32(0, 80)
+        wc.set_ptr(8, CLibrary::open_system("user32").symbol("DefWindowProcW"))
+        wc.set_i64(24, instance)
+        wc.set_ptr(64, kind.address())
+        RegisterClassExW(wc.address())
+        wc.free()
+    }
+    ex = 0x80000 | 0x20 | 0x80 | 0x08000000 | 0x8
+    return CreateWindowExW(ex, kind.address(), 0, 0x80000000, 0, 0, 1, 1, 0, 0, instance, 0)
+}
+
+pub class Surface {
+    window: int
+    canvas: Canvas
+    scratch: CMemory
+
+    pub static Option<Surface> create(w: int, h: int) {
+        guard let Some(canvas) = Canvas::create(w, h) else { return None }
+        window = layer_window()
+        if window == 0 {
+            canvas.close()
+            return None
+        }
+        return Some(Surface { window: window, canvas: canvas, scratch: CMemory::alloc(32) })
+    }
+
+    pub void present(x: int, y: int, alpha: float, drawn: bool) {
+        m = self.scratch
+        m.set_i32(0, x)
+        m.set_i32(4, y)
+        m.set_i32(8, self.canvas.w)
+        m.set_i32(12, self.canvas.h)
+        m.set_u8(26, rounded(unit(alpha) * 255.0))
+        m.set_u8(27, 1)
+        at = m.address()
+        if drawn {
+            UpdateLayeredWindow(self.window, 0, at, at + 8, self.canvas.dc, at + 16, 0, at + 24, 2)
+        } else {
+            UpdateLayeredWindow(self.window, 0, at, 0, 0, 0, 0, at + 24, 2)
+        }
+    }
+
+    pub void show() {
+        ShowWindow(self.window, 4)
+    }
+
+    pub void raise() {
+        SetWindowPos(self.window, -1, 0, 0, 0, 0, 0x13)
+    }
+
+    pub void exclude() {
+        SetWindowDisplayAffinity(self.window, 0x11)
+    }
+
+    pub void close() {
+        DestroyWindow(self.window)
+        self.canvas.close()
+        self.scratch.free()
+    }
+}
+
+/// A comment ready to be drawn.
+pub class Label {
+    font: int
+    wide: CMemory
+    w: int
+    h: int
+
+    pub static Option<Label> create(value: string, s: float, widest: int) {
+        face = win32.wide("Segoe UI")
+        defer { face.free() }
+        size = px(13.0, s)
+        font = CreateFontW(-size, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 4, 0, face.address())
+        if font == 0 { return None }
+        guard let Some(measure) = Canvas::create(1, 1) else {
+            DeleteObject(font)
+            return None
+        }
+        wide = win32.wide(value)
+        r = CMemory::alloc(16)
+        r.set_i32(8, widest)
+        old = SelectObject(measure.dc, font)
+        DrawTextW(measure.dc, wide.address(), -1, r.address(), 0x400 | 0x10 | 0x800)
+        SelectObject(measure.dc, old)
+        measure.close()
+        label = Label { font: font, wide: wide, w: r.get_i32(8), h: least(r.get_i32(12), size * 4) }
+        r.free()
+        return Some(label)
+    }
+
+    /// White glyphs on black at (x, y) on a sheet of w by h.
+    pub Option<Canvas> glyphs(w: int, h: int, x: int, y: int, tw: int, th: int) {
+        guard let Some(sheet) = Canvas::create(w, h) else { return None }
+        r = CMemory::alloc(16)
+        defer { r.free() }
+        r.set_i32(0, x)
+        r.set_i32(4, y)
+        r.set_i32(8, x + tw)
+        r.set_i32(12, y + th)
+        old = SelectObject(sheet.dc, self.font)
+        SetBkMode(sheet.dc, 1)
+        SetTextColor(sheet.dc, 0xFFFFFF)
+        DrawTextW(sheet.dc, self.wide.address(), -1, r.address(), 0x10 | 0x800 | 0x8000)
+        SelectObject(sheet.dc, old)
+        return Some(sheet)
+    }
+
+    pub void close() {
+        DeleteObject(self.font)
+        self.wide.free()
+    }
+}
+
+test "overlay helpers" {
+    assert px(13.0, 1.5) == 20
+    assert unit(2.0) == 1.0
+    c = Canvas::create(4, 4).unwrap()
+    assert c.bits != 0
+    c.close()
+    l = Label::create("Olá, mundo", 1.0, 250).unwrap()
+    assert l.w > 20 && l.h > 8
+    l.close()
+}

@@ -1,49 +1,60 @@
 // Check the release feed only on request. Never send account data.
+import { Fs, read_text_bounded } from @fs
+import { split, trim } from @std
 import js from @json
-import { HttpRequest } from @http
+import { HttpRequest, HttpResponse } from @http
+import { Buffer } from @buffer
+import { is_ascii_digit } from @ascii
+import { System } from @system
+import { Path } from @path
+import text from "./text.mika"
+import read from "./json_read.mika"
 
-pub const CURRENT_VERSION: str = "0.3.0"
-const LATEST_RELEASE_URL: str = "https://api.github.com/repos/liy77/moonfall/releases/latest"
+pub const CURRENT_VERSION: string = "0.3.0"
+const LATEST_RELEASE_URL: string = "https://api.github.com/repos/liy77/moonfall/releases/latest"
+const FAILED: string = "Não consegui verificar atualizações agora."
+const BODY_LIMIT: int = 262144
 
-func Option<int> component(text: str) {
-    if text.is_empty() { return None }
-    mut value = 0
-    for byte in text.bytes() {
-        if byte < 48 || byte > 57 { return None }
-        value = value * 10 + byte - 48
-        if value > 4294967295 { return None }
+func Option<int> component(value: string) {
+    if value.is_empty() { return None }
+    mut number = 0
+    for i in 0..value.byte_len() {
+        byte = value.byte_at(i)
+        if !is_ascii_digit(byte) { return None }
+        number = number * 10 + byte - 48
+        if number > 4294967295 { return None }
     }
-    return Some(value)
+    return Some(number)
 }
 
 pub class Version {
-    major: int
-    minor: int
-    patch: int
+    pub major: int
+    pub minor: int
+    pub patch: int
 
-    pub static Option<Version> parse(raw: str) {
-        mut s = raw.trim()
-        while s.starts_with("v") || s.starts_with("V") { s = s.slice(1, s.len()) }
-        core = s.split("-")[0].split("+")[0]
-        parts = core.split(".")
-        major = component(parts[0])?
-        minor = component(parts.get(1).unwrap_or("0"))?
-        patch = component(parts.get(2).unwrap_or("0"))?
+    pub static Option<Version> parse(raw: string) {
+        mut s = trim(raw)
+        while s.starts_with("v") || s.starts_with("V") { s = text.rest(s, 1) }
+        core = split(split(s, "-")[0], "+")[0]
+        parts = split(core, ".")
+        guard let Some(major) = component(parts[0]) else { return None }
+        guard let Some(minor) = component(text.item(parts, 1, "0")) else { return None }
+        guard let Some(patch) = component(text.item(parts, 2, "0")) else { return None }
         return Some(Version { major: major, minor: minor, patch: patch })
     }
 }
 
 pub class Release {
-    version: Version
-    tag: str
-    url: str
+    pub version: Version
+    pub tag: string
+    pub url: string
 }
 
-pub func Option<Release> parse_release_json(body: str) {
-    data = js::parse(body)
-    tag = data["tag_name"].as_str()?.trim()
-    version = Version::parse(tag)?
-    mut url = data["html_url"].str_or("")
+pub func Option<Release> parse_release_json(body: string) {
+    data = js.parse(body)
+    tag = trim(read.text_or(js.at(data, "tag_name"), ""))
+    guard let Some(version) = Version::parse(tag) else { return None }
+    mut url = read.text_or(js.at(data, "html_url"), "")
     if !url.starts_with("https://") { url = "https://github.com/liy77/moonfall/releases" }
     return Some(Release { version: version, tag: tag, url: url })
 }
@@ -57,37 +68,104 @@ pub func bool is_newer(candidate: Version) {
     return false
 }
 
-pub func Result<Option<Release>, str> check_latest() {
+/// `Buffer.to_string()` decodes at most 64 KiB, so decode in pieces cut between characters.
+func string decode_body(data: Buffer, size: int) {
+    mut out = ""
+    mut start = 0
+    while start < size {
+        mut end = start + 65536
+        if end >= size {
+            end = size
+        } else {
+            while end > start && (data.get(end) & 192) == 128 { end -= 1 }
+        }
+        piece = data.slice(start, end)
+        out += piece.to_string()
+        piece.free()
+        start = end
+    }
+    return out
+}
+
+func Option<string> body_of(reply: HttpResponse) {
+    size = reply.body_length()
+    if size <= 0 || size > BODY_LIMIT { return None }
+    data = Buffer::alloc(size)
+    if !data.valid() { return None }
+    mut used = 0
+    mut count = 1
+    while used < size && count > 0 {
+        chunk = Buffer::alloc(size - used)
+        if !chunk.valid() { break }
+        count = reply.read_into(chunk)
+        if count > 0 {
+            chunk.copy_to(data, used, 0, count)
+            used += count
+        }
+        chunk.free()
+    }
+    mut body: Option<string> = None
+    if used == size && data.is_utf8() { body = Some(decode_body(data, size)) }
+    data.free()
+    return body
+}
+
+pub func Result<Option<Release>, string> check_latest() {
     request = HttpRequest::get(LATEST_RELEASE_URL)
-    request.header("Accept", "application/vnd.github+json")
-    request.header("User-Agent", "MoonFall")
-    request.timeout(10000)
+    if !request.valid() { return Err(FAILED) }
+    if request.header("Accept", "application/vnd.github+json") != 0
+        || request.header("User-Agent", "MoonFall") != 0
+        || request.timeout(10000) != 0
+        || request.limit(BODY_LIMIT) != 0
+    {
+        request.close()
+        return Err(FAILED)
+    }
     reply = request.send()
-    if !reply.ok() { return Err("Não consegui verificar atualizações agora.") }
-    if let Some(release) = parse_release_json(reply.text()) {
+    request.close()
+    if !reply.valid() { return Err(FAILED) }
+    mut body: Option<string> = None
+    if reply.ok() { body = body_of(reply) }
+    reply.close()
+    guard let Some(contents) = body else { return Err(FAILED) }
+    if let Some(release) = parse_release_json(contents) {
         if is_newer(release.version) { return Ok(Some(release)) }
     }
     return Ok(None)
 }
 
 test "version parsing and ordering" {
-    assert_eq(Version::parse("v1.2.3"), Some(Version { major: 1, minor: 2, patch: 3 }))
-    assert_eq(Version::parse("0.2.0-beta.1"), Some(Version { major: 0, minor: 2, patch: 0 }))
-    assert(is_newer(Version::parse("99").unwrap()))
-    assert(!is_newer(Version::parse("0.2.9").unwrap()))
-    assert(Version::parse("4294967296").is_none())
+    assert Version::parse("v1.2.3") == Some(Version { major: 1, minor: 2, patch: 3 })
+    assert Version::parse("0.2.0-beta.1") == Some(Version { major: 0, minor: 2, patch: 0 })
+    assert is_newer(Version::parse("99").unwrap())
+    assert !is_newer(Version::parse("0.2.9").unwrap())
+    assert match Version::parse("4294967296") { Some(_) => false, None => true }
 }
 
 test "release JSON and fallback link" {
     release = parse_release_json("{\"tag_name\":\"v0.4.1\",\"html_url\":\"https://github.com/liy77/moonfall/releases/tag/v0.4.1\"}").unwrap()
-    assert_eq(release.version, Version { major: 0, minor: 4, patch: 1 })
-    assert_eq(release.tag, "v0.4.1")
-    assert(release.url.starts_with("https://github.com/"))
-    assert_eq(parse_release_json("{\"tag_name\":\"1\"}").unwrap().url, "https://github.com/liy77/moonfall/releases")
+    assert release.version == Version { major: 0, minor: 4, patch: 1 }
+    assert release.tag == "v0.4.1"
+    assert release.url.starts_with("https://github.com/")
+    assert parse_release_json("{\"tag_name\":\"1\"}").unwrap().url == "https://github.com/liy77/moonfall/releases"
+}
+
+test "large bodies decode across character boundaries" {
+    data = Buffer::alloc(70001)
+    data.fill(97)
+    data.write("é", 65535)
+    decoded = decode_body(data, 70001)
+    data.free()
+    assert decoded.byte_len() == 70001
+    assert decoded.slice(65535, 65537) == "é"
 }
 
 test "one version everywhere" {
-    for file in [include_str!("../../properties.kson"), include_str!("../../app/moonfall.rc"), include_str!("../../ui/tabs/tab_07_connections.mui")] {
-        assert(file.contains(CURRENT_VERSION))
+    mut dir = System::current_directory()
+    while !dir.is_empty() && !Fs::stat(Path::join(dir, "properties.kson")).is_file() {
+        dir = Path::parent(dir)
+    }
+    for file in ["properties.kson", "app/moonfall.rc", "ui/tabs/tab_07_connections.mui"] {
+        assert read_text_bounded(Path::join(dir, file), 1048576).unwrap().contains(CURRENT_VERSION)
     }
 }

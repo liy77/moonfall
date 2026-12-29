@@ -1,0 +1,51 @@
+// What the listeners and the agent tell each other about the current turn.
+import { Spoken } from "./called.mika"
+
+mut REQUEST: Option<string> = None
+mut HEARD: Option<Spoken> = None
+static mut READY: int = 0
+
+/// Hands a typed or spoken request to the agent (from the pill).
+pub func void submit(value: string) {
+    REQUEST = Some(value)
+}
+
+pub func Option<string> take_request() {
+    out = REQUEST
+    REQUEST = None
+    return out
+}
+
+/// What the person said while a turn runs (from the listener's thread).
+pub func void heard_during_turn(spoken: Spoken) {
+    if let Some(Spoken::Stop) = HEARD { return }
+    HEARD = Some(spoken)
+}
+
+pub func Option<Spoken> take_heard() {
+    out = HEARD
+    HEARD = None
+    return out
+}
+
+/// Luna started to listen: the agent may open its connections ahead of the request.
+pub func void get_ready() {
+    READY = 1
+}
+
+pub func bool take_ready() {
+    asked = READY == 1
+    READY = 0
+    return asked
+}
+
+test "a stop outranks a correction" {
+    heard_during_turn(Spoken::Stop)
+    heard_during_turn(Spoken::Correct("não"))
+    assert take_heard() == Some(Spoken::Stop)
+    assert take_heard().is_none()
+    submit("oi")
+    assert take_request() == Some("oi")
+    get_ready()
+    assert take_ready() && !take_ready()
+}

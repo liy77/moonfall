@@ -1,0 +1,25 @@
+// A picture ready to be sent to a model.
+pub class Picture {
+    base64: string
+    width: int
+    height: int
+    origin: (int, int)
+    scale: float
+
+    /// A pixel of the picture as a screen point, or None outside it.
+    pub Option<(int, int)> to_screen(x: float, y: float) {
+        w = self.width as f64
+        h = self.height as f64
+        if x < 0.0 || x > w || y < 0.0 || y > h { return None }
+        dx = (x * self.scale).round() as int
+        dy = (y * self.scale).round() as int
+        return Some((self.origin.0 + dx, self.origin.1 + dy))
+    }
+
+    /// A box in picture fractions as the screen point at its centre.
+    pub Option<(int, int)> box_center(left: float, top: float, right: float, bottom: float) {
+        w = self.width as f64
+        h = self.height as f64
+        return self.to_screen((left + right) / 2.0 * w, (top + bottom) / 2.0 * h)
+    }
+}

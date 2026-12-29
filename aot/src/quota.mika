@@ -1,0 +1,384 @@
+// Quotas are snapshots, never an estimate of a monthly subscription.
+// Keep rate headers in memory only. Never forward a key to a custom URL.
+import js from @json
+import { join, split_once, to_float, to_int, trim } from @std
+import { cred_delete, cred_read, cred_write } from "./credentials.mika"
+import decision from "./decision.mika"
+import i18n from "./i18n.mika"
+import llm from "./llm.mika"
+import models from "./models.mika"
+import { Fields, fields, parsed, float_of } from "./obj.mika"
+import read from "./json_read.mika"
+import roster from "./roster.mika"
+import txt from "./text.mika"
+import util from "./util.mika"
+import web from "./web.mika"
+import { Signals } from "./word_signals.mika"
+import work from "./work.mika"
+
+class Reading {
+    label: string
+    percent: int
+}
+
+func Reading note(label: string) {
+    return Reading { label: label, percent: -1 }
+}
+
+func int rounded(value: float) {
+    shifted = value < 0.0 ? value - 0.5 : value + 0.5
+    return shifted as int
+}
+
+func string money(value: float) {
+    n = rounded((value < 0.0 ? 0.0 - value : value) * 100.0)
+    sign = value < 0.0 && n > 0 ? "-" : ""
+    return "${sign}${n / 100}.${util.padded(n % 100, 2)}"
+}
+
+func string plain_number(value: float) {
+    whole = value as int
+    if (whole as f64) == value { return "${whole}" }
+    return "${value}"
+}
+
+func bool finite(value: float) {
+    return value > -1.0e300 && value < 1.0e300
+}
+
+func Reading ratio(left: float, total: float, unit: string) {
+    if !finite(total) || total <= 0.0 || !(left >= 0.0 && left <= total) {
+        return note("O provedor não informou uma cota válida.")
+    }
+    percent = rounded(100.0 * (left / total))
+    return Reading { label: "${percent}% disponíveis  ·  ${plain_number(left)} de ${plain_number(total)} ${unit}", percent: percent }
+}
+
+func float real(n: int) {
+    return n as f64
+}
+
+pub class Usage {
+    provider: string
+    model: string
+    detail: string
+    remaining: int
+}
+
+pub func Vec<Usage> summary() {
+    mut rows: Vec<Usage> = []
+    for entry in roster.text_chain() {
+        host = llm.service_host(entry.0)
+        name = entry.1
+        model = models.choice(name).0
+        mut snapshot = note("Limites não informados pelo provedor")
+        if txt.contains(["api.deepseek.com", "openrouter.ai", "api.moonshot.ai", "api.cursor.sh", "api.quebragalho.dev"], host) {
+            snapshot = fetch(host)
+        } else if host.starts_with("local.") {
+            snapshot = note("Servidor local")
+        } else if let Some(r) = llm.rate_of(host, model) {
+            snapshot = ratio(real(r.0), real(r.1), i18n.tr("requisições"))
+        }
+        rows.push(Usage {
+            provider: name, model: model.is_empty() ? i18n.tr("Padrão") : model,
+            detail: i18n.tr(snapshot.label), remaining: snapshot.percent
+        })
+    }
+    return rows
+}
+
+/// The summary as JSON, for a background job.
+pub func Result<string, string> summary_job() {
+    mut rows: Vec<json> = []
+    for u in summary() {
+        rows.push(json { "provider": u.provider, "model": u.model, "detail": u.detail, "remaining": u.remaining })
+    }
+    return Ok(js.stringify(json { "rows": rows }))
+}
+
+pub func Vec<Usage> usage_of(encoded: string) {
+    mut out: Vec<Usage> = []
+    for r in parsed(encoded).list("rows") {
+        f = fields(r)
+        out.push(Usage { provider: f.str_of("provider"), model: f.str_of("model"), detail: f.str_of("detail"), remaining: f.num("remaining", -1) })
+    }
+    return out
+}
+
+func Option<float> number_in(value: string) {
+    if value.is_empty() { return None }
+    guard let Some(parsed_value) = to_float(value) else { return None }
+    n = parsed_value as f64
+    if !finite(n) { return None }
+    return Some(n)
+}
+
+func Option<float> amount(v: json) {
+    if read.is_text(v) { return number_in(js.at_str(v, "")) }
+    guard let Some(n) = float_of(v) else { return None }
+    if !finite(n) { return None }
+    return Some(n)
+}
+
+func Option<float> at_amount(f: Fields, key: string) {
+    return amount(f.inner(key).data)
+}
+
+func Reading plan(v: Fields) {
+    if let Some(left) = at_amount(v, "remaining") {
+        if let Some(total) = at_amount(v, "limit") {
+            if total > 0.0 && left >= 0.0 && left <= total {
+                pct = rounded(100.0 * left / total)
+                return Reading { percent: pct, label: "Plano Cursor · ${pct}% disponíveis · US$ ${money(left / 100.0)} de US$ ${money(total / 100.0)} · separado da API xAI" }
+            }
+        }
+    }
+    if let Some(used) = at_amount(v, "totalPercentUsed") {
+        if used >= 0.0 && used <= 100.0 {
+            pct = rounded(100.0 - used)
+            return Reading { percent: pct, label: "Plano Cursor · ${pct}% disponíveis · separado da API xAI" }
+        }
+    }
+    return note("O plano Cursor não informou uma cota. Consulte os créditos da API no console xAI.")
+}
+
+func Option<Reading> cursor_usage() {
+    // Existing MoonFall account login only. Never send an inference key to Cursor.
+    guard let Some(token) = cred_read("api.cursor.sh") else { return None }
+    if token.is_empty() || token.starts_with("xai-") { return None }
+    request = web.post_json("https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
+        ["Authorization: Bearer ${token}", "Connect-Protocol-Version: 1"], "{}", 6)
+    request.redirects(0)
+    reply = web.fetch(request)
+    if reply.0 != 200 || !js.is_valid(reply.1) { return None }
+    return Some(plan(parsed(reply.1).inner("planUsage")))
+}
+
+// The xAI management key authenticates only the fixed, read-only billing
+// call. It must never be used as the API key for generation or Cursor.
+const BILLING: string = "management-api.x.ai.moonfall-billing"
+
+func bool team_id(id: string) {
+    if id.is_empty() || id.byte_len() > 80 { return false }
+    for i in 0..id.byte_len() {
+        c = id.byte_at(i)
+        ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95
+        if !ok { return false }
+    }
+    return true
+}
+
+func Option<Reading> prepaid() {
+    guard let Some(saved) = cred_read(BILLING) else { return None }
+    guard let Some(pair) = split_once(saved, "\n") else { return None }
+    team = pair.0
+    key = pair.1
+    if !team_id(team) || key.is_empty() || util.has_space(key) { return None }
+    request = web.get("https://management-api.x.ai/v1/billing/teams/${team}/prepaid/balance", ["Authorization: Bearer ${key}"], 6)
+    request.redirects(0)
+    reply = web.fetch(request)
+    if reply.0 != 200 { return Some(note("Não consegui ler os créditos xAI. Confira a equipe e a permissão de leitura de saldo.")) }
+    if !js.is_valid(reply.1) { return None }
+    return Some(reading_of(BILLING, parsed(reply.1)))
+}
+
+func float positive(value: float) {
+    return value > 0.0 ? value : 0.0
+}
+
+func Reading reading_of(host: string, data: Fields) {
+    if host == "api.elevenlabs.io" {
+        if let Some(used) = at_amount(data, "character_count") {
+            if let Some(limit) = at_amount(data, "character_limit") { return ratio(positive(limit - used), limit, "caracteres") }
+        }
+    }
+    if host == BILLING {
+        // The billing ledger records purchases as negative USD cents.
+        if let Some(cents) = at_amount(data.inner("total"), "val") {
+            return note("Saldo pré-pago da API xAI · US$ ${money(positive((0.0 - cents) / 100.0))}")
+        }
+    }
+    if host == "api.moonshot.ai" {
+        if let Some(credit) = at_amount(data.inner("data"), "available_balance") {
+            return note("Saldo disponível · US$ ${money(credit)}")
+        }
+    }
+    if host == "api.quebragalho.dev" {
+        d = data.holds("data") ? data.inner("data") : data
+        balance = d.inner("balance")
+        record = js.is_object(balance.data) ? balance : d
+        if let Some(base) = at_amount(record, "default") {
+            if let Some(bonus) = at_amount(record, "bonus") {
+                return note("Saldo recarregado · ${money(base)}     Bônus · ${money(bonus)}")
+            }
+        }
+        mut credit = amount(balance.data)
+        if credit.is_none() { credit = at_amount(record, "available") }
+        if let Some(c) = credit { return note("Saldo disponível · ${money(c)}") }
+    }
+    if host == "openrouter.ai" {
+        d = data.inner("data")
+        if let Some(left) = d.real("limit_remaining") {
+            if let Some(total) = d.real("limit") { return ratio(left, total, "créditos da chave") }
+        }
+        if d.null_at("limit") && !d.real("usage").is_none() { return note("Chave sem teto de gastos definido.") }
+    }
+    if host == "api.deepseek.com" {
+        mut parts: Vec<string> = []
+        for item in data.list("balance_infos") {
+            f = fields(item)
+            code = f.str_of("currency")
+            if code == "CNY" || code == "USD" {
+                if let Some(n) = number_in(f.str_of("total_balance")) { parts.push("${code} ${money(n)}") }
+            }
+        }
+        if !parts.is_empty() { return note("Saldo disponível  ·  " + join(parts, "  ·  ")) }
+    }
+    return note("A resposta não inclui uma cota.")
+}
+
+func Reading fetch(host: string) {
+    if host == "api.cursor.sh" {
+        if let Some(credit) = prepaid() { return credit }
+        if let Some(snapshot) = cursor_usage() { return snapshot }
+    }
+    url = match host {
+        "api.elevenlabs.io" => "https://api.elevenlabs.io/v1/user/subscription",
+        "api.moonshot.ai" => "https://api.moonshot.ai/v1/users/me/balance",
+        "api.quebragalho.dev" => "https://api.quebragalho.dev/v1/balance",
+        "openrouter.ai" => "https://openrouter.ai/api/v1/key",
+        "api.deepseek.com" => "https://api.deepseek.com/user/balance",
+        _ => "",
+    }
+    if !url.is_empty() {
+        key = trim(cred_read(host) ?? "")
+        if key.is_empty() { return note("Salve a chave deste provedor para consultar.") }
+        header = host == "api.elevenlabs.io" ? "xi-api-key: ${key}" : "Authorization: Bearer ${key}"
+        request = web.get(url, [header], 8)
+        request.redirects(0)
+        reply = web.fetch(request)
+        if reply.0 != 200 { return note("Não foi possível consultar. Confira a conexão e a chave.") }
+        if js.is_valid(reply.1) { return reading_of(host, parsed(reply.1)) }
+        return note("Resposta do provedor indisponível.")
+    }
+    if let Some(r) = llm.latest_rate(host) {
+        return ratio(real(r.0), real(r.1), "requisições  ·  há ${r.2} s")
+    }
+    if host == "jev.dev" {
+        // A response from the user's normal Jev traffic can establish that credit ran
+        // out. A successful call alone cannot establish an amount or percentage.
+        return note(match decision.jev_status() {
+            402 => "Jev · última chamada recusada por falta de créditos. Confira o saldo na TypeSafe.",
+            200 => "Jev · última chamada aceita. Consulte o saldo em TypeSafe › Billing.",
+            _ => "Jev · a chave comum não informa o saldo. Consulte TypeSafe › Billing.",
+        })
+    }
+    return note(match host {
+        "api.cursor.sh" => "Plano Cursor indisponível. Os créditos da API xAI ficam em console.x.ai › Billing.",
+        "generativelanguage.googleapis.com" => "Veja os limites deste projeto no Google AI Studio.",
+        "opencode.ai" => "Consulte os créditos do workspace no painel OpenCode.",
+        "chatgpt.com" | "claude.ai" => "Consulte o uso da assinatura nas configurações da sua conta.",
+        "api.cartesia.ai" => "Veja os créditos no painel Cartesia. A rota de saldo exige uma chave de administrador.",
+        "api.fireworks.ai" => "Consulte o consumo no painel Usage da Fireworks.",
+        "local.ollama" | "local.lmstudio" => "Servidor local  ·  sem cota de API do MoonFall.",
+        "api.openai.com" | "api.anthropic.com" | "api.groq.com" => "Aguardando uma resposta com os limites de requisições.",
+        _ => "Cota não informada. Consulte o painel do provedor.",
+    })
+}
+
+pub func Result<string, string> fetch_job(host: string) {
+    r = fetch(host)
+    return Ok("${r.percent}\n${r.label}")
+}
+
+pub class Panel {
+    current: string
+    pending: int
+
+    Panel() {
+        self.current = ""
+        self.pending = 0
+    }
+
+    void drop(mut self) {
+        if self.pending != 0 { work.close(self.pending) }
+        self.pending = 0
+    }
+
+    pub void tick(mut self, b: Signals) {
+        if b.get_i32("screen") != 1 || b.get_i32("editing") == 0 || b.get_i32("tab") != 0 {
+            self.drop()
+            self.current = ""
+            if b.get_i32("quotaRefresh") != 0 { b.set_i32("quotaRefresh", 0) }
+            return
+        }
+        action = b.get_i32("billingAction")
+        if action != 0 {
+            b.set_i32("billingAction", 0)
+            if b.get("editHost") == "api.cursor.sh" && b.get_i32("billingOpen") == 1 {
+                if action == 1 {
+                    team = trim(b.get("billingTeam"))
+                    key = trim(b.get("billingKey"))
+                    if !team_id(team) || key.is_empty() || util.has_space(key) {
+                        b.set("billingNote", "Informe o ID da equipe e a chave de gerenciamento.")
+                        return
+                    }
+                    if !cred_write(BILLING, "${team}\n${key}") {
+                        b.set("billingNote", "Não foi possível salvar a chave.")
+                        return
+                    }
+                } else if action == 2 {
+                    cred_delete(BILLING)
+                }
+                self.drop()
+                b.set_i32("quotaRefresh", 1)
+            }
+            b.set_i32("billingOpen", 0)
+            b.set("billingKey", "")
+            b.set("billingTeam", "")
+            b.set("billingNote", "")
+        }
+        host = trim(b.get("editHost"))
+        if host != self.current || (b.get_i32("quotaRefresh") == 1 && self.pending == 0) {
+            // Replacing the slot prevents a slow previous provider from updating this one.
+            self.current = host
+            b.set_i32("quotaRefresh", 0)
+            b.set_i32("quotaPct", -1)
+            b.set("quotaLabel", "Consultando…")
+            self.drop()
+            self.pending = work.later("quota", [host])
+        }
+        if let Some(done) = work.take(self.pending) {
+            self.pending = 0
+            if let Ok(value) = done {
+                if let Some(pair) = split_once(value, "\n") {
+                    b.set("quotaLabel", pair.1)
+                    b.set_i32("quotaPct", to_int(pair.0) ?? -1)
+                }
+            }
+        }
+    }
+}
+
+test "quota_snapshots_are_not_interchangeable" {
+    assert !team_id("../team")
+    assert team_id("team_3-u")
+    assert reading_of(BILLING, fields(json { "total": { "val": "-1234" } })).label.contains("12.34")
+    p = plan(fields(json { "remaining": 2500, "limit": 10000 }))
+    assert p.percent == 25
+    assert p.label.contains("25.00"), p.label
+    assert plan(fields(json { "totalPercentUsed": 32 })).percent == 68
+    assert plan(fields(json {})).percent == -1
+    assert reading_of("api.moonshot.ai", fields(json { "data": { "available_balance": "1.25" } })).label.contains("1.25")
+    assert reading_of("api.quebragalho.dev", fields(json { "default": 5, "bonus": 7 })).label.contains("7.00")
+}
+
+test "remaining_uses_only_valid_denominators" {
+    assert ratio(0.0, 20.0, "").percent == 0
+    assert ratio(20.0, 0.0, "").percent == -1
+    assert ratio(21.0, 20.0, "").percent == -1
+    assert ratio(6.0, 8.0, "x").label.contains("6 de 8 x")
+    assert reading_of("openrouter.ai", fields(json { "data": { "limit": 8, "limit_remaining": 6 } })).percent == 75
+    r = reading_of("api.deepseek.com", fields(json { "balance_infos": [{ "currency": "USD", "total_balance": "12.50" }] }))
+    assert r.percent == -1 && r.label.contains("12.50")
+}

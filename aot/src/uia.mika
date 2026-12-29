@@ -1,0 +1,856 @@
+// Windows accessibility for the agent: reads the window in front through UI Automation and
+// acts on it with UIA patterns and synthetic input.
+import { CMemory } from @c
+import { Path } from @path
+import { split, to_int, trim } from @std
+import { System } from @system
+import { mono_ms, sleep_ms } from @time
+import com from "./com.mika"
+import cursor from "./cursor.mika"
+import o from "./overlay.mika"
+import { Element, Snapshot, Target } from "./planner.mika"
+import util from "./util.mika"
+import win32 from "./win32.mika"
+import work from "./work.mika"
+
+#[link(name = "user32")]
+extern "system" {
+    func isize GetDesktopWindow();
+    func i32 SetForegroundWindow(window: isize);
+    func isize GetAncestor(window: isize, flags: u32);
+    func i32 IsWindowVisible(window: isize);
+    func i32 IsIconic(window: isize);
+    func i32 ShowWindow(window: isize, cmd: i32);
+    func i32 SetWindowPos(window: isize, after: isize, x: i32, y: i32, w: i32, h: i32, flags: u32);
+    func i32 SetCursorPos(x: i32, y: i32);
+    func i32 GetSystemMetrics(index: i32);
+    func isize SetThreadDpiAwarenessContext(context: isize);
+    func u32 SendInput(count: u32, inputs: *const void, size: i32);
+    func u32 GetDoubleClickTime();
+    func u32 MapVirtualKeyW(code: u32, kind: u32);
+    func i32 GetClientRect(window: isize, rect: *mut i32);
+    func i32 ClientToScreen(window: isize, point: *mut i32);
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    func isize OpenProcess(access: u32, inherit: i32, id: u32);
+    func i32 QueryFullProcessImageNameW(process: isize, flags: u32, name: *mut u16, size: *mut u32);
+    func i32 CloseHandle(handle: isize);
+}
+
+const MAX_RAW: int = 4000
+const MAX_KEPT: int = 900
+
+pub func void init_thread() {
+    com.init()
+    SetThreadDpiAwarenessContext(cursor.PER_MONITOR_AWARE_V2)
+}
+
+pub func int foreground() {
+    return win32.foreground()
+}
+
+pub func int desktop() {
+    return GetDesktopWindow()
+}
+
+pub func int own_process() {
+    return System::process_id()
+}
+
+pub func int window_process(window: int) {
+    return win32.process_of(window)
+}
+
+pub func int root(window: int) {
+    r = GetAncestor(window, 2)
+    return r == 0 ? window : r
+}
+
+pub func bool is_window(window: int) {
+    return win32.alive(window) && IsWindowVisible(window) != 0
+}
+
+pub func string window_title(window: int) {
+    return win32.title_of(window)
+}
+
+/// Executable name in lower case without ".exe".
+pub func string process_name(id: int) {
+    handle = OpenProcess(0x1000, 0, id)
+    if handle == 0 { return "" }
+    defer { CloseHandle(handle) }
+    name = CMemory::alloc(2048)
+    size = CMemory::alloc(4)
+    defer { name.free(); size.free() }
+    size.set_u32(0, 1024)
+    if QueryFullProcessImageNameW(handle, 0, name.address(), size.address()) == 0 { return "" }
+    file = Path::file_name(name.get_utf16(0, size.get_u32(0))).to_lowercase()
+    if file.ends_with(".exe") { return file.slice(0, file.byte_len() - 4) }
+    return file
+}
+
+pub func bool escape_pressed() {
+    return win32.key_down(0x1b)
+}
+
+func string role(control: int) {
+    roles = ["button", "calendar", "checkbox", "comboBox", "textField", "link", "image", "listItem", "list", "menu",
+        "menuBar", "menuItem", "progressIndicator", "radio", "scrollBar", "slider", "spinner", "statusBar", "tabGroup", "tab",
+        "staticText", "toolbar", "tooltip", "outline", "treeItem", "group", "group", "thumb", "table", "row",
+        "document", "button", "window", "group", "header", "cell", "table", "titleBar", "separator", "group", "toolbar"]
+    i = control - 50000
+    if i < 0 || i >= roles.len() { return "group" }
+    return roles[i]
+}
+
+func bool structural(r: string) {
+    return util.index_of(["group", "window", "titleBar", "separator", "thumb", "scrollBar", "header", "list", "outline", "table", "menuBar", "toolbar", "tabGroup", "statusBar", "progressIndicator", "image", "tooltip"], r) >= 0
+}
+
+func int kind_is(automation: int, control: int) {
+    v = CMemory::alloc(24)
+    defer { v.free() }
+    v.set_u16(0, 3)
+    v.set_i32(8, control)
+    return com.get2(automation, 23, 30003, v.address())
+}
+
+func int both(automation: int, index: int, a: int, b: int) {
+    out = com.get2(automation, index, a, b)
+    com.release(a)
+    com.release(b)
+    return out
+}
+
+/// Controls without the nameless frames, pictures and lines.
+func int named_or_useful(automation: int) {
+    silent = [50026, 50033, 50025, 50020, 50006, 50038, 50027, 50021]
+    mut kinds = kind_is(automation, silent[0])
+    for i in 1..silent.len() { kinds = both(automation, 28, kinds, kind_is(automation, silent[i])) }
+    v = CMemory::alloc(24)
+    defer { v.free() }
+    v.set_u16(0, 8)
+    nameless = com.get2(automation, 23, 30005, v.address())
+    empty = both(automation, 25, nameless, kinds)
+    useful = com.get1(automation, 31, empty)
+    com.release(empty)
+    return both(automation, 25, com.get(automation, 18), useful)
+}
+
+func int pattern(el: int, id: int, iid: string) {
+    g = com.guid(iid)
+    defer { g.free() }
+    return com.get2(el, 14, id, g.address())
+}
+
+pub class Observer {
+    automation: int
+    cache: int
+    condition: int
+
+    pub static Result<Observer, string> open() {
+        automation = com.create("ff48dba460ef4201aa8754103eef594e", "30cbe57dd9d0452aab137ac5ac4825ee")
+        if automation == 0 { return Err("UI Automation indisponível") }
+        cache = com.get(automation, 20)
+        props = [30005, 30003, 30001, 30010, 30008, 30022, 30019, 30045, 30046, 30031, 30041, 30028, 30043, 30036, 30079, 30086]
+        for p in props { _ok = com.call1(cache, 3, p) }
+        condition = named_or_useful(automation)
+        if cache == 0 || condition == 0 { return Err("UI Automation indisponível") }
+        return Ok(Observer { automation: automation, cache: cache, condition: condition })
+    }
+
+    pub void close() {
+        com.release(self.condition)
+        com.release(self.cache)
+        com.release(self.automation)
+    }
+
+    /// The text of the page or document in a window.
+    pub Option<string> page(window: int, most: int) {
+        top = com.get1(self.automation, 6, root(window))
+        if top == 0 { return None }
+        defer { com.release(top) }
+        document = kind_is(self.automation, 50030)
+        defer { com.release(document) }
+        found = com.get2(top, 5, 4, document)
+        if found == 0 { return None }
+        defer { com.release(found) }
+        reader = pattern(found, 10014, "32eba289358342c99c593b6d9a1e9b6a")
+        if reader == 0 { return None }
+        defer { com.release(reader) }
+        range = com.get(reader, 7)
+        if range == 0 { return None }
+        defer { com.release(range) }
+        value = com.text1(range, 12, most)
+        if trim(value).is_empty() { return None }
+        return Some(value)
+    }
+
+    pub Result<Live, string> observe(given: int) {
+        window = root(given)
+        mut snapshot = Snapshot::zero()
+        snapshot.app = process_name(window_process(window))
+        snapshot.window = window_title(window)
+        mut texts: Vec<(string, bool)> = [(snapshot.window, false)]
+        mut elements: Vec<int> = []
+        frame = win32.frame_of(window)
+        top = com.get1(self.automation, 6, window)
+        if top == 0 { return Err("Não consegui ler essa janela.") }
+        defer { com.release(top) }
+        all = com.get3(top, 8, 4, self.condition, self.cache)
+        if all == 0 { return Err("Não consegui ler essa janela.") }
+        defer { com.release(all) }
+        count = com.number(all, 3) ?? 0
+        snapshot.truncated = count > MAX_RAW
+        v = CMemory::alloc(24)
+        defer { v.free() }
+        for i in 0..o.least(count, MAX_RAW) {
+            el = com.get1(all, 4, i)
+            if el == 0 { continue }
+            r = role(com.number(el, 53) ?? 50025)
+            name = com.text(el, 55)
+            rect = com.rect(el, 75) ?? (0, 0, 0, 0)
+            empty = rect.2 - rect.0 <= 1 || rect.3 - rect.1 <= 1
+            offscreen = com.flag(el, 70, false)
+            outside = rect.2 < frame[0] || rect.0 > frame[2] || rect.3 < frame[1] || rect.1 > frame[3]
+            password = com.flag(el, 67, false)
+            available = cached_flag(el, 30043, v)
+            read_only = cached_flag(el, 30046, v)
+            mut value: Option<string> = None
+            if available && !password {
+                _ok = com.call2(el, 12, 30045, v.address())
+                value = com.variant_text(v)
+                com.clear(v)
+            }
+            hidden = empty || offscreen || outside
+            named = !trim(name).is_empty()
+            if named { texts.push((name, hidden)) }
+            if let Some(shown) = value {
+                if r != "textField" && !trim(shown).is_empty() { texts.push((shown, hidden)) }
+            }
+            if empty || (!named && (structural(r) || r == "staticText")) {
+                com.release(el)
+                continue
+            }
+            if elements.len() >= MAX_KEPT {
+                snapshot.truncated = true
+                com.release(el)
+                continue
+            }
+            mut actions: Vec<string> = []
+            if cached_flag(el, 30031, v) { actions.push("press") }
+            if cached_flag(el, 30041, v) { actions.push("toggle") }
+            if cached_flag(el, 30028, v) { actions.push("expand") }
+            if cached_flag(el, 30036, v) { actions.push("select") }
+            if available && !read_only { actions.push("set-value") }
+            mut selected = cached_flag(el, 30079, v)
+            if !selected {
+                _ok = com.call2(el, 12, 30086, v.address())
+                selected = com.variant_int(v) == 1
+                com.clear(v)
+            }
+            snapshot.elements.push(Element {
+                role: r,
+                name: name,
+                value: value,
+                enabled: com.flag(el, 60, true),
+                focused: com.flag(el, 58, false),
+                selected: selected,
+                offscreen: offscreen || outside,
+                password: password,
+                actions: actions,
+                rect: rect,
+            })
+            elements.push(el)
+        }
+        return Ok(Live { snapshot: snapshot, hwnd: window, elements: elements, texts: texts })
+    }
+
+    pub Option<UnderPoint> element_at(x: int, y: int) {
+        el = com.get1(self.automation, 7, (x & 0xFFFFFFFF) | ((y & 0xFFFFFFFF) << 32))
+        if el == 0 { return None }
+        defer { com.release(el) }
+        mut r = role(com.number(el, 21) ?? 50025)
+        mut name = com.text(el, 23)
+        if r == "staticText" || r == "image" || r == "group" {
+            walker = com.get(self.automation, 14)
+            if walker != 0 {
+                mut current = el
+                for _ in 0..3 {
+                    parent = com.get1(walker, 3, current)
+                    if current != el { com.release(current) }
+                    current = parent
+                    if parent == 0 { break }
+                    above = role(com.number(parent, 21) ?? 50025)
+                    if util.index_of(["button", "link", "menuItem", "tab", "listItem", "treeItem", "checkbox", "radio", "comboBox"], above) >= 0 {
+                        r = above
+                        label = com.text(parent, 23)
+                        if !trim(label).is_empty() { name = label }
+                        break
+                    }
+                }
+                if current != el { com.release(current) }
+                com.release(walker)
+            }
+        }
+        return Some(UnderPoint { role: r, name: name, password: com.flag(el, 35, false), process: com.number(el, 20) ?? 0 })
+    }
+}
+
+func bool cached_flag(el: int, prop: int, v: CMemory) {
+    if com.call2(el, 12, prop, v.address()) < 0 { return false }
+    on = com.variant_bool(v)
+    com.clear(v)
+    return on
+}
+
+pub class UnderPoint {
+    role: string
+    name: string
+    password: bool
+    process: int
+}
+
+// --- Input ---
+
+class Input {
+    kind: int
+    a: int
+    b: int
+    c: int
+    d: int
+}
+
+func bool send(inputs: Vec<Input>) {
+    n = inputs.len()
+    if n == 0 { return true }
+    block = CMemory::alloc(n * 40)
+    defer { block.free() }
+    for i in 0..n {
+        e = inputs[i]
+        at = i * 40
+        block.set_u32(at, e.kind)
+        if e.kind == 1 {
+            block.set_u16(at + 8, e.a)
+            block.set_u16(at + 10, e.b)
+            block.set_u32(at + 12, e.c)
+        } else {
+            block.set_i32(at + 8, e.a)
+            block.set_i32(at + 12, e.b)
+            block.set_i32(at + 16, e.c)
+            block.set_u32(at + 20, e.d)
+        }
+    }
+    return SendInput(n, block.address(), 40) == n
+}
+
+func Input key(vk: int, up: bool) {
+    extended = (vk >= 0x21 && vk <= 0x28) || vk == 0x2d || vk == 0x2e || vk == 0x5b || vk == 0x5c || vk == 0x6f || vk == 0x90
+    flags = (up ? 2 : 0) | (extended ? 1 : 0)
+    return Input { kind: 1, a: vk, b: 0, c: flags, d: 0 }
+}
+
+func Input unicode(unit: int, up: bool) {
+    return Input { kind: 1, a: 0, b: unit, c: up ? 6 : 4, d: 0 }
+}
+
+func Input mouse(flags: int, data: int) {
+    return Input { kind: 0, a: 0, b: 0, c: data, d: flags }
+}
+
+func Input mouse_at(flags: int, x: int, y: int) {
+    w = o.most(GetSystemMetrics(78), 2)
+    h = o.most(GetSystemMetrics(79), 2)
+    dx = (x - GetSystemMetrics(76)) * 65535 / (w - 1)
+    dy = (y - GetSystemMetrics(77)) * 65535 / (h - 1)
+    return Input { kind: 0, a: dx, b: dy, c: 0, d: flags | 0x1 | 0x8000 | 0x4000 }
+}
+
+/// One key (or the left button for 0) down or up, with its scan code.
+pub func void quick_press(vk: int, down: bool) {
+    if vk == 0 {
+        send([mouse(down ? 2 : 4, 0)])
+        return
+    }
+    mut input = key(vk, !down)
+    input.b = MapVirtualKeyW(vk, 0) & 0xFFFF
+    send([input])
+}
+
+pub func void quick_aim(x: int, y: int) {
+    send([mouse_at(0, x, y)])
+}
+
+pub func Option<(int, int, int, int)> client_area(window: int) {
+    m = CMemory::alloc(24)
+    defer { m.free() }
+    if GetClientRect(window, m.address()) == 0 || ClientToScreen(window, m.address() + 16) == 0 { return None }
+    x = m.get_i32(16)
+    y = m.get_i32(20)
+    return Some((x, y, x + m.get_i32(8), y + m.get_i32(12)))
+}
+
+pub func Option<int> vk_for(name: string) {
+    names = ["return", "escape", "tab", "space", "backspace", "delete", "forward-delete", "insert", "home", "end",
+        "page-up", "page-down", "up", "down", "left", "right", "print-screen", "comma", "period", "slash",
+        "backslash", "minus", "equal", "left-bracket", "right-bracket", "semicolon", "quote", "grave", "ctrl", "alt",
+        "shift", "win"]
+    codes = [0x0d, 0x1b, 0x09, 0x20, 0x08, 0x2e, 0x2e, 0x2d, 0x24, 0x23,
+        0x21, 0x22, 0x26, 0x28, 0x25, 0x27, 0x2c, 0xbc, 0xbe, 0xbf,
+        0xdc, 0xbd, 0xbb, 0xdb, 0xdd, 0xba, 0xde, 0xc0, 0x11, 0x12,
+        0x10, 0x5b]
+    i = util.index_of(names, name)
+    if i >= 0 { return Some(codes[i]) }
+    if name.byte_len() == 1 {
+        c = name.byte_at(0)
+        if c >= 97 && c <= 122 { return Some(c - 32) }
+        if c >= 48 && c <= 57 { return Some(c) }
+        return None
+    }
+    if name.starts_with("f") {
+        guard let Some(n) = to_int(name.slice(1, name.byte_len())) else { return None }
+        if n >= 1 && n <= 19 { return Some(0x70 + n - 1) }
+    }
+    return None
+}
+
+pub func Result<bool, string> press(combo: string) {
+    mut vks: Vec<int> = []
+    for part in split(combo, "+") {
+        guard let Some(vk) = vk_for(part) else { return Err("tecla desconhecida: ${part}") }
+        vks.push(vk)
+    }
+    mut inputs: Vec<Input> = []
+    for vk in vks { inputs.push(key(vk, false)) }
+    mut i = vks.len() - 1
+    while i >= 0 {
+        inputs.push(key(vks[i], true))
+        i -= 1
+    }
+    if send(inputs) { return Ok(true) }
+    return Err("o Windows bloqueou a tecla")
+}
+
+func bool flush(batch: Vec<Input>) {
+    if !send(batch) { return false }
+    mut b = batch
+    b.clear()
+    sleep_ms(8)
+    return true
+}
+
+/// Types text as Unicode keystrokes; a new line is Shift+Enter.
+pub func Result<bool, string> type_text(value: string) {
+    wide = win32.wide(value)
+    defer { wide.free() }
+    mut batch: Vec<Input> = []
+    mut i = 0
+    loop {
+        unit = wide.get_u16(i * 2)
+        i += 1
+        if unit == 0 { break }
+        if unit == 13 { continue }
+        if unit == 10 {
+            batch.push(key(0x10, false))
+            batch.push(key(0x0d, false))
+            batch.push(key(0x0d, true))
+            batch.push(key(0x10, true))
+        } else if unit == 9 {
+            batch.push(key(0x09, false))
+            batch.push(key(0x09, true))
+        } else {
+            batch.push(unicode(unit, false))
+            batch.push(unicode(unit, true))
+        }
+        if batch.len() >= 64 && (unit < 0xD800 || unit > 0xDBFF) {
+            if !flush(batch) { return Err("o Windows bloqueou a digitação") }
+        }
+    }
+    if !flush(batch) { return Err("o Windows bloqueou a digitação") }
+    return Ok(true)
+}
+
+pub func bool activate(window: int) {
+    if IsIconic(window) != 0 { ShowWindow(window, 9) }
+    if foreground() == window { return true }
+    if SetForegroundWindow(window) != 0 { return true }
+    send([key(0x12, false), key(0x12, true)])
+    return SetForegroundWindow(window) != 0
+}
+
+/// Hides the pill while the mouse acts where it sits.
+func int uncover(pill: int, x: int, y: int) {
+    if pill == 0 || IsWindowVisible(pill) == 0 { return 0 }
+    r = win32.frame_of(pill)
+    if x < r[0] || x >= r[2] || y < r[1] || y >= r[3] { return 0 }
+    SetWindowPos(pill, 0, 0, 0, 0, 0, 0x97)
+    sleep_ms(60)
+    return pill
+}
+
+func void recover(pill: int) {
+    if pill != 0 { SetWindowPos(pill, 0, 0, 0, 0, 0, 0x57) }
+}
+
+func void give_back(at: (int, int)) {
+    sleep_ms(60)
+    SetCursorPos(at.0, at.1)
+}
+
+func int button_flag(which: string, down: bool) {
+    base = which == "right" ? 0x8 : (which == "middle" ? 0x20 : 0x2)
+    return down ? base : base * 2
+}
+
+pub func Result<bool, string> click_at(x: int, y: int, button: string, count: int, pill: int) {
+    cursor.glide(x, y)
+    back = cursor.pointer()
+    defer { give_back(back) }
+    hidden = uncover(pill, x, y)
+    defer { recover(hidden) }
+    if SetCursorPos(x, y) == 0 { return Err("não consegui mover o ponteiro") }
+    sleep_ms(30)
+    cursor.tap()
+    for n in 0..o.most(count, 1) {
+        if n > 0 { sleep_ms(util.between(GetDoubleClickTime() / 4, 40, 120)) }
+        if !send([mouse_at(button_flag(button, true), x, y), mouse_at(button_flag(button, false), x, y)]) {
+            return Err("o Windows bloqueou o clique")
+        }
+    }
+    return Ok(true)
+}
+
+pub func Option<(int, int)> window_center(given: int) {
+    window = root(given)
+    if !is_window(window) { return None }
+    r = win32.frame_of(window)
+    return Some(((r[0] + r[2]) / 2, (r[1] + r[3]) / 2))
+}
+
+func int notches(d: int) {
+    return o.rounded(o.real(d) * 1.2)
+}
+
+pub func Result<bool, string> scroll_at(point: Option<(int, int)>, dx: int, dy: int, pill: int) {
+    back = cursor.pointer()
+    mut hidden = 0
+    moved = !point.is_none()
+    defer { if moved { give_back(back) } }
+    defer { recover(hidden) }
+    if let Some(p) = point {
+        cursor.glide(p.0, p.1)
+        hidden = uncover(pill, p.0, p.1)
+        SetCursorPos(p.0, p.1)
+        sleep_ms(30)
+    }
+    mut inputs: Vec<Input> = []
+    if dy != 0 { inputs.push(mouse(0x800, -notches(dy))) }
+    if dx != 0 { inputs.push(mouse(0x1000, notches(dx))) }
+    if send(inputs) { return Ok(true) }
+    return Err("o Windows bloqueou a rolagem")
+}
+
+pub func bool scroll_tick(given: int, dy: int) {
+    window = root(given)
+    if !is_window(window) { return false }
+    r = win32.frame_of(window)
+    p = cursor.pointer()
+    if p.0 < r[0] || p.0 > r[2] || p.1 < r[1] || p.1 > r[3] { SetCursorPos((r[0] + r[2]) / 2, (r[1] + r[3]) / 2) }
+    n = notches(dy)
+    if n == 0 { return true }
+    return send([mouse(0x800, -n)])
+}
+
+pub func Result<bool, string> move_to(x: int, y: int, pill: int) {
+    cursor.glide(x, y)
+    hidden = uncover(pill, x, y)
+    defer { recover(hidden) }
+    if SetCursorPos(x, y) == 0 || !send([mouse_at(0, x, y)]) { return Err("não consegui mover o ponteiro") }
+    sleep_ms(400)
+    return Ok(true)
+}
+
+/// One read of a window: the snapshot the planner sees and the live elements behind it.
+pub class Live {
+    snapshot: Snapshot
+    hwnd: int
+    elements: Vec<int>
+    texts: Vec<(string, bool)>
+
+    pub void close() {
+        for el in self.elements { com.release(el) }
+    }
+
+    int element(i: int) {
+        if i < 0 || i >= self.elements.len() { return 0 }
+        return self.elements[i]
+    }
+
+    /// The screen point an element target acts on, scrolled into view when needed.
+    pub Option<(int, int)> screen_point(target: Target) {
+        match target {
+            Target::Focused => {
+                guard let Some(i) = self.snapshot.focused() else { return None }
+                r = self.snapshot.elements[i].rect
+                return Some(((r.0 + r.2) / 2, (r.1 + r.3) / 2))
+            },
+            Target::Element(i) => {
+                el = self.element(i)
+                if el == 0 { return None }
+                info = self.snapshot.elements[i]
+                mut r = info.rect
+                if info.offscreen {
+                    scroll = pattern(el, 10017, "b488300fd0154f199c29bb595e3645ef")
+                    if scroll != 0 {
+                        _ok = com.call0(scroll, 3)
+                        com.release(scroll)
+                        sleep_ms(250)
+                    }
+                    r = com.rect(el, 43) ?? r
+                }
+                if r.2 - r.0 > 1 && r.3 - r.1 > 1 { return Some(((r.0 + r.2) / 2, (r.1 + r.3) / 2)) }
+                return None
+            },
+            _ => { return None },
+        }
+    }
+
+    pub Result<bool, string> click(target: Target, button: string, count: int, pill: int) {
+        if let Some(p) = self.screen_point(target) { return click_at(p.0, p.1, button, count, pill) }
+        match target {
+            Target::Element(i) => {
+                el = self.element(i)
+                if el != 0 {
+                    tries = [(10000, "fb377fbe8ea646d59c736499642d3059"), (10015, "94cf80589b8d4ab98bfd4cd0a33c8c70"), (10010, "a8efa66a0fda421a919438021f3578ea")]
+                    for t in tries {
+                        p = pattern(el, t.0, t.1)
+                        if p != 0 {
+                            code = com.call0(p, 3)
+                            com.release(p)
+                            if code >= 0 { return Ok(true) }
+                            return Err("o controle não respondeu")
+                        }
+                    }
+                }
+            },
+            _ => {},
+        }
+        return Err("o elemento não está visível")
+    }
+
+    pub Result<bool, string> scroll(target: Target, dx: int, dy: int, pill: int) {
+        return scroll_at(self.screen_point(target), dx, dy, pill)
+    }
+
+    pub Result<bool, string> focus(target: Target, pill: int) {
+        self.point_to(target)
+        match target {
+            Target::Focused => { return Ok(true) },
+            Target::Element(i) => {
+                el = self.element(i)
+                if el != 0 && com.call0(el, 3) >= 0 {
+                    sleep_ms(60)
+                    if com.flag(el, 26, false) { return Ok(true) }
+                }
+            },
+            _ => {},
+        }
+        return self.click(target, "left", 1, pill)
+    }
+
+    pub void point_to(target: Target) {
+        if let Some(p) = self.screen_point(target) { cursor.glide(p.0, p.1) }
+    }
+
+    pub Result<bool, string> set_value(i: int, value: string) {
+        self.point_to(Target::Element(i))
+        el = self.element(i)
+        if el == 0 { return Err("elemento sumiu") }
+        p = pattern(el, 10002, "a94cd8b108444cd69d2d640537ab39e9")
+        if p == 0 { return Err("esse campo não aceita valor direto") }
+        defer { com.release(p) }
+        s = com.new_bstr(value)
+        defer { com.free_bstr(s) }
+        if com.call1(p, 3, s) >= 0 { return Ok(true) }
+        return Err("o campo recusou o valor")
+    }
+
+    // Use the original UIA element, never a coordinate behind the confirmation UI.
+    pub bool invoke_button(i: int, name: string, pid: int) {
+        el = self.element(i)
+        if el == 0 || pid == 0 || pid == own_process() || window_process(self.hwnd) != pid { return false }
+        if com.number(el, 20) != Some(pid) || com.number(el, 21) != Some(50000) { return false }
+        if com.text(el, 23) != name || !com.flag(el, 28, false) || com.flag(el, 38, true) || com.flag(el, 35, true) { return false }
+        invoke = pattern(el, 10000, "fb377fbe8ea646d59c736499642d3059")
+        if invoke == 0 { return false }
+        defer { com.release(invoke) }
+        return com.call0(invoke, 3) >= 0
+    }
+
+    pub bool still_there(i: int) {
+        el = self.element(i)
+        return el != 0 && !com.number(el, 21).is_none()
+    }
+}
+
+// --- Dragging and holding ---
+
+pub class Haul {
+    path: Vec<(int, int)>
+    button: string
+    keys: string
+    rest: int
+}
+
+pub func bool go(x: int, y: int) {
+    cursor.follow(x, y)
+    SetCursorPos(x, y)
+    return send([mouse_at(0, x, y)])
+}
+
+pub func bool hold_button(which: string, down: bool) {
+    p = cursor.pointer()
+    return send([mouse_at(button_flag(which, down), p.0, p.1)])
+}
+
+pub func bool hold_keys(combo: string, down: bool) {
+    mut inputs: Vec<Input> = []
+    for part in split(combo, "+") {
+        if let Some(vk) = vk_for(part) {
+            if down { inputs.push(key(vk, false)) } else { inputs.insert(0, key(vk, true)) }
+        }
+    }
+    return !inputs.is_empty() && send(inputs)
+}
+
+func void let_go(button: string, keys: string) {
+    if !button.is_empty() { hold_button(button, false) }
+    if !keys.is_empty() { hold_keys(keys, false) }
+}
+
+func Result<bool, string> grab(button: string, keys: string) {
+    if !keys.is_empty() && !hold_keys(keys, true) {
+        let_go("", keys)
+        return Err("não consegui segurar a tecla")
+    }
+    if !button.is_empty() && !hold_button(button, true) {
+        let_go(button, keys)
+        return Err("não consegui segurar o botão")
+    }
+    return Ok(true)
+}
+
+func Vec<(int, int)> way(start: (int, int), end: (int, int), first: bool) {
+    dx = o.real(end.0 - start.0)
+    dy = o.real(end.1 - start.1)
+    far = (dx * dx + dy * dy).sqrt()
+    mut points: Vec<(int, int)> = []
+    if far < 1.0 { return points }
+    mut begin = 0.0
+    if first {
+        pull = o.low(12.0, far)
+        for i in 1..5 {
+            t = pull * o.real(i) / 4.0 / far
+            points.push((start.0 + o.rounded(dx * t), start.1 + o.rounded(dy * t)))
+        }
+        begin = pull / far
+    }
+    steps = (o.low(120.0 + far * 0.35, 520.0) / 8.0).ceil() as int
+    for i in 1..steps + 1 {
+        u = o.real(i) / o.real(steps)
+        t = begin + (1.0 - begin) * u * u * (3.0 - 2.0 * u)
+        points.push((start.0 + o.rounded(dx * t), start.1 + o.rounded(dy * t)))
+    }
+    return points
+}
+
+/// Waits for the screen to settle, ending early when the job `cancel` is cancelled.
+pub func bool settle(ms: int, cancel: int) {
+    end = mono_ms() + ms
+    while mono_ms() < end {
+        if work.cancelled(cancel) { return false }
+        sleep_ms(25)
+    }
+    return true
+}
+
+pub func Result<bool, string> drag(haul: Haul, pill: int, cancel: int) {
+    if haul.path.is_empty() { return Err("sem alvo") }
+    start = haul.path[0]
+    end = haul.path[haul.path.len() - 1]
+    cursor.glide(start.0, start.1)
+    back = cursor.pointer()
+    defer { give_back(back) }
+    hidden = uncover(pill, start.0, start.1)
+    defer { recover(hidden) }
+    if !go(start.0, start.1) { return Err("o sistema bloqueou o arrasto") }
+    sleep_ms(40)
+    match grab(haul.button, haul.keys) {
+        Err(e) => { return Err(e) },
+        Ok(_) => {},
+    }
+    defer { let_go(haul.button, haul.keys) }
+    mut going = settle(o.most(haul.rest, 50), cancel)
+    mut at = start
+    for n in 1..haul.path.len() {
+        next = haul.path[n]
+        for p in way(at, next, n == 1) {
+            if !going || work.cancelled(cancel) {
+                going = false
+                break
+            }
+            go(p.0, p.1)
+            at = p
+            sleep_ms(8)
+        }
+        if going && (next.0 != end.0 || next.1 != end.1) { going = settle(120, cancel) }
+    }
+    if !going {
+        go(start.0, start.1)
+        sleep_ms(60)
+        return Err("cancelado")
+    }
+    for step in [1, 0] {
+        sleep_ms(70)
+        go(end.0 - step, end.1)
+    }
+    sleep_ms(60)
+    return Ok(true)
+}
+
+pub func Result<bool, string> hold(point: Option<(int, int)>, button: string, keys: string, ms: int, pill: int, cancel: int) {
+    back = cursor.pointer()
+    mut hidden = 0
+    placed = !point.is_none()
+    defer { if placed { give_back(back) } }
+    defer { recover(hidden) }
+    if let Some(p) = point {
+        cursor.glide(p.0, p.1)
+        hidden = uncover(pill, p.0, p.1)
+        go(p.0, p.1)
+        sleep_ms(30)
+    }
+    which = placed ? button : ""
+    match grab(which, keys) {
+        Err(e) => { return Err(e) },
+        Ok(_) => {},
+    }
+    defer { let_go(which, keys) }
+    if settle(ms, cancel) { return Ok(true) }
+    return Err("cancelado")
+}
+
+test "keys and roles" {
+    assert vk_for("ctrl") == Some(0x11)
+    assert vk_for("t") == Some(0x54)
+    assert vk_for("f5") == Some(0x74)
+    assert vk_for("f20").is_none()
+    assert vk_for("nope").is_none()
+    assert role(50000) == "button" && role(50004) == "textField" && role(50030) == "document"
+    assert role(50031) == "button" && role(50037) == "titleBar" && role(50040) == "toolbar"
+    path = way((0, 0), (100, 50), true)
+    assert path[path.len() - 1] == (100, 50)
+    assert !process_name(own_process()).is_empty()
+}

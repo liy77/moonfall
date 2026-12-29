@@ -1,0 +1,150 @@
+// Only user-selected files enter the vision request. Never archive image bytes.
+import { Image } from @image
+import { Buffer } from @buffer
+import { Fs } from @fs
+import { Path } from @path
+import { System } from @system
+import { split, strip_prefix, trim } from @std
+import { now_ms } from @time
+import { max } from @cmp
+import html from "./html.mika"
+import { fitted, jpeg } from "./picture.mika"
+import { Picture } from "./shot.mika"
+import storage from "./storage.mika"
+import text from "./text.mika"
+import util from "./util.mika"
+import web from "./web.mika"
+
+static mut PREVIEWS: int = 0
+
+pub class Photo {
+    picture: Picture
+    name: string
+    preview: string
+
+    /// Removes the preview picture.
+    pub void release() {
+        if Fs::stat(self.preview).is_file() { Fs::remove_file(self.preview) }
+    }
+}
+
+pub func Result<Image, string> decode_image(data: Buffer, limit: int) {
+    image = Image::decode(data)
+    if !image.valid() { return Err("Use PNG, JPG, WebP ou BMP até 8192 px.") }
+    if max(image.width(), image.height()) > limit {
+        image.close()
+        return Err("Imagem inválida ou grande demais.")
+    }
+    return Ok(image)
+}
+
+pub func Result<Photo, string> load(paths: string) {
+    if paths.lines().len() != 1 { return Err("Anexe uma imagem por mensagem.") }
+    path = trim(paths)
+    info = Fs::stat(path)
+    if !info.is_file() { return Err("Escolha um arquivo de imagem.") }
+    if info.size > 16777216 { return Err("Use uma imagem de até 16 MB.") }
+    image = Image::open_fit(path, 1280)
+    if !image.valid() { return Err("Use PNG, JPG, WebP ou BMP até 8192 px.") }
+    defer { image.close() }
+    guard let Some(picture) = jpeg(image, 84) else { return Err("Erro ao preparar a imagem.") }
+    PREVIEWS += 1
+    preview = Path::join(System::temp_directory(), "luna-${System::process_id()}-${now_ms()}-${PREVIEWS}.png")
+    thumb = fitted(image, 120)
+    saved = thumb.valid() && thumb.save_png(preview) == 0
+    thumb.close()
+    if !saved { return Err("Erro na prévia.") }
+    return Ok(Photo { picture: picture, name: text.first_chars(Path::file_name(path), 80), preview: preview })
+}
+
+pub func string domain(url: string) {
+    host = text.item(split(url, "/"), 2, "")
+    return (strip_prefix(host, "www.") ?? host).to_lowercase()
+}
+
+pub func string label(url: string) {
+    labels = split(domain(url), ".")
+    n = labels.len()
+    mut name = n >= 2 ? labels[n - 2] : "site"
+    if n >= 3 && text.contains(["com", "org", "co", "gov", "net"], name) { name = labels[n - 3] }
+    return match name {
+        "github" => "GitHub",
+        "openai" => "OpenAI",
+        "youtube" => "YouTube",
+        "wikipedia" => "Wikipédia",
+        "bbc" => "BBC",
+        "g1" => "G1",
+        _ => util.capitalized(text.first_chars(name, 14)),
+    }
+}
+
+// Only search-result hostnames, never a chat URL, path or query.
+pub func Option<string> favicon(url: string) {
+    if !html.public_link(url) { return None }
+    host = domain(url)
+    if host.byte_len() > 120 { return None }
+    folder = storage.file("site-icons")
+    if Fs::mkdir(folder, true) != 0 { return None }
+    path = Path::join(folder, "site-${host}.png")
+    if !Fs::exists(path) {
+        none: Vec<string> = []
+        request = web.get("https://t1.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=https://${host}&size=32", none, 5)
+        request.redirects(0)
+        request.limit(131072)
+        reply = web.send(request)
+        defer { reply.close() }
+        size = reply.body_length()
+        if !reply.ok() || size <= 0 { return None }
+        data = Buffer::alloc(size)
+        defer { data.free() }
+        if reply.read_into(data) <= 0 { return None }
+        guard let Ok(icon) = decode_image(data, 512) else { return None }
+        small = fitted(icon, 32)
+        saved = small.valid() && small.save_png(path) == 0
+        small.close()
+        icon.close()
+        if !saved { return None }
+    }
+    return Some(path.replace("\\", "/"))
+}
+
+/// Saves a small PNG of a public picture, without following redirects.
+pub func Result<string, string> save_mark(src: string, path: string) {
+    if !html.public_link(src) { return Err("") }
+    none: Vec<string> = []
+    request = web.get(src, none, 3)
+    request.limit(196608)
+    request.redirects(0)
+    reply = web.send(request)
+    defer { reply.close() }
+    size = reply.body_length()
+    if !reply.ok() || size <= 0 || size > 196608 { return Err("") }
+    data = Buffer::alloc(size)
+    defer { data.free() }
+    if reply.read_into(data) <= 0 { return Err("") }
+    guard let Ok(image) = decode_image(data, 1024) else { return Err("") }
+    small = fitted(image, 64)
+    saved = small.valid() && small.save_png(path) == 0
+    small.close()
+    image.close()
+    return saved ? Ok("") : Err("")
+}
+
+test "handles_image_bounds_and_site_names" {
+    assert label("https://www.github.com/abc") == "GitHub"
+    assert label("https://pt.wikipedia.org/") == "Wikipédia"
+    assert label("https://www.folha.com.br/") == "Folha"
+    assert match load("a\nb") { Ok(_) => false, Err(_) => true }
+    junk = Buffer::from("not a jpeg")
+    assert match decode_image(junk, 500) { Ok(_) => false, Err(_) => true }
+    junk.free()
+    image = Image::create(48, 24, 255)
+    data = Buffer::alloc(65536)
+    image.encode(data, 101)
+    image.close()
+    assert match decode_image(data, 32) { Ok(_) => false, Err(_) => true }
+    again = decode_image(data, 64).unwrap()
+    assert again.height() == 24
+    again.close()
+    data.free()
+}

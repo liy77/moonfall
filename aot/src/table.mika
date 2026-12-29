@@ -1,0 +1,68 @@
+// A string-keyed index: each key gets a stable position in insertion order.
+import { fnv1a32 } from @hash
+
+const BUCKETS: int = 1024
+
+func int bucket_of(key: string) {
+    match fnv1a32(key) {
+        Ok(h) => { return (h & 0x7fffffff) % BUCKETS },
+        Err(_) => { return key.byte_len() % BUCKETS },
+    }
+}
+
+pub class Index {
+    keys: Vec<string>
+    buckets: Vec<Vec<int>>
+
+    Index() {
+        self.keys = []
+        mut buckets: Vec<Vec<int>> = []
+        for _ in 0..BUCKETS {
+            empty: Vec<int> = []
+            buckets.push(empty)
+        }
+        self.buckets = buckets
+    }
+
+    pub int size() {
+        return self.keys.len()
+    }
+
+    /// The position of `key`, or -1.
+    pub int find(key: string) {
+        for at in self.buckets[bucket_of(key)] {
+            if self.keys[at] == key { return at }
+        }
+        return -1
+    }
+
+    pub bool has(key: string) {
+        return self.find(key) >= 0
+    }
+
+    /// The position of `key`, adding it at the end when it is new.
+    pub int place(mut self, key: string) {
+        b = bucket_of(key)
+        for at in self.buckets[b] {
+            if self.keys[at] == key { return at }
+        }
+        at = self.keys.len()
+        self.keys.push(key)
+        mut bucket = self.buckets[b]
+        bucket.push(at)
+        self.buckets[b] = bucket
+        return at
+    }
+}
+
+test "string index keeps insertion order" {
+    mut index = Index::new()
+    assert index.place("b") == 0
+    assert index.place("a") == 1
+    assert index.place("b") == 0
+    assert index.find("a") == 1
+    assert !index.has("c")
+    for i in 0..3000 { index.place("k${i}") }
+    assert index.size() == 3002
+    assert index.find("k2999") == 3001
+}

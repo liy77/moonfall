@@ -1,0 +1,136 @@
+// Calendar days counted from 1970-01-01.
+import { CMemory } from @c
+import win32 from "./win32.mika"
+import { padded } from "./util.mika"
+
+#[link(name = "kernel32")]
+extern "system" {
+    func i32 SystemTimeToTzSpecificLocalTime(zone: *const void, utc: *const void, local: *mut void);
+}
+
+pub func int month_days(year: int, month: int) {
+    if month == 2 {
+        leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+        return leap ? 29 : 28
+    }
+    if month == 4 || month == 6 || month == 9 || month == 11 { return 30 }
+    return 31
+}
+
+pub func bool valid(year: int, month: int, day: int) {
+    return year >= 1 && year <= 9999 && month >= 1 && month <= 12 && day >= 1 && day <= month_days(year, month)
+}
+
+pub func int days_from(year: int, month: int, day: int) {
+    y = month <= 2 ? year - 1 : year
+    era = y / 400
+    yoe = y - era * 400
+    mp = month > 2 ? month - 3 : month + 9
+    doy = (153 * mp + 2) / 5 + day - 1
+    doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146097 + doe - 719468
+}
+
+pub func Option<int> of(year: int, month: int, day: int) {
+    if !valid(year, month, day) { return None }
+    return Some(days_from(year, month, day))
+}
+
+/// Year, month and day.
+pub func (int, int, int) civil(days: int) {
+    z = days + 719468
+    era = (z >= 0 ? z : z - 146096) / 146097
+    doe = z - era * 146097
+    yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    mp = (5 * doy + 2) / 153
+    day = doy - (153 * mp + 2) / 5 + 1
+    month = mp < 10 ? mp + 3 : mp - 9
+    year = yoe + era * 400 + (month <= 2 ? 1 : 0)
+    return (year, month, day)
+}
+
+/// 0 for Monday through 6 for Sunday.
+pub func int weekday(days: int) {
+    return ((days + 3) % 7 + 7) % 7
+}
+
+pub func int today() {
+    t = win32.local_clock()
+    return days_from(t[0], t[1], t[2])
+}
+
+pub func string brazilian(days: int) {
+    c = civil(days)
+    return "${padded(c.2, 2)}/${padded(c.1, 2)}/${padded(c.0, 4)}"
+}
+
+/// Seconds since 1970 of a wall clock read as UTC.
+pub func int stamp(days: int, hour: int, minute: int, second: int) {
+    return days * 86400 + hour * 3600 + minute * 60 + second
+}
+
+func int floor_days(seconds: int) {
+    return seconds >= 0 ? seconds / 86400 : (seconds - 86399) / 86400
+}
+
+/// "2027-06-21T09:00:00" of a stamp.
+pub func string iso(seconds: int) {
+    days = floor_days(seconds)
+    c = civil(days)
+    rest = seconds - days * 86400
+    return "${padded(c.0, 4)}-${padded(c.1, 2)}-${padded(c.2, 2)}T${padded(rest / 3600, 2)}:${padded(rest / 60 % 60, 2)}:${padded(rest % 60, 2)}"
+}
+
+/// The local wall clock, as a stamp, at the UTC instant `seconds`.
+pub func int local_of(seconds: int) {
+    days = floor_days(seconds)
+    c = civil(days)
+    rest = seconds - days * 86400
+    block = CMemory::alloc(32)
+    defer { block.free() }
+    block.set_u16(0, c.0)
+    block.set_u16(2, c.1)
+    block.set_u16(6, c.2)
+    block.set_u16(8, rest / 3600)
+    block.set_u16(10, rest / 60 % 60)
+    block.set_u16(12, rest % 60)
+    if SystemTimeToTzSpecificLocalTime(0, block.address(), block.address() + 16) == 0 { return seconds }
+    return stamp(days_from(block.get_u16(16), block.get_u16(18), block.get_u16(22)), block.get_u16(24), block.get_u16(26), block.get_u16(28))
+}
+
+/// The UTC instant of a local wall clock, unless that time is skipped or repeated.
+pub func Option<int> utc_of(local: int) {
+    mut found: Vec<int> = []
+    for probe in [local - 86400, local + 86400] {
+        offset = local_of(probe) - probe
+        at = local - offset
+        if local_of(at) == local && (found.is_empty() || found[0] != at) { found.push(at) }
+    }
+    if found.len() != 1 { return None }
+    return Some(found[0])
+}
+
+/// "2027-06-21T09:00:00-03:00" of a UTC instant in local time.
+pub func string rfc3339(seconds: int) {
+    local = local_of(seconds)
+    offset = local - seconds
+    size = offset < 0 ? -offset : offset
+    sign = offset < 0 ? "-" : "+"
+    return "${iso(local)}${sign}${padded(size / 3600, 2)}:${padded(size / 60 % 60, 2)}"
+}
+
+test "calendar days round trip" {
+    noon = stamp(days_from(2027, 6, 21), 12, 0, 0)
+    assert iso(noon) == "2027-06-21T12:00:00"
+    assert iso(-1) == "1969-12-31T23:59:59"
+    assert utc_of(local_of(noon)) == Some(noon)
+    assert rfc3339(noon).byte_len() == 25
+    assert days_from(1970, 1, 1) == 0
+    assert weekday(0) == 3
+    d = days_from(2026, 12, 31)
+    assert civil(d + 1) == (2027, 1, 1)
+    assert weekday(d) == 3
+    assert of(2027, 2, 31).is_none()
+    assert brazilian(d) == "31/12/2026"
+}

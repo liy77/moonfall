@@ -1,0 +1,89 @@
+// The providers MoonFall knows by name, and the pictures that stand for them.
+import platform from "./platform.mika"
+import { Service, services, by_id } from "./services.mika"
+
+/// One provider: its id, the name its model choice is saved under, its icon, and the host its
+/// editor saves the key for.
+pub class Provider {
+    id: string
+    name: string
+    icon: string
+    host: string
+    credential: string
+}
+
+func Provider keyed(id: string, name: string, icon: string, host: string) {
+    return Provider { id: id, name: name, icon: icon, host: host, credential: host }
+}
+
+pub func Vec<Provider> providers() {
+    return [
+        keyed("elevenlabs", "ElevenLabs", "elevenlabs", "api.elevenlabs.io"),
+        keyed("cartesia", "Cartesia", "cartesia", "api.cartesia.ai"),
+        Provider { id: "grok", name: "Grok Build", icon: "grok", host: "api.cursor.sh", credential: "api.x.ai" },
+        keyed("jev", "TypeSafe Jev", "jev", "jev.dev"),
+        keyed("gemini-decisions", "Google Gemini Decisions", "gemini", "generativelanguage.googleapis.com"),
+        keyed("opencode", "OpenCode", "opencode", "opencode.ai"),
+        keyed("quebragalho", "QuebraGalho", "quebragalho", "api.quebragalho.dev"),
+        keyed("chatgpt", "ChatGPT (seu plano)", "openai", "chatgpt.com"),
+        Provider { id: "claude", name: "Claude (sua assinatura)", icon: "claude", host: "claude.ai", credential: "" },
+        keyed("gemini", "Google Gemini", "gemini", "generativelanguage.googleapis.com"),
+        keyed("anthropic", "Anthropic", "anthropic", "api.anthropic.com"),
+        keyed("openai", "OpenAI Compatible", "openai", "api.openai.com")
+    ]
+}
+
+func Provider of_service(s: Service) {
+    return Provider { id: s.id, name: s.name, icon: s.icon, host: s.host, credential: "" }
+}
+
+pub func Option<Provider> entry(id: string) {
+    for p in providers() {
+        if p.id == id { return Some(p) }
+    }
+    if let Some(s) = by_id(id) { return Some(of_service(s)) }
+    return None
+}
+
+pub func Option<Provider> entry_by_name(name: string) {
+    for p in providers() {
+        if p.name == name { return Some(p) }
+    }
+    for s in services() {
+        if s.name == name { return Some(of_service(s)) }
+    }
+    return None
+}
+
+pub func string chat_icon(name: string) {
+    // API journal entries use the short wire label, while chat shows the account label.
+    short = match name {
+        "Grok (xAI)" => "grok",
+        "ChatGPT" | "OpenAI" => "openai",
+        "Claude Code" | "Claude" => "claude",
+        "Gemini" => "gemini",
+        _ => "",
+    }
+    if !short.is_empty() { return short }
+    if let Some(p) = entry_by_name(name) { return p.icon }
+    return "server"
+}
+
+pub func string picture(path: string) {
+    return platform.asset("assets/" + path)
+}
+
+pub func string icon(name: string) {
+    if name.is_empty() || name == "Luna" { return picture("luna/0.png") }
+    if name == "Auto" { return picture("ui/chat_auto.png") }
+    return picture("providers/${chat_icon(name)}.png")
+}
+
+test "providers are found by id and name" {
+    assert entry("groq").unwrap().name == "Groq"
+    assert entry("claude").unwrap().credential == ""
+    assert chat_icon("Claude Code") == "claude"
+    assert chat_icon("Anthropic") == "anthropic"
+    assert chat_icon("nobody") == "server"
+    assert icon("Luna").ends_with("app/assets/luna/0.png")
+}

@@ -1,0 +1,621 @@
+// Provider editor and sign-in; background workers are dispatched through work.mika.
+import { Buffer } from @buffer
+import { Binary, Crypto } from @data
+import js from @json
+import { TcpServer, TcpSocket } from @net
+import { join, split, split_once, split_words, trim } from @std
+import { mono_ms } from @time
+import { mutex_guard } from @sync
+import api from "./api.mika"
+import { GROK_HOST, XAI_HOST } from "./api.mika"
+import { cred_read, cred_write, cred_delete } from "./credentials.mika"
+import { parsed } from "./obj.mika"
+import platform from "./platform.mika"
+import { Panel } from "./quota.mika"
+import services from "./services.mika"
+import { Service } from "./services.mika"
+import txt from "./text.mika"
+import tools from "./tools.mika"
+import util from "./util.mika"
+import web from "./web.mika"
+import { Signals } from "./word_signals.mika"
+import work from "./work.mika"
+
+const CHATGPT_HOST: string = "chatgpt.com"
+const CHATGPT_AUTH_URL: string = "https://auth.openai.com/api/accounts/authorize"
+const CHATGPT_TOKEN_URL: string = "https://auth.openai.com/api/accounts/oauth/token"
+const CHATGPT_REVOKE_URL: string = "https://auth.openai.com/api/accounts/oauth/revoke"
+const CHATGPT_RESOURCE: string = "https://api.openai.com/v1"
+const CHATGPT_SCOPE: string = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
+const CHATGPT_REG_CLIENT_ID: string = "dynamic_agent_client"
+const CHATGPT_CALLBACK_PATH: string = "/auth/callback"
+const LOGIN_RANDOM_ERROR: string = "Não foi possível gerar o código de login."
+const CALLBACK_ERROR: string = "Não foi possível preparar o retorno do navegador. Tente de novo."
+const LOGIN_SECURITY_ERROR: string = "A resposta do login não passou na verificação de segurança. Tente de novo."
+const LOGIN_NETWORK_ERROR: string = "O ChatGPT não concluiu o login. Confira sua internet e tente de novo."
+
+func Vec<(string, string)> known_hosts() {
+    return [(GROK_HOST, "stGrok"), (CHATGPT_HOST, "stChatGPT"), ("jev.dev", "stJev"),
+        ("generativelanguage.googleapis.com", "stGemini"), ("opencode.ai", "stOpenCode"),
+        ("api.quebragalho.dev", "stQuebraGalho"), ("api.openai.com", "stOpenAI"), (XAI_HOST, "stXai")]
+}
+func Option<string> signal_for_host(host: string) {
+    for p in known_hosts() { if p.0 == host { return Some(p.1) } }
+    return None
+}
+func bool cred_exists(host: string) { return !trim(cred_read(host) ?? "").is_empty() }
+func bool save_xai_key(b: Signals, key: string) {
+    if !key.starts_with("xai-") || key.byte_len() < 20 || util.has_space(key) {
+        b.set("providerNote", "Essa não parece uma chave da xAI (começa com xai-). Gere uma em console.x.ai.")
+        return false
+    }
+    if !cred_write(XAI_HOST, key) {
+        b.set("providerNote", "Não foi possível salvar no Gerenciador de Credenciais.")
+        return false
+    }
+    b.set("apiKey", "")
+    b.set("stXai", "Chave salva")
+    return true
+}
+
+pub class ProviderHost {
+    quota: Panel
+    initialized: bool
+    pending: int
+    login: int
+    chatgpt_login: int
+
+    ProviderHost() {
+        self.quota = Panel::new()
+        self.initialized = false
+        self.pending = 0
+        self.login = 0
+        self.chatgpt_login = 0
+    }
+
+    pub void tick(mut self, b: Signals) {
+        self.quota.tick(b)
+        if !self.initialized {
+            self.initialized = true
+            for p in known_hosts() {
+                host = p.0
+                sig = p.1
+                if cred_exists(host) {
+                    b.set(sig, host == GROK_HOST ? "Conta conectada" : (host == CHATGPT_HOST ? "Conectado ao ChatGPT" : "Chave salva"))
+                    if host == GROK_HOST { b.set_i32("grokConnected", 1) }
+                    if host == CHATGPT_HOST {
+                        b.set_i32("chatgptConnected", 1)
+                        if let Some(email) = cred_read("chatgpt.com.email") { b.set("chatgptEmail", email) }
+                    }
+                } else {
+                    b.set(sig, host == GROK_HOST ? "Entrar com a conta" : (host == CHATGPT_HOST ? "Entre com o ChatGPT" : (host == XAI_HOST ? "Falta a chave da xAI" : "Falta a chave")))
+                }
+            }
+            return
+        }
+        if let Some(done) = work.take(self.pending) {
+            self.pending = 0
+            match done {
+                Ok(body) => {
+                    r = parsed(body)
+                    b.set("providerNote", r.str_of("message"))
+                    if let Some(sig) = signal_for_host(r.str_of("host")) { b.set(sig, r.on("ok", false) ? "Conectado" : "Chave recusada") }
+                },
+                Err(message) => { b.set("providerNote", message) },
+            }
+        }
+        if let Some(done) = work.take(self.login) {
+            self.login = 0
+            b.set_i32("grokLogin", 0)
+            match done {
+                Ok(_) => {
+                    b.set_i32("grokConnected", 1)
+                    b.set("stGrok", "Conta conectada")
+                    b.set("providerNote", "Conta do Grok Build conectada. O acesso fica no cofre de senhas do sistema.")
+                },
+                Err(message) => { b.set("providerNote", message) },
+            }
+        }
+        if let Some(done) = work.take(self.chatgpt_login) {
+            self.chatgpt_login = 0
+            b.set_i32("chatgptLogin", 0)
+            match done {
+                Ok(email) => {
+                    b.set_i32("chatgptConnected", 1)
+                    b.set("chatgptEmail", email)
+                    b.set("stChatGPT", "Conectado ao ChatGPT")
+                    b.set("providerNote", "Conta do ChatGPT conectada. O acesso fica no cofre de senhas do sistema.")
+                },
+                Err(message) => { b.set("providerNote", message) },
+            }
+        }
+        if self.pending != 0 || self.login != 0 || self.chatgpt_login != 0 { b.animate() }
+        action = b.get_i32("providerAction")
+        if action == 0 { return }
+        b.set_i32("providerAction", 0)
+        none: Vec<string> = []
+        if action == 3 {
+            work.close(self.login)
+            self.login = work.later("provider_grok_login", none)
+            b.set_i32("grokLogin", 1)
+            b.set("providerNote", "Conclua o login no navegador. O MoonFall conecta sozinho quando você terminar.")
+            b.animate()
+            return
+        }
+        if action == 4 || action == 5 {
+            work.close(self.login)
+            self.login = 0
+            b.set_i32("grokLogin", 0)
+            if action == 4 { b.set("providerNote", "Login cancelado.") }
+            else {
+                cred_delete(GROK_HOST)
+                cred_delete("api.cursor.sh.refresh")
+                b.set_i32("grokConnected", 0)
+                b.set("stGrok", "Entrar com a conta")
+                b.set("providerNote", "Conta do Grok Build desconectada. O acesso foi apagado deste PC.")
+            }
+            return
+        }
+        if action == 6 {
+            work.close(self.chatgpt_login)
+            self.chatgpt_login = work.later("provider_chatgpt_login", none)
+            b.set_i32("chatgptLogin", 1)
+            b.set("providerNote", "Continue no navegador. O MoonFall conecta sozinho quando você terminar.")
+            b.animate()
+            return
+        }
+        if action == 7 || action == 8 {
+            work.close(self.chatgpt_login)
+            self.chatgpt_login = 0
+            b.set_i32("chatgptLogin", 0)
+            if action == 7 { b.set("providerNote", "Login cancelado.") }
+            else {
+                refresh = cred_read("chatgpt.com.refresh")
+                client_id = cred_read("chatgpt.com.client_id")
+                cred_delete(CHATGPT_HOST)
+                cred_delete("chatgpt.com.refresh")
+                cred_delete("chatgpt.com.email")
+                if let Some(r) = refresh {
+                    if let Some(c) = client_id { work.detach("provider_chatgpt_revoke", [r, c]) }
+                }
+                b.set_i32("chatgptConnected", 0)
+                b.set("chatgptEmail", "")
+                b.set("stChatGPT", "Entre com o ChatGPT")
+                b.set("providerNote", "Conta do ChatGPT desconectada. O acesso foi apagado deste PC.")
+            }
+            return
+        }
+        mut host = trim(b.get("editHost"))
+        key_input = trim(b.get("apiKey"))
+        // Speech keys have their own fixed hosts and never enter the text model probe.
+        if (host == "api.elevenlabs.io" || host == "api.cartesia.ai") {
+            if action==1 {
+                voice_id=trim(b.get("studioVoice"))
+                if !voice_id.is_empty() && !api.valid_voice_id(voice_id) {
+                    b.set("providerNote","ID de voz inválido. Use letras, números, hífen ou sublinhado.")
+                    return
+                }
+                if key_input.starts_with("sk_car_admin_") || util.has_space(key_input) {
+                    b.set("providerNote","Use uma chave comum de síntese de voz.")
+                    return
+                }
+                if !key_input.is_empty() && !cred_write(host,key_input) {
+                    b.set("providerNote","Não foi possível salvar a chave.")
+                    return
+                }
+                b.set("apiKey","")
+                if !cred_exists(host) {
+                    b.set("providerNote","Cole uma chave para ativar esta voz.")
+                    return
+                }
+                if voice_id.is_empty() { cred_delete("${host}.speaker"); }
+                else if !cred_write("${host}.speaker",voice_id) {
+                    b.set("providerNote","Não foi possível salvar o ID da voz.")
+                    return
+                }
+                b.set_i32("quotaRefresh",1)
+                b.set("providerNote","Salvo. Selecione a voz em Ajustes › Voz para ouvir um exemplo.")
+            }
+            return
+        }
+        // 9 = save the xAI key for the agent and test it.
+        if action == 9 {
+            if key_input.is_empty() {
+                b.set("providerNote", !api.xai_key().is_none() ? "Chave da xAI atual mantida." : "Cole a chave da API da xAI (xai-…) antes de salvar.")
+                return
+            }
+            if save_xai_key(b, key_input) {
+                host = XAI_HOST
+                self.test_async(b, host, key_input);
+            }
+            return
+        }
+        if host.is_empty() {
+            return
+        }
+        // An xAI key pasted in the Grok Build editor is the agent's key, not an account token.
+        if host == GROK_HOST && key_input.starts_with("xai-") && (action == 1 || action == 2) {
+            if save_xai_key(b, key_input) {
+                self.test_async(b, XAI_HOST, key_input);
+            }
+            return
+        }
+
+        if let Some(s) = services.by_host(host) {
+            self.service_action(b, s, action, key_input)
+            return
+        }
+
+        match action {
+            // 1 = Save API key to Windows Credential Manager
+            1 => {
+                if !key_input.is_empty() {
+                    if cred_write(host, key_input) {
+                        b.set("apiKey", "")
+                        b.set("providerNote", "Salvo no cofre de senhas do sistema.")
+                        if let Some(sig) = signal_for_host(host) {
+                            b.set(sig, host == GROK_HOST ? "Conta conectada" : "Chave salva");
+                        }
+                        if host == GROK_HOST {
+                            b.set_i32("grokConnected", 1);
+                        }
+                    } else {
+                        b.set("providerNote", "Não foi possível salvar no Gerenciador de Credenciais.");
+                    }
+                } else if cred_exists(host) {
+                    b.set("providerNote", "Chave atual mantida no Gerenciador de Credenciais.");
+                } else {
+                    b.set("providerNote", "Cole uma chave de API antes de salvar.");
+                }
+            }
+            // 2 = Test connection
+            2 => {
+                mut effective_key = cred_read(host)
+                if !key_input.is_empty() {
+                    if cred_write(host, key_input) {
+                        b.set("apiKey", "")
+                        if let Some(sig) = signal_for_host(host) {
+                            b.set(sig, "Chave salva");
+                        }
+                    }
+                    effective_key = Some(key_input)
+                }
+                key = trim(effective_key ?? "")
+                if key.is_empty() {
+                    b.set("providerNote", "Falta a chave de API para testar.")
+                    return
+                }
+                self.test_async(b, host, key);
+            }
+            _ => {}
+        }
+    }
+
+    /// Save (1) or test (2) one of the OpenAI-compatible services.
+    void service_action(mut self, b: Signals, s: Service, action: int, typed: string) {
+        if s.host == services.CUSTOM_HOST {
+            if let Err(message) = services.save_custom_url(b.get("customUrl")) {
+                b.set("providerNote", message)
+                return
+            }
+            b.set("customUrl", services.custom_url());
+        }
+        if !typed.is_empty() {
+            if !cred_write(s.host, typed) {
+                b.set("providerNote", "Não foi possível salvar no Gerenciador de Credenciais.")
+                return
+            }
+            b.set("apiKey", "");
+        }
+        if action == 1 {
+            b.set("providerNote", s.ready() || s.local ? "Salvo." : "Cole uma chave de API antes de salvar.");
+        } else if !s.local && !s.ready() {
+            b.set("providerNote", "Falta a chave de API para testar.");
+        } else {
+            self.test_async(b, s.host, s.key());
+        }
+    }
+
+    void test_async(mut self, b: Signals, host: string, key: string) {
+        b.set("providerNote", "Testando conexão…")
+        work.close(self.pending)
+        self.pending = work.later("provider_test", [host, key])
+        b.animate()
+    }
+}
+
+func string base64url(data: Buffer) {
+    encoded = Binary::base64_encode(data)
+    if !encoded.valid() { return "" }
+    out = encoded.to_string().replace("+", "-").replace("/", "_").replace("=", "")
+    encoded.free()
+    return out
+}
+func Option<string> random_code() {
+    data = Crypto::random(32)
+    if !data.valid() { return None }
+    out = base64url(data)
+    data.free()
+    return out.is_empty() ? None : Some(out)
+}
+func string challenge(verifier: string) {
+    data = Buffer::from(verifier)
+    digest = Crypto::sha256(data)
+    data.free()
+    if !digest.valid() { return "" }
+    out = base64url(digest)
+    digest.free()
+    return out
+}
+func Option<string> uuid_v4() {
+    data = Crypto::random(16)
+    if !data.valid() { return None }
+    defer { data.free() }
+    data.set(6, (data.get(6) & 15) | 64)
+    data.set(8, (data.get(8) & 63) | 128)
+    digits = "0123456789abcdef"
+    mut out = ""
+    for i in 0..16 {
+        if i == 4 || i == 6 || i == 8 || i == 10 { out += "-" }
+        v = data.get(i)
+        out += digits.slice(v / 16, v / 16 + 1) + digits.slice(v % 16, v % 16 + 1)
+    }
+    return Some(out)
+}
+func Option<string> json_string(body: string, key: string) {
+    text = parsed(body).str_of(key)
+    return text.is_empty() ? None : Some(text)
+}
+func string form_encode_component(value: string) {
+    digits = "0123456789ABCDEF"
+    mut out = ""
+    for i in 0..value.byte_len() {
+        b = value.byte_at(i)
+        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46 || b == 95 || b == 126 {
+            out += value.slice(i, i + 1)
+        } else { out += "%" + digits.slice(b / 16, b / 16 + 1) + digits.slice(b % 16, b % 16 + 1) }
+    }
+    return out
+}
+func string form_encode(fields: Vec<(string, string)>) {
+    mut out: Vec<string> = []
+    for p in fields { out.push(form_encode_component(p.0) + "=" + form_encode_component(p.1)) }
+    return join(out, "&")
+}
+func Vec<(string, string)> parse_query(query: string) {
+    mut out: Vec<(string, string)> = []
+    for p in split(query, "&") {
+        if p.is_empty() { continue }
+        pair = split_once(p, "=") ?? (p, "")
+        out.push((tools.unescape(pair.0), tools.unescape(pair.1)))
+    }
+    return out
+}
+func bool query_has(params: Vec<(string, string)>, key: string) {
+    for p in params { if p.0 == key { return true } }
+    return false
+}
+func string query_value(params: Vec<(string, string)>, key: string) {
+    for p in params { if p.0 == key { return p.1 } }
+    return ""
+}
+func bool constant_time_eq(a: string, b: string) {
+    if a.byte_len() != b.byte_len() { return false }
+    mut diff = 0
+    for i in 0..a.byte_len() { diff = diff | (a.byte_at(i) ^ b.byte_at(i)) }
+    return diff == 0
+}
+func Option<string> jwt_email(token: string) {
+    parts = split(token, ".")
+    if parts.len() < 2 { return None }
+    // Binary decoder validates the bytes; only the email claim is displayed.
+    mut encoded = parts[1].replace("-", "+").replace("_", "/")
+    while encoded.byte_len() % 4 != 0 { encoded += "=" }
+    raw = Buffer::from(encoded)
+    decoded = Buffer::alloc(encoded.byte_len())
+    size = Binary::base64_decode_into(raw, decoded)
+    raw.free()
+    if size < 0 { decoded.free(); return None }
+    body = web.decode(decoded, size)
+    decoded.free()
+    return json_string(body, "email")
+}
+func (int, string) post_form(url: string, body: string) {
+    return web.fetch(web.post(url, ["Accept: application/json"], "application/x-www-form-urlencoded", body, 30))
+}
+
+/// Dispatch provider_test with [host, key]; finish the job with this encoded result.
+pub func Result<string, string> test_provider(host: string, key: string) {
+    r = api.run_http_test(host, key)
+    return Ok(js.stringify(json { "host": host, "ok": r.0, "message": r.1 }))
+}
+/// Dispatch provider_grok_login; job is the work cancellation id.
+pub func Result<string, string> grok_login(job: int) {
+    guard let Some(verifier) = random_code() else { return Err(LOGIN_RANDOM_ERROR) }
+    guard let Some(uuid) = uuid_v4() else { return Err(LOGIN_RANDOM_ERROR) }
+    hashed = challenge(verifier)
+    if hashed.is_empty() { return Err(LOGIN_RANDOM_ERROR) }
+    if work.cancelled(job) { return Err("") }
+    _opened = platform.open_default("https://cursor.com/loginDeepControl?challenge=${hashed}&uuid=${uuid}&mode=login")
+    url = "https://api2.cursor.sh/auth/poll?uuid=${uuid}&verifier=${verifier}"
+    for i in 0..150 {
+        if !work.rest(2000, job) { return Err("") }
+        body = web.fetch(web.get(url, [], 10)).1
+        if work.cancelled(job) { return Err("") }
+        if let Some(token) = json_string(body, "accessToken") {
+            if !cred_write(GROK_HOST, token) { return Err("Login feito, mas não foi possível salvar no Gerenciador de Credenciais.") }
+            if let Some(refresh) = json_string(body, "refreshToken") { _saved = cred_write("api.cursor.sh.refresh", refresh) }
+            return Ok("")
+        }
+    }
+    return Err("O login expirou. Clique em Entrar com Grok Build de novo.")
+}
+
+func void respond_http(stream: TcpSocket, status: int, text: string) {
+    reason = status == 200 ? "OK" : (status == 400 ? "Bad Request" : "Not Found")
+    page = "<!doctype html><html lang=\"pt-BR\"><meta charset=\"utf-8\"><title>MoonFall</title><body style=\"font:17px -apple-system,Segoe UI,sans-serif;margin:20vh auto;max-width:28em;text-align:center\"><p>${text}</p></body></html>"
+    size = page.byte_len()
+    response = "HTTP/1.1 ${status} ${reason}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${size}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n${page}"
+    _blocking = stream.nonblocking(0)
+    _timeout = stream.write_timeout(5000)
+    _w = stream.write_text(response)
+}
+/// Reads a bounded HTTP header without blocking acceptance or cancellation.
+func string callback_head(stream: TcpSocket, job: int) {
+    _n = stream.nonblocking(1)
+    data = Buffer::alloc(8192)
+    defer { data.free() }
+    end = mono_ms() + 5000
+    mut head = ""
+    while mono_ms() < end && head.byte_len() < 8192 && !work.cancelled(job) {
+        n = stream.read_into(data)
+        if n > 0 {
+            head += web.decode(data, n)
+            if head.contains("\r\n\r\n") { return head }
+        } else if n != -4 && n != -5 { break }
+        if !work.rest(25, job) { break }
+    }
+    return ""
+}
+/// Dispatch provider_chatgpt_login; all socket polls are nonblocking.
+pub func Result<string, string> chatgpt_login(job: int) {
+    server = TcpServer::listen("127.0.0.1:0")
+    if !server.valid() { return Err(CALLBACK_ERROR) }
+    defer { _closed = server.close() }
+    _n = server.nonblocking(1)
+    address = server.address()
+    if address.is_empty() { return Err(CALLBACK_ERROR) }
+    redirect_uri = "http://${address}${CHATGPT_CALLBACK_PATH}"
+    guard let Some(verifier) = random_code() else { return Err(LOGIN_RANDOM_ERROR) }
+    guard let Some(state) = random_code() else { return Err(LOGIN_RANDOM_ERROR) }
+    guard let Some(nonce) = random_code() else { return Err(LOGIN_RANDOM_ERROR) }
+    hashed = challenge(verifier)
+    if hashed.is_empty() { return Err(LOGIN_RANDOM_ERROR) }
+    if work.cancelled(job) { return Err("") }
+    mut host_id = cred_read("chatgpt.com.host_id") ?? ""
+    if host_id.is_empty() {
+        id = uuid_v4() ?? "00000000-0000-4000-8000-000000000000"
+        host_id = "urn:uuid:${id}"
+        _saved = cred_write("chatgpt.com.host_id", host_id)
+    }
+    saved_client_id = cred_read("chatgpt.com.client_id")
+    mut fields = [("client_id", saved_client_id ?? CHATGPT_REG_CLIENT_ID), ("ext_agent_host_id", host_id),
+        ("response_type", "code"), ("redirect_uri", redirect_uri), ("scope", CHATGPT_SCOPE), ("resource", CHATGPT_RESOURCE),
+        ("state", state), ("nonce", nonce), ("code_challenge_method", "S256"), ("code_challenge", hashed)]
+    if saved_client_id.is_none() { fields.push(("agent_name_hint", "MoonFall")) }
+    encoded = form_encode(fields)
+    _opened = platform.open_default("${CHATGPT_AUTH_URL}?${encoded}")
+    deadline = mono_ms() + 300000
+    mut params: Vec<(string, string)> = []
+    mut received = false
+    while mono_ms() < deadline && !work.cancelled(job) {
+        stream = server.accept(0)
+        if !stream.valid() {
+            // -4/-5 mean interrupted/would block, matching browser.mika.
+            if stream.handle != -4 && stream.handle != -5 { return Err(CALLBACK_ERROR) }
+            if !work.rest(100, job) { return Err("") }
+            continue
+        }
+        head = callback_head(stream, job)
+        lines = split(head, "\r\n")
+        words = split_words(txt.item(lines, 0, ""))
+        target = txt.item(words, 1, "")
+        pair = split_once(target, "?") ?? (target, "")
+        if txt.item(words, 0, "") != "GET" || pair.0 != CHATGPT_CALLBACK_PATH {
+            respond_http(stream, 404, "Página não encontrada.")
+            _closed = stream.close()
+            continue
+        }
+        query = parse_query(pair.1)
+        if !constant_time_eq(query_value(query, "state"), state) {
+            respond_http(stream, 400, "Este pedido de login não é válido.")
+            _closed = stream.close()
+            continue
+        }
+        respond_http(stream, 200, "Tudo certo. Pode fechar esta página e voltar ao MoonFall.")
+        _closed = stream.close()
+        params = query
+        received = true
+        break
+    }
+    if work.cancelled(job) { return Err("") }
+    if !received { return Err("O login passou de 5 minutos e foi encerrado. Tente de novo.") }
+    error = query_value(params, "error")
+    if query_has(params, "error") { return Err(error == "access_denied" ? "O acesso não foi autorizado no ChatGPT." : LOGIN_NETWORK_ERROR) }
+    code = query_value(params, "code")
+    if code.is_empty() { return Err(LOGIN_SECURITY_ERROR) }
+    returned = query_value(params, "client_id")
+    mut client_id = saved_client_id ?? ""
+    if saved_client_id.is_none() {
+        if returned.is_empty() || returned == CHATGPT_REG_CLIENT_ID { return Err(LOGIN_SECURITY_ERROR) }
+        client_id = returned
+        _saved = cred_write("chatgpt.com.client_id", client_id)
+    }
+    body = form_encode([("grant_type", "authorization_code"), ("client_id", client_id), ("code", code),
+        ("code_verifier", verifier), ("redirect_uri", redirect_uri), ("resource", CHATGPT_RESOURCE)])
+    resp = post_form(CHATGPT_TOKEN_URL, body)
+    if work.cancelled(job) { return Err("") }
+    if resp.0 != 200 { return Err(LOGIN_NETWORK_ERROR) }
+    guard let Some(access) = json_string(resp.1, "access_token") else { return Err(LOGIN_SECURITY_ERROR) }
+    if !cred_write(CHATGPT_HOST, access) { return Err("Login feito, mas não foi possível salvar no Gerenciador de Credenciais.") }
+    if let Some(refresh) = json_string(resp.1, "refresh_token") { _saved = cred_write("chatgpt.com.refresh", refresh) }
+    email = jwt_email(json_string(resp.1, "id_token") ?? "") ?? ""
+    if !email.is_empty() { _saved = cred_write("chatgpt.com.email", email) }
+    return Ok(email)
+}
+
+// Native sync mutex slot 15 serializes refresh-token rotation.
+pub func Result<string, string> chatgpt_refresh() {
+    refresh_lock = mutex_guard(15)
+    guard let Some(refresh) = cred_read("chatgpt.com.refresh") else { return Err("Entre de novo com o ChatGPT.") }
+    client_id = cred_read("chatgpt.com.client_id") ?? CHATGPT_REG_CLIENT_ID
+    body = form_encode([("grant_type", "refresh_token"), ("client_id", client_id), ("refresh_token", refresh), ("resource", CHATGPT_RESOURCE)])
+    resp = post_form(CHATGPT_TOKEN_URL, body)
+    if resp.0 <= 0 || resp.0 > 65535 { return Err(LOGIN_NETWORK_ERROR) }
+    if resp.0 == 200 {
+        guard let Some(access) = json_string(resp.1, "access_token") else { return Err("Entre de novo com o ChatGPT.") }
+        if !cred_write(CHATGPT_HOST, access) { return Err("Não foi possível salvar no Gerenciador de Credenciais.") }
+        if let Some(next) = json_string(resp.1, "refresh_token") { _saved = cred_write("chatgpt.com.refresh", next) }
+        return Ok("")
+    }
+    for ending in ["invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused"] {
+        if resp.1.contains(ending) {
+            cred_delete(CHATGPT_HOST)
+            cred_delete("chatgpt.com.refresh")
+            break
+        }
+    }
+    return Err("Entre de novo com o ChatGPT.")
+}
+/// Dispatch provider_chatgpt_revoke with [refresh, client_id].
+pub func Result<string, string> revoke_chatgpt(refresh: string, client_id: string) {
+    body = form_encode([("token", refresh), ("token_type_hint", "refresh_token"), ("client_id", client_id)])
+    _reply = post_form(CHATGPT_REVOKE_URL, body)
+    return Ok("")
+}
+
+test "provider encoding and callback parameters" {
+    assert form_encode_component("a b&é") == "a%20b%26%C3%A9"
+    assert form_encode([("a", "b c"), ("d", "e")]) == "a=b%20c&d=e"
+    assert query_value(parse_query("state=a%2Bb&code=x+y"), "state") == "a+b"
+    assert query_value(parse_query("state=a%2Bb&code=x+y"), "code") == "x y"
+    assert constant_time_eq("abc", "abc")
+    assert !constant_time_eq("abc", "abd")
+    assert !constant_time_eq("abc", "ab")
+}
+test "provider helpers use native JSON and saved API metadata" {
+    assert json_string("{\"email\":\"a@example.org\"}", "email") == Some("a@example.org")
+    assert signal_for_host(XAI_HOST) == Some("stXai")
+    assert signal_for_host("unknown").is_none()
+    assert challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    host = ProviderHost::new()
+    assert host.pending == 0 && host.login == 0 && host.chatgpt_login == 0
+}
+
+test "provider JWT display and malformed callbacks" {
+    assert jwt_email("x.eyJlbWFpbCI6ImFAZXhhbXBsZS5vcmcifQ.x") == Some("a@example.org")
+    assert jwt_email("bad").is_none()
+    assert jwt_email("x.%%%.x").is_none()
+    assert query_value(parse_query("bad=%QQ&empty&code=one=two"), "code") == "one=two"
+    assert query_value(parse_query("state=first&state=second"), "state") == "first"
+}

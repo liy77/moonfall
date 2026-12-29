@@ -1,0 +1,312 @@
+// Web addresses and the readable text of HTML pages.
+import { join, split, split_once, trim, strip_prefix, to_int } from @std
+import text from "./text.mika"
+import util from "./util.mika"
+
+func bool ascii_alnum(b: int) {
+    return (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+func int authority_end(value: string) {
+    for i in 0..value.byte_len() {
+        b = value.byte_at(i)
+        if b == 47 || b == 63 || b == 35 { return i }
+    }
+    return value.byte_len()
+}
+
+pub func bool public_link(url: string) {
+    guard let Some(tail) = strip_prefix(url, "https://") else { return false }
+    host = tail.slice(0, authority_end(tail))
+    if !host.contains(".") || host.byte_len() > 253 || url.byte_len() > 2048 { return false }
+    if text.holds_any(url, ["\\", "\r", "\n", " "]) { return false }
+    labels = split(host, ".")
+    for label in labels {
+        if label.is_empty() { return false }
+        for i in 0..label.byte_len() {
+            b = label.byte_at(i)
+            if !ascii_alnum(b) && b != 45 { return false }
+        }
+    }
+    suffix = labels[labels.len() - 1].to_lowercase()
+    for i in 0..suffix.byte_len() {
+        b = suffix.byte_at(i)
+        if b < 97 || b > 122 { return false }
+    }
+    return !text.contains(["local", "internal", "localhost", "lan", "home"], suffix)
+}
+
+/// `href` resolved against the absolute address `base`.
+pub func Option<string> resolve(base: string, href: string) {
+    link = trim(href)
+    if link.is_empty() { return None }
+    guard let Some(parts) = split_once(base, "://") else { return None }
+    scheme = parts.0
+    rest = parts.1
+    cut = authority_end(rest)
+    origin = "${scheme}://" + rest.slice(0, cut)
+    colon = link.find(":")
+    if colon > 0 && colon < authority_end(link) { return Some(link) }
+    if link.starts_with("//") { return Some("${scheme}:${link}") }
+    mut path = text.rest(rest, cut)
+    path = split(split(path, "#")[0], "?")[0]
+    if path.is_empty() { path = "/" }
+    if link.starts_with("#") { return Some(split(base, "#")[0] + link) }
+    if link.starts_with("?") { return Some(origin + path + link) }
+    mut target = link
+    if !link.starts_with("/") {
+        target = path.slice(0, util.last_index(path, "/") + 1) + link
+    }
+    mut end = target.byte_len()
+    for i in 0..target.byte_len() {
+        b = target.byte_at(i)
+        if b == 63 || b == 35 {
+            end = i
+            break
+        }
+    }
+    segments = split(target.slice(1, end), "/")
+    mut kept: Vec<string> = []
+    for i in 0..segments.len() {
+        s = segments[i]
+        last = i == segments.len() - 1
+        if s == "." || s == ".." {
+            if s == ".." && !kept.is_empty() { kept.pop() }
+            if last { kept.push("") }
+        } else {
+            kept.push(s)
+        }
+    }
+    return Some(origin + "/" + join(kept, "/") + text.rest(target, end))
+}
+
+func int hex_value(value: string) {
+    mut n = 0
+    if value.is_empty() || value.byte_len() > 6 { return -1 }
+    digits = "0123456789abcdef"
+    for c in value.to_lowercase().chars() {
+        d = digits.find(c)
+        if d < 0 { return -1 }
+        n = n * 16 + d
+    }
+    return n
+}
+
+func string entity(name: string) {
+    if name.starts_with("#x") || name.starts_with("#X") {
+        code = hex_value(text.rest(name, 2))
+        return code > 0 ? text.from_scalar(code) : ""
+    }
+    if name.starts_with("#") {
+        digits = text.rest(name, 1)
+        if !text.all_digits(digits) || digits.byte_len() > 7 { return "" }
+        code = to_int(digits) ?? 0
+        return code > 0 ? text.from_scalar(code) : ""
+    }
+    return match name {
+        "nbsp" => " ",
+        "amp" => "&",
+        "quot" => "\"",
+        "apos" => "'",
+        "lt" => "‹",
+        "gt" => "›",
+        "mdash" => "—",
+        "ndash" => "–",
+        "hellip" => "…",
+        "rsquo" | "lsquo" => "'",
+        "rdquo" | "ldquo" => "\"",
+        "copy" => "©",
+        "middot" => "·",
+        "bull" => "•",
+        _ => "",
+    }
+}
+
+pub func string entities(value: string) {
+    if !value.contains("&") { return value }
+    pieces = split(value, "&")
+    mut out = [pieces[0]]
+    for i in 1..pieces.len() {
+        piece = pieces[i]
+        end = piece.find(";")
+        decoded = end > 0 && end <= 10 ? entity(piece.slice(0, end)) : ""
+        if decoded.is_empty() {
+            out.push("&" + piece)
+        } else {
+            out.push(decoded + text.rest(piece, end + 1))
+        }
+    }
+    return join(out, "")
+}
+
+func string tag_name(tag: string) {
+    mut start = 0
+    if tag.starts_with("/") { start = 1 }
+    mut end = start
+    while end < tag.byte_len() && ascii_alnum(tag.byte_at(end)) { end += 1 }
+    return tag.slice(start, end).to_lowercase()
+}
+
+func bool hidden(name: string) {
+    return name == "script" || name == "style" || name == "noscript" || name == "svg" || name == "template"
+}
+
+/// The value of an attribute inside a tag.
+pub func string attribute(tag: string, name: string) {
+    lower = tag.to_lowercase()
+    if lower.byte_len() != tag.byte_len() { return attribute_in(tag, tag, name) }
+    return attribute_in(tag, lower, name)
+}
+
+func string attribute_in(tag: string, lower: string, name: string) {
+    size = lower.byte_len()
+    n = name.byte_len()
+    lead = name.byte_at(0)
+    mut i = 1
+    while i + n < size {
+        before = lower.byte_at(i - 1)
+        if lower.byte_at(i) == lead && (before == 32 || before == 9 || before == 10 || before == 13) && lower.slice(i, i + n) == name {
+            mut at = i + n
+            while at < size && lower.byte_at(at) == 32 { at += 1 }
+            if at < size && lower.byte_at(at) == 61 {
+                at += 1
+                while at < size && lower.byte_at(at) == 32 { at += 1 }
+                if at >= size { return "" }
+                quote = lower.byte_at(at)
+                if quote == 34 || quote == 39 {
+                    mut end = at + 1
+                    while end < size && lower.byte_at(end) != quote { end += 1 }
+                    return entities(tag.slice(at + 1, end))
+                }
+                mut end = at
+                while end < size && lower.byte_at(end) > 32 { end += 1 }
+                return entities(tag.slice(at, end))
+            }
+        }
+        i += 1
+    }
+    return ""
+}
+
+func bool block(name: string) {
+    return text.contains([
+        "p", "div", "br", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "table", "section",
+        "article", "header", "footer", "nav", "main", "aside", "blockquote", "pre", "title", "form", "hr", "dt", "dd"
+    ], name)
+}
+
+/// The text of a page in lines, with links numbered and listed.
+pub func (string, Vec<string>) readable(source: string, base: string, limit: int) {
+    pieces = split(source, "<")
+    mut lines: Vec<string> = []
+    mut line: Vec<string> = [pieces[0]]
+    mut links: Vec<string> = []
+    mut skipping = ""
+    mut comment = false
+    mut used = 0
+    mut open_link = 0
+    for i in 1..pieces.len() {
+        piece = pieces[i]
+        if comment {
+            end = piece.find("-->")
+            if end < 0 { continue }
+            comment = false
+            line.push(text.rest(piece, end + 3))
+            continue
+        }
+        if piece.starts_with("!--") {
+            end = piece.find("-->")
+            if end < 0 {
+                comment = true
+            } else {
+                line.push(text.rest(piece, end + 3))
+            }
+            continue
+        }
+        close = piece.find(">")
+        if close < 0 {
+            if skipping.is_empty() { line.push("‹" + piece) }
+            continue
+        }
+        tag = piece.slice(0, close)
+        name = tag_name(tag)
+        closing = tag.starts_with("/")
+        if !skipping.is_empty() {
+            if !closing || name != skipping { continue }
+            skipping = ""
+        } else if !closing && hidden(name) && !tag.ends_with("/") {
+            skipping = name
+            continue
+        }
+        if block(name) {
+            done = text.spaced(entities(join(line, "")))
+            if !done.is_empty() {
+                lines.push(done)
+                used += done.byte_len()
+                if used > limit { return (text.first_chars(join(lines, "\n"), limit), links) }
+            }
+            line = []
+        } else if name == "td" || name == "th" {
+            line.push(" ")
+        } else if name == "a" && !base.is_empty() {
+            if closing {
+                if open_link > 0 { line.push("[${open_link}]") }
+                open_link = 0
+            } else if links.len() < 128 {
+                if let Some(link) = resolve(base, attribute(tag, "href")) {
+                    if public_link(link) {
+                        links.push(link)
+                        open_link = links.len()
+                    }
+                }
+            }
+        }
+        line.push(text.rest(piece, close + 1))
+    }
+    done = text.spaced(entities(join(line, "")))
+    if !done.is_empty() { lines.push(done) }
+    return (text.first_chars(join(lines, "\n"), limit), links)
+}
+
+/// Text without tags, scripts, styles and entities, on single spaces.
+pub func string strip(source: string) {
+    pieces = split(source, "<")
+    mut out = [pieces[0]]
+    mut skipping = ""
+    for i in 1..pieces.len() {
+        piece = pieces[i]
+        close = piece.find(">")
+        if close < 0 { break }
+        tag = piece.slice(0, close)
+        name = tag_name(tag)
+        closing = tag.starts_with("/")
+        if !skipping.is_empty() {
+            if !closing || name != skipping { continue }
+            skipping = ""
+        } else if !closing && hidden(name) {
+            skipping = name
+            continue
+        }
+        out.push(" ")
+        out.push(text.rest(piece, close + 1))
+    }
+    return text.spaced(entities(join(out, "")))
+}
+
+test "addresses resolve and stay public" {
+    assert public_link("https://example.com/a?b=c")
+    for url in ["file:///c:/a", "https://127.0.0.1/", "https://site.com@host.com/", "https://x.local/", "https://[::1]/"] {
+        assert !public_link(url), url
+    }
+    assert resolve("https://example.org/a/", "../read") == Some("https://example.org/read")
+    assert resolve("https://example.org/a/b?x=1", "c#d") == Some("https://example.org/a/c#d")
+    assert resolve("https://example.org", "/z") == Some("https://example.org/z")
+    assert resolve("https://example.org/a", "//cdn.org/x") == Some("https://cdn.org/x")
+}
+
+test "html text drops scripts and decodes entities" {
+    assert strip("<p>A &amp; B</p><script>x()</script>&#233;") == "A & B é"
+    page = readable("<p>Hello</p><script>bad()</script><a href='../read'>Next</a>", "https://example.org/a/", 18000)
+    assert page.0 == "Hello\nNext[1]"
+    assert page.1 == ["https://example.org/read"]
+}

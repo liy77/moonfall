@@ -1,0 +1,232 @@
+// Ajustes › Histórico: the requests made to MoonFall and how each ended, kept only in this
+// PC (`requests.json`, the last 200). Requests are stored with passwords, cards and ID numbers
+// covered, never what was on screen. Turning the switch off deletes the list.
+import js from @json
+import { min, max } from @cmp
+import { split, strip_prefix } from @std
+import catalog from "./catalog.mika"
+import i18n from "./i18n.mika"
+import live from "./live.mika"
+import { fit } from "./notes.mika"
+import prefs from "./prefs.mika"
+import read from "./json_read.mika"
+import safety from "./safety.mika"
+import storage from "./storage.mika"
+import text from "./text.mika"
+import { padded, int_or } from "./util.mika"
+import win32 from "./win32.mika"
+import { Signals } from "./word_signals.mika"
+
+const ROWS: int = 6
+const MAX_ENTRIES: int = 200
+const TEXT_MAX: int = 160
+
+pub enum Ending { Done, Answer, Asked, Failed, Cancelled }
+
+func int code_of(kind: Ending) {
+    return match kind {
+        Ending::Done => 0,
+        Ending::Answer => 1,
+        Ending::Asked => 2,
+        Ending::Failed => 3,
+        Ending::Cancelled => 4,
+    }
+}
+
+class Entry {
+    when: string
+    request: string
+    kind: int
+    detail: string
+}
+
+static mut VERSION: int = 0
+
+pub func string now_text() {
+    t = win32.local_clock()
+    return "${padded(t[2], 2)}/${padded(t[1], 2)} ${padded(t[3], 2)}:${padded(t[4], 2)}"
+}
+
+func string clean(value: string) {
+    covered = safety.redact(text.spaced(value))
+    if covered.len() <= TEXT_MAX { return covered }
+    return text.first_chars(covered, TEXT_MAX - 1) + "…"
+}
+
+func Vec<Entry> entries_of(source: string) {
+    mut out: Vec<Entry> = []
+    for e in read.elements(js.at(js.parse(source), "entries")) {
+        when = js.at(e, "when")
+        request = js.at(e, "request")
+        if !read.is_text(when) || !read.is_text(request) { continue }
+        out.push(Entry {
+            when: read.text_or(when, ""),
+            request: read.text_or(request, ""),
+            kind: int_or(js.at(e, "kind"), 0),
+            detail: read.text_or(js.at(e, "detail"), "")
+        })
+        if out.len() == MAX_ENTRIES { break }
+    }
+    return out
+}
+
+func string archive(list: Vec<Entry>) {
+    mut rows: Vec<json> = []
+    for e in list { rows.push(json { "when": e.when, "request": e.request, "kind": e.kind, "detail": e.detail }) }
+    return js.stringify_pretty(json { "entries": rows }) + "\n"
+}
+
+func Vec<Entry> stored() {
+    return entries_of(storage.load("requests.json"))
+}
+
+func void write(list: Vec<Entry>) {
+    if list.is_empty() {
+        storage.forget("requests.json")
+        return
+    }
+    storage.store("requests.json", archive(list))
+}
+
+/// Adds a finished request at the top (newest first), when Histórico is on.
+pub func void record(request: string, kind: Ending, detail: string) {
+    if !prefs.history_on() { return }
+    shown = clean(split(request, "\n")[0])
+    if shown.is_empty() { return }
+    hidden = safety.has_card_or_id(detail) || safety.has_secret(detail)
+    mut list = [Entry { when: now_text(), request: shown, kind: code_of(kind), detail: hidden ? "" : clean(detail) }]
+    for e in stored() {
+        if list.len() == MAX_ENTRIES { break }
+        list.push(e)
+    }
+    write(list)
+    VERSION += 1
+}
+
+func string result_text(kind: int) {
+    return match kind {
+        0 => "Pronto",
+        1 => "Respondeu",
+        2 => "Perguntou",
+        3 => "Não deu",
+        _ => "Cancelado",
+    }
+}
+
+func int pages_of(total: int) {
+    return max((total + ROWS - 1) / ROWS, 1)
+}
+
+pub class JournalHost {
+    loaded: bool
+    version: int
+    on: bool
+    entries: Vec<Entry>
+    page: int
+
+    JournalHost() {
+        self.loaded = false
+        self.version = 0
+        self.on = false
+        self.entries = []
+        self.page = 0
+    }
+
+    void show(mut self, b: Signals) {
+        total = self.entries.len()
+        pages = pages_of(total)
+        self.page = min(self.page, pages - 1)
+        start = self.page * ROWS
+        for i in 0..ROWS {
+            n = i + 1
+            mut e = Entry { when: "", request: "", kind: 0, detail: "" }
+            mut result = ""
+            if start + i < total {
+                e = self.entries[start + i]
+                label = i18n.tr(result_text(e.kind))
+                result = e.detail.is_empty() ? label : fit("${label} · ${e.detail}", 86)
+            }
+            b.set("jTime${n}", e.when)
+            b.set("jIcon${n}", catalog.icon(strip_prefix(e.request, "API · ") ?? "Luna"))
+            b.set("jText${n}", fit(e.request, 70))
+            b.set("jResult${n}", result)
+            b.set_i32("jKind${n}", e.kind)
+        }
+        b.set_i32("jRows", min(max(total - start, 0), ROWS))
+        b.set_i32("jTotal", total)
+        b.set("jPageText", "${self.page + 1} / ${pages}")
+    }
+
+    pub void tick(mut self, b: Signals) {
+        if !self.loaded || VERSION != self.version {
+            if !self.loaded { self.on = prefs.history_on() }
+            self.loaded = true
+            self.version = VERSION
+            self.entries = stored()
+            self.show(b)
+        }
+        on = prefs.history_on()
+        if on != self.on {
+            self.on = on
+            if !on {
+                self.entries = []
+                write(self.entries)
+                live.clear_context()
+                self.show(b)
+            }
+        }
+        mut changed = false
+        start = self.page * ROWS
+        remove = b.get_i32("jRemove")
+        if remove != 0 {
+            b.set_i32("jRemove", 0)
+            index = start + remove - 1
+            if remove > 0 && index < self.entries.len() {
+                mut kept: Vec<Entry> = []
+                for i in 0..self.entries.len() {
+                    if i != index { kept.push(self.entries[i]) }
+                }
+                self.entries = kept
+                changed = true
+            }
+        }
+        again = b.get_i32("jRepeat")
+        if again != 0 {
+            b.set_i32("jRepeat", 0)
+            index = start + again - 1
+            if again > 0 && index < self.entries.len() {
+                request = self.entries[index].request
+                if !request.starts_with("API · ") { live.open_pill_with(request) }
+            }
+        }
+        if b.get_i32("journalClear") == 1 {
+            b.set_i32("journalClear", 0)
+            if !self.entries.is_empty() {
+                self.entries = []
+                self.page = 0
+                changed = true
+            }
+        }
+        nav = b.get_i32("jPageNav")
+        if nav != 0 {
+            b.set_i32("jPageNav", 0)
+            self.page = nav == 1 ? max(self.page - 1, 0) : min(self.page + 1, pages_of(self.entries.len()) - 1)
+            self.show(b)
+        }
+        if changed {
+            write(self.entries)
+            self.show(b)
+        }
+    }
+}
+
+test "requests_are_covered_and_short" {
+    covered = clean("paga com 4111 1111 1111 1111 por favor")
+    assert !covered.contains("4111 1111"), covered
+    mut long = ""
+    repeat 400 { long += "a" }
+    assert clean(long).len() <= TEXT_MAX
+    assert result_text(3) == "Não deu"
+    list = [Entry { when: now_text(), request: "oi", kind: code_of(Ending::Failed), detail: "" }]
+    assert entries_of(archive(list)) == list
+}

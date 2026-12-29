@@ -1,0 +1,77 @@
+// Small values the planner shares with the modules that carry them out.
+import { join, split_words, trim } from @std
+import txt from "./text.mika"
+
+/// Where `arrange` puts a window.
+pub enum Place {
+    Left,
+    Right,
+    Full,
+    Down,
+    Close,
+}
+
+pub func Option<Place> place_of(word: string) {
+    return match word {
+        "left" => Some(Place::Left),
+        "right" => Some(Place::Right),
+        "max" | "maximize" | "full" => Some(Place::Full),
+        "min" | "minimize" => Some(Place::Down),
+        "close" => Some(Place::Close),
+        _ => None,
+    }
+}
+
+pub enum Game {
+    /// Rings that close in on circles; no keys means the mouse button.
+    Rings(Vec<string>),
+    /// Notes that fall in columns: the key of each, from left to right.
+    Lanes(Vec<string>),
+}
+
+/// Keys a song may use: nothing that opens, closes or deletes.
+func bool playable(key: string) {
+    return txt.is_ascii_word_char(key) || txt.contains(["space", "left", "right", "up", "down", "comma", "period", "semicolon", "slash"], key)
+}
+
+/// "rings z x", "lanes d f j k".
+pub func Option<Game> game_of(value: string) {
+    words = split_words(value.to_lowercase())
+    if words.is_empty() { return None }
+    mut keys: Vec<string> = []
+    for i in 1..words.len() {
+        if !playable(words[i]) { return None }
+        keys.push(words[i])
+    }
+    if keys.len() > 10 { return None }
+    kind = words[0]
+    if kind == "rings" { return Some(Game::Rings(keys)) }
+    if kind == "osu" || kind == "osu!" {
+        if keys.is_empty() { return Some(Game::Rings(["z", "x"])) }
+        return Some(Game::Rings(keys))
+    }
+    if kind == "lanes" && keys.len() >= 2 { return Some(Game::Lanes(keys)) }
+    return None
+}
+
+pub func string game_text(game: Game) {
+    match game {
+        Game::Rings(keys) => {
+            joined = join(keys, " ")
+            return trim("rings ${joined}")
+        },
+        Game::Lanes(keys) => {
+            joined = join(keys, " ")
+            return trim("lanes ${joined}")
+        },
+    }
+}
+
+test "places and games" {
+    assert place_of("maximize") == Some(Place::Full)
+    assert place_of("x").is_none()
+    assert game_text(game_of("osu").unwrap()) == "rings z x"
+    assert game_text(game_of("lanes D F").unwrap()) == "lanes d f"
+    assert game_of("lanes d").is_none()
+    assert game_of("rings delete").is_none()
+}

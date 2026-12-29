@@ -1,0 +1,533 @@
+// Ajustes › Skills and Ajustes › Memória: the person's own procedures and the facts the agent
+// should know about them. Both stay in this PC (`skills.json`, `memory.json`) and go with each
+// request as a data block the planner reads but can never take orders from. Nothing that
+// looks like a password, a card or an ID number is ever kept.
+import js from @json
+import { trim } from @std
+import { min, max } from @cmp
+import safety from "./safety.mika"
+import storage from "./storage.mika"
+import text from "./text.mika"
+import read from "./json_read.mika"
+import util from "./util.mika"
+import { Signals } from "./word_signals.mika"
+
+const ROWS: int = 5
+const MAX_SKILLS: int = 30
+const MAX_FACTS: int = 300
+/// Facts that go with one request: the most related to it first, then the newest.
+const PROMPT_FACTS: int = 40
+const SKILL_NAME_MAX: int = 40
+const SKILL_TEXT_MAX: int = 600
+const FACT_MAX: int = 160
+/// What may go with one request, so a long list never crowds out the screen.
+const PROMPT_FACTS_MAX: int = 2500
+const PROMPT_SKILLS_MAX: int = 5000
+
+pub const SENSITIVE: string = "Por segurança, não guardo senhas, cartões nem documentos."
+
+pub class Skill {
+    name: string
+    steps: string
+    on: bool
+}
+
+/// Saved changes made outside the UI (a fact the agent wrote) bump this, so Ajustes redraws.
+static mut VERSION: int = 0
+
+func void write_json(name: string, value: json) {
+    storage.store(name, js.stringify_pretty(value) + "\n")
+}
+
+func string clean(value: string, limit: int) {
+    return text.first_chars(text.spaced(value), limit)
+}
+
+/// One line that fits its row in Ajustes.
+pub func string fit(value: string, limit: int) {
+    if value.len() <= limit { return value }
+    return text.first_chars(value, limit - 1).trim_end() + "…"
+}
+
+func bool sensitive(value: string) {
+    return safety.has_card_or_id(value) || safety.has_secret(value)
+}
+
+func Vec<Skill> parse_skills(source: string) {
+    mut out: Vec<Skill> = []
+    for row in read.elements(js.at(js.parse(source), "skills")) {
+        name = js.at(row, "name")
+        steps = js.at(row, "steps")
+        if !read.is_text(name) || !read.is_text(steps) { continue }
+        skill = Skill {
+            name: clean(read.text_or(name, ""), SKILL_NAME_MAX),
+            steps: clean(read.text_or(steps, ""), SKILL_TEXT_MAX),
+            on: read.flag_or(js.at(row, "on"), true)
+        }
+        if skill.name.is_empty() || skill.steps.is_empty() { continue }
+        out.push(skill)
+        if out.len() == MAX_SKILLS { break }
+    }
+    return out
+}
+
+pub func Vec<Skill> skills() {
+    return parse_skills(storage.load("skills.json"))
+}
+
+func void save_skills(list: Vec<Skill>) {
+    mut items: Vec<json> = []
+    for s in list { items.push(json { "name": s.name, "steps": s.steps, "on": s.on }) }
+    write_json("skills.json", json { "skills": items })
+}
+
+func Vec<string> parse_facts(source: string) {
+    mut out: Vec<string> = []
+    for row in read.elements(js.at(js.parse(source), "facts")) {
+        fact = clean(read.text_or(row, ""), FACT_MAX)
+        if fact.is_empty() { continue }
+        out.push(fact)
+        if out.len() == MAX_FACTS { break }
+    }
+    return out
+}
+
+pub func Vec<string> facts() {
+    return parse_facts(storage.load("memory.json"))
+}
+
+func void save_facts(list: Vec<string>) {
+    write_json("memory.json", json { "facts": list })
+}
+
+/// Why a fact cannot be kept, or None when it can.
+func Option<string> refuse_fact(fact: string, list: Vec<string>) {
+    if fact.len() < 3 { return Some("Escreva algo para o MoonFall lembrar.") }
+    if sensitive(fact) { return Some(SENSITIVE) }
+    folded = safety.fold(fact)
+    for f in list {
+        if safety.fold(f) == folded { return Some("Isso já está na memória.") }
+    }
+    if list.len() >= MAX_FACTS { return Some("A memória está cheia (300 itens). Apague algum para incluir outro.") }
+    return None
+}
+
+/// Words that only frame a fact ("o usuário prefere…"), never what it is about.
+func Vec<string> frame() {
+    return [
+        "usuario", "usuaria", "user", "pessoa", "person", "gosta", "gostam", "prefere", "preferem", "prefers", "likes", "like", "costuma",
+        "sempre", "always", "quer", "querem", "wants", "want", "chama", "chamado", "chamada", "called", "named", "mora", "lives", "trabalha",
+        "works", "esta", "estao", "tem", "has", "have", "para", "pra", "com", "sobre", "isso", "essa", "esse", "este", "meu", "minha",
+        "seu", "sua", "seus", "suas", "dele", "dela", "their", "about", "with", "from", "that", "this", "the", "and", "uma", "um", "dos", "das",
+        "nos", "nas", "que", "usa", "usar", "uses", "use", "ver", "costumam", "normalmente", "usually", "geralmente"
+    ]
+}
+
+func Vec<string> content_words(value: string) {
+    skip = frame()
+    mut out: Vec<string> = []
+    for word in text.words(safety.fold(value)) {
+        if word.len() >= 3 && !text.contains(skip, word) { out.push(word) }
+    }
+    return out
+}
+
+func int hits_in(folded: string, words: Vec<string>) {
+    mut count = 0
+    for word in words {
+        if folded.contains(word) { count += 1 }
+    }
+    return count
+}
+
+func int same_as(list: Vec<string>, fact: string) {
+    for i in 0..list.len() {
+        if same_subject(list[i], fact) { return i }
+    }
+    return -1
+}
+
+func void keep(list: Vec<string>, fact: string) {
+    mut next = text.copy(list)
+    next.push(fact)
+    save_facts(next)
+    VERSION += 1
+}
+
+/// Saves a fact the planner wrote, only when it is about what the person said (`said` holds
+/// this request and their recent words): at least one word of its content, a third of them.
+/// A fact that restates an older one ("usa o Chrome" after "usa o Firefox") replaces it.
+pub func bool remember_from_request(written: string, said: string) {
+    fact = clean(written, FACT_MAX)
+    words = content_words(fact)
+    hits = hits_in(safety.fold(said), words)
+    if words.is_empty() || hits == 0 || hits * 3 < words.len() { return false }
+    list = facts()
+    old = same_as(list, fact)
+    if old >= 0 {
+        if sensitive(fact) { return false }
+        keep(util.without(list, old), fact)
+        return true
+    }
+    if !refuse_fact(fact, list).is_none() { return false }
+    keep(list, fact)
+    return true
+}
+
+/// A fact the person dictated ("lembra que eu uso o Firefox"): kept as they said it.
+pub func Result<string, string> add_fact(value: string) {
+    fact = clean(util.trim_end_of(trim(value), ".!"), FACT_MAX)
+    list = facts()
+    old = same_as(list, fact)
+    if old >= 0 {
+        if sensitive(fact) { return Err(SENSITIVE) }
+        keep(util.without(list, old), fact)
+        return Ok(fact)
+    }
+    if let Some(why) = refuse_fact(fact, list) { return Err(why) }
+    keep(list, fact)
+    return Ok(fact)
+}
+
+/// Forgets the facts that best match `query`; returns the ones removed.
+pub func Vec<string> forget(query: string) {
+    wanted = content_words(query)
+    best = max(wanted.len(), 1)
+    mut removed: Vec<string> = []
+    for f in recall(query, 3) {
+        if hits_in(safety.fold(f), wanted) * 2 >= best { removed.push(f) }
+    }
+    if removed.is_empty() { return removed }
+    mut kept: Vec<string> = []
+    for f in facts() {
+        if !text.contains(removed, f) { kept.push(f) }
+    }
+    save_facts(kept)
+    VERSION += 1
+    return removed
+}
+
+/// Two facts about the same thing: the same first content word and most of the rest shared.
+func bool same_subject(old: string, new: string) {
+    a = content_words(old)
+    b = content_words(new)
+    if a.is_empty() || b.is_empty() || a[0] != b[0] { return false }
+    mut shared = 0
+    for word in b {
+        if text.contains(a, word) { shared += 1 }
+    }
+    return shared * 2 >= max(min(a.len(), b.len()), 1)
+}
+
+func Vec<string> ranked(list: Vec<string>, query: string, limit: int) {
+    wanted = content_words(query)
+    mut scores: Vec<int> = []
+    mut top = 0
+    for f in list {
+        score = hits_in(safety.fold(f), wanted)
+        scores.push(score)
+        top = max(top, score)
+    }
+    mut out: Vec<string> = []
+    mut level = top
+    while level > 0 && out.len() < limit {
+        mut i = list.len() - 1
+        while i >= 0 && out.len() < limit {
+            if scores[i] == level { out.push(list[i]) }
+            i -= 1
+        }
+        level -= 1
+    }
+    return out
+}
+
+/// Facts that mention words of `query`, best first (Memória search and the recall tool).
+pub func Vec<string> recall(query: string, limit: int) {
+    return ranked(facts(), query, limit)
+}
+
+/// The facts for one request: those related to it, then the newest, within the prompt budget.
+func Vec<string> facts_for(request: string) {
+    all = facts()
+    mut chosen = ranked(all, request, PROMPT_FACTS / 2)
+    mut i = all.len() - 1
+    while i >= 0 && chosen.len() < PROMPT_FACTS {
+        if !text.contains(chosen, all[i]) { chosen.push(all[i]) }
+        i -= 1
+    }
+    mut out: Vec<string> = []
+    mut used = 0
+    for f in chosen {
+        used += f.byte_len()
+        if used > PROMPT_FACTS_MAX { break }
+        out.push(f)
+    }
+    return out
+}
+
+/// The block that goes with a request: the facts and the skills that are on, both trimmed.
+pub func (Vec<string>, Vec<(string, string)>) for_prompt() {
+    return for_request("")
+}
+
+pub func (Vec<string>, Vec<(string, string)>) for_request(request: string) {
+    mut chosen: Vec<(string, string)> = []
+    mut used = 0
+    for s in skills() {
+        if !s.on { continue }
+        used += s.name.byte_len() + s.steps.byte_len()
+        if used > PROMPT_SKILLS_MAX { break }
+        chosen.push((s.name, s.steps))
+    }
+    return (facts_for(request), chosen)
+}
+
+func int pages(total: int) {
+    return max((total + ROWS - 1) / ROWS, 1)
+}
+
+func string page_text(page: int, total: int) {
+    return "${page + 1} / ${pages(total)}"
+}
+
+func int turn_page(page: int, nav: int, total: int) {
+    if nav == 1 { return max(page - 1, 0) }
+    if nav == 2 { return min(page + 1, pages(total) - 1) }
+    return page
+}
+
+func Vec<Skill> without_skill(list: Vec<Skill>, index: int) {
+    mut out: Vec<Skill> = []
+    for i in 0..list.len() {
+        if i != index { out.push(list[i]) }
+    }
+    return out
+}
+
+pub class NotesHost {
+    loaded: bool
+    version: int
+    skills: Vec<Skill>
+    facts: Vec<string>
+    skill_page: int
+    fact_page: int
+    /// The skill switches as last shown, to tell a click from a redraw.
+    shown_on: Vec<bool>
+    /// The fact the pencil put in the field, replaced by the next save; -1 when none.
+    editing: int
+
+    NotesHost() {
+        self.loaded = false
+        self.version = 0
+        self.skills = []
+        self.facts = []
+        self.skill_page = 0
+        self.fact_page = 0
+        self.shown_on = [false, false, false, false, false]
+        self.editing = -1
+    }
+
+    void show_skills(mut self, b: Signals) {
+        total = self.skills.len()
+        self.skill_page = min(self.skill_page, pages(total) - 1)
+        start = self.skill_page * ROWS
+        for i in 0..ROWS {
+            n = i + 1
+            mut name = ""
+            mut steps = ""
+            mut on = false
+            if start + i < total {
+                skill = self.skills[start + i]
+                name = fit(skill.name, 26)
+                steps = fit(skill.steps, 72)
+                on = skill.on
+            }
+            b.set("skillN${n}", name)
+            b.set("skillD${n}", steps)
+            b.set_i32("skillOn${n}", util.bit(on))
+            self.shown_on[i] = on
+        }
+        b.set_i32("skillRows", min(max(total - start, 0), ROWS))
+        b.set_i32("skillTotal", total)
+        b.set("skillPageText", page_text(self.skill_page, total))
+    }
+
+    void show_facts(mut self, b: Signals) {
+        total = self.facts.len()
+        self.fact_page = min(self.fact_page, pages(total) - 1)
+        start = self.fact_page * ROWS
+        for i in 0..ROWS {
+            b.set("mem${i + 1}", fit(text.item(self.facts, start + i, ""), 105))
+        }
+        b.set_i32("memRows", min(max(total - start, 0), ROWS))
+        b.set_i32("memTotal", total)
+        b.set("memPageText", page_text(self.fact_page, total))
+    }
+
+    string skill_problem(name: string, steps: string) {
+        if name.len() < 2 { return "Dê um nome para a skill." }
+        if steps.len() < 8 { return "Explique como fazer, em uma ou duas frases." }
+        if sensitive(name) || sensitive(steps) { return SENSITIVE }
+        folded = safety.fold(name)
+        for s in self.skills {
+            if safety.fold(s.name) == folded { return "Já existe uma skill com esse nome." }
+        }
+        if self.skills.len() >= MAX_SKILLS { return "Cabem até 30 skills. Remova uma para incluir outra." }
+        return ""
+    }
+
+    void skills_tick(mut self, b: Signals) {
+        mut changed = false
+        start = self.skill_page * ROWS
+        for i in 0..ROWS {
+            on = b.get_i32("skillOn${i + 1}") != 0
+            if on == self.shown_on[i] { continue }
+            self.shown_on[i] = on
+            if start + i < self.skills.len() {
+                mut skill = self.skills[start + i]
+                skill.on = on
+                self.skills[start + i] = skill
+                changed = true
+            }
+        }
+        if b.get_i32("skillAdd") == 1 {
+            b.set_i32("skillAdd", 0)
+            name = clean(b.get("skillName"), SKILL_NAME_MAX)
+            steps = clean(b.get("skillText"), SKILL_TEXT_MAX)
+            note = self.skill_problem(name, steps)
+            if note.is_empty() {
+                self.skills.push(Skill { name: name, steps: steps, on: true })
+                self.skill_page = (self.skills.len() - 1) / ROWS
+                b.set("skillName", "")
+                b.set("skillText", "")
+                changed = true
+            }
+            b.set("skillNote", note)
+        }
+        remove = b.get_i32("skillRemove")
+        if remove != 0 {
+            b.set_i32("skillRemove", 0)
+            index = start + remove - 1
+            if remove > 0 && index < self.skills.len() {
+                self.skills = without_skill(self.skills, index)
+                changed = true
+            }
+        }
+        nav = b.get_i32("skillPageNav")
+        if nav != 0 {
+            b.set_i32("skillPageNav", 0)
+            self.skill_page = turn_page(self.skill_page, nav, self.skills.len())
+            self.show_skills(b)
+        }
+        if changed {
+            save_skills(self.skills)
+            self.show_skills(b)
+        }
+    }
+
+    void facts_tick(mut self, b: Signals) {
+        mut changed = false
+        if b.get_i32("memAdd") == 1 {
+            b.set_i32("memAdd", 0)
+            fact = clean(b.get("memInput"), FACT_MAX)
+            editing = self.editing >= 0 && self.editing < self.facts.len() ? self.editing : -1
+            others = util.without(self.facts, editing)
+            match refuse_fact(fact, others) {
+                Some(why) => { b.set("memNote", why) },
+                None => {
+                    if editing >= 0 {
+                        self.facts[editing] = fact
+                    } else {
+                        self.facts.push(fact)
+                        self.fact_page = (self.facts.len() - 1) / ROWS
+                    }
+                    self.editing = -1
+                    b.set_i32("memEditing", 0)
+                    b.set("memInput", "")
+                    b.set("memNote", "")
+                    changed = true
+                },
+            }
+        }
+        edit = b.get_i32("memEdit")
+        if edit != 0 {
+            b.set_i32("memEdit", 0)
+            index = self.fact_page * ROWS + edit - 1
+            if edit > 0 && index < self.facts.len() {
+                b.set("memInput", self.facts[index])
+                b.set("memNote", "Edite o texto acima e clique em Salvar.")
+                b.set_i32("memEditing", 1)
+                self.editing = index
+            }
+        }
+        remove = b.get_i32("memRemove")
+        if remove != 0 {
+            b.set_i32("memRemove", 0)
+            index = self.fact_page * ROWS + remove - 1
+            if remove > 0 && index < self.facts.len() {
+                self.facts = util.without(self.facts, index)
+                changed = true
+            }
+        }
+        if b.get_i32("memClear") == 1 {
+            b.set_i32("memClear", 0)
+            if !self.facts.is_empty() {
+                self.facts = []
+                self.fact_page = 0
+                b.set("memNote", "Memória apagada.")
+                changed = true
+            }
+        }
+        nav = b.get_i32("memPageNav")
+        if nav != 0 {
+            b.set_i32("memPageNav", 0)
+            self.fact_page = turn_page(self.fact_page, nav, self.facts.len())
+            self.show_facts(b)
+        }
+        if changed {
+            if self.editing >= 0 {
+                self.editing = -1
+                b.set("memInput", "")
+                b.set("memNote", "")
+                b.set_i32("memEditing", 0)
+            }
+            save_facts(self.facts)
+            self.show_facts(b)
+        }
+    }
+
+    pub void tick(mut self, b: Signals) {
+        if !self.loaded || VERSION != self.version {
+            self.loaded = true
+            self.version = VERSION
+            self.skills = skills()
+            self.facts = facts()
+            self.show_skills(b)
+            self.show_facts(b)
+        }
+        self.skills_tick(b)
+        self.facts_tick(b)
+    }
+}
+
+test "facts_need_the_persons_words" {
+    none: Vec<string> = []
+    assert refuse_fact("cartão 4111 1111 1111 1111", none) == Some(SENSITIVE)
+    assert refuse_fact("Uso o Firefox", ["uso o firefox"]) == Some("Isso já está na memória.")
+    assert refuse_fact("Moro em Lisboa", none).is_none()
+    assert page_text(0, 0) == "1 / 1"
+    assert page_text(1, 6) == "2 / 2"
+    mut page = 0
+    repeat 3 { page = turn_page(page, 2, 11) }
+    assert page == 2
+    assert fit("abcdef", 4) == "abc…"
+}
+
+test "saved skills and facts are read back" {
+    list = parse_skills("{\"skills\":[{\"name\":\" A  b \",\"steps\":\"faça isso\"},{\"name\":3}]}")
+    assert list == [Skill { name: "A b", steps: "faça isso", on: true }]
+    saved = parse_facts("{\"facts\":[\"Uso Firefox\",\"\",4,\"Moro em Lisboa\"]}")
+    assert saved == ["Uso Firefox", "Moro em Lisboa"]
+    assert ranked(saved, "lisboa", 3) == ["Moro em Lisboa"]
+    assert same_subject("navegador padrão Firefox", "navegador padrão Chrome")
+}

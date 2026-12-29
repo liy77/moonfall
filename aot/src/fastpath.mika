@@ -1,0 +1,922 @@
+// FastPath for the command pill: "abre <app>" opens an app without any provider, like the
+// macOS FastPath. Specialized actions that need no provider and send no keys run here too: the
+// system's media controls, the speakers' volume, a search on a known site, the time and the
+// date, and pages of Configurações. Anything with more to it goes to the planner.
+import { Path } from @path
+import { join, split, split_once, split_words, to_float, to_int, trim } from @std
+import { spawn_with } from @sync
+import { sleep_ms } from @time
+import apps from "./apps.mika"
+import called from "./called.mika"
+import child from "./child.mika"
+import context from "./context.mika"
+import crafting from "./crafting.mika"
+import cursor from "./cursor.mika"
+import date from "./date.mika"
+import history from "./history.mika"
+import i18n from "./i18n.mika"
+import { Game } from "./intent.mika"
+import links from "./links.mika"
+import live from "./live.mika"
+import platform from "./platform.mika"
+import play from "./play.mika"
+import safety from "./safety.mika"
+import sound from "./sound.mika"
+import { Media, Volume } from "./sound.mika"
+import text from "./text.mika"
+import tools from "./tools.mika"
+import tray from "./tray.mika"
+import uia from "./uia.mika"
+import util from "./util.mika"
+import win32 from "./win32.mika"
+
+#[link(name = "user32")]
+extern "system" {
+    func i32 LockWorkStation();
+}
+
+pub enum Outcome {
+    Opened(string),
+    NotFound(string),
+    Refused(string),
+    /// Done by itself, with what to show (and read aloud).
+    Done(string),
+    Unsupported,
+}
+
+/// Never loosened: requests about secrets are refused before anything runs.
+pub func bool touches_secrets(value: string) {
+    return links.touches_secrets(value)
+}
+
+pub func bool launch(target: string) {
+    return platform.open_default(target)
+}
+
+pub func bool open_url(url: string) {
+    return links.open_url(url)
+}
+
+/// Opens an app by the name a person or the planner says; returns its display name.
+pub func Option<string> open_app(name: string) {
+    return links.open_app(name)
+}
+
+/// Look only at the in-memory catalog. A live transcript must never launch
+/// anything, enumerate windows or read browsing history.
+pub func bool instant_request(value: string) {
+    if value.byte_len() > 144 || touches_secrets(value) { return false }
+    if !links.address(value).is_none() { return true }
+    guard let Some(raw) = app_name(value) else { return false }
+    name = apps.app_alias(apps.spoken_base(raw))
+    if !apps.simple_name(name) { return false }
+    if !apps.known_site(name).is_none() || text.contains(apps.BROWSER, name) { return true }
+    if !apps.builtin(name).is_none() { return true }
+    // Recognize Office by name even while the installed-app index is warming.
+    if !apps.office(name).is_none() { return true }
+    return apps.known(name)
+}
+
+const POLITE: Vec<string> = ["por favor", "de favor", "de favore", "please", "pra mim", "para mim", "for me"]
+const OPENERS: Vec<string> = [
+    "pode abrir pra mim ", "pode abrir ", "consegue abrir ", "quero abrir ", "me abre ", "poderia abrir ", "can you open ", "could you open ",
+    "please launch ", "puedes abrir ", "abre pra mim ", "abra pra mim ", "abre ", "abrir ", "abra ", "inicia ", "iniciar ", "open ", "launch ",
+    "start ", "inicie ", "abra o aplicativo ", "execute ", "abrir la ", "abrir el ", "abre el ", "abre la ", "ouvre ", "ouvrir ", "öffne ",
+    "offne ", "apri ", "открой ",
+]
+const ARTICLES: Vec<string> = ["o app ", "o aplicativo ", "the app ", "app ", "aplicativo ", "o ", "a ", "os ", "as ", "the ", "el ", "la ", "le ", "il "]
+
+func Option<string> app_name(value: string) {
+    mut t = util.trim_end_of(trim(value), ".!?").to_lowercase()
+    for polite in POLITE {
+        if let Some(s) = util.before_any(t, [polite]) { t = util.trim_end_of(s, " ,") }
+        if let Some(s) = util.after_any(t, [polite]) { t = util.trim_start_of(s, " ,") }
+    }
+    guard let Some(rest) = util.after_any(t.replace(",", ""), OPENERS) else { return None }
+    name = trim(util.after_any(rest, ARTICLES) ?? rest)
+    if name.is_empty() { return None }
+    return Some(name)
+}
+
+/// The site in "<site> no meu navegador" / "<site> in my browser" (the name is already lowercase),
+/// or None when the request names no site or names the browser itself.
+func Option<string> site_in_browser(name: string) {
+    // Speech recognition writes "no", "do", "na"... interchangeably here ("o X do meu navegador").
+    for p in [" no ", " do ", " na ", " da ", " em ", " pelo ", " pela ", " com o ", " com ", " in ", " on ", " with ", " using "] {
+        at = util.last_index(name, p)
+        if at < 0 { continue }
+        site = trim(name.slice(0, at))
+        rest = text.rest(name, at + p.byte_len())
+        if !site.is_empty() && text.contains(apps.BROWSER, apps.without_possessive(rest)) && !text.contains(apps.BROWSER, site) {
+            return Some(site)
+        }
+    }
+    return None
+}
+
+/// Extracts the app name from a "fecha <app>" / "close <app>" request.
+func Option<string> close_app_name(lower: string) {
+    t = trim(util.trim_end_of(trim(lower), ".!?"))
+    guard let Some(after) = util.after_any(t, ["fecha ", "feche ", "fechar ", "encerra ", "encerre ", "encerrar ", "close ", "quit ", "exit "]) else { return None }
+    rest = trim(after)
+    // "fecha essa aba" / "close tab" belongs to the planner, not app closing.
+    for w in ["aba", "tab", "janela", "window", "isso", "this"] {
+        if rest == w || rest.ends_with(" " + w) { return None }
+    }
+    mut name = trim(apps.without_possessive(rest))
+    loop {
+        words = split_words(name)
+        if words.is_empty() { return None }
+        last = words[words.len() - 1]
+        if !text.contains(apps.TRAILING_NOISE, last) { break }
+        name = name.slice(0, name.byte_len() - last.byte_len()).trim_end()
+    }
+    if name.is_empty() || split_words(name).len() > 4 { return None }
+    return Some(name)
+}
+
+/// Gracefully asks an app to close (never force-killing unsaved work).
+func bool close_target(target: string) {
+    exe = Path::file_name(target)
+    if !exe.to_lowercase().ends_with(".exe") { return false }
+    none: Vec<string> = []
+    killer = child.start("taskkill", ["/IM", exe], "", none, "")
+    if !killer.valid() { return false }
+    done = child.finish(killer, 65536)
+    killer.close()
+    return done.0 == 0
+}
+
+func bool needs_opening(value: string) {
+    words = split_words(safety.fold(value))
+    if words.is_empty() || !text.contains(["abre", "abra", "abrir", "open"], words[0]) { return false }
+    guard let Some(app) = context.mentioned(value) else { return true }
+    return context.find(app).is_none()
+}
+
+/// Keeps scrolling a window until the person says to stop.
+pub func bool keep_scrolling(hwnd: int, up: bool) {
+    SCROLL_TARGET = hwnd
+    SCROLL_ACTIVE = 0
+    sleep_ms(100)
+    return start_autoscroll_at(hwnd, up ? -70 : 70)
+}
+
+/// Something runs on until the person says stop: a page that scrolls, or a game.
+pub func bool scrolling() {
+    return autoscrolling() || play.active()
+}
+
+pub func void stop_scrolling() {
+    play.stop()
+    SCROLL_ACTIVE = 0
+}
+
+func string host_of(url: string) {
+    parts = split_once(url, "://") ?? ("", url)
+    return util.drop_leading(parts.1, "www.")
+}
+
+/// Only a plain "abre X" for an app that exists is handled here; anything else (more steps,
+/// a site, an app it can't find) goes to the planner, like the macOS FastPath.
+pub func Outcome run(value: string) {
+    lower = value.to_lowercase()
+    if touches_secrets(lower) { return Outcome::Refused("Senhas, cartões e CPF eu não toco.") }
+    if let Some(url) = links.address(value) {
+        if !links.allowed(value + " " + url) { return Outcome::Refused("A abertura foi bloqueada pelas salvaguardas.") }
+        if !open_url(url) { return Outcome::NotFound("navegador") }
+        if url.starts_with("https://x.com/") { return Outcome::Opened("perfil no X") }
+        return Outcome::Opened(url.contains("/results?") ? "busca do YouTube" : "vídeo no YouTube")
+    }
+    if !tools.web_query(value).is_none() || !crafting.parse(value).is_none() { return Outcome::Unsupported }
+    if scrolling() && called.stop_command(value) {
+        stop_scrolling()
+        live.hush()
+        return Outcome::Done(i18n.tr("Cancelado."))
+    }
+    if let Some(done) = act(value) { return done }
+    if let Some(name) = close_app_name(lower) {
+        if let Some(found) = apps.resolve_spoken(name) {
+            if close_target(found.1) { return Outcome::Done(i18n.tr("Fechei") + " " + found.0 + ".") }
+            return Outcome::NotFound(found.0)
+        }
+    }
+    guard let Some(name) = app_name(lower) else { return Outcome::Unsupported }
+    // "abre o X no meu navegador": a site, in the default browser. Handled here, never by the planner.
+    if let Some(site) = site_in_browser(name) {
+        if let Some(url) = apps.site_url(apps.without_possessive(site)) {
+            if open_url(url) { return Outcome::Opened(host_of(url)) }
+        }
+        return Outcome::NotFound(site)
+    }
+    compound = text.holds_any(" " + name + " ", [" e ", " and ", " então ", " depois ", " no ", " na ", " com ", " para ", " pra "])
+    if (compound && apps.office(name).is_none()) || split_words(name).len() > 4 { return Outcome::Unsupported }
+    base = apps.spoken_base(name)
+    if let Some(label) = context.resume_desktop(apps.app_alias(base)) { return Outcome::Opened(label) }
+    if let Some(found) = apps.resolve_spoken(name) {
+        if !launch(found.1) { return Outcome::NotFound(found.0) }
+        tray.set_app_icon(found.1)
+        return Outcome::Opened(found.0)
+    }
+    if let Some(office) = apps.office(base) { return Outcome::NotFound(office.0) }
+    // A name that is no app: the site this PC's browsers visit by that name, as on macOS.
+    if let Some(url) = apps.site_url(apps.app_alias(base)) {
+        if open_url(url) { return Outcome::Opened(host_of(url)) }
+        return Outcome::NotFound(name)
+    }
+    return Outcome::Unsupported
+}
+
+enum Action {
+    Media(Media),
+    Volume(Volume),
+    Search(string, string),
+    Time,
+    Date,
+    Settings(string, string),
+    Reply(string),
+    Lock,
+    Screenshot,
+    Calculate(float),
+    /// Scrolls the window in use; positive is down.
+    Scroll(int),
+    AutoScroll(AutoScroll),
+    Play(Game),
+    StopPlaying,
+    /// "abre o último site sobre X": the words to look for in the browser history.
+    LastSite(string),
+}
+
+enum AutoScroll { Start(int), Faster, Slower, Stop }
+
+func string tidy(value: string) {
+    return join(split_words(value), " ")
+}
+
+/// The request without courtesy, final punctuation, accents or capitals.
+func string plain(value: string) {
+    mut t = util.trim_end_of(trim(safety.fold(value)), ".!?").replace(",", " ")
+    for polite in ["por favor", "please", "pra mim", "para mim", "for me"] { t = t.replace(polite, " ") }
+    return tidy(t)
+}
+
+/// Words that only point at what plays ("a música", "the song").
+const MEDIA_NOUNS: Vec<string> = ["a", "o", "essa", "esse", "isso", "musica", "video", "faixa", "cancao", "som", "the", "this", "song", "music", "track", "it"]
+
+func bool all_of(values: Vec<string>, allowed: Vec<string>) {
+    for v in values {
+        if !text.contains(allowed, v) { return false }
+    }
+    return true
+}
+
+func Option<Media> media(words: Vec<string>) {
+    if words.is_empty() { return None }
+    verb = words[0]
+    rest = util.without(words, 0)
+    // "volta a tocar", "continua tocando".
+    if text.contains(["volta", "continua", "keep", "start"], verb) {
+        for i in 0..rest.len() {
+            if text.contains(["tocar", "tocando", "playing"], rest[i]) {
+                if all_of(util.without(rest, i), MEDIA_NOUNS) { return Some(Media::Play) }
+                return None
+            }
+        }
+    }
+    if !all_of(rest, MEDIA_NOUNS) { return None }
+    has_noun = util.any_of(rest, ["musica", "video", "faixa", "song", "track", "music"])
+    if text.contains(["pausa", "pausar", "pause"], verb) { return Some(Media::Pause) }
+    if has_noun && text.contains(["para", "parar", "stop"], verb) { return Some(Media::Pause) }
+    if text.contains(["despausa", "despausar", "continua", "retoma", "resume", "unpause", "play"], verb) { return Some(Media::Play) }
+    if (verb == "toca" || verb == "tocar") && (rest.is_empty() || (has_noun && rest.len() <= 2)) { return Some(Media::Play) }
+    if text.contains(["proxima", "proximo", "pula", "pular", "avanca", "next", "skip"], verb) { return Some(Media::Next) }
+    if verb == "anterior" || verb == "previous" { return Some(Media::Previous) }
+    if has_noun && (verb == "volta" || verb == "voltar") { return Some(Media::Previous) }
+    return None
+}
+
+func Option<int> number(word: string) {
+    w = util.trim_end_of(word, "%")
+    if text.all_digits(w) && !w.is_empty() {
+        if w.byte_len() > 3 { return None }
+        n = to_int(w) ?? 101
+        if n <= 100 { return Some(n) }
+        return None
+    }
+    tens = ["zero", "dez", "vinte", "trinta", "quarenta", "cinquenta", "sessenta", "setenta", "oitenta", "noventa", "cem"]
+    at = util.index_of(tens, w)
+    if at >= 0 { return Some(at * 10) }
+    return match w {
+        "ten" => Some(10),
+        "fifty" => Some(50),
+        "hundred" => Some(100),
+        _ => None,
+    }
+}
+
+func Option<Volume> volume(words: Vec<string>) {
+    joined = join(words, " ")
+    if text.contains(["muta", "mutar", "mute", "silencia", "silenciar", "tira o som", "desliga o som", "mute the sound", "muta o som", "silencia o som", "mute the volume"], joined) {
+        return Some(Volume::Mute)
+    }
+    if text.contains(["desmuta", "desmutar", "unmute", "ativa o som", "liga o som", "volta o som", "unmute the sound"], joined) {
+        return Some(Volume::Unmute)
+    }
+    if !util.any_of(words, ["volume", "som"]) || words.len() > 7 { return None }
+    mut i = words.len() - 1
+    while i >= 0 {
+        if let Some(n) = number(words[i]) { return Some(Volume::Set(n)) }
+        i -= 1
+    }
+    first = words[0]
+    if text.contains(["aumenta", "aumentar", "sobe", "subir", "mais", "turn"], first) && !joined.contains("down") { return Some(Volume::Up) }
+    if text.contains(["abaixa", "abaixar", "diminui", "diminuir", "baixa", "baixar", "menos", "lower"], first) { return Some(Volume::Down) }
+    return match joined {
+        "volume up" | "volume mais alto" | "turn up the volume" | "turn the volume up" => Some(Volume::Up),
+        "volume down" | "volume mais baixo" | "turn down the volume" | "turn the volume down" => Some(Volume::Down),
+        _ => None,
+    }
+}
+
+/// Sites a search may be asked on, and the address that searches them.
+func Vec<(string, string, string)> sites() {
+    return [
+        ("youtube", "YouTube", "https://www.youtube.com/results?search_query="),
+        ("google", "Google", "https://www.google.com/search?q="),
+        ("wikipedia", "Wikipédia", "https://pt.wikipedia.org/w/index.php?search="),
+        ("amazon", "Amazon", "https://www.amazon.com.br/s?k="),
+        ("mercado livre", "Mercado Livre", "https://lista.mercadolivre.com.br/"),
+        ("github", "GitHub", "https://github.com/search?q="),
+        ("google maps", "Google Maps", "https://www.google.com/maps/search/"),
+        ("maps", "Google Maps", "https://www.google.com/maps/search/"),
+        ("mapa", "Google Maps", "https://www.google.com/maps/search/"),
+        ("spotify", "Spotify", "https://open.spotify.com/search/"),
+        ("bing", "Bing", "https://www.bing.com/search?q="),
+        ("google imagens", "Google Imagens", "https://www.google.com/search?tbm=isch&q="),
+    ]
+}
+
+func Option<Action> search(value: string) {
+    // The query keeps its accents: only capitals and courtesy go.
+    mut t = util.trim_end_of(trim(value), ".!?").to_lowercase()
+    for polite in ["por favor", "please", "pra mim", "para mim"] { t = t.replace(polite, " ") }
+    t = tidy(t.replace(",", " "))
+    verbs = [
+        "pesquisa por ", "pesquisa ", "pesquise ", "pesquisar ", "procura por ", "procura ", "procure ", "busca ", "busque ", "buscar ",
+        "search for ", "search ", "look up ", "google ",
+    ]
+    guard let Some(rest) = util.after_any(t, verbs) else { return None }
+    // "pesquisa voos e compra o mais barato" has more steps: the planner's.
+    for joint in [" e ", " and ", " depois ", " then "] {
+        if !rest.contains(joint) { continue }
+        parts = split(rest, joint)
+        for i in 1..parts.len() {
+            words = split_words(parts[i])
+            if !words.is_empty() && called.imperatives().has(safety.fold(words[0])) { return None }
+        }
+    }
+    english = i18n.current() > 1
+    all = sites()
+    mut i = all.len() - 1
+    while i >= 0 {
+        site = all[i]
+        for joint in [" no ", " na ", " on ", " in ", " em "] {
+            guard let Some(before) = util.before_any(rest, [joint + site.0]) else { continue }
+            query = trim(before)
+            if query.is_empty() { return None }
+            base = site.0 == "wikipedia" && english ? "https://en.wikipedia.org/w/index.php?search=" : site.2
+            return Some(Action::Search(site.1, base + tools.encode(query)))
+        }
+        i -= 1
+    }
+    // Without a site, the web: but "procura o arquivo X" is about this PC, for the planner.
+    pc_words = ["arquivo", "pasta", "file", "folder", "documento", "e-mail", "email", "na tela", "aqui"]
+    if text.holds_any(rest, pc_words) || split_words(rest).len() > 10 { return None }
+    return Some(Action::Search("Google", "https://www.google.com/search?q=" + tools.encode(trim(rest))))
+}
+
+/// Configurações pages people ask for by name.
+func Vec<(Vec<string>, string, string)> pages() {
+    return [
+        (["wifi", "wi-fi", "rede", "redes", "network", "internet"], "ms-settings:network-wifi", "Wi-Fi"),
+        (["bluetooth"], "ms-settings:bluetooth", "Bluetooth"),
+        (["som", "audio", "sound", "alto-falante", "fone"], "ms-settings:sound", "Som"),
+        (["tela", "monitor", "display", "brilho", "resolucao", "brightness"], "ms-settings:display", "Tela"),
+        (["bateria", "energia", "battery", "power"], "ms-settings:batterysaver", "Bateria"),
+        (["notificacoes", "notificacao", "notifications"], "ms-settings:notifications", "Notificações"),
+        (["atualizacao", "atualizacoes", "update", "updates"], "ms-settings:windowsupdate", "Windows Update"),
+        (["microfone", "microphone"], "ms-settings:privacy-microphone", "Microfone"),
+        (["privacidade", "privacy"], "ms-settings:privacy", "Privacidade"),
+        (["papel", "fundo", "wallpaper", "background"], "ms-settings:personalization-background", "Plano de fundo"),
+        (["mouse"], "ms-settings:mousetouchpad", "Mouse"),
+        (["teclado", "keyboard"], "ms-settings:typing", "Teclado"),
+        (["idioma", "language"], "ms-settings:regionlanguage", "Idioma"),
+        (["data", "hora", "relogio", "time", "date"], "ms-settings:dateandtime", "Data e hora"),
+        (["aplicativos", "apps", "programas"], "ms-settings:appsfeatures", "Aplicativos"),
+        (["armazenamento", "disco", "storage"], "ms-settings:storagesense", "Armazenamento"),
+    ]
+}
+
+func Option<Action> settings(words: Vec<string>) {
+    mut asks = false
+    for w in words {
+        if w.starts_with("configurac") || w == "ajustes" || w == "settings" { asks = true }
+    }
+    if !asks || words.len() > 7 { return None }
+    first = words[0]
+    opens = text.contains(["abre", "abra", "abrir", "open", "mostra", "show", "vai", "go", "settings"], first) || first.starts_with("configurac")
+    if !opens { return None }
+    for page in pages() {
+        if util.any_of(words, page.0) { return Some(Action::Settings(page.1, page.2)) }
+    }
+    return None
+}
+
+/// Greetings and thanks: answered here, without a round trip to a model.
+func Option<string> small_talk(joined: string) {
+    hello = ["oi", "ola", "oie", "oi versailles", "ola versailles", "oi moonfall", "ola moonfall", "e ai", "bom dia", "boa tarde", "boa noite", "hello", "hi", "hey", "hi there", "good morning"]
+    thanks = [
+        "obrigado", "obrigada", "muito obrigado", "muito obrigada", "brigado", "brigada", "valeu", "obrigado versailles", "obrigada versailles",
+        "obrigado moonfall", "obrigada moonfall", "valeu moonfall", "thanks", "thank you", "thanks a lot", "thank you so much",
+    ]
+    love = ["eu te amo", "eu amo voce", "eu amo você", "te amo", "amo voce", "amo você", "i love you", "love you"]
+    if text.contains(hello, joined) { return Some("Oi! Em que posso ajudar?") }
+    if text.contains(thanks, joined) { return Some("De nada!") }
+    if text.contains(love, joined) { return Some("Eu também gosto muito de você. Estou aqui sempre que precisar.") }
+    return None
+}
+
+func bool lock(words: Vec<string>) {
+    if words.len() > 4 { return false }
+    verb = text.contains(["bloqueia", "bloqueie", "bloquear", "trava", "trave", "travar", "lock"], words[0])
+    return verb && util.any_of(words, ["computador", "pc", "tela", "notebook", "windows", "computer", "screen"])
+}
+
+func bool screenshot(joined: string) {
+    return text.contains([
+        "tira um print", "tire um print", "tira print", "tirar um print", "faz um print", "faca um print", "print da tela", "tira um print da tela",
+        "tire um print da tela", "captura de tela", "faz uma captura de tela", "faca uma captura de tela", "captura a tela", "capture a tela",
+        "take a screenshot", "screenshot", "take a screen shot",
+    ], joined)
+}
+
+func Option<float> value_of(w: string) {
+    if text.digit_count(w) > 0 {
+        if let Some(parsed) = to_float(w) {
+            v = parsed as f64
+            if v > -1.0e300 && v < 1.0e300 { return Some(v) }
+        }
+    }
+    guard let Some(n) = number(w) else { return None }
+    return Some(n as f64)
+}
+
+/// "quanto é 12 vezes 8": two numbers and one operation, nothing else.
+func Option<float> calculate(words: Vec<string>) {
+    joined = join(words, " ")
+    guard let Some(after) = util.after_any(joined, ["quanto e ", "quanto da ", "quanto que e ", "calcula ", "calcule ", "what is ", "whats ", "how much is "]) else { return None }
+    rest = split_words(after)
+    mut op = ""
+    if rest.len() == 3 {
+        op = rest[1]
+    } else if rest.len() == 4 {
+        pair = rest[1] + " " + rest[2]
+        if pair == "dividido por" || pair == "divided by" { op = "/" }
+        if pair == "multiplicado por" || pair == "multiplied by" { op = "x" }
+    }
+    if op.is_empty() { return None }
+    guard let Some(a) = value_of(rest[0]) else { return None }
+    guard let Some(b) = value_of(rest[rest.len() - 1]) else { return None }
+    if text.contains(["mais", "+", "plus"], op) { return Some(a + b) }
+    if text.contains(["menos", "-", "minus"], op) { return Some(a - b) }
+    if text.contains(["vezes", "x", "*", "times"], op) { return Some(a * b) }
+    if text.contains(["/", "sobre", "over"], op) && b != 0.0 { return Some(a / b) }
+    return None
+}
+
+func string number_text(v: float) {
+    scaled = (v.abs() * 10000.0).round() as int
+    whole = scaled / 10000
+    fraction = util.trim_end_of(util.padded(scaled % 10000, 4), "0")
+    mut s = "${whole}"
+    if !fraction.is_empty() { s = s + (i18n.current() <= 1 ? "," : ".") + fraction }
+    if v < 0.0 && scaled > 0 { s = "-" + s }
+    return s
+}
+
+const UP_WORDS: Vec<string> = ["sobe", "subir", "cima", "up"]
+
+/// Continuous scrolling: "role a página até eu mandar você parar", "vai rolando",
+/// "rola um pouco mais rápido", "mais devagar", "para de rolar".
+func Option<AutoScroll> autoscroll(words: Vec<string>, joined: string) {
+    active = autoscrolling()
+    has_scroll = util.any_of(words, ["rola", "rolar", "role", "role-se", "rolando", "scroll", "scrolling", "scrolle", "scrolla", "scrollar", "scrolar", "scrola", "scrole", "desce", "descer", "sobe", "subir"])
+    if active && text.contains(["para", "parar", "pare", "chega", "pode parar", "stop", "pausa", "pausar"], joined) { return Some(AutoScroll::Stop) }
+    if !active && !has_scroll { return None }
+    // "para" before a direction is the preposition ("rolar para baixo"), not "stop".
+    mut halts = false
+    for i in 0..words.len() {
+        w = words[i]
+        if text.contains(["parar", "pare", "stop", "chega"], w) { halts = true }
+        if w == "para" && !text.contains(["baixo", "cima", "frente", "tras", "o"], text.item(words, i + 1, "")) { halts = true }
+    }
+    if has_scroll && halts && !util.any_of(words, ["ate", "until", "till"]) { return Some(AutoScroll::Stop) }
+    if util.any_of(words, ["rapido", "rapida", "acelera", "acelerar", "depressa", "faster"]) { return Some(AutoScroll::Faster) }
+    up = util.any_of(words, UP_WORDS)
+    if util.any_of(words, ["devagar", "lento", "lenta", "desacelera", "desacelerar", "slower"]) {
+        if !active { return Some(AutoScroll::Start(up ? -40 : 40)) }
+        return Some(AutoScroll::Slower)
+    }
+    continuous = [
+        "ate eu mandar", "ate mandar", "ate eu falar", "ate falar", "ate eu dizer", "sem parar", "continuo", "continua rolando", "vai rolando",
+        "aos poucos", "until i ", "keep scrolling", "nonstop",
+    ]
+    if has_scroll && text.holds_any(joined, continuous) { return Some(AutoScroll::Start(up ? -70 : 70)) }
+    return None
+}
+
+const SCROLL_VERBS: Vec<string> = ["rola", "rolar", "role", "desce", "descer", "sobe", "subir", "scroll", "rolando", "desca", "suba"]
+const SCROLL_WORDS: Vec<string> = [
+    "a", "o", "as", "os", "da", "do", "na", "no", "um", "uma", "pra", "para", "pro", "pagina", "paginas", "tela", "site",
+    "page", "navegador", "browser", "essa", "esta", "esse", "este", "isso", "minha", "meu", "down", "up", "baixo", "abaixo", "cima", "topo", "pouco", "pouquinho", "muito", "bastante", "mais",
+    // What is scrolled ("o feed do X"): the app itself is the conversation's to resolve.
+    "feed", "timeline", "tl", "posts", "post", "tweets", "videos", "noticias", "lista", "chat", "conversa", "mensagens",
+    "comentarios", "resultados", "inicio", "home", "reels", "shorts", "dele", "dela", "nele", "nela", "la", "ali", "ai",
+    // Spoken filler: "tá, é pra você rolar a página pra mim".
+    "por", "favor", "me", "faz", "pode", "agora", "luna", "ae", "ta", "e", "voce", "mim", "ne", "entao", "so", "ok", "cara", "ei", "hei", "ve", "eu", "quero", "que",
+]
+
+/// "rola a página", "desce um pouco", "sobe a tela": how far to scroll, positive down. Only
+/// these words, so a request with more to it ("vai no site e rola") goes to the planner.
+func Option<int> scroll(words: Vec<string>) {
+    // The recognizer often writes "rola a página" as "olha a página".
+    heard = join(words, " ")
+    if text.contains(["olha a pagina", "olha a pagina do navegador", "olha a pagina do meu navegador"], heard) { return Some(700) }
+    mut verb = -1
+    for i in 0..words.len() {
+        if text.contains(SCROLL_VERBS, words[i]) {
+            verb = i
+            break
+        }
+    }
+    if verb < 0 { return None }
+    names_app = !context.mentioned(heard).is_none()
+    mut up = words[verb] == "sobe" || words[verb] == "subir"
+    mut down = false
+    mut amount = 700
+    for i in 0..words.len() {
+        if i == verb { continue }
+        w = words[i]
+        if !text.contains(SCROLL_WORDS, w) {
+            if !names_app || context.mentioned("no " + w).is_none() { return None }
+        }
+        if w == "cima" || w == "topo" || w == "up" { up = true }
+        if w == "baixo" || w == "abaixo" || w == "down" { down = true }
+        if w == "pouco" || w == "pouquinho" { amount = 300 }
+        if w == "muito" || w == "bastante" { amount = 1500 }
+    }
+    return Some(up && !down ? -amount : amount)
+}
+
+func Option<string> last_site(words: Vec<string>, joined: string) {
+    if !text.contains(["abre", "abra", "abrir", "open"], words[0]) { return None }
+    if !text.holds_any(joined, ["ultimo site", "ultima pagina", "ultimo video", "last site", "last page"]) { return None }
+    mut parts = split_once(joined, " sobre ")
+    if parts.is_none() { parts = split_once(joined, " about ") }
+    guard let Some(found) = parts else { return None }
+    mut topic = found.1
+    for cut in [" que eu ", " que abri", " que vi", " i "] { topic = util.head(topic, cut) }
+    topic = trim(topic)
+    if topic.is_empty() { return None }
+    return Some(topic)
+}
+
+func Option<Action> parse(value: string) {
+    joined = plain(value)
+    words = split_words(joined)
+    if words.is_empty() { return None }
+    if text.contains(["que horas sao", "que hora e", "que horas e", "horas", "what time is it", "whats the time", "what's the time", "me diz as horas"], joined) {
+        return Some(Action::Time)
+    }
+    if text.contains(["que dia e hoje", "qual a data de hoje", "qual e a data de hoje", "que dia e", "what day is it", "what day is today", "whats the date", "what's the date", "what's the date today"], joined) {
+        return Some(Action::Date)
+    }
+    if let Some(reply) = small_talk(joined) { return Some(Action::Reply(reply)) }
+    if lock(words) { return Some(Action::Lock) }
+    if screenshot(joined) { return Some(Action::Screenshot) }
+    if let Some(v) = calculate(words) { return Some(Action::Calculate(v)) }
+    if let Some(m) = media(words) { return Some(Action::Media(m)) }
+    if let Some(q) = last_site(words, joined) { return Some(Action::LastSite(q)) }
+    if play.active() && called.stop_command(value) { return Some(Action::StopPlaying) }
+    if let Some(game) = play.asked(words) { return Some(Action::Play(game)) }
+    if let Some(a) = autoscroll(words, joined) { return Some(Action::AutoScroll(a)) }
+    if let Some(dy) = scroll(words) { return Some(Action::Scroll(dy)) }
+    if let Some(v) = volume(words) { return Some(Action::Volume(v)) }
+    if let Some(page) = settings(words) { return Some(page) }
+    return search(value)
+}
+
+func string date_text(year: int, month: int, day: int) {
+    // 0 is Sunday.
+    weekday = (date.weekday(date.days_from(year, month, day)) + 1) % 7
+    m = (month + 11) % 12
+    if i18n.current() <= 1 {
+        days = ["domingo", "segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado"]
+        months = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"]
+        return "Hoje é ${days[weekday]}, ${day} de ${months[m]} de ${year}."
+    }
+    days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    return "Today is ${days[weekday]}, ${months[m]} ${day}, ${year}."
+}
+
+func Outcome said(value: string) {
+    return Outcome::Done(i18n.tr(value))
+}
+
+func Outcome marked(mark: string, value: string) {
+    return Outcome::Done(mark + " " + i18n.tr(value))
+}
+
+func Outcome media_done(what: Media) {
+    guard let Some(ok) = sound.control_media(what) else { return said("Nada está tocando agora.") }
+    if !ok { return said("O app que está tocando não aceitou esse comando.") }
+    return said(match what {
+        Media::Play => "Tocando.",
+        Media::Pause => "Pausado.",
+        Media::Next => "Próxima faixa.",
+        Media::Previous => "Faixa anterior.",
+    })
+}
+
+func Outcome scroll_done(cmd: AutoScroll, value: string) {
+    match cmd {
+        AutoScroll::Start(step) => {
+            if start_autoscroll(step, value) { return marked("↓", "Rolando a página. Me avisa quando quiser parar.") }
+            return said("Não achei uma janela para rolar.")
+        },
+        AutoScroll::Faster => {
+            adjust_autoscroll(1)
+            return marked("↓", "Rolando mais rápido.")
+        },
+        AutoScroll::Slower => {
+            adjust_autoscroll(-1)
+            return marked("↓", "Rolando mais devagar.")
+        },
+        AutoScroll::Stop => {
+            SCROLL_ACTIVE = 0
+            return marked("■", "Parei de rolar.")
+        },
+    }
+}
+
+func Option<Outcome> act(value: string) {
+    guard let Some(action) = parse(value) else { return None }
+    match action {
+        Action::Time => {
+            t = win32.local_clock()
+            return Some(Outcome::Done(i18n.tr("Agora são") + " " + util.padded(t[3], 2) + ":" + util.padded(t[4], 2) + "."))
+        },
+        Action::Date => {
+            t = win32.local_clock()
+            return Some(Outcome::Done(date_text(t[0], t[1], t[2])))
+        },
+        Action::Media(what) => { return Some(media_done(what)) },
+        Action::Volume(what) => {
+            guard let Some(level) = sound.control_volume(what) else { return Some(said("Não achei a saída de som deste PC.")) }
+            if level.1 { return Some(said("Som mudo.")) }
+            return Some(Outcome::Done(i18n.tr("Volume em") + " ${level.0}%."))
+        },
+        Action::Search(site, url) => {
+            if launch(url) { return Some(Outcome::Done(i18n.tr("Pesquisando no") + " ${site}…")) }
+            return Some(Outcome::NotFound(site))
+        },
+        Action::Settings(uri, label) => {
+            if launch(uri) { return Some(Outcome::Opened(i18n.tr("Configurações") + " › " + i18n.tr(label))) }
+            return Some(Outcome::NotFound(i18n.tr("Configurações")))
+        },
+        Action::Reply(reply) => { return Some(said(reply)) },
+        Action::Lock => {
+            if LockWorkStation() != 0 { return Some(said("Tela bloqueada.")) }
+            return Some(Outcome::Refused("Não consegui bloquear a tela."))
+        },
+        Action::Screenshot => {
+            if launch("ms-screenclip:") { return Some(Outcome::Opened(i18n.tr("Captura de tela"))) }
+            return Some(Outcome::NotFound(i18n.tr("Captura de tela")))
+        },
+        Action::Calculate(v) => { return Some(Outcome::Done(i18n.tr("Dá") + " " + number_text(v) + ".")) },
+        Action::LastSite(query) => {
+            // Not found by words: the planner can search the history in other ways.
+            found = history.search(query, 1)
+            if found.is_empty() || !open_url(found[0].0) { return None }
+            hit = found[0]
+            return Some(Outcome::Done(i18n.tr("Abrindo") + " " + (hit.1.is_empty() ? hit.0 : hit.1) + "."))
+        },
+        Action::Scroll(dy) => {
+            if !scroll_page(dy, value) { return Some(said("Tentei rolar, mas a página não se mexeu.")) }
+            if dy < 0 { return Some(marked("↑", "Rolei a página para cima.")) }
+            return Some(marked("↓", "Rolei a página para baixo."))
+        },
+        Action::Play(game) => {
+            // "Abre o osu e joga" goes to the planner, which opens it first.
+            if needs_opening(value) { return None }
+            if let Err(message) = play.start(context.target_window(value), game) { return Some(said(message)) }
+            return Some(marked("♪", "Pode começar a música, eu jogo. Esc ou “para” me faz parar."))
+        },
+        Action::StopPlaying => {
+            play.stop()
+            return Some(marked("■", "Parei de jogar."))
+        },
+        Action::AutoScroll(cmd) => {
+            // "Abre o X e rola até eu mandar parar": instant only when X is already on screen.
+            if let AutoScroll::Start(_) = cmd {
+                if needs_opening(value) { return None }
+            }
+            return Some(scroll_done(cmd, value))
+        },
+    }
+}
+
+static mut SCROLL_ACTIVE: int = 0
+static mut SCROLL_STEP: int = 70
+static mut SCROLL_TARGET: int = 0
+static mut SCROLL_RUN: int = 0
+static mut SCROLL_HALTS: int = 0
+
+func bool autoscrolling() {
+    return SCROLL_ACTIVE == 1 && live.halts() == SCROLL_HALTS
+}
+
+func void adjust_autoscroll(dir: int) {
+    cur = SCROLL_STEP
+    sign = cur < 0 ? -1 : 1
+    mag = cur.abs()
+    next = dir > 0 ? util.between(mag + 45, 0, 360) : util.between(mag - 35, 20, 1000)
+    SCROLL_STEP = sign * next
+    if !autoscrolling() { _started = start_autoscroll(sign * next, "") }
+}
+
+/// The window to scroll: the app the request or the conversation is about, brought forward.
+func int scroll_target(value: string) {
+    // "no navegador" names no app: the front-most browser window.
+    folded = safety.fold(value)
+    mut browser: Option<int> = None
+    if folded.contains("navegador") || folded.contains("browser") { browser = context.browser_window() }
+    mut hwnd = 0
+    if let Some(b) = browser { hwnd = b } else { hwnd = context.target_window(value) }
+    if hwnd != 0 && hwnd != tray.previous_window() { _ok = uia.activate(hwnd) }
+    return hwnd
+}
+
+func bool start_autoscroll(step: int, value: string) {
+    hwnd = value.is_empty() && SCROLL_TARGET != 0 ? SCROLL_TARGET : scroll_target(value)
+    return start_autoscroll_at(hwnd, step)
+}
+
+func void scroller(run: int) {
+    while autoscrolling() && run == SCROLL_RUN {
+        // Paused while the person talks.
+        if !live.holding() && !uia.scroll_tick(SCROLL_TARGET, SCROLL_STEP) { break }
+        sleep_ms(85)
+    }
+    if run == SCROLL_RUN { SCROLL_ACTIVE = 0 }
+}
+
+func bool start_autoscroll_at(hwnd: int, step: int) {
+    if uia.window_center(hwnd).is_none() { return false }
+    SCROLL_TARGET = hwnd
+    SCROLL_STEP = step
+    if autoscrolling() { return true }
+    SCROLL_ACTIVE = 1
+    SCROLL_HALTS = live.halts()
+    SCROLL_RUN += 1
+    _thread = spawn_with(SCROLL_RUN, scroller)
+    return true
+}
+
+/// Turns the wheel over the window of the app the conversation is about (else the one the
+/// person was using before Luna came up).
+func bool scroll_page(dy: int, value: string) {
+    hwnd = scroll_target(value)
+    guard let Some(center) = uia.window_center(hwnd) else { return false }
+    before = context.look(hwnd)
+    // Luna's own pointer travels to the page, so the person sees what she is doing.
+    pointer = cursor.Session::start()
+    defer { pointer.close() }
+    if uia.scroll_at(Some(center), 0, dy, tray.main_window()).is_err() { return false }
+    if !context.unchanged(hwnd, before) { return true }
+    // The wheel did nothing (another pane under the pointer): try the keyboard.
+    _pressed = uia.press(dy < 0 ? "page-up" : "page-down")
+    return !context.unchanged(hwnd, before)
+}
+
+test "short commands do not match compound requests" {
+    for pair in [("Pode abrir o VS Code pra mim?", "visual studio code"), ("Could you open OBS?", "obs studio"), ("Abre o whats app", "whatsapp"),
+                 ("abre a calculadora do windows", "calculadora"), ("puedes abrir el Chrome", "google chrome")] {
+        raw = app_name(pair.0).unwrap()
+        assert apps.app_alias(raw) == pair.1, pair.0
+    }
+    for request in ["abre o YouTube", "open Google Drive", "pode abrir o Gmail por favor", "ouvre youtube", "abra o Excel", "abra o LibreOffice"] {
+        assert instant_request(request), request
+    }
+    for request in ["não abra o youtube", "abre o YouTube e pesquise", "open Gmail and reply", "abre minha senha", "abra o Chrome --incognito", "abra o github.com/script", "apague o Word", "open ../word"] {
+        assert !instant_request(request), request
+    }
+    assert apps.known_site("git hub") == Some("https://github.com/")
+    assert apps.known_site("github/evil").is_none()
+}
+
+test "named close parsing" {
+    assert close_app_name("fecha o bloco de notas") == Some("bloco de notas")
+    assert close_app_name("close chrome") == Some("chrome")
+    assert close_app_name("fecha essa aba").is_none()
+    assert close_app_name("close this window").is_none()
+}
+
+test "media and volume" {
+    assert parse("Pausa a música.") == Some(Action::Media(Media::Pause))
+    assert parse("próxima música") == Some(Action::Media(Media::Next))
+    assert parse("volta a tocar") == Some(Action::Media(Media::Play))
+    assert parse("Next song") == Some(Action::Media(Media::Next))
+    assert parse("toca Adele no Spotify").is_none()
+    assert parse("aumenta o volume") == Some(Action::Volume(Volume::Up))
+    assert parse("coloca o volume em 30") == Some(Action::Volume(Volume::Set(30)))
+    assert parse("volume cinquenta por cento") == Some(Action::Volume(Volume::Set(50)))
+    assert parse("tira o som") == Some(Action::Volume(Volume::Mute))
+    assert parse("para").is_none()
+}
+
+test "searches times and pages" {
+    found = parse("Pesquisa receita de pão de queijo no YouTube").unwrap()
+    assert found == Action::Search("YouTube", "https://www.youtube.com/results?search_query=receita+de+p%C3%A3o+de+queijo")
+    weather = parse("procura previsão do tempo").unwrap()
+    assert weather == Action::Search("Google", "https://www.google.com/search?q=previs%C3%A3o+do+tempo")
+    assert parse("procura o arquivo do contrato").is_none()
+    assert parse("pesquisa voos para Paris e compra o mais barato").is_none()
+    assert parse("Que horas são?") == Some(Action::Time)
+    assert parse("que dia é hoje") == Some(Action::Date)
+    assert parse("abre as configurações de bluetooth") == Some(Action::Settings("ms-settings:bluetooth", "Bluetooth"))
+    assert parse("abre o bluetooth").is_none()
+}
+
+test "quick answers" {
+    assert parse("Oi!") == Some(Action::Reply("Oi! Em que posso ajudar?"))
+    assert parse("Obrigado, MoonFall.") == Some(Action::Reply("De nada!"))
+    assert parse("oi, abre o spotify").is_none()
+    assert parse("bloqueia o computador") == Some(Action::Lock)
+    assert parse("trava a tela") == Some(Action::Lock)
+    assert parse("bloqueia o contato do João no WhatsApp").is_none()
+    assert parse("Tira um print da tela") == Some(Action::Screenshot)
+    assert parse("rola a página") == Some(Action::Scroll(700))
+    assert parse("sobe um pouco") == Some(Action::Scroll(-300))
+    assert parse("rolar para baixo") == Some(Action::Scroll(700))
+    assert parse("Rola a página no navegador") == Some(Action::Scroll(700))
+    assert parse("abra o X no meu navegador, scrolle o feed ate eu mandar parar") == Some(Action::AutoScroll(AutoScroll::Start(70)))
+    assert parse("Olha a página do meu navegador.") == Some(Action::Scroll(700))
+    assert parse("scroll down until I tell you to stop") == Some(Action::AutoScroll(AutoScroll::Start(70)))
+    assert parse("keep scrolling up") == Some(Action::AutoScroll(AutoScroll::Start(-70)))
+    assert parse("Abra o último site sobre foguetes que abri") == Some(Action::LastSite("foguetes"))
+    assert parse("Tá, é pra você rolar a página pra mim.") == Some(Action::Scroll(700))
+    assert parse("vai no FariU e rola a página").is_none()
+    assert parse("Quanto é 12 vezes 8?") == Some(Action::Calculate(96.0))
+    assert parse("quanto é 10 dividido por 4") == Some(Action::Calculate(2.5))
+    assert parse("quanto é cinquenta mais 20") == Some(Action::Calculate(70.0))
+    assert parse("what is 7 minus 9") == Some(Action::Calculate(-2.0))
+    assert parse("quanto é 5 dividido por 0").is_none()
+    assert parse("quanto é o dólar hoje").is_none()
+    assert number_text(96.0) == "96"
+    assert number_text(-2.0) == "-2"
+    assert number_text(2.5).replace(",", ".") == "2.5"
+}
+
+test "site in my browser is a site not an app" {
+    assert app_name("Abra o X no meu navegador de favore.") == Some("x no meu navegador")
+    assert site_in_browser("x no meu navegador") == Some("x")
+    assert site_in_browser("youtube no navegador") == Some("youtube")
+    assert app_name("Abre o X do meu navegador, por favor.") == Some("x do meu navegador")
+    assert site_in_browser("x do meu navegador") == Some("x")
+    assert site_in_browser("x na internet") == Some("x")
+    assert site_in_browser("x in my browser") == Some("x")
+    assert site_in_browser("navegador").is_none()
+    assert site_in_browser("meu navegador").is_none()
+    assert site_in_browser("bloco de notas").is_none()
+    assert app_name("Abra meu navegador.") == Some("meu navegador")
+}
+
+test "office names are exact and local" {
+    for pair in [("Abre o Word", "WINWORD.EXE"), ("open Microsoft Excel", "EXCEL.EXE"), ("Abra o app Power Point", "POWERPNT.EXE"), ("ouvre LibreOffice Writer", "swriter.exe"), ("abre el Libre Office Calc", "scalc.exe"), ("Öffne OnlyOffice", "DesktopEditors.exe")] {
+        name = app_name(pair.0).unwrap()
+        assert apps.office(name).unwrap().1 == pair.1, pair.0
+    }
+    for other in ["word e envie o arquivo", "excel /x", "calc", "planilha", "writer.exe", "../word"] {
+        assert apps.office(other).is_none(), other
+    }
+}
+
+test "spoken requests" {
+    assert app_name("Abre a calculadora, por favor.") == Some("calculadora")
+    assert app_name("Por favor, abre o Paint") == Some("paint")
+    assert app_name("abre pra mim o bloco de notas") == Some("bloco de notas")
+    assert app_name("Open Spotify, please.") == Some("spotify")
+    assert app_name("que horas são?").is_none()
+}

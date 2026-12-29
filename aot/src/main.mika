@@ -1,10 +1,14 @@
 // MoonFall.exe built as native code: MocidaUI renders the interface inside this process and
 // the host modules drive it on every tick.
 import { Fs, write_text_atomic } from @fs
+import { spawn } from @sync
+import { sleep_ms } from @time
 import { Path } from @path
 import { args, to_int } from @std
 import { UiHost } from @uikit
 import { Desk } from "./accounts.mika"
+import apps from "./apps.mika"
+import bridge from "./bridge.mika"
 import { Chat } from "./chat.mika"
 import { ConnectionsHost } from "./connections.mika"
 import controls from "./controls.mika"
@@ -25,6 +29,7 @@ import { ProviderHost } from "./providers.mika"
 import { RosterHost } from "./roster.mika"
 import { SafeguardHost } from "./safeguards.mika"
 import selfconfig from "./selfconfig.mika"
+import { SpeechHost } from "./speech.mika"
 import storage from "./storage.mika"
 import tools from "./tools.mika"
 import tray from "./tray.mika"
@@ -75,6 +80,11 @@ func void mark_onboarded(b: Signals) {
     }
 }
 
+func void demo_confirm() {
+    sleep_ms(1100)
+    tray.wake_with(Some("demonstrar confirmação"))
+}
+
 func Result<string, string> run(given: Vec<string>) {
     previous = to_int(after(given, "--after")) ?? 0
     if previous > 0 { win32.wait_for_process(previous, 10000) }
@@ -83,6 +93,7 @@ func Result<string, string> run(given: Vec<string>) {
         if !hidden { tray.show_existing() }
         return Ok("")
     }
+    if !hidden { apps.warm_apps() }
     migrate()
     if !hidden { tray.migrate_from_versailles() }
     root = ui.folder()
@@ -117,6 +128,7 @@ func Result<string, string> run(given: Vec<string>) {
     mut roster = RosterHost::new()
     mut model = ModelHost::new()
     mut safeguard = SafeguardHost::new()
+    mut talker = SpeechHost::new()
     mut demo = DemoHost::new()
     mut resident = TrayHost::new()
     mut dictation = VoiceHost::new()
@@ -129,6 +141,7 @@ func Result<string, string> run(given: Vec<string>) {
         if ticks == 0 {
             tools.warm()
             if !hidden { tray.install() }
+            if has_flag(given, "--demo-confirm") { _thread = spawn(demo_confirm) }
         }
         ticks += 1
         language.tick(b)
@@ -146,6 +159,7 @@ func Result<string, string> run(given: Vec<string>) {
         roster.tick(b)
         model.tick(b)
         safeguard.tick(b)
+        talker.tick(b)
         demo.tick(b)
         resident.tick(b)
         dictation.tick(b)
@@ -171,6 +185,7 @@ func Result<string, string> run(given: Vec<string>) {
 
 func main() {
     given = args()
+    if bridge.cli(given) { return }
     match run(given) {
         Ok(done) => {
             if !done.is_empty() { println("ticks ${done}") }

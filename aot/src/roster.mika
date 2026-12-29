@@ -1,0 +1,723 @@
+// The person's provider lists, as on macOS: for Texto (who plans and writes) and Decisão (who
+// finds things on the screen picture), the order, which are on, and whether each is ready now.
+// The first ready provider does the work and the next ones take over when it fails. Saved in
+// `providers.json`; the Claude risk notice acceptance is kept there too. The lists in Ajustes
+// are filled from here into fixed row slots.
+import js from @json
+import { join, trim } from @std
+import api from "./api.mika"
+import { Provider, entry, entry_by_name } from "./catalog.mika"
+import { cred_read } from "./credentials.mika"
+import { Decider, Wire } from "./decision.mika"
+import i18n from "./i18n.mika"
+import llm from "./llm.mika"
+import { ClaudeState, Kind } from "./llm.mika"
+import models from "./models.mika"
+import { parsed } from "./obj.mika"
+import { services, by_id, CUSTOM_HOST, custom_url } from "./services.mika"
+import storage from "./storage.mika"
+import txt from "./text.mika"
+import util from "./util.mika"
+import { bit } from "./util.mika"
+import { Signals } from "./word_signals.mika"
+import work from "./work.mika"
+
+pub enum Group { Decision, Text, Voice }
+
+func Vec<Group> groups() {
+    return [Group::Decision, Group::Text, Group::Voice]
+}
+
+func string key_of(g: Group) {
+    return match g {
+        Group::Decision => "decision",
+        Group::Text => "text",
+        Group::Voice => "voice",
+    }
+}
+
+func string prefix_of(g: Group) {
+    return match g {
+        Group::Decision => "d",
+        Group::Text => "t",
+        Group::Voice => "v",
+    }
+}
+
+func Vec<string> defaults(g: Group) {
+    return match g {
+        Group::Decision => ["grok", "jev", "gemini-decisions", "opencode", "quebragalho"],
+        Group::Text => ["grok", "chatgpt", "claude", "gemini", "anthropic", "openai"],
+        Group::Voice => ["grok", "elevenlabs", "cartesia"],
+    }
+}
+
+func string tag(g: Group, id: string) {
+    return "${key_of(g)}:${id}"
+}
+
+pub func Option<Kind> text_kind(id: string) {
+    match id {
+        "grok" => { return Some(Kind::Grok) },
+        "chatgpt" => { return Some(Kind::ChatGPT) },
+        "claude" => { return Some(Kind::Claude) },
+        "gemini" => { return Some(Kind::Gemini) },
+        "anthropic" => { return Some(Kind::Anthropic) },
+        "openai" => { return Some(Kind::OpenAI) },
+        _ => {
+            if let Some(s) = by_id(id) { return Some(Kind::Service(s.id)) }
+            return None
+        },
+    }
+}
+
+/// A catalog is a whitelist, never a list of implicitly enabled providers.
+func Option<string> addition(group: Group, code: int) {
+    // Legacy lists may still contain Grok as a locator. Its xAI endpoint
+    // currently implements text and speech, not SystemOne/Decisions.
+    if group == Group::Decision && code == 101 { return None }
+    if group == Group::Text && code >= 1 && code <= 8 { return Some(services()[code - 1].id) }
+    base = match group {
+        Group::Decision => 100,
+        Group::Text => 200,
+        Group::Voice => 300,
+    }
+    all = defaults(group)
+    at = code - base - 1
+    if at < 0 || at >= all.len() { return None }
+    return Some(all[at])
+}
+
+func Vec<string> order(saved: Vec<string>, group: Group) {
+    mut out: Vec<string> = []
+    known = defaults(group)
+    for id in saved {
+        ok = txt.contains(known, id) || (group == Group::Text && !by_id(id).is_none())
+        if ok && !txt.contains(out, id) { out.push(id) }
+    }
+    return out
+}
+
+class Saved {
+    decision: Vec<string>
+    text: Vec<string>
+    voice: Vec<string>
+    /// "decision:id" / "text:id" turned off with the Ativo switch.
+    off: Vec<string>
+    // Built-ins stay hidden across restarts, independently in each category.
+    removed: Vec<string>
+    claude_consent: bool
+
+    Saved() {
+        self.decision = []
+        self.text = []
+        self.voice = []
+        self.off = []
+        self.removed = []
+        self.claude_consent = false
+    }
+
+    Vec<string> list(g: Group) {
+        return match g {
+            Group::Decision => self.decision,
+            Group::Text => self.text,
+            Group::Voice => self.voice,
+        }
+    }
+
+    void put(mut self, g: Group, list: Vec<string>) {
+        match g {
+            Group::Decision => { self.decision = list },
+            Group::Text => { self.text = list },
+            Group::Voice => { self.voice = list },
+        }
+    }
+
+    bool is_on(g: Group, id: string) {
+        return !txt.contains(self.off, tag(g, id))
+    }
+
+    void apply_removals(mut self) {
+        for g in groups() {
+            mut list = self.list(g)
+            for id in defaults(g) {
+                if txt.contains(self.removed, tag(g, id)) { list = util.drop_all(list, id) }
+            }
+            self.put(g, list)
+        }
+    }
+
+    bool remove_entry(mut self, g: Group, id: string) {
+        list = self.list(g)
+        index = util.index_of(list, id)
+        if index < 0 { return false }
+        self.put(g, util.without(list, index))
+        t = tag(g, id)
+        self.off = util.drop_all(self.off, t)
+        if txt.contains(defaults(g), id) && !txt.contains(self.removed, t) { self.removed.push(t) }
+        return true
+    }
+
+    void restore_defaults(mut self, g: Group) {
+        prefix = key_of(g) + ":"
+        mut kept: Vec<string> = []
+        for r in self.removed {
+            if !r.starts_with(prefix) { kept.push(r) }
+        }
+        self.removed = kept
+        mut list = txt.copy(self.list(g))
+        for id in defaults(g) {
+            if !txt.contains(list, id) { list.push(id) }
+        }
+        self.put(g, list)
+    }
+
+    void save() {
+        v = json { "decision": self.decision, "text": self.text, "voice": self.voice, "off": self.off, "removed": self.removed, "claudeConsent": self.claude_consent }
+        storage.store("providers.json", js.stringify_pretty(v) + "\n")
+    }
+}
+
+func Saved load() {
+    v = parsed(storage.load("providers.json"))
+    mut saved = Saved::new()
+    saved.removed = v.texts("removed")
+    saved.decision = order(v.texts("decision"), Group::Decision)
+    saved.text = order(v.texts("text"), Group::Text)
+    // Older installs shared the configured xAI credential with voice.
+    if v.null_at("voice") && js.is_array(v.inner("text").data) && !api.xai_key().is_none() {
+        saved.voice = ["grok"]
+    } else {
+        saved.voice = order(v.texts("voice"), Group::Voice)
+    }
+    saved.off = v.texts("off")
+    saved.claude_consent = v.on("claudeConsent", false)
+    saved.apply_removals()
+    return saved
+}
+
+pub func bool voice_enabled(id: string) {
+    s = load()
+    return txt.contains(s.voice, id) && s.is_on(Group::Voice, id)
+}
+
+/// Claude Code's sign-in as last checked; None until a check ran.
+mut CLAUDE: Option<ClaudeState> = None
+
+pub func Result<string, string> check_claude() {
+    CLAUDE = Some(llm.claude_state())
+    return Ok("")
+}
+
+func bool has_credential(e: Provider) {
+    return !e.credential.is_empty() && !trim(cred_read(e.credential) ?? "").is_empty()
+}
+
+/// Ready to take a request now. Claude Code counts once accepted and installed; a missing
+/// login shows up when it runs, and the next provider takes over.
+func bool ready(e: Provider, s: Saved) {
+    if e.id == "claude" {
+        if !s.claude_consent || llm.find_claude().is_none() { return false }
+        if let Some(state) = CLAUDE { return state != ClaudeState::SignedOut }
+        return true
+    }
+    if let Some(service) = by_id(e.id) { return service.ready() }
+    return has_credential(e)
+}
+
+// Reuse the provider editor's names and artwork, including disabled providers.
+pub func Option<string> chat_name(name: string) {
+    if let Some(e) = entry_by_name(name) { return Some(e.name) }
+    return None
+}
+
+pub func Vec<(string, bool)> chat_providers() {
+    s = load()
+    mut out: Vec<(string, bool)> = []
+    for id in s.text {
+        if let Some(e) = entry(id) { out.push((e.name, s.is_on(Group::Text, e.id) && ready(e, s))) }
+    }
+    return out
+}
+
+/// The Texto providers that can take the request, in the person's order.
+pub func Vec<(Kind, string)> text_chain() {
+    s = load()
+    mut out: Vec<(Kind, string)> = []
+    for id in s.text {
+        if !s.is_on(Group::Text, id) { continue }
+        if let Some(e) = entry(id) {
+            if ready(e, s) {
+                if let Some(kind) = text_kind(e.id) { out.push((kind, e.name)) }
+            }
+        }
+    }
+    return out
+}
+
+func Option<Decider> decider_for(e: Provider) {
+    model = models.choice(e.name).0
+    mut wire = Wire::Gemini
+    mut label = "Gemini Decisions"
+    match e.id {
+        "jev" => { wire = Wire::SystemOne("https://api.typesafe.ai/v1", false); label = "Jev" },
+        "opencode" => { wire = Wire::SystemOne("https://opencode.ai/inference/systemone/v1", true); label = "OpenCode" },
+        "quebragalho" => { wire = Wire::SystemOne("https://api.quebragalho.dev/v1", false); label = "QuebraGalho" },
+        "gemini-decisions" => {},
+        _ => { return None },
+    }
+    return Some(Decider { label: label, host: e.credential, model: model, wire: wire })
+}
+
+/// The Decisão provider that finds described things on the picture: the first one on and ready.
+pub func Option<Decider> decider() {
+    s = load()
+    for id in s.decision {
+        if id == "grok" || !s.is_on(Group::Decision, id) { continue }
+        if let Some(e) = entry(id) {
+            if ready(e, s) { return decider_for(e) }
+        }
+    }
+    return None
+}
+
+/// Jev itself, whenever the person enabled it and gave a key, even behind another decider.
+pub func Option<Decider> jev() {
+    s = load()
+    if !txt.contains(s.decision, "jev") || !s.is_on(Group::Decision, "jev") { return None }
+    guard let Some(e) = entry("jev") else { return None }
+    if !ready(e, s) { return None }
+    return decider_for(e)
+}
+
+/// The status a row shows.
+func (string, bool) status(e: Provider, s: Saved, on: bool) {
+    if !on { return ("Desligado", false) }
+    if e.id == "grok" { return has_credential(e) ? ("Pronto", true) : ("Falta a chave da xAI", false) }
+    if e.id == "chatgpt" { return has_credential(e) ? ("Conectado ao ChatGPT", true) : ("Entre com o ChatGPT", false) }
+    if e.id == "claude" {
+        if !s.claude_consent { return ("Aceite o aviso", false) }
+        if llm.find_claude().is_none() { return ("Claude Code não instalado", false) }
+        guard let Some(state) = CLAUDE else { return ("Instalado", true) }
+        return match state {
+            ClaudeState::SignedOut => ("Entre no Claude Code", false),
+            ClaudeState::NotInstalled => ("Claude Code não instalado", false),
+            ClaudeState::Ready => ("Pronto", true),
+        }
+    }
+    if let Some(service) = by_id(e.id) {
+        ok = service.ready()
+        if service.local { return ok ? ("Aberto neste PC", true) : ("Fechado neste PC", false) }
+        if service.host == CUSTOM_HOST { return ok ? ("Pronto", true) : ("Falta o endereço", false) }
+        return ok ? ("Chave salva", true) : ("Falta a chave", false)
+    }
+    return has_credential(e) ? ("Chave salva", true) : ("Falta a chave", false)
+}
+
+func string claude_text(state: Option<ClaudeState>) {
+    guard let Some(s) = state else { return "Verificando o Claude Code…" }
+    return match s {
+        ClaudeState::NotInstalled => "O Claude Code não está instalado. Instale com o comando que está em claude.com/claude-code e tente de novo.",
+        ClaudeState::SignedOut => "O Claude Code não está conectado. Abra o Terminal, rode claude uma vez e entre na sua conta.",
+        ClaudeState::Ready => "Claude Code instalado e conectado à sua conta.",
+    }
+}
+
+/// The most rows a list can have.
+const ROWS: int = 14
+/// Distance between two provider rows.
+const PITCH: int = 46
+/// Where the first row sits in its list.
+const TOP: int = 8
+/// A row's drag distance while nobody holds it; a press sets it to 0.
+const IDLE: int = 9999
+
+/// A row being dragged: where it was, where it would land, and how far the pointer went.
+class Drag {
+    group: Group
+    from: int
+    to: int
+    dy: int
+}
+
+func Option<Group> group_of(b: Signals) {
+    match b.get_i32("provGroup") {
+        0 => { return Some(Group::Decision) },
+        1 => { return Some(Group::Text) },
+        2 => { return Some(Group::Voice) },
+        _ => { return None },
+    }
+}
+
+func int landing(from: int, dy: int, n: int) {
+    at = from * PITCH + dy
+    slot = at <= 0 ? 0 : (at + PITCH / 2) / PITCH
+    return util.between(slot, 0, n - 1)
+}
+
+func void fill(b: Signals) {
+    s = load()
+    for g in groups() {
+        p = prefix_of(g)
+        list = s.list(g)
+        mut missing = false
+        for id in defaults(g) {
+            if !txt.contains(list, id) { missing = true }
+        }
+        b.set_i32("${p}Removed", bit(missing))
+        mut first = true
+        for k in 0..list.len() {
+            if k >= ROWS { break }
+            guard let Some(e) = entry(list[k]) else { continue }
+            on = s.is_on(g, e.id)
+            legacy = g == Group::Decision && e.id == "grok"
+            shown = legacy ? ("Use em Texto ou Voz", false) : status(e, s, on)
+            usable = !legacy && on && ready(e, s)
+            mut role = ""
+            if usable {
+                role = first ? "Principal" : "Reserva"
+                first = false
+            }
+            n = k + 1
+            b.set_i32("${p}P${n}", bit(role == "Principal"))
+            b.set("${p}N${n}", i18n.tr(e.name))
+            b.set("${p}I${n}", models.icon_path(e.icon))
+            b.set("${p}S${n}", i18n.tr(shown.0))
+            b.set_i32("${p}K${n}", bit(shown.1))
+            b.set("${p}R${n}", i18n.tr(role))
+        }
+        b.set_i32("${p}Count", list.len())
+    }
+}
+
+pub class RosterHost {
+    visible: bool
+    category: int
+    drag: Option<Drag>
+    /// Signals whose change means a credential may have changed.
+    watched: string
+    edit_key: string
+    edit_active: int
+    consent: int
+    check: int
+
+    RosterHost() {
+        self.visible = false
+        self.category = 0
+        self.drag = None
+        self.watched = ""
+        self.edit_key = ""
+        self.edit_active = 0
+        self.consent = 0
+        self.check = 0
+    }
+
+    /// Puts every row in its slot, or, while one is dragged, that row under the pointer and the
+    /// others where they would land if it were dropped now.
+    void place(b: Signals) {
+        for g in groups() {
+            p = prefix_of(g)
+            n = util.between(b.get_i32("${p}Count"), 0, ROWS)
+            for k in 0..n {
+                mut y = TOP + k * PITCH
+                mut lifted = 0
+                if let Some(d) = self.drag {
+                    if d.group == g {
+                        if d.from == k {
+                            y = util.between(y + d.dy, TOP - PITCH / 2, TOP + (n - 1) * PITCH + PITCH / 2)
+                            lifted = 1
+                        } else if k > d.from && k <= d.to {
+                            y -= PITCH
+                        } else if k < d.from && k >= d.to {
+                            y += PITCH
+                        }
+                    }
+                }
+                b.set_i32("${p}Y${k + 1}", y)
+                b.set_i32("${p}L${k + 1}", lifted)
+            }
+        }
+    }
+
+    /// Follows a row being dragged and, when it is let go, saves the new order or, for a tap,
+    /// opens that provider.
+    bool drag_rows(mut self, b: Signals) {
+        guard let Some(group) = group_of(b) else { return false }
+        if group == Group::Voice || b.get_i32("confirmRemove") != 0 || b.get_i32("serviceMenu") != 0 || b.get_i32("editing") != 0 { return false }
+        p = prefix_of(group)
+        // fill publishes the visible rows. A wheel event needs no file I/O.
+        n = util.between(b.get_i32("${p}Count"), 0, ROWS)
+        mut moved = false
+        for k in 0..n {
+            dy = b.get_i32("${p}Dy${k + 1}")
+            if dy == IDLE { continue }
+            mut from = k
+            mut same = false
+            if let Some(d) = self.drag {
+                if d.group == group {
+                    from = d.from
+                    same = d.dy == dy
+                }
+            }
+            if !same {
+                self.drag = Some(Drag { group: group, from: from, to: landing(from, dy, n), dy: dy })
+                moved = true
+            }
+            break
+        }
+        if b.get_i32("rowDrop") == 1 {
+            b.set_i32("rowDrop", 0)
+            if let Some(d) = self.drag {
+                self.drag = None
+                if d.dy > -4 && d.dy < 4 {
+                    b.set_i32("rowOpen", (d.group == Group::Decision ? 100 : 200) + d.from + 1)
+                } else if d.from != d.to {
+                    mut s = load()
+                    list = s.list(d.group)
+                    if d.from >= list.len() || d.to >= list.len() { return true }
+                    s.put(d.group, util.inserted(util.without(list, d.from), d.to, list[d.from]))
+                    s.save()
+                }
+            }
+            for g in groups() {
+                q = prefix_of(g)
+                for k in 1..ROWS + 1 { b.set_i32("${q}Dy${k}", IDLE) }
+            }
+            return true
+        }
+        return moved
+    }
+
+    void start_check(mut self) {
+        if self.check != 0 { return }
+        none: Vec<string> = []
+        self.check = work.later("claude", none)
+    }
+
+    pub void tick(mut self, b: Signals) {
+        screen = b.get_i32("screen")
+        visible = (screen == 1 && b.get_i32("tab") == 0) || (screen == 0 && b.get_i32("page") == 3)
+        if !visible {
+            self.visible = false
+            return
+        }
+        category = b.get_i32("provGroup")
+        if self.visible && self.category != category {
+            b.set_i32("editing", 0)
+            b.set_i32("confirmRemove", 0)
+            self.drag = None
+        }
+        self.category = category
+        mut dirty = !self.visible
+        self.visible = true
+
+        editing_now = b.get_i32("editing")
+        watched = join([b.get("providerNote"), b.get("stGrok"), b.get("stChatGPT"), b.get("stXai"), "${editing_now}"], "\u{1}")
+        if watched != self.watched {
+            self.watched = watched
+            dirty = true
+        }
+
+        mut moved = false
+        if self.drag_rows(b) {
+            if b.get_i32("rowDrop") == 0 && !self.drag.is_none() {
+                moved = true
+            } else {
+                dirty = true
+            }
+        }
+
+        add = b.get_i32("serviceAdd")
+        if add != 0 {
+            b.set_i32("serviceAdd", 0)
+            if let Some(g) = group_of(b) {
+                if let Some(id) = addition(g, add) {
+                    mut s = load()
+                    mut list = txt.copy(s.list(g))
+                    mut at = util.index_of(list, id)
+                    if at < 0 {
+                        at = list.len()
+                        s.removed = util.drop_all(s.removed, tag(g, id))
+                        list.push(id)
+                        s.put(g, list)
+                        s.save()
+                    }
+                    b.set_i32("serviceMenu", 0)
+                    b.set_i32("rowOpen", (self.category + 1) * 100 + at + 1)
+                    dirty = true
+                }
+            }
+        }
+        if b.get_i32("serviceRemove") == 1 {
+            b.set_i32("serviceRemove", 0)
+            if b.get_i32("confirmRemove") != 1 { return }
+            b.set_i32("confirmRemove", 0)
+            if let Some(e) = entry_by_name(b.get("editName")) {
+                if let Some(g) = group_of(b) {
+                    mut s = load()
+                    if s.remove_entry(g, e.id) {
+                        s.save()
+                        b.set_i32("editing", 0)
+                        b.set("apiKey", "")
+                        dirty = true
+                    }
+                }
+            }
+        }
+        restore = b.get_i32("restoreProviders")
+        if restore != 0 {
+            b.set_i32("restoreProviders", 0)
+            if restore == 1 || restore == 2 {
+                mut s = load()
+                s.restore_defaults(restore == 1 ? Group::Decision : Group::Text)
+                s.save()
+                b.set_i32("provGroup", restore - 1)
+                b.set_i32("serviceMenu", 0)
+                dirty = true
+            }
+        }
+
+        trash = b.get_i32("rowTrash")
+        if trash != 0 { b.set_i32("rowTrash", 0) }
+        open = trash != 0 ? trash : b.get_i32("rowOpen")
+        if open != 0 {
+            b.set_i32("rowOpen", 0)
+            if open / 100 != self.category + 1 { return }
+            guard let Some(group) = group_of(b) else { return }
+            b.set_i32("confirmRemove", 0)
+            list = load().list(group)
+            if let Some(e) = entry(txt.item(list, open % 100 - 1, "")) {
+                b.set("editName", e.name)
+                // Remember the canonical name, not the row position or its translated label.
+                if trash != 0 {
+                    b.set_i32("confirmRemove", 1)
+                    return
+                }
+                b.set("studioVoice", api.studio_voice(e.host))
+                studio = match e.id {
+                    "elevenlabs" => 3,
+                    "cartesia" => 4,
+                    _ => 0,
+                }
+                b.set_i32("studioId", studio)
+                b.set("editHost", e.host)
+                b.set_i32("editGrok", bit(e.id == "grok"))
+                b.set_i32("editChatGPT", bit(e.id == "chatgpt"))
+                service = by_id(e.id)
+                b.set_i32("editService", bit(!service.is_none()))
+                b.set_i32("editLocal", bit(service?.local ?? false))
+                b.set_i32("editCustom", bit(e.host == CUSTOM_HOST))
+                b.set("customUrl", custom_url())
+                b.set("providerNote", "")
+                b.set("apiKey", "")
+                b.set_i32("editing", 1)
+            }
+        }
+
+        // The editor: which provider, its Ativo switch and, for Claude, the notice and the check.
+        editing = b.get_i32("editing") == 1
+        name = b.get("editName")
+        group = group_of(b)
+        shown_group = b.get_i32("provGroup")
+        key = editing ? "${shown_group}/${name}" : ""
+        if key != self.edit_key {
+            self.edit_key = key
+            e = entry_by_name(name)
+            claude = editing && (e?.id ?? "") == "claude"
+            b.set_i32("editClaude", bit(claude))
+            s = load()
+            mut active = 1
+            if let Some(found) = e {
+                if let Some(g) = group {
+                    if txt.contains(s.list(g), found.id) { active = bit(s.is_on(g, found.id)) }
+                }
+            }
+            self.edit_active = active
+            b.set_i32("editActive", active)
+            self.consent = bit(s.claude_consent)
+            b.set_i32("claudeConsent", self.consent)
+            if claude {
+                b.set("claudeState", i18n.tr(claude_text(CLAUDE)))
+                self.start_check()
+            }
+        }
+        if editing {
+            active = b.get_i32("editActive")
+            if active != self.edit_active {
+                self.edit_active = active
+                if let Some(e) = entry_by_name(name) {
+                    if let Some(g) = group {
+                        mut s = load()
+                        t = tag(g, e.id)
+                        s.off = util.drop_all(s.off, t)
+                        if active == 0 { s.off.push(t) }
+                        s.save()
+                    }
+                }
+                dirty = true
+            }
+            consent = b.get_i32("claudeConsent")
+            if consent != self.consent {
+                self.consent = consent
+                mut s = load()
+                s.claude_consent = consent == 1
+                s.save()
+                if consent == 1 { self.start_check() }
+                dirty = true
+            }
+            if b.get_i32("claudeCheck") == 1 {
+                b.set_i32("claudeCheck", 0)
+                CLAUDE = None
+                b.set("claudeState", i18n.tr(claude_text(None)))
+                self.start_check()
+            }
+        }
+        if !work.take(self.check).is_none() {
+            self.check = 0
+            b.set("claudeState", i18n.tr(claude_text(CLAUDE)))
+            dirty = true
+        }
+
+        if dirty { fill(b) }
+        if dirty || moved { self.place(b) }
+    }
+}
+
+test "removal_survives_reloading_without_changing_another_category" {
+    mut s = Saved::new()
+    s.text = order(["ollama", "grok"], Group::Text)
+    s.decision = order(["grok"], Group::Decision)
+    assert s.remove_entry(Group::Text, "grok")
+    assert !s.remove_entry(Group::Text, "grok")
+    s.text = order(s.text, Group::Text)
+    s.apply_removals()
+    assert !txt.contains(s.text, "grok")
+    assert txt.contains(s.decision, "grok")
+    s.restore_defaults(Group::Text)
+    assert s.text[0] == "ollama"
+    assert txt.contains(s.text, "grok")
+    assert s.remove_entry(Group::Text, "ollama")
+    assert s.removed.is_empty()
+}
+
+test "saved_orders_keep_every_provider_once" {
+    o = order(["claude", "grok", "claude", "banana"], Group::Text)
+    assert join(o, ",") == "claude,grok"
+    none: Vec<string> = []
+    assert order(none, Group::Text).is_empty()
+    assert addition(Group::Voice, 201).is_none()
+    assert addition(Group::Decision, 6).is_none()
+    assert addition(Group::Decision, 101).is_none()
+    assert addition(Group::Decision, 102).unwrap() == "jev"
+    assert addition(Group::Voice, 301).unwrap() == "grok"
+    assert addition(Group::Voice, 303).unwrap() == "cartesia"
+    assert addition(Group::Text, 303).is_none()
+    assert addition(Group::Text, 6).unwrap() == "ollama"
+    assert join(order(["openrouter", "ollama"], Group::Text), ",") == "openrouter,ollama"
+    assert order(["openrouter"], Group::Decision).is_empty()
+    assert text_kind("groq").unwrap() == Kind::Service("groq")
+    mut s = Saved::new()
+    s.off = ["text:grok"]
+    assert !s.is_on(Group::Text, "grok") && s.is_on(Group::Decision, "grok")
+    assert landing(0, 30, 3) == 1 && landing(0, -50, 3) == 0
+}

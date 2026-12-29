@@ -1,0 +1,37 @@
+// Typed reads of @json values: a value of another type is treated as missing.
+import js from @json
+
+pub func bool is_text(value: json) {
+    return js.stringify(value).starts_with("\"")
+}
+
+pub func string text_or(value: json, fallback: string) {
+    if is_text(value) { return js.at_str(value, "") }
+    return fallback
+}
+
+pub func bool flag_or(value: json, fallback: bool) {
+    encoded = js.stringify(value)
+    if encoded == "true" { return true }
+    if encoded == "false" { return false }
+    return fallback
+}
+
+/// The elements of an array; empty for any other value.
+pub func Vec<json> elements(value: json) {
+    mut out: Vec<json> = []
+    if !js.is_array(value) { return out }
+    for i in 0..js.len_at(value, "") {
+        out.push(value[i])
+    }
+    return out
+}
+
+test "typed json reads" {
+    data = js.parse("{\"a\":\"x\",\"b\":true,\"c\":[1,2]}")
+    assert text_or(data["a"], "") == "x"
+    assert text_or(data["b"], "none") == "none"
+    assert flag_or(data["b"], false)
+    assert flag_or(data["missing"], true)
+    assert elements(data["c"]).len() == 2
+}

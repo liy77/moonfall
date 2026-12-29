@@ -1,0 +1,428 @@
+// The MCP tab in Ajustes.
+import { Fs } from @fs
+import js from @json
+import { join, trim } from @std
+import { cred_delete, cred_read, cred_write } from "./credentials.mika"
+import html from "./html.mika"
+import i18n from "./i18n.mika"
+import mcp from "./mcp.mika"
+import { Server, ROWS } from "./mcp.mika"
+import { fields, parsed } from "./obj.mika"
+import read from "./json_read.mika"
+import { encode } from "./tools.mika"
+import txt from "./text.mika"
+import { bit } from "./util.mika"
+import web from "./web.mika"
+import { Signals } from "./word_signals.mika"
+import work from "./work.mika"
+
+func string symbol(name: string, remote: bool) {
+    key = name.to_lowercase()
+    marks = [
+        ("slack", "brands/slack"), ("discord", "brands/discord"), ("teams", "brands/teams"), ("whatsapp", "brands/whatsapp"),
+        ("meshy", "sidebar/cube"), ("mocida", "sidebar/code"), ("fastsh", "sidebar/terminal"), ("shell", "sidebar/terminal"),
+        ("filesystem", "sidebar/memory"), ("calendar", "ui/chat_calendar"), ("github", "sidebar/code"),
+        ("gemini", "providers/gemini"), ("openai", "providers/openai")
+    ]
+    for m in marks {
+        if key.contains(m.0) { return "assets/${m.1}.png" }
+    }
+    return remote ? "assets/sidebar/remote.png" : "assets/sidebar/server.png"
+}
+
+func string server_icon(server: Server) {
+    path = mcp.mark_path(server)
+    if Fs::stat(path).is_file() { return path.replace("\\", "/") }
+    return symbol(server.name, server.remote())
+}
+
+func bool plain_name(name: string) {
+    if name.byte_len() > 160 { return false }
+    for i in 0..name.byte_len() {
+        b = name.byte_at(i)
+        if b < 32 || b >= 127 { return false }
+    }
+    return true
+}
+
+func bool offered(address: string) {
+    if !html.public_link(address) { return false }
+    for c in ["{", "}", "?", "#"] {
+        if address.contains(c) { return false }
+    }
+    return true
+}
+
+// Registry entries are suggestions. Do not run packages or copy credentials from metadata.
+func Vec<(string, string, string)> listings(body: string) {
+    mut rows: Vec<(string, string, string)> = []
+    for item in parsed(body).list("servers") {
+        server = fields(item).inner("server")
+        named = server.inner("name").data
+        if !read.is_text(named) { continue }
+        name = js.at_str(named, "")
+        if !plain_name(name) { continue }
+        mut address = ""
+        for remote in server.list("remotes") {
+            r = fields(remote)
+            url = r.str_of("url")
+            if r.str_of("type") == "streamable-http" && offered(url) {
+                address = url
+                break
+            }
+        }
+        if address.is_empty() { continue }
+        mut seen = false
+        for row in rows {
+            if row.1 == address { seen = true }
+        }
+        if seen { continue }
+        rows.push((name, address, txt.first_chars(txt.spaced(server.str_of("description")), 180)))
+        if rows.len() == 6 { break }
+    }
+    return rows
+}
+
+pub func Result<string, string> catalog(query: string) {
+    url = "https://registry.modelcontextprotocol.io/v0.1/servers?version=latest&limit=60&search=${encode(query)}"
+    none: Vec<string> = []
+    req = web.get(url, none, 12)
+    req.limit(2000000)
+    req.redirects(0)
+    got = web.fetch(req)
+    if got.0 < 200 || got.0 >= 300 { return Err("Registro indisponível (HTTP ${got.0}). Tente novamente.") }
+    if !js.is_valid(got.1) { return Err("Resposta inválida do registro MCP.") }
+    return Ok(got.1)
+}
+
+func string tool_names(s: Server) {
+    if s.tools.is_empty() { return "" }
+    mut names: Vec<string> = []
+    for t in s.tools {
+        if names.len() == 14 { break }
+        names.push(t.name)
+    }
+    more = s.tools.len() - names.len()
+    tail = more > 0 ? " e mais ${more}" : ""
+    return "Ferramentas: " + join(names, ", ") + tail
+}
+
+func string saved_secret(s: Server) {
+    if let Some(v) = cred_read(s.env_key()) { return "${v.byte_len()} caracteres salvos" }
+    if let Some(v) = cred_read(s.token_key()) { return "${v.byte_len()} caracteres salvos" }
+    return ""
+}
+
+pub class McpHost {
+    results: Vec<(string, string, string)>
+    registry: int
+    started: bool
+    shown: bool
+    /// The server open in the editor; empty for a new one.
+    editing: Option<string>
+    testing: int
+    tested: string
+    ons: Vec<int>
+    confirm: int
+
+    McpHost() {
+        self.results = []
+        self.registry = 0
+        self.started = false
+        self.shown = false
+        self.editing = None
+        self.testing = 0
+        self.tested = ""
+        self.ons = []
+        self.confirm = 0
+    }
+
+    void fill_list(mut self, b: Signals) {
+        servers = mcp.load()
+        self.ons = []
+        for k in 0..ROWS {
+            n = k + 1
+            mut name = ""
+            mut kind = ""
+            mut status = ""
+            mut good = false
+            mut icon = ""
+            mut off = false
+            mut on = 0
+            if k < servers.len() {
+                s = servers[k]
+                name = s.name
+                kind = s.remote() ? "Remoto (URL)" : "Comando local"
+                status = !s.on ? "Desligado" : (s.checked.is_empty() ? "Não testado" : s.checked)
+                good = s.on && !s.tools.is_empty()
+                icon = server_icon(s)
+                off = !s.on
+                on = bit(s.on)
+            }
+            b.set("mcpN${n}", name)
+            b.set("mcpK${n}", kind)
+            b.set_i32("mcpG${n}", bit(good))
+            b.set("mcpIcon${n}", icon)
+            b.set_i32("mcpOff${n}", bit(off))
+            b.set("mcpS${n}", i18n.tr(status))
+            b.set_i32("mcpOn${n}", on)
+            self.ons.push(on)
+        }
+        b.set_i32("mcpCount", txt.lower(servers.len(), ROWS))
+        mut total = 0
+        for s in servers {
+            if s.on { total += s.tools.len() }
+        }
+        b.set("mcpSummary", servers.is_empty() ? "" : "${total} ferramentas disponíveis para o MoonFall.")
+    }
+
+    void edit(mut self, b: Signals, server: Option<Server>) {
+        mut s = Server::new("")
+        if let Some(found) = server { s = found }
+        existing = !server.is_none()
+        self.editing = Some(s.id)
+        b.set("mcpName", s.name)
+        b.set_i32("mcpKind", bit(s.remote()))
+        b.set("mcpCommand", s.command)
+        b.set("mcpUrl", s.url)
+        b.set("mcpEnv", "")
+        b.set("mcpToken", "")
+        b.set("mcpSecret", existing ? saved_secret(s) : "")
+        self.confirm = bit(s.confirm)
+        b.set_i32("mcpConfirm", self.confirm)
+        b.set("mcpNote", "")
+        b.set("mcpTools", tool_names(s))
+        b.set_i32("mcpExisting", bit(existing))
+        b.set_i32("mcpEditing", 1)
+    }
+
+    /// Saves the editor into `mcp.json`; the id of the saved server.
+    Result<string, string> keep_form(mut self, b: Signals) {
+        name = trim(b.get("mcpName"))
+        remote = b.get_i32("mcpKind") == 1
+        command = trim(b.get("mcpCommand"))
+        url = trim(b.get("mcpUrl"))
+        if name.is_empty() { return Err("Dê um nome ao servidor.") }
+        if remote && !(url.starts_with("https://") || url.starts_with("http://localhost") || url.starts_with("http://127.0.0.1")) {
+            return Err("O endereço precisa começar com https:// (ou http://localhost).")
+        }
+        if !remote && command.is_empty() { return Err("Escreva o comando que inicia o servidor.") }
+        mut servers = mcp.load()
+        mut id = self.editing ?? ""
+        if id.is_empty() { id = mcp.slug(name, mcp.ids(servers)) }
+        mut index = mcp.index_of(servers, id)
+        if index < 0 {
+            if servers.len() >= ROWS { return Err("Cabem ${ROWS} servidores. Remova um para adicionar outro.") }
+            servers.push(Server::new(id))
+            index = servers.len() - 1
+        }
+        mut s = servers[index]
+        new_command = remote ? "" : command
+        new_url = remote ? url : ""
+        changed = s.command != new_command || s.url != new_url
+        s.name = name
+        s.command = new_command
+        s.url = new_url
+        s.confirm = b.get_i32("mcpConfirm") == 1
+        if changed {
+            s.tools = []
+            s.checked = "Não testado"
+        }
+        vars = trim(b.get("mcpEnv"))
+        token = trim(b.get("mcpToken"))
+        if changed && (!cred_read(s.token_key()).is_none() || !cred_read(s.env_key()).is_none()) {
+            return Err("Para mudar o destino de um servidor com credenciais, adicione outro servidor.")
+        }
+        if !vars.is_empty() && !cred_write(s.env_key(), vars) {
+            return Err("Não foi possível salvar as variáveis no Gerenciador de Credenciais.")
+        }
+        if !token.is_empty() && !cred_write(s.token_key(), token) {
+            return Err("Não foi possível salvar o token no Gerenciador de Credenciais.")
+        }
+        b.set("mcpEnv", "")
+        b.set("mcpToken", "")
+        servers[index] = s
+        mcp.save(servers)
+        mcp.stop(id)
+        self.editing = Some(id)
+        b.set_i32("mcpExisting", 1)
+        return Ok(id)
+    }
+
+    void start_test(mut self, b: Signals, id: string) {
+        if self.testing != 0 { return }
+        b.set("mcpNote", "Conectando ao servidor…")
+        self.tested = id
+        self.testing = work.later("mcp", [id])
+    }
+
+    pub void tick(mut self, b: Signals) {
+        mcp.reap()
+        if !self.started {
+            self.started = true
+            none: Vec<string> = []
+            work.detach("mcp_missing", none)
+        }
+        visible = b.get_i32("screen") == 1 && b.get_i32("tab") == 12
+        if !visible {
+            self.shown = false
+            return
+        }
+        if !self.shown {
+            self.shown = true
+            self.fill_list(b)
+            if b.get_i32("mcpEditing") == 1 && self.editing.is_none() { b.set_i32("mcpEditing", 0) }
+        }
+
+        for k in 0..txt.lower(ROWS, self.ons.len()) {
+            on = b.get_i32("mcpOn${k + 1}")
+            if on != self.ons[k] {
+                mut servers = mcp.load()
+                if k < servers.len() {
+                    mut s = servers[k]
+                    s.on = on == 1
+                    if !s.on { mcp.stop(s.id) }
+                    servers[k] = s
+                    mcp.save(servers)
+                }
+                self.fill_list(b)
+                break
+            }
+        }
+
+        event = b.get_i32("marketAction")
+        if event != 0 { b.set_i32("marketAction", 0) }
+        if event == 1 || event == 2 {
+            b.set_i32("marketOpen", 1)
+            query = txt.first_chars(trim(b.get("marketQuery")), 96)
+            self.results = []
+            b.set_i32("marketCount", 0)
+            b.set("marketStatus", "Consultando o registro oficial…")
+            if self.registry != 0 { work.close(self.registry) }
+            self.registry = work.later("registry", [query])
+        }
+        if let Some(done) = work.take(self.registry) {
+            self.registry = 0
+            match done {
+                Ok(body) => {
+                    rows = listings(body)
+                    for i in 0..rows.len() {
+                        row = rows[i]
+                        b.set("marketName${i}", row.0)
+                        b.set("marketUrl${i}", row.1)
+                        b.set("marketDetail${i}", row.2)
+                        b.set("marketIcon${i}", symbol(row.0, true))
+                    }
+                    b.set_i32("marketCount", rows.len())
+                    b.set("marketStatus", rows.is_empty() ? "Nenhum servidor HTTP compatível. Tente outro nome." : "Confira o domínio antes de conectar. O registro não verifica a segurança dos servidores.")
+                    self.results = rows
+                },
+                Err(why) => { b.set("marketStatus", why) },
+            }
+        }
+        if event >= 10 && event < 16 && event - 10 < self.results.len() {
+            row = self.results[event - 10]
+            self.edit(b, None)
+            b.set_i32("marketOpen", 0)
+            b.set("mcpName", row.0)
+            b.set_i32("mcpKind", 1)
+            b.set("mcpUrl", row.1)
+            b.set("mcpNote", "Revise o endereço antes de salvar. Use apenas credenciais deste domínio.")
+        }
+        chosen = b.get_i32("mcpOpen")
+        if chosen != 0 {
+            b.set_i32("mcpOpen", 0)
+            if chosen == 9 {
+                self.edit(b, None)
+            } else {
+                servers = mcp.load()
+                if chosen > 0 && chosen <= servers.len() { self.edit(b, Some(servers[chosen - 1])) }
+            }
+        }
+
+        if b.get_i32("mcpImport") == 1 {
+            b.set_i32("mcpImport", 0)
+            got = mcp.import_others()
+            mut note = "Importei ${got.0} servidor(es). Abra cada um e clique em Testar."
+            if got.1 == 0 { note = "Não achei servidores MCP no Claude Desktop nem no Cursor deste PC." }
+            else if got.0 == 0 { note = "Os servidores do Claude Desktop e do Cursor já estão aqui." }
+            b.set("mcpListNote", note)
+            self.fill_list(b)
+        }
+
+        action = b.get_i32("mcpAction")
+        if action != 0 {
+            b.set_i32("mcpAction", 0)
+            match action {
+                // Salvar
+                1 => {
+                    match self.keep_form(b) {
+                        Ok(_) => {
+                            b.set("mcpNote", "Salvo. Clique em Testar para ver as ferramentas.")
+                            self.fill_list(b)
+                        },
+                        Err(why) => { b.set("mcpNote", why) },
+                    }
+                },
+                // Testar (salva antes)
+                2 => {
+                    match self.keep_form(b) {
+                        Ok(id) => { self.start_test(b, id) },
+                        Err(why) => { b.set("mcpNote", why) },
+                    }
+                },
+                // Remover
+                3 => {
+                    id = self.editing ?? ""
+                    self.editing = None
+                    if !id.is_empty() {
+                        mcp.stop(id)
+                        mut kept: Vec<Server> = []
+                        for s in mcp.load() {
+                            if s.id == id {
+                                cred_delete(s.env_key())
+                                cred_delete(s.token_key())
+                            } else {
+                                kept.push(s)
+                            }
+                        }
+                        mcp.save(kept)
+                    }
+                    b.set_i32("mcpEditing", 0)
+                    self.fill_list(b)
+                },
+                // Voltar
+                _ => {
+                    self.editing = None
+                    b.set_i32("mcpEditing", 0)
+                    self.fill_list(b)
+                },
+            }
+        }
+
+        if let Some(result) = work.take(self.testing) {
+            self.testing = 0
+            match result {
+                Ok(n) => {
+                    plural = n == "1" ? "" : "s"
+                    b.set("mcpNote", "Conectado: ${n} ferramenta${plural}.")
+                },
+                Err(why) => { b.set("mcpNote", why) },
+            }
+            servers = mcp.load()
+            at = mcp.index_of(servers, self.tested)
+            if at >= 0 { b.set("mcpTools", tool_names(servers[at])) }
+            self.fill_list(b)
+        }
+    }
+}
+
+test "marketplace_reviews_remote_endpoints_only" {
+    body = js.stringify(json { "servers": [
+        { "server": { "name": "org/one", "remotes": [{ "type": "streamable-http", "url": "https://example.org/mcp" }] } },
+        { "server": { "name": "org/two", "remotes": [{ "type": "streamable-http", "url": "http://localhost/" }] } },
+        { "server": { "name": "org/three", "packages": [{ "identifier": "unknown" }] } }
+    ] })
+    assert listings(body).len() == 1
+    assert symbol("fastsh", false) != symbol("meshy", false)
+}

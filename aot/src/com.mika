@@ -1,0 +1,303 @@
+// Calls into COM interfaces through their method tables.
+import { CFunction, CMemory } from @c
+import { mono_ms, sleep_ms } from @time
+import win32 from "./win32.mika"
+
+#[link(name = "combase")]
+extern "system" {
+    func i32 RoInitialize(kind: u32);
+    func i32 RoGetActivationFactory(name: isize, iid: *const void, out: *mut isize);
+    func i32 WindowsCreateString(value: *const u16, length: u32, out: *mut isize);
+    func i32 WindowsDeleteString(value: isize);
+}
+
+#[link(name = "ole32")]
+extern "system" {
+    func i32 CoInitializeEx(reserved: *mut void, mode: u32);
+    func i32 CoCreateInstance(clsid: *const void, outer: isize, context: u32, iid: *const void, out: *mut isize);
+}
+
+#[link(name = "oleaut32")]
+extern "system" {
+    func isize SysAllocString(value: *const u16);
+    func void SysFreeString(value: isize);
+    func u32 SysStringLen(value: isize);
+    func i32 VariantClear(value: *mut void);
+}
+
+mut BOUND: Option<Vec<(int, CFunction)>> = None
+
+func CFunction method(object: int, index: int, signature: string) {
+    table = CMemory::trusted(object).get_ptr(0)
+    at = CMemory::trusted(table).get_ptr(index * 8)
+    mut all: Vec<(int, CFunction)> = BOUND ?? []
+    for pair in all {
+        if pair.0 == at { return pair.1 }
+    }
+    f = CFunction::at(at, signature)
+    all.push((at, f))
+    BOUND = Some(all)
+    return f
+}
+
+pub func int call0(object: int, index: int) {
+    return method(object, index, "i32(ptr)").call1(object)
+}
+
+pub func int call1(object: int, index: int, a: int) {
+    return method(object, index, "i32(ptr,i64)").call2(object, a)
+}
+
+pub func int call2(object: int, index: int, a: int, b: int) {
+    return method(object, index, "i32(ptr,i64,i64)").call3(object, a, b)
+}
+
+pub func int call3(object: int, index: int, a: int, b: int, c: int) {
+    f = method(object, index, "i32(ptr,i64,i64,i64)")
+    f.push(object, a, b)
+    return f.call1(c)
+}
+
+/// Any method whose arguments are integers or pointers.
+pub func int call(object: int, index: int, args: Vec<int>) {
+    mut sig = "i32(ptr"
+    for _ in args { sig += ",i64" }
+    f = method(object, index, sig + ")")
+    mut all = [object]
+    for a in args { all.push(a) }
+    mut i = 0
+    while all.len() - i > 3 {
+        f.push(all[i], all[i + 1], all[i + 2])
+        i += 3
+    }
+    left = all.len() - i
+    if left == 1 { return f.call1(all[i]) }
+    if left == 2 { return f.call2(all[i], all[i + 1]) }
+    return f.call3(all[i], all[i + 1], all[i + 2])
+}
+
+/// A method whose first argument is a 32-bit float.
+pub func int call_f32(object: int, index: int, value: float, b: int) {
+    table = CMemory::trusted(object).get_ptr(0)
+    at = CMemory::trusted(table).get_ptr(index * 8)
+    f = CFunction::at(at, "i32(ptr,f32,i64)")
+    cell = CMemory::alloc(4)
+    cell.set_f32(0, value)
+    out = f.call3(object, cell.get_u32(0), b)
+    cell.free()
+    f.close()
+    return out
+}
+
+pub func Option<float> real32(object: int, index: int) {
+    out = CMemory::alloc(4)
+    defer { out.free() }
+    if call1(object, index, out.address()) < 0 { return None }
+    return Some(out.get_f32(0))
+}
+
+/// The activation factory of a Windows Runtime class.
+pub func int factory(name: string, iid: string) {
+    RoInitialize(1)
+    wide = win32.wide(name)
+    cell = CMemory::alloc(8)
+    g = guid(iid)
+    defer { wide.free(); cell.free(); g.free() }
+    mut units = 0
+    while wide.get_u16(units * 2) != 0 { units += 1 }
+    if WindowsCreateString(wide.address(), units, cell.address()) < 0 { return 0 }
+    handle = cell.get_i64(0)
+    defer { WindowsDeleteString(handle) }
+    if RoGetActivationFactory(handle, g.address(), cell.address()) < 0 { return 0 }
+    return cell.get_ptr(0)
+}
+
+/// Waits for an IAsyncOperation and writes its result to `out`.
+pub func bool await_into(operation: int, out: int) {
+    if operation == 0 { return false }
+    defer { release(operation) }
+    info = query(operation, "0000003600000000c000000000000046")
+    if info == 0 { return false }
+    defer { release(info) }
+    end = mono_ms() + 5000
+    loop {
+        status = number(info, 7) ?? 3
+        if status == 1 { break }
+        if status != 0 || mono_ms() > end { return false }
+        sleep_ms(2)
+    }
+    return call1(operation, 8, out) >= 0
+}
+
+pub func void release(object: int) {
+    if object != 0 { _left = call0(object, 2) }
+}
+
+/// The interface a getter writes to its last argument, or 0.
+pub func int get(object: int, index: int) {
+    out = CMemory::alloc(8)
+    defer { out.free() }
+    if call1(object, index, out.address()) < 0 { return 0 }
+    return out.get_ptr(0)
+}
+
+pub func int get1(object: int, index: int, a: int) {
+    out = CMemory::alloc(8)
+    defer { out.free() }
+    if call2(object, index, a, out.address()) < 0 { return 0 }
+    return out.get_ptr(0)
+}
+
+pub func int get2(object: int, index: int, a: int, b: int) {
+    out = CMemory::alloc(8)
+    defer { out.free() }
+    if call3(object, index, a, b, out.address()) < 0 { return 0 }
+    return out.get_ptr(0)
+}
+
+pub func int get3(object: int, index: int, a: int, b: int, c: int) {
+    out = CMemory::alloc(8)
+    defer { out.free() }
+    f = method(object, index, "i32(ptr,i64,i64,i64,i64)")
+    f.push(object, a, b)
+    if f.call2(c, out.address()) < 0 { return 0 }
+    return out.get_ptr(0)
+}
+
+pub func Option<int> number(object: int, index: int) {
+    out = CMemory::alloc(8)
+    defer { out.free() }
+    if call1(object, index, out.address()) < 0 { return None }
+    return Some(out.get_i32(0))
+}
+
+pub func bool flag(object: int, index: int, fallback: bool) {
+    guard let Some(v) = number(object, index) else { return fallback }
+    return v != 0
+}
+
+/// Reads UTF-16 text of any length.
+pub func string utf16(at: int, units: int) {
+    if at == 0 || units <= 0 { return "" }
+    block = CMemory::trusted(at)
+    if units <= 16000 { return block.get_utf16(0, units) }
+    mut out = ""
+    mut done = 0
+    while done < units {
+        mut n = units - done
+        if n > 16000 {
+            n = 16000
+            last = block.get_u16((done + n - 1) * 2)
+            if last >= 0xD800 && last <= 0xDBFF { n -= 1 }
+        }
+        out += block.get_utf16(done * 2, n)
+        done += n
+    }
+    return out
+}
+
+pub func string bstr(value: int) {
+    if value == 0 { return "" }
+    return utf16(value, SysStringLen(value))
+}
+
+/// The string a getter returns.
+pub func string text(object: int, index: int) {
+    value = get(object, index)
+    out = bstr(value)
+    if value != 0 { SysFreeString(value) }
+    return out
+}
+
+pub func string text1(object: int, index: int, a: int) {
+    value = get1(object, index, a)
+    out = bstr(value)
+    if value != 0 { SysFreeString(value) }
+    return out
+}
+
+pub func int new_bstr(value: string) {
+    wide = win32.wide(value)
+    defer { wide.free() }
+    return SysAllocString(wide.address())
+}
+
+pub func void free_bstr(value: int) {
+    if value != 0 { SysFreeString(value) }
+}
+
+pub func Option<(int, int, int, int)> rect(object: int, index: int) {
+    out = CMemory::alloc(16)
+    defer { out.free() }
+    if call1(object, index, out.address()) < 0 { return None }
+    return Some((out.get_i32(0), out.get_i32(4), out.get_i32(8), out.get_i32(12)))
+}
+
+func int hex(value: string, start: int, count: int) {
+    mut n = 0
+    for i in start..start + count {
+        c = value.byte_at(i)
+        d = c >= 97 ? c - 87 : c - 48
+        n = n * 16 + d
+    }
+    return n
+}
+
+/// A GUID from 32 lowercase hex digits.
+pub func CMemory guid(digits: string) {
+    g = CMemory::alloc(16)
+    g.set_u32(0, hex(digits, 0, 8))
+    g.set_u16(4, hex(digits, 8, 4))
+    g.set_u16(6, hex(digits, 12, 4))
+    for i in 0..8 { g.set_u8(8 + i, hex(digits, 16 + i * 2, 2)) }
+    return g
+}
+
+pub func void init() {
+    CoInitializeEx(0, 0)
+}
+
+pub func int create(clsid: string, iid: string) {
+    a = guid(clsid)
+    b = guid(iid)
+    out = CMemory::alloc(8)
+    defer { a.free(); b.free(); out.free() }
+    if CoCreateInstance(a.address(), 0, 1, b.address(), out.address()) < 0 { return 0 }
+    return out.get_ptr(0)
+}
+
+pub func int query(object: int, iid: string) {
+    if object == 0 { return 0 }
+    g = guid(iid)
+    defer { g.free() }
+    return get1(object, 0, g.address())
+}
+
+pub func int variant_int(v: CMemory) {
+    if v.get_u16(0) != 3 { return -1 }
+    return v.get_i32(8)
+}
+
+pub func bool variant_bool(v: CMemory) {
+    return v.get_u16(0) == 11 && v.get_i16(8) != 0
+}
+
+pub func Option<string> variant_text(v: CMemory) {
+    if v.get_u16(0) != 8 { return None }
+    return Some(bstr(v.get_ptr(8)))
+}
+
+pub func void clear(v: CMemory) {
+    VariantClear(v.address())
+}
+
+test "GUIDs are laid out as Windows expects" {
+    g = guid("ff48dba460ef4201aa8754103eef594e")
+    assert g.get_u32(0) == 0xff48dba4
+    assert g.get_u16(4) == 0x60ef
+    assert g.get_u8(8) == 0xaa && g.get_u8(15) == 0x4e
+    g.free()
+    s = new_bstr("ação")
+    assert bstr(s) == "ação"
+    free_bstr(s)
+}

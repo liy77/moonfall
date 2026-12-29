@@ -1,0 +1,448 @@
+// Luna's own fast tools, used by the planner without touching the screen: find files in the
+// person's folders (an in-memory index kept fresh a little at a time), open one, search the web
+// and read a page. Results go back to the planner as untrusted data, like a page's text.
+import { Buffer } from @buffer
+import { Fs, read_text_bounded, write_text_atomic } from @fs
+import { Path } from @path
+import { join, split, split_once, strip_prefix, trim } from @std
+import { mono_ms, now_secs } from @time
+import { min, max } from @cmp
+import { encode_component } from @url
+import html from "./html.mika"
+import platform from "./platform.mika"
+import safety from "./safety.mika"
+import text from "./text.mika"
+import util from "./util.mika"
+import web from "./web.mika"
+import win32 from "./win32.mika"
+import { Index } from "./table.mika"
+
+const MAX_ENTRIES: int = 120000
+const MAX_DEPTH: int = 7
+const STALE_MS: int = 600000
+
+class Entry {
+    path: string
+    /// Folded file name and parent folder name, for matching.
+    name: string
+    folder: string
+    modified: int
+    dir: bool
+}
+
+class Walk {
+    pending: Vec<(string, int)>
+    at: int
+    seen: Index
+    entries: Vec<Entry>
+
+    bool advance(mut self, budget: int) {
+        end = mono_ms() + budget
+        while self.entries.len() < MAX_ENTRIES {
+            if self.at >= self.pending.len() { return true }
+            next = self.pending[self.at]
+            self.at += 1
+            dir = next.0
+            depth = next.1
+            if self.seen.has(dir) { continue }
+            self.seen.place(dir)
+            folder = safety.fold(Path::file_name(dir))
+            for item in win32.entries(dir) {
+                if self.entries.len() >= MAX_ENTRIES { break }
+                name = item.0
+                if skipped(name) { continue }
+                path = dir + "\\" + name
+                self.entries.push(Entry { path: path, name: safety.fold(name), folder: folder, modified: item.2, dir: item.1 })
+                if item.1 && depth > 0 { self.pending.push((path, depth - 1)) }
+            }
+            if mono_ms() >= end { return false }
+        }
+        return true
+    }
+}
+
+mut FILES: Option<Vec<Entry>> = None
+mut WALK: Option<Walk> = None
+static mut BUILT_AT: int = -1
+
+/// The folders people keep their things in.
+func Vec<string> roots() {
+    mut out: Vec<string> = []
+    home = platform.home()
+    if home.is_empty() { return out }
+    for d in ["Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music", "Área de Trabalho", "Documentos", "Imagens", "Vídeos", "Músicas", "Movies", "Projects", "Projetos"] {
+        p = Path::join(home, d)
+        if Fs::stat(p).is_directory() { out.push(p) }
+    }
+    for p in win32.folders(home) {
+        if Path::file_name(p).starts_with("OneDrive") { out.push(p) }
+    }
+    return out
+}
+
+func bool skipped(name: string) {
+    if name.starts_with(".") || name.starts_with("$") { return true }
+    return match name {
+        "node_modules" | "AppData" | "target" | "Library" | "__pycache__" | "venv" | "bin" | "obj" | "dist" | "build" | "System Volume Information" => true,
+        _ => false,
+    }
+}
+
+/// Starts building the file index when it is missing or old; `step` carries it on.
+pub func void warm() {
+    if !WALK.is_none() { return }
+    if BUILT_AT >= 0 && mono_ms() - BUILT_AT < STALE_MS { return }
+    home = platform.home()
+    if home.is_empty() { return }
+    // Shallow folders first; the home folder itself only one level deep.
+    mut pending: Vec<(string, int)> = []
+    for root in roots() { pending.push((root, MAX_DEPTH)) }
+    pending.push((home, 1))
+    empty: Vec<Entry> = []
+    WALK = Some(Walk { pending: pending, at: 0, seen: Index::new(), entries: empty })
+}
+
+pub func void step(budget: int) {
+    guard let Some(current) = WALK else { return }
+    mut walk = current
+    if walk.advance(budget) {
+        FILES = Some(walk.entries)
+        BUILT_AT = mono_ms()
+        WALK = None
+    } else {
+        WALK = Some(walk)
+    }
+}
+
+pub func string when(secs: int) {
+    age = max(now_secs() - secs, 0)
+    if age < 3600 { return "${age / 60} min ago" }
+    if age < 86400 { return "${age / 3600} h ago" }
+    return "${age / 86400} days ago"
+}
+
+func Vec<Entry> indexed() {
+    warm()
+    // A first search waits for the index, at most a few seconds.
+    if let Some(walk) = WALK {
+        if FILES.is_none() && walk.entries.len() < 20000 { step(3000) }
+    }
+    if let Some(files) = FILES { return files }
+    if let Some(walk) = WALK { return walk.entries }
+    none: Vec<Entry> = []
+    return none
+}
+
+func Vec<Entry> matches(query: string) {
+    mut out: Vec<Entry> = []
+    skip = ["de", "do", "da", "o", "a", "os", "as", "meu", "minha", "arquivo", "arquivos", "file", "the"]
+    mut wanted: Vec<string> = []
+    for w in text.words(safety.fold(query)) {
+        if w.len() >= 2 && !text.contains(skip, w) { wanted.push(w) }
+    }
+    if wanted.is_empty() { return out }
+    files = indexed()
+    mut hits: Vec<int> = []
+    mut order: Vec<int> = []
+    for i in 0..files.len() {
+        e = files[i]
+        mut in_name = 0
+        mut in_folder = 0
+        for w in wanted {
+            if e.name.contains(w) {
+                in_name += 1
+            } else if e.folder.contains(w) {
+                in_folder += 1
+            } else {
+                break
+            }
+        }
+        if in_name == 0 || in_name + in_folder != wanted.len() { continue }
+        score = min(in_name * 2 + in_folder, 1000)
+        order.push((score * 4294967296 + max(e.modified, 0)) * 131072 + i)
+        hits.push(i)
+    }
+    sorted = order.sorted()
+    mut k = sorted.len() - 1
+    while k >= 0 && out.len() < 12 {
+        out.push(files[sorted[k] % 131072])
+        k -= 1
+    }
+    return out
+}
+
+/// Files and folders whose name (or folder) holds every word of `query`, best and newest first.
+pub func Vec<string> find_files(query: string) {
+    mut out: Vec<string> = []
+    for e in matches(query) {
+        mark = e.dir ? " [folder]" : ""
+        out.push("${e.path}${mark} (${when(e.modified)})")
+    }
+    return out
+}
+
+func Vec<string> folded_words(value: string) {
+    return text.words(safety.fold(value))
+}
+
+/// The one file a person means by these words, when it is clear which: the only one that fits, or
+/// the only one with exactly this name.
+pub func Option<string> the_file(query: string, endings: Vec<string>) {
+    wanted = folded_words(query)
+    mut paths: Vec<string> = []
+    mut named: Vec<string> = []
+    for e in matches(query) {
+        if e.dir { continue }
+        if !endings.is_empty() && !text.contains(endings, Path::extension(e.path).to_lowercase()) { continue }
+        paths.push(e.path)
+        if folded_words(Path::stem(e.path)) == wanted || folded_words(Path::file_name(e.path)) == wanted { named.push(e.path) }
+    }
+    if named.len() == 1 { return Some(named[0]) }
+    if named.is_empty() && paths.len() == 1 { return Some(paths[0]) }
+    return None
+}
+
+func string home_root() {
+    return win32.canonical(platform.home())
+}
+
+/// The part of `path` below `root`, or None when it lies outside.
+func Option<string> below(root: string, path: string) {
+    prefix = root + "\\"
+    if path.to_lowercase() == root.to_lowercase() { return Some("") }
+    if !path.to_lowercase().starts_with(prefix.to_lowercase()) { return None }
+    return Some(text.rest(path, prefix.byte_len()))
+}
+
+/// Whether a place is inside the person's folders and is not a hidden one.
+pub func Result<bool, string> inside_home(canonical: string) {
+    home = home_root()
+    if home.is_empty() { return Err("sem pasta pessoal") }
+    guard let Some(inside) = below(home, canonical) else { return Err("só mexo em arquivos das suas pastas") }
+    for part in split(inside, "\\") {
+        name = part.to_lowercase()
+        if name.starts_with(".") || name == "appdata" || name == "library" {
+            return Err("por segurança, não mexo em arquivos ocultos ou de senhas")
+        }
+    }
+    return Ok(true)
+}
+
+func string unquoted(path: string) {
+    return util.trim_end_of(util.trim_start_of(trim(path), "\""), "\"")
+}
+
+/// A file that may be read, moved or handed to an app: inside the person's folders, never a
+/// hidden or credential file.
+pub func Result<string, string> shareable(path: string) {
+    canonical = win32.canonical(unquoted(path))
+    if canonical.is_empty() { return Err("esse arquivo não existe") }
+    if let Err(why) = inside_home(canonical) { return Err(why) }
+    name = Path::file_name(canonical).to_lowercase()
+    mut secret = name.starts_with("id_rsa")
+    for ending in [".pem", ".key", ".pfx", ".p12", ".kdbx", ".keys"] {
+        if name.ends_with(ending) { secret = true }
+    }
+    if secret { return Err("por segurança, não mexo em arquivos ocultos ou de senhas") }
+    return Ok(canonical)
+}
+
+func Result<string, string> own_file(path: string) {
+    match shareable(path) {
+        Ok(canonical) => {
+            info = Fs::stat(canonical)
+            if !info.is_file() || info.size > 1000000 { return Err("só leio arquivos de texto de até 1 MB") }
+            return Ok(canonical)
+        },
+        Err(why) => { return Err(why) },
+    }
+}
+
+func Result<string, string> contents(file: string) {
+    match read_text_bounded(file, 1000000) {
+        Ok(value) => { return Ok(value) },
+        Err(_) => { return Err("não é um arquivo de texto") },
+    }
+}
+
+pub func Result<string, string> source(path: string) {
+    match own_file(path) {
+        Ok(file) => { return contents(file) },
+        Err(why) => { return Err(why) },
+    }
+}
+
+/// The text of a file, with secrets covered and cut short.
+pub func Result<string, string> read_file(path: string) {
+    match source(path) {
+        Ok(value) => { return Ok(safety.redact(text.first_chars(value, 6000))) },
+        Err(why) => { return Err(why) },
+    }
+}
+
+/// Approval applies only to the reviewed revision. Never run a source file.
+pub func Result<bool, string> update_file(path: string, original: string, old: string, new: string) {
+    mut file = ""
+    match own_file(path) {
+        Ok(found) => { file = found },
+        Err(why) => { return Err(why) },
+    }
+    guard let Ok(value) = contents(file) else { return Err("não é um arquivo de texto") }
+    if value != original { return Err("O arquivo mudou desde a leitura. Revise a nova versão.") }
+    if old.is_empty() || util.occurrences(value, old) != 1 {
+        return Err("o trecho antigo precisa aparecer exatamente uma vez")
+    }
+    match write_text_atomic(file, util.replace_first(value, old, new)) {
+        Ok(_) => { return Ok(true) },
+        Err(_) => { return Err("Não consegui gravar o arquivo.") },
+    }
+}
+
+/// Opens a file or folder with its default app; only inside the person's folders.
+pub func Result<string, string> open_file(path: string) {
+    p = unquoted(path)
+    if !Fs::exists(p) { return Err("esse arquivo não existe mais") }
+    canonical = win32.canonical(p)
+    if canonical.is_empty() { return Err("não consegui abrir esse caminho") }
+    home = home_root()
+    if home.is_empty() || below(home, canonical).is_none() { return Err("só abro arquivos das suas pastas") }
+    blocked = ["exe", "bat", "cmd", "ps1", "vbs", "msi", "scr", "com", "sh", "command", "app", "lnk", "reg", "js", "jar"]
+    if text.contains(blocked, Path::extension(p).to_lowercase()) || text.contains(blocked, Path::extension(canonical).to_lowercase()) {
+        return Err("por segurança, não executo programas e scripts por aqui")
+    }
+    if !platform.open_default(canonical) { return Err("o sistema não abriu o arquivo") }
+    return Ok(Path::file_name(p))
+}
+
+pub func string encode(query: string) {
+    return encode_component(query).replace("%20", "+")
+}
+
+func int nibble(b: int) {
+    if b >= 48 && b <= 57 { return b - 48 }
+    if b >= 65 && b <= 70 { return b - 55 }
+    if b >= 97 && b <= 102 { return b - 87 }
+    return -1
+}
+
+pub func string unescape(value: string) {
+    size = value.byte_len()
+    if size == 0 { return "" }
+    data = Buffer::alloc(size)
+    mut i = 0
+    mut n = 0
+    while i < size {
+        mut b = value.byte_at(i)
+        if b == 37 && i + 2 < size && nibble(value.byte_at(i + 1)) >= 0 && nibble(value.byte_at(i + 2)) >= 0 {
+            b = nibble(value.byte_at(i + 1)) * 16 + nibble(value.byte_at(i + 2))
+            i += 2
+        } else if b == 43 {
+            b = 32
+        }
+        data.set(n, b)
+        n += 1
+        i += 1
+    }
+    out = web.decode(data, n)
+    data.free()
+    return out
+}
+
+/// A quick web search: the first results' titles, addresses and summaries.
+pub func Option<string> web_query(value: string) {
+    if value.contains("\n") { return None }
+    query = trim(value).to_lowercase()
+    for prefix in ["pesquise sobre ", "pesquisa sobre ", "busque na web ", "procure na internet ", "pesquise na web ", "pesquisa na web ", "pesquisar na web ", "pesquise na internet ", "pesquisa na internet ", "search the web for ", "web search for ", "busca en internet ", "web "] {
+        if let Some(q) = strip_prefix(query, prefix) {
+            mut rest = trim(q)
+            while rest.starts_with("por ") { rest = text.rest(rest, 4) }
+            return Some(rest)
+        }
+    }
+    return None
+}
+
+func bool web_link(link: string) {
+    return link.starts_with("https://") || link.starts_with("http://")
+}
+
+func string field(body: string, name: string) {
+    return html.strip(util.inside(body, "<${name}>", "</${name}>"))
+}
+
+func Vec<string> rss_cards(feed: string) {
+    mut cards: Vec<string> = []
+    items = split(feed, "<item>")
+    for i in 1..min(items.len(), 9) {
+        body = split(items[i], "</item>")[0]
+        title = field(body, "title")
+        link = field(body, "link")
+        if !title.is_empty() && web_link(link) {
+            snippet = field(body, "description")
+            cards.push("- ${title}\n  ${link}\n  ${snippet}")
+        }
+    }
+    return cards
+}
+
+func string page_text(address: string, seconds: int) {
+    reply = web.page(address, seconds)
+    out = reply.valid() ? web.body(reply) : ""
+    reply.close()
+    return out
+}
+
+func string anchor_text(block: string, marker: string) {
+    parts = split(block, marker)
+    if parts.len() < 2 { return "" }
+    guard let Some(pair) = split_once(parts[1], ">") else { return "" }
+    return html.strip(split(pair.1, "</a>")[0])
+}
+
+pub func Result<string, string> web_search(query: string) {
+    q = encode(trim(query))
+    blocks = split(page_text("https://html.duckduckgo.com/html/?q=${q}&kl=br-pt", 7), "class=\"result__body")
+    mut results: Vec<string> = []
+    for i in 1..min(blocks.len(), 9) {
+        block = blocks[i]
+        raw = util.inside(block, "class=\"result__a\" href=\"", "\"")
+        mut link = raw.replace("&amp;", "&")
+        if let Some(pair) = split_once(raw, "uddg=") { link = unescape(split(pair.1, "&")[0]) }
+        title = anchor_text(block, "class=\"result__a\"")
+        if !title.is_empty() && web_link(link) {
+            snippet = anchor_text(block, "class=\"result__snippet\"")
+            results.push("- ${title}\n  ${link}\n  ${snippet}")
+        }
+    }
+    if results.is_empty() {
+        results = rss_cards(page_text("https://www.bing.com/search?format=rss&q=${q}", 6))
+    }
+    if results.is_empty() { return Err("a pesquisa não trouxe resultados") }
+    return Ok(join(results, "\n"))
+}
+
+/// The readable text of a web page, cut to a size the planner can take.
+pub func Result<string, string> read_url(address: string) {
+    if !web_link(address) { return Err("endereço inválido") }
+    body = page_text(address, 9)
+    if body.is_empty() { return Err("a página não respondeu") }
+    return Ok(text.first_chars(html.strip(body), 6000))
+}
+
+test "rss_uses_item_urls_and_ignores_non_web_links" {
+    feed = "<channel><title>Feed</title><item><title>A &amp; B</title><link>https://example.com</link><description>News</description></item><item><title>Bad</title><link>file:///x</link></item></channel>"
+    assert rss_cards(feed) == ["- A & B\n  https://example.com\n  News"]
+    assert web_query("Pesquise sobre por gatos") == Some("gatos")
+    assert encode("a b&c") == "a+b%26c"
+    assert unescape("https%3A%2F%2Fa.com+x") == "https://a.com x"
+    assert Path::extension("a\\b.TXT") == "TXT"
+}
+
+test "only the person's own files are shared" {
+    assert below("C:\\Users\\a", "c:\\users\\a\\Documents\\x.txt") == Some("Documents\\x.txt")
+    assert below("C:\\Users\\a", "C:\\Users\\ab\\x.txt").is_none()
+    home = home_root()
+    assert inside_home(home + "\\Documents\\x.txt") == Ok(true)
+    assert match inside_home(home + "\\AppData\\x.txt") { Ok(_) => false, Err(_) => true }
+    assert match shareable("C:\\Windows\\win.ini") { Ok(_) => false, Err(_) => true }
+}

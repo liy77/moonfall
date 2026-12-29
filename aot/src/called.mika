@@ -1,0 +1,437 @@
+// Whether what was said is a request, a remark about Luna or a stop.
+import { trim, join, strip_suffix } from @std
+import safety from "./safety.mika"
+import text from "./text.mika"
+import util from "./util.mika"
+import { Index } from "./table.mika"
+
+pub enum Reading { Request, About, Unclear }
+
+/// What was said while a request runs: stop it, or redo it with this correction.
+pub enum Spoken { Stop, Correct(string) }
+
+const COURTESY: Vec<string> = [
+    "agora", "entao", "ai", "hoje", "ok", "ei", "oi", "now", "so", "just", "rapido", "bom", "actually"
+]
+const BARE_COMMANDS: Vec<string> = [
+    "proxima", "proximo", "anterior", "mais", "next", "previous", "again", "repeat", "zoom", "undo", "redo",
+    "mute", "pausa", "pause", "stop", "para"
+]
+const SUBJECT_FOLLOWERS: Vec<string> = [
+    "e", "foi", "era", "sera", "fica", "ficou", "ficava", "tem", "tinha", "teve", "esta", "estava", "de", "do",
+    "da", "dos", "das", "no", "na", "nos", "nas", "em", "que", "ou", "tambem", "nao", "ja", "ainda", "nunca",
+    "sempre", "com", "is", "was", "has", "had", "isn't", "wasn't", "of", "in", "that", "which", "who", "and", "or",
+    "too", "will", "can", "must", "may", "might", "does", "doesn't", "never", "always", "also", "still", "at",
+    "on", "with", "itself"
+]
+const IRREGULAR_PAST: Vec<string> = [
+    "deu", "viu", "leu", "fez", "veio", "quis", "pos", "trouxe", "disse", "teve", "foi", "era", "serviu", "became",
+    "began", "stood", "took", "gave", "went", "came", "saw", "grew", "kept", "made", "lost", "won", "held", "cost",
+    "drew", "fell", "rose", "sat", "got", "was", "were", "had"
+]
+const NOT_PAST: Vec<string> = [
+    "need", "feed", "speed", "embed", "seed", "indeed", "museu", "ateu", "chapeu", "europeu", "estou", "trava",
+    "lava", "oitava", "brava"
+]
+const MAC_NOUNS: Vec<string> = [
+    "battery", "bateria", "volume", "brightness", "brilho", "modo", "mode", "lembrete", "reminder", "alarme",
+    "alarm", "timer", "cronometro", "wifi", "wi-fi", "bluetooth", "weather", "clima", "tempo", "previsao",
+    "forecast", "noticias", "news", "agenda", "calendario", "calendar", "screenshot", "email", "emails", "e-mail",
+    "mail", "mensagem", "mensagens", "message", "messages", "notificacoes", "notifications", "dolar", "euro",
+    "placar", "score", "cotacao", "tela", "screen", "microfone", "microphone", "musica", "music", "som", "sound"
+]
+const FUNCTION_WORDS: Vec<string> = [
+    "once", "then", "when", "where", "while", "with", "under", "over", "near", "inside", "outside", "like",
+    "unlike", "from", "into", "after", "before", "since", "until", "despite", "during", "behind", "beside",
+    "besides", "through", "both", "even", "half", "home", "perhaps", "because", "although", "though", "above",
+    "below", "around", "across", "entre", "sobre", "para", "contra", "durante", "onde", "embora", "hoje", "ontem",
+    "agora", "toda", "este", "esta", "esse", "essa", "aquela", "aquele", "sede", "obra", "casa", "antiga",
+    "grande"
+]
+const TIMES: Vec<string> = [
+    "uma", "duas", "tres", "quatro", "cinco", "seis", "sete", "oito", "nove", "dez", "onze", "doze", "meio-dia",
+    "meia-noite", "segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo", "segundas", "tercas",
+    "quartas", "quintas", "sextas", "sabados", "domingos", "janeiro", "fevereiro", "marco", "abril", "maio",
+    "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro", "dia", "dias", "ano", "anos",
+    "seculo", "feriados", "semana", "semanas"
+]
+const REGULAR_ORDERS: Vec<string> = [
+    "abrir", "fechar", "rolar", "clicar", "digitar", "escrever", "pressionar", "apertar", "salvar", "imprimir",
+    "minimizar", "maximizar", "selecionar", "voltar", "avancar", "recarregar", "atualizar", "aumentar", "diminuir",
+    "abaixar", "baixar", "tirar", "colar", "copiar", "recortar", "mandar", "enviar", "encaminhar", "responder",
+    "lembrar", "criar", "ligar", "desligar", "ativar", "desativar", "reiniciar", "organizar", "resumir", "contar",
+    "arrastar", "procurar", "falar", "repetir", "achar", "encontrar", "pesquisar", "buscar", "tocar", "colocar",
+    "botar", "entrar", "acessar", "mostrar", "pular", "pausar", "despausar", "continuar", "parar", "cancelar",
+    "apagar", "excluir", "eliminar", "deletar", "remover", "arquivar", "mover", "renomear", "traduzir", "corrigir",
+    "marcar", "desmarcar", "agendar", "adicionar", "anotar", "ajudar", "explicar", "verificar", "checar",
+    "calcular", "converter", "comparar", "comprar", "pagar", "reservar", "publicar", "postar", "comentar",
+    "compartilhar", "anexar", "trocar", "mudar", "passar", "deixar", "esperar", "olhar", "virar", "conectar",
+    "desconectar", "instalar", "encerrar", "iniciar", "comecar", "terminar", "completar", "preencher", "esvaziar",
+    "limpar", "ordenar", "filtrar", "listar", "gravar", "tentar", "chamar", "avisar", "escutar", "silenciar",
+    "alternar", "travar", "destravar", "bloquear", "puxar", "levar", "guardar", "juntar", "girar", "ampliar",
+    "reduzir", "navegar", "visitar", "assistir", "acordar", "destacar", "sublinhar", "esconder", "ocultar",
+    "duplicar", "agrupar", "inserir", "emparelhar", "soletrar", "formatar", "alinhar", "centralizar", "descartar"
+]
+const IRREGULAR_ORDERS: Vec<string> = [
+    "sobe", "suba", "subir", "desce", "desca", "descer", "le", "leia", "ler", "ve", "veja", "ver", "vai", "va",
+    "ir", "faz", "faca", "fazer", "diz", "diga", "dizer", "poe", "ponha", "sai", "saia", "sair", "desfaz",
+    "desfaca", "desfazer", "refaz", "refaca", "refazer", "ouve", "ouca", "ouvir", "traz", "traga", "trazer", "dar",
+    "mantem", "mantenha", "segue", "siga", "seguir", "sugere", "sugira", "traduz", "traduza", "reduz", "reduza",
+    "pede", "peca", "pedir", "renomeia", "renomeie", "bloqueia", "bloqueie", "confere", "confira", "conferir",
+    "chega", "cancela"
+]
+const ENGLISH_ORDERS: Vec<string> = [
+    "open", "close", "scroll", "click", "type", "write", "press", "select", "undo", "redo", "reload", "refresh",
+    "go", "turn", "mute", "unmute", "save", "print", "call", "send", "remind", "create", "make", "add", "search",
+    "play", "find", "show", "visit", "enter", "exit", "skip", "jump", "pause", "unpause", "resume", "continue",
+    "stop", "cancel", "delete", "remove", "archive", "move", "rename", "translate", "fix", "correct", "mark",
+    "schedule", "book", "buy", "order", "pay", "reply", "forward", "email", "text", "tell", "read", "give", "get",
+    "help", "explain", "check", "calculate", "convert", "compare", "copy", "paste", "cut", "drag", "drop", "zoom",
+    "minimize", "maximize", "switch", "change", "set", "put", "let", "take", "bring", "keep", "wait", "start",
+    "launch", "run", "quit", "share", "post", "publish", "attach", "download", "upload", "install", "restart",
+    "shut", "lower", "raise", "increase", "decrease", "summarize", "sort", "filter", "list", "look", "watch",
+    "listen", "record", "join", "fill", "clear", "empty", "do", "try", "repeat", "organize", "note", "draft",
+    "answer", "ask", "say", "speak", "rewind", "navigate", "draw", "count", "define", "lock", "unlock", "spell",
+    "highlight", "hide", "connect", "disconnect", "wake", "duplicate", "insert", "replace", "crop", "rotate",
+    "resize", "export", "import", "pin", "unpin", "shuffle", "silence", "reboot"
+]
+const STOP_WORDS: Vec<string> = [
+    "para", "pare", "parar", "paralisa", "cancela", "cancele", "cancelar", "stop", "espera", "espere", "chega",
+    "aborta", "cancel", "wait", "parou", "interrompa", "interromper", "basta", "detente", "deten", "alto", "corta",
+    "arrete", "arretez", "stoppe", "annule", "stopp", "halt", "abbrechen", "aufhoren", "ferma", "fermati",
+    "annulla", "停止", "停", "停下", "别动", "ストップ", "止めて", "やめて", "멈춰", "그만", "توقف", "dur", "durdur"
+]
+const STOP_COMPANY: Vec<string> = [
+    "agora", "ai", "isso", "tudo", "por", "favor", "pode", "ja", "nao", "no", "please", "now", "it", "that", "ei",
+    "oi", "hey", "luna", "moonfall", "ahora", "bitte", "jetzt", "maintenant", "adesso", "everything",
+    "immediately"
+]
+const FILLERS: Vec<string> = [
+    "mm", "mmm", "hmm", "hm", "mhm", "mm-hmm", "uh", "um", "ah", "oh", "eh", "ahn", "hum", "yeah", "yes", "yep",
+    "well", "okay", "ok", "so", "ta", "uhum"
+]
+const NOISE: Vec<string> = [
+    "i don't know", "thank you", "thanks for watching", "you", "bye", "the end", "obrigado por assistir"
+]
+const IMPATIENT: Vec<string> = [
+    "demorou", "demorando", "devagar", "lento", "lenta", "slow"
+]
+
+
+func bool one_of(list: Vec<string>, w: string) {
+    return text.contains(list, w)
+}
+
+func string at(list: Vec<string>, i: int) {
+    return text.item(list, i, "")
+}
+
+func void push_word(out: Vec<string>, word: string) {
+    if word.is_empty() { return }
+    // "Fecha-o notas" is "fecha o Notas".
+    for article in ["-os", "-as", "-o", "-a"] {
+        n = word.byte_len()
+        a = article.byte_len()
+        if n > a + 3 && word.ends_with(article) {
+            out.push(word.slice(0, n - a))
+            out.push(article.slice(1, a))
+            return
+        }
+    }
+    out.push(word)
+}
+
+/// Words in lowercase, without accents, an apostrophe kept inside ("let's").
+pub func Vec<string> words(value: string) {
+    folded = safety.fold(value.replace("’", "'"))
+    mut out: Vec<string> = []
+    mut word = ""
+    for c in folded.chars() {
+        if text.is_word_char(c) || c == "'" || c == "-" {
+            word += c
+        } else {
+            push_word(out, word)
+            word = ""
+        }
+    }
+    push_word(out, word)
+    return out
+}
+
+/// "Abrir": abrir, abre, abra, abram; "publicar": publica, publique.
+func Vec<string> forms(infinitive: string) {
+    n = infinitive.byte_len()
+    stem = infinitive.slice(0, n - 2)
+    end = infinitive.slice(n - 2, n)
+    if end == "ar" {
+        mut soft = stem
+        if let Some(s) = strip_suffix(stem, "c") { soft = s + "qu" } else if stem.ends_with("g") { soft = stem + "u" }
+        return [infinitive, stem + "a", soft + "e", soft + "em"]
+    }
+    if end == "er" { return [infinitive, stem + "e", stem + "a", stem + "am"] }
+    if stem.ends_with("u") { return [infinitive, stem + "i", stem + "a", stem + "am"] }
+    mut closed = stem
+    mut v = stem.byte_len() - 1
+    while v >= 0 {
+        c = stem.slice(v, v + 1)
+        if "aeiou".contains(c) {
+            if c == "e" { closed = stem.slice(0, v) + "i" + text.rest(stem, v + 1) }
+            break
+        }
+        v -= 1
+    }
+    return [infinitive, stem + "e", closed + "a", closed + "am"]
+}
+
+mut IMPERATIVES: Option<Index> = None
+
+/// Verbs the assistant is asked for, in every form of the order.
+pub func Index imperatives() {
+    if let Some(set) = IMPERATIVES { return set }
+    mut set = Index::new()
+    for v in REGULAR_ORDERS {
+        for f in forms(v) {
+            if !one_of(["de", "da", "por", "ordem", "do"], f) { set.place(f) }
+        }
+    }
+    for v in IRREGULAR_ORDERS { set.place(v) }
+    for v in ENGLISH_ORDERS {
+        if v != "do" { set.place(v) }
+    }
+    IMPERATIVES = Some(set)
+    return set
+}
+
+/// A verb in the past or the imperfect, third person: "recebeu", "virou", "opened".
+pub func bool is_past(word: string) {
+    if one_of(IRREGULAR_PAST, word) { return true }
+    n = word.len()
+    if n < 4 || one_of(NOT_PAST, word) { return false }
+    for s in ["ou", "eu", "iu", "aram", "eram", "iram", "ava", "avam"] {
+        if word.ends_with(s) { return true }
+    }
+    return n >= 5 && word.ends_with("ed")
+}
+
+func bool opens_wish(w: Vec<string>) {
+    first = w[0]
+    next = at(w, 1)
+    third = at(w, 2)
+    if one_of(["me", "quero", "queria", "preciso", "gostaria", "vamos", "let's", "lets", "please"], first) { return true }
+    match first {
+        "eu" => { return one_of(["quero", "queria", "preciso", "gostaria", "vou", "posso", "to", "estou", "tenho", "nao"], next) },
+        "i" => { return one_of(["want", "need", "would", "wanna", "have", "am"], next) },
+        "i'd" | "i'm" => { return true },
+        "voce" | "vc" => { return one_of(["pode", "consegue", "poderia", "sabe", "podia"], next) },
+        "pode" | "poderia" | "podia" | "consegue" => { return next == "me" || (next.ends_with("r") && imperatives().has(next)) },
+        "da" => { return one_of(["pra", "para"], next) && third.ends_with("r") },
+        "tem" => {
+            if next == "como" { return third.ends_with("r") }
+            return one_of(["algum", "alguma", "alguem"], next)
+        },
+        "can" | "could" | "would" | "will" => { return next == "you" || next == "i" },
+        _ => { return false },
+    }
+}
+
+func bool opens_question(w: Vec<string>, paused: bool, asks: bool) {
+    first = w[0]
+    next = at(w, 1)
+    third = at(w, 2)
+    match first {
+        "qual" | "quais" | "quanto" | "quanta" | "quantos" | "quantas" | "quem" | "what" | "what's" | "whats" | "how" | "why" => { return true },
+        "por" | "o" | "sera" => { return next == "que" },
+        "que" => { return one_of(["horas", "hora", "dia", "data", "mes", "ano", "temperatura", "musica", "filme"], next) },
+        "onde" | "quando" | "como" | "when" | "where" => {
+            return asks || next == "did"
+                || (one_of(["was", "were"], next) && one_of(["i", "my", "it", "the", "we", "you"], third))
+                || one_of(["fica", "ficam", "esta", "estao", "e", "se", "faco", "faz", "eu", "encontro", "vai", "is", "are", "do", "does", "can", "will"], next)
+        },
+        "is" | "are" | "do" | "does" | "will" | "am" | "was" => { return one_of(["it", "there", "i", "you", "my", "we", "anyone", "they"], next) },
+        "ta" | "esta" | "tas" | "estas" => { return next == "me" },
+        "who" => { return asks || (!paused && !next.is_empty()) },
+        "which" => { return asks },
+        _ => { return false },
+    }
+}
+
+func bool is_about_the_pc(w: Vec<string>) {
+    fillers = ["e", "and", "any", "algum", "alguma", "the", "what", "about", "new", "novo", "nova", "tem"]
+    mut i = 0
+    while i < w.len() && one_of(fillers, w[i]) { i += 1 }
+    if i >= w.len() || !one_of(MAC_NOUNS, w[i]) || w.len() > 8 { return false }
+    for j in i + 1..w.len() {
+        if is_past(w[j]) || one_of(["is", "are", "was", "were", "has", "foi", "era", "sao", "tem", "fica"], w[j]) { return false }
+    }
+    return true
+}
+
+func bool is_time(w: string) {
+    if w.is_empty() { return false }
+    return text.is_digit(w.chars()[0]) || one_of(TIMES, w)
+}
+
+func bool is_timetable(verb: string, w: Vec<string>) {
+    if !one_of(["abre", "fecha", "encerra", "comeca", "toca", "funciona", "para", "vai", "volta", "muda"], verb) { return false }
+    for i in 1..w.len() {
+        word = w[i]
+        next = at(w, i + 1)
+        if one_of(["as", "aos", "das", "em", "no", "na", "nos", "nas", "de", "desde", "ate", "ao"], word) {
+            if is_time(next) || next == "publico" { return true }
+        } else if i == 1 && one_of(["durante", "diariamente", "sempre", "somente", "apenas"], word) {
+            return true
+        }
+    }
+    return false
+}
+
+func bool is_statement(verb: string, w: Vec<string>) {
+    next = at(w, 1)
+    after = at(w, 2)
+    if verb == "vai" { return next.byte_len() > 3 && next.ends_with("r") }
+    if verb == "conta" { return next == "com" }
+    if !one_of(["volta", "comeca", "chega", "continua", "passa", "ajuda"], verb) { return false }
+    if next == "a" && after.byte_len() > 2 && after.ends_with("r") { return true }
+    if verb == "passa" && next == "por" { return true }
+    if verb == "chega" && one_of(["a", "ao", "aos"], next) { return true }
+    return verb == "continua" && (next.ends_with("ado") || next.ends_with("ido") || one_of(["aberto", "sendo"], next))
+}
+
+func bool is_unknown_imperative(word: string, next: string) {
+    if word.len() <= 3 || one_of(FUNCTION_WORDS, word) || is_past(word) { return false }
+    if one_of(["o", "a", "os", "as", "esse", "essa", "este", "esta", "isso", "meu", "minha", "meus", "minhas", "tudo"], next) {
+        return (word.ends_with("a") || word.ends_with("e")) && !word.ends_with("dade")
+    }
+    return one_of(["the", "this", "that", "these", "my", "all", "it"], next)
+        && (!word.ends_with("s") || word.ends_with("ss"))
+        && !word.ends_with("ly")
+        && !word.ends_with("ing")
+}
+
+func Vec<string> strip_courtesy(w: Vec<string>) {
+    mut i = 0
+    loop {
+        if w.len() - i >= 2 && w[i] == "por" && w[i + 1] == "favor" {
+            i += 2
+        } else if i < w.len() && one_of(COURTESY, w[i]) {
+            i += 1
+        } else {
+            break
+        }
+    }
+    mut out: Vec<string> = []
+    for j in i..w.len() { out.push(w[j]) }
+    return out
+}
+
+/// Reads `rest`, the words after the name. `paused`: a comma or another pause mark
+/// separates them from it.
+pub func Reading reading(rest: string, paused: bool) {
+    asks = rest.contains("?")
+    all = rest.chars()
+    mut end = all.len()
+    while end > 0 && !text.is_word_char(all[end - 1]) { end -= 1 }
+    mut has_comma = false
+    for i in 0..end {
+        if all[i] == "," { has_comma = true; break }
+    }
+    w = strip_courtesy(words(rest))
+    if w.is_empty() { return Reading::Request }
+    first = w[0]
+    next = at(w, 1)
+    if is_about_the_pc(w) || opens_wish(w) || opens_question(w, paused, asks) { return Reading::Request }
+    if w.len() <= 3 && one_of(BARE_COMMANDS, first) { return Reading::Request }
+    if imperatives().has(first) {
+        tells = is_timetable(first, w) || is_statement(first, w)
+        if !asks && tells { return Reading::About }
+        return Reading::Request
+    }
+    if paused && asks { return Reading::Request }
+    if paused {
+        if one_of(["nao", "don't", "dont"], first) && imperatives().has(next) { return Reading::Request }
+        if is_unknown_imperative(first, next) && !has_comma { return Reading::Request }
+        return Reading::Unclear
+    }
+    if one_of(SUBJECT_FOLLOWERS, first) || is_past(first) { return Reading::About }
+    return Reading::Unclear
+}
+
+/// Whether `value`, said without the name, is a request: for the open window after one.
+pub func bool is_request(value: string) {
+    w = strip_courtesy(words(value))
+    if w.len() < 2 && !(w.len() == 1 && one_of(BARE_COMMANDS, w[0])) { return false }
+    return reading(value, false) == Reading::Request
+}
+
+func Vec<string> content_of(tokens: Vec<string>) {
+    mut out: Vec<string> = []
+    for t in tokens {
+        if !one_of(FILLERS, t) { out.push(t) }
+    }
+    return out
+}
+
+/// A complete command only. "para" is also a preposition in Portuguese.
+pub func bool stop_command(value: string) {
+    raw = trim(util.trim_end_of(trim(value), ".!?。！？")).to_lowercase()
+    // Keep Cyrillic intact before the security normalizer folds look-alikes.
+    if one_of(["стоп", "остановись", "хватит", "отмена", "зупинись", "останови", "остановить"], raw) { return true }
+    if util.starts_with_any(raw, ["não ", "nao ", "no "]) && !raw.contains(",") { return false }
+    content = content_of(words(raw))
+    if content.is_empty() || content.len() > 6 { return false }
+    if one_of(["para de rolar", "pare de rolar", "para de falar", "pare de falar", "pare de jogar", "para de jogar", "stop scrolling", "stop talking", "stop playing", "arrete de defiler", "deja de hablar", "s il te plait arrete"], join(content, " ")) { return true }
+    mut stops = false
+    for w in content {
+        if one_of(STOP_WORDS, w) { stops = true } else if !one_of(STOP_COMPANY, w) { return false }
+    }
+    return stops
+}
+
+/// None for fillers and noise, so a cough does not stop the agent.
+pub func Option<Spoken> during_turn(value: string) {
+    w = words(value)
+    if w.is_empty() || one_of(NOISE, join(w, " ")) { return None }
+    content = content_of(w)
+    if content.is_empty() { return None }
+    if stop_command(value) { return Some(Spoken::Stop) }
+    if content.len() < 2 { return None }
+    mut long = false
+    mut impatient = false
+    for c in content {
+        if c.len() >= 3 { long = true }
+        if one_of(IMPATIENT, c) { impatient = true }
+    }
+    if !long { return None }
+    // Hurrying her or thinking aloud asks for nothing new: going on beats starting over.
+    if content.len() <= 5 && impatient { return None }
+    return Some(Spoken::Correct(trim(value)))
+}
+
+test "spoken while a request runs" {
+    assert during_turn("Para!") == Some(Spoken::Stop)
+    assert during_turn("Não, para agora.") == Some(Spoken::Stop)
+    assert during_turn("cancela") == Some(Spoken::Stop)
+    assert during_turn("Não, é o outro arquivo.") == Some(Spoken::Correct("Não, é o outro arquivo."))
+    assert during_turn("abre no Chrome, não no Edge") == Some(Spoken::Correct("abre no Chrome, não no Edge"))
+    for phrase in ["Mm-hmm.", "I don't know.", "Yeah.", "ok"] { assert during_turn(phrase).is_none(), phrase }
+}
+
+test "multilingual stop is a complete command" {
+    for phrase in ["Luna, pare!", "Para agora!", "Pare de rolar", "Stop please", "Stop scrolling", "¡Detente!", "Arrête", "Stopp bitte", "Fermati", "Стоп!", "停止。", "止めて！", "멈춰"] {
+        assert during_turn(phrase) == Some(Spoken::Stop), phrase
+    }
+    for phrase in ["role para baixo", "manda para o João", "prepare o arquivo", "scroll until I say stop", "não pare de rolar", "não pare", "no pares", "busque stop motion", "stopwatch"] {
+        assert !stop_command(phrase), phrase
+    }
+}
+
+test "open window requests" {
+    assert is_request("abre o bloco de notas")
+    assert is_request("que horas são")
+    assert !is_request("hoje eu fui ao mercado")
+    assert !is_request("legal")
+    assert reading("abre às nove", false) == Reading::About
+    assert reading("é lindo", false) == Reading::About
+    assert imperatives().has("publique") && forms("transferir")[2] == "transfira"
+    assert words("Fecha-o") == ["fecha", "o"]
+}

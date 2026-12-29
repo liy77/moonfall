@@ -1,0 +1,295 @@
+// Windows calls shared by the MoonFall modules.
+import { CMemory } from @c
+import { utf8_from_bytes } from @text_data
+
+#[link(name = "shell32")]
+extern "system" {
+    func isize ShellExecuteW(window: isize, verb: *const u16, file: *const u16, parameters: *const u16, directory: *const u16, show: i32);
+}
+
+#[link(name = "user32")]
+extern "system" {
+    func isize GetForegroundWindow();
+    func u32 GetWindowThreadProcessId(window: isize, process: *mut u32);
+    func i32 GetWindowTextW(window: isize, text: *mut u16, size: i32);
+    func i16 GetAsyncKeyState(key: i32);
+    func i32 GetSystemMetrics(index: i32);
+    func i32 GetCursorPos(point: *mut i32);
+    func i32 MessageBoxW(window: isize, text: *const u16, caption: *const u16, kind: u32);
+    func isize FindWindowW(class_name: *const u16, title: *const u16);
+    func i32 IsWindow(window: isize);
+    func i32 GetWindowRect(window: isize, rect: *mut i32);
+    func u32 GetDpiForWindow(window: isize);
+    func i32 OpenClipboard(window: isize);
+    func i32 CloseClipboard();
+    func i32 EmptyClipboard();
+    func isize SetClipboardData(format: u32, data: isize);
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    func void GetLocalTime(time: *mut u16);
+    func isize CreateMutexW(attributes: *mut void, owned: i32, name: *const u16);
+    func u32 GetLastError();
+    func isize OpenProcess(access: u32, inherit: i32, id: u32);
+    func u32 WaitForSingleObject(handle: isize, milliseconds: u32);
+    func i32 CloseHandle(handle: isize);
+    func isize FindFirstFileW(pattern: *const u16, data: *mut void);
+    func i32 FindNextFileW(search: isize, data: *mut void);
+    func i32 FindClose(search: isize);
+    func isize CreateFileW(name: *const u16, access: u32, share: u32, security: *mut void, disposition: u32, flags: u32, template: isize);
+    func u32 GetFinalPathNameByHandleW(handle: isize, path: *mut u16, size: u32, flags: u32);
+    func isize GlobalAlloc(flags: u32, size: usize);
+    func isize GlobalLock(memory: isize);
+    func i32 GlobalUnlock(memory: isize);
+    func isize GlobalFree(memory: isize);
+    func void Sleep(milliseconds: u32);
+}
+
+/// Puts text on the clipboard.
+pub func bool copy_text(value: string) {
+    mut open = false
+    for _ in 0..10 {
+        if OpenClipboard(0) != 0 {
+            open = true
+            break
+        }
+        Sleep(20)
+    }
+    if !open { return false }
+    defer { CloseClipboard() }
+    memory = GlobalAlloc(0x42, value.byte_len() * 2 + 2)
+    if memory == 0 { return false }
+    at = GlobalLock(memory)
+    if at == 0 {
+        GlobalFree(memory)
+        return false
+    }
+    block = CMemory::trusted(at)
+    block.set_utf16(0, value)
+    GlobalUnlock(memory)
+    EmptyClipboard()
+    if SetClipboardData(13, memory) == 0 {
+        GlobalFree(memory)
+        return false
+    }
+    return true
+}
+
+/// The resolved absolute path of an existing file or folder, or empty.
+pub func string canonical(path: string) {
+    if path.is_empty() { return "" }
+    name = wide(path)
+    handle = CreateFileW(name.address(), 0, 7, 0, 3, 0x02000000, 0)
+    name.free()
+    if handle == -1 || handle == 0 { return "" }
+    block = CMemory::alloc(65536)
+    size = GetFinalPathNameByHandleW(handle, block.address(), 32768, 0)
+    out = size > 0 && size < 32768 ? block.get_utf16(0, size) : ""
+    block.free()
+    CloseHandle(handle)
+    if out.starts_with("\\\\?\\UNC\\") { return "\\\\" + out.slice(8, out.byte_len()) }
+    if out.starts_with("\\\\?\\") { return out.slice(4, out.byte_len()) }
+    return out
+}
+
+/// Name, whether it is a folder, and modification time in Unix seconds of each entry of `dir`.
+pub func Vec<(string, bool, int)> entries(dir: string) {
+    mut out: Vec<(string, bool, int)> = []
+    pattern = wide(dir.replace("/", "\\") + "\\*")
+    data = CMemory::alloc(592)
+    search = FindFirstFileW(pattern.address(), data.address())
+    pattern.free()
+    if search != -1 && search != 0 {
+        mut more = true
+        while more {
+            name = data.get_utf16(44, 260)
+            attributes = data.get_u32(0)
+            // Links and junctions are left out so a walk never loops.
+            tag = (attributes & 0x400) != 0 ? data.get_u32(36) : 0
+            link = tag == 0xA0000003 || tag == 0xA000000C
+            if name != "." && name != ".." && !link {
+                ticks = data.get_u32(20) + data.get_u32(24) * 4294967296
+                out.push((name, (attributes & 0x10) != 0, ticks / 10000000 - 11644473600))
+            }
+            more = FindNextFileW(search, data.address()) != 0
+        }
+        FindClose(search)
+    }
+    data.free()
+    return out
+}
+
+/// Full paths of the folders directly inside `dir`.
+pub func Vec<string> folders(dir: string) {
+    mut out: Vec<string> = []
+    base = dir.replace("/", "\\")
+    pattern = wide(base + "\\*")
+    data = CMemory::alloc(592)
+    search = FindFirstFileW(pattern.address(), data.address())
+    pattern.free()
+    if search != -1 && search != 0 {
+        mut more = true
+        while more {
+            if (data.get_u32(0) & 0x10) != 0 {
+                name = data.get_utf16(44, 260)
+                if name != "." && name != ".." { out.push(base + "\\" + name) }
+            }
+            more = FindNextFileW(search, data.address()) != 0
+        }
+        FindClose(search)
+    }
+    data.free()
+    return out
+}
+
+/// Zero-terminated UTF-16 text for a Windows call. The caller frees it.
+pub func CMemory wide(value: string) {
+    block = CMemory::alloc(value.byte_len() * 2 + 2)
+    block.set_utf16(0, value)
+    return block
+}
+
+/// UTF-8 bytes held in C memory; None when they are not valid text.
+pub func Option<string> utf8_at(address: int, size: int) {
+    block = CMemory::trusted(address)
+    mut bytes: Vec<int> = []
+    for i in 0..size { bytes.push(block.get_u8(i)) }
+    match utf8_from_bytes(bytes) {
+        Ok(value) => { return Some(value) },
+        Err(_) => { return None },
+    }
+}
+
+pub func void put_utf8(block: CMemory, offset: int, value: string) {
+    for i in 0..value.byte_len() { block.set_u8(offset + i, value.byte_at(i)) }
+}
+
+/// Opens a program, file or address the way Explorer does.
+pub func bool shell_open(target: string, parameters: string) {
+    verb = wide("open")
+    file = wide(target)
+    extra = wide(parameters)
+    given = parameters.is_empty() ? 0 : extra.address()
+    code = ShellExecuteW(0, verb.address(), file.address(), given, 0, 1)
+    verb.free()
+    file.free()
+    extra.free()
+    return code > 32
+}
+
+pub func int foreground() {
+    return GetForegroundWindow()
+}
+
+pub func int process_of(window: int) {
+    cell = CMemory::alloc(4)
+    GetWindowThreadProcessId(window, cell.address())
+    id = cell.get_u32(0)
+    cell.free()
+    return id
+}
+
+pub func string title_of(window: int) {
+    block = CMemory::alloc(1024)
+    GetWindowTextW(window, block.address(), 512)
+    title = block.get_utf16(0, 512)
+    block.free()
+    return title
+}
+
+pub func int find_window(title: string) {
+    name = wide(title)
+    found = FindWindowW(0, name.address())
+    name.free()
+    return found
+}
+
+pub func bool alive(window: int) {
+    return window != 0 && IsWindow(window) != 0
+}
+
+pub func bool key_down(key: int) {
+    return GetAsyncKeyState(key) < 0
+}
+
+pub func int monitor_count() {
+    return GetSystemMetrics(80)
+}
+
+pub func (int, int) pointer() {
+    point = CMemory::alloc(8)
+    GetCursorPos(point.address())
+    at = (point.get_i32(0), point.get_i32(4))
+    point.free()
+    return at
+}
+
+/// Left, top, right and bottom of a window.
+pub func Vec<int> frame_of(window: int) {
+    rect = CMemory::alloc(16)
+    GetWindowRect(window, rect.address())
+    out = [rect.get_i32(0), rect.get_i32(4), rect.get_i32(8), rect.get_i32(12)]
+    rect.free()
+    return out
+}
+
+pub func int dpi_of(window: int) {
+    dpi = GetDpiForWindow(window)
+    return dpi > 0 ? dpi : 96
+}
+
+pub func void alert(caption: string, message: string) {
+    head = wide(caption)
+    body = wide(message)
+    MessageBoxW(0, body.address(), head.address(), 16)
+    head.free()
+    body.free()
+}
+
+/// Year, month, day, hour, minute and second of the local clock.
+pub func Vec<int> local_clock() {
+    block = CMemory::alloc(16)
+    GetLocalTime(block.address())
+    out = [block.get_u16(0), block.get_u16(2), block.get_u16(6), block.get_u16(8), block.get_u16(10), block.get_u16(12)]
+    block.free()
+    return out
+}
+
+/// Holds a named lock for the life of the process. False when another process has it.
+pub func bool claim(name: string) {
+    label = wide(name)
+    handle = CreateMutexW(0, 1, label.address())
+    taken = GetLastError() == 183
+    label.free()
+    if handle == 0 { return false }
+    if taken {
+        CloseHandle(handle)
+        return false
+    }
+    return true
+}
+
+pub func void wait_for_process(id: int, milliseconds: int) {
+    handle = OpenProcess(0x00100000, 0, id)
+    if handle == 0 { return }
+    WaitForSingleObject(handle, milliseconds)
+    CloseHandle(handle)
+}
+
+test "Windows helpers" {
+    block = wide("Olá")
+    assert block.get_utf16(0, 8) == "Olá"
+    block.free()
+    bytes = CMemory::alloc(8)
+    put_utf8(bytes, 0, "ação")
+    assert utf8_at(bytes.address(), 6) == Some("ação")
+    bytes.free()
+    assert monitor_count() >= 1
+    here = canonical(".")
+    assert here.contains(":") && !here.starts_with("\\")
+    assert canonical("C:\\moonfall-missing-file") == ""
+    assert !entries(here).is_empty()
+    clock = local_clock()
+    assert clock[0] >= 2024 && clock[1] >= 1 && clock[1] <= 12
+}

@@ -1,0 +1,90 @@
+// Modular assembly for MoonFall's MocidaUI interface.
+//
+// `ui/moonfall.mui` holds the app shell, signals, and window chrome, while
+// each screen and settings tab lives in its own `.mui` file under `ui/screens/`
+// and `ui/tabs/`. `source()` expands every `// @include "..."` directive so the
+// renderer receives a single validated MocidaUI document.
+import { Fs, read_text_bounded } from @fs
+import { Path } from @path
+import { System } from @system
+import { split_once } from @std
+import win32 from "./win32.mika"
+
+const MARKER: string = "// @include \""
+const LIMIT: int = 4194304
+
+/// The folder holding `moonfall.mui`, looked up from the executable's folder and the working directory.
+pub func string folder() {
+    for base in [Path::parent(System::executable_path()), System::current_directory()] {
+        mut dir = base
+        for _ in 0..4 {
+            if dir.is_empty() { break }
+            candidate = Path::join(dir, "ui")
+            if Fs::stat(Path::join(candidate, "moonfall.mui")).is_file() { return candidate }
+            dir = Path::parent(dir)
+        }
+    }
+    return ""
+}
+
+func Result<string, string> part(root: string, name: string) {
+    match read_text_bounded(Path::join(root, name), LIMIT) {
+        Ok(content) => { return Ok(content) },
+        Err(_) => { return Err("missing interface file ${name}") },
+    }
+}
+
+pub func Result<string, string> assemble(root: string) {
+    guard let Ok(shell) = part(root, "moonfall.mui") else { return Err("missing interface file moonfall.mui") }
+    mut out = shell
+    for _ in 0..128 {
+        guard let Some(pair) = split_once(out, MARKER) else { return Ok(out) }
+        guard let Some(named) = split_once(pair.1, "\"") else { return Err("unterminated @include") }
+        name = named.0
+        if name.contains("..") || Path::is_absolute(name) { return Err("invalid @include ${name}") }
+        guard let Ok(content) = part(root, name) else { return Err("missing interface file ${name}") }
+        mut end = content.byte_len()
+        while end > 0 && (content.byte_at(end - 1) == 10 || content.byte_at(end - 1) == 13) { end -= 1 }
+        out = pair.0 + content.slice(0, end) + named.1
+    }
+    return Err("too many @include directives")
+}
+
+pub func Result<string, string> source() {
+    root = folder()
+    if root.is_empty() { return Err("missing interface folder ui") }
+    return assemble(root)
+}
+
+/// Copies the interface pictures into `target`, skipping files that are already current.
+pub func bool unpack(root: string, target: string) {
+    mut pending: Vec<string> = ["assets"]
+    mut i = 0
+    while i < pending.len() {
+        dir = pending[i]
+        i += 1
+        from = Path::join(root, dir)
+        into = Path::join(target, dir)
+        if Fs::mkdir(into, true) != 0 { return false }
+        for entry in win32.entries(from) {
+            if entry.1 {
+                pending.push(Path::join(dir, entry.0))
+                continue
+            }
+            source = Path::join(from, entry.0)
+            copy = Path::join(into, entry.0)
+            old = Fs::stat(copy)
+            now = Fs::stat(source)
+            if old.is_file() && old.size == now.size && old.modified_ns >= now.modified_ns { continue }
+            if old.is_file() { _gone = Fs::remove_file(copy) }
+            if Fs::copy(source, copy) < 0 { return false }
+        }
+    }
+    return true
+}
+
+test "complete_view_has_valid_bindings" {
+    view = source().unwrap()
+    assert !view.contains("// @include")
+    assert view.contains("if tab == 15")
+}

@@ -1,0 +1,341 @@
+// The provider editor persists its own model and effort, independently of chat overrides.
+import js from @json
+import { strip_suffix, trim } from @std
+import { now_secs } from @time
+import api from "./api.mika"
+import llm from "./llm.mika"
+import { Kind } from "./llm.mika"
+import obj from "./obj.mika"
+import { parsed } from "./obj.mika"
+import read from "./json_read.mika"
+import { services } from "./services.mika"
+import storage from "./storage.mika"
+import txt from "./text.mika"
+import util from "./util.mika"
+
+/// The effort values a provider's API takes, with the label shown in the combo. "" sends none,
+/// so the model uses its own default.
+func Vec<(string, string)> efforts_of(group: string) {
+    return match group {
+        "xai" => [("", "Padrão do modelo"), ("low", "Baixo"), ("medium", "Médio"), ("high", "Alto"), ("xhigh", "Máximo")],
+        "openai" => [("", "Padrão do modelo"), ("none", "Nenhum"), ("minimal", "Mínimo"), ("low", "Baixo"), ("medium", "Médio"), ("high", "Alto")],
+        "gemini" => [("", "Padrão do modelo"), ("minimal", "Mínimo"), ("low", "Baixo"), ("medium", "Médio"), ("high", "Alto")],
+        "anthropic" => [("", "Padrão do modelo"), ("low", "Baixo"), ("medium", "Médio"), ("high", "Alto")],
+        // "" turns the reasoning off here, which is the quickest.
+        "optional" => [("", "Desligado"), ("low", "Baixo"), ("medium", "Médio"), ("high", "Alto")],
+        _ => [("", "Padrão do modelo")],
+    }
+}
+
+pub class Preset {
+    name: string
+    host: string
+    model: string
+    effort: string
+    efforts: Vec<(string, string)>
+}
+
+func Preset preset(name: string, host: string, model: string, effort: string, group: string) {
+    return Preset { name: name, host: host, model: model, effort: effort, efforts: efforts_of(group) }
+}
+
+/// The providers of the editor, with the macOS presets' default models.
+func Vec<Preset> presets() {
+    return [
+        // The agent plans with Grok through the xAI API; "low" is what measured fastest for it.
+        preset("Grok Build", "api.cursor.sh", "grok-4.7", "low", "xai"),
+        preset("TypeSafe Jev", "jev.dev", "jev-1.16.0", "", ""),
+        preset("Google Gemini Decisions", "generativelanguage.googleapis.com", "gemini-decision-2", "", ""),
+        preset("OpenCode", "opencode.ai", "jev-1.16", "", ""),
+        preset("QuebraGalho", "api.quebragalho.dev", "jev-1.14", "", ""),
+        preset("ChatGPT (seu plano)", "chatgpt.com", "gpt-6.2-sol", "", "openai"),
+        preset("Claude (sua assinatura)", "claude.ai", "claude-haiku-5-5", "", ""),
+        preset("Google Gemini", "generativelanguage.googleapis.com", "gemini-3.5-flash-lite", "", "gemini"),
+        preset("Anthropic", "api.anthropic.com", "claude-haiku-5-5", "", "anthropic"),
+        preset("OpenAI Compatible", "api.openai.com", "gpt-6-luna", "none", "openai"),
+        preset("OpenRouter", "openrouter.ai", "deepseek/deepseek-v4.1-flash-1214", "", "optional"),
+        preset("DeepSeek", "api.deepseek.com", "deepseek-flash", "", ""),
+        preset("Groq", "api.groq.com", "", "", ""),
+        preset("Moonshot Kimi", "api.moonshot.ai", "kimi-k3.2-flash", "low", "anthropic"),
+        preset("Fireworks", "api.fireworks.ai", "", "", ""),
+        preset("Ollama", "local.ollama", "", "", ""),
+        preset("LM Studio", "local.lmstudio", "", "", ""),
+        preset("Outro endereço", "custom.endpoint", "", "", ""),
+        preset("OpenAI Speech", "api.openai.com", "whisper-1", "", ""),
+    ]
+}
+
+pub func string icon_path(name: string) {
+    if name == "qwen" { return "assets/models/qwen.png" }
+    return "assets/providers/${name}.png"
+}
+
+pub func Option<Preset> provider(name: string) {
+    for p in presets() {
+        if p.name == name { return Some(p) }
+    }
+    return None
+}
+
+/// The saved choice of a provider, or its defaults.
+pub func (string, string) saved(name: string) {
+    entry = parsed(storage.load("models.json")).inner(name)
+    id = entry.inner("model").data
+    if read.is_text(id) {
+        mut model = js.at_str(id, "")
+        if name == "Grok Build" && model.starts_with("grok-4.") { model = strip_suffix(model, "-fast") ?? model }
+        return (model, entry.str_of("effort"))
+    }
+    if let Some(p) = provider(name) { return (p.model, p.effort) }
+    return ("", "")
+}
+
+pub func void save(name: string, model: string, effort: string) {
+    value = js.stringify(json { "model": model, "effort": effort })
+    updated = js.parse(obj.put(storage.load("models.json"), name, value))
+    storage.store("models.json", js.stringify_pretty(updated) + "\n")
+}
+
+// Priority is a request property on xAI, not a different model ID.
+// Keep it off until explicitly confirmed, independently of reasoning effort.
+pub func void priority(enable: bool) {
+    if enable {
+        storage.store("grok-priority.enabled", "priority\n")
+    } else {
+        storage.forget("grok-priority.enabled")
+    }
+}
+
+pub func Option<string> level(value: string) {
+    v = value.to_lowercase()
+    found = match v {
+        "auto" | "default" | "padrão" | "padrao" => "",
+        "minimal" | "mínimo" | "minimo" => "minimal",
+        "none" | "nenhum" => "none",
+        "low" | "baixo" => "low",
+        "medium" | "médio" | "medio" => "medium",
+        "high" | "alto" => "high",
+        "xhigh" | "máximo" | "maximo" => "xhigh",
+        _ => "?",
+    }
+    if found == "?" { return None }
+    return Some(found)
+}
+
+pub func bool allows(name: string, model: string, value: string) {
+    if value.is_empty() { return true }
+    if model.contains("non-reasoning") { return false }
+    if level_label(name, value).is_empty() { return false }
+    if let Some(levels) = accepted(name, model) { return txt.contains(levels, value) }
+    return true
+}
+
+pub func string level_label(name: string, value: string) {
+    if value.is_empty() { return "" }
+    if let Some(p) = provider(name) {
+        for e in p.efforts {
+            if e.0 == value { return e.1 }
+        }
+    }
+    return ""
+}
+
+/// The model and effort chosen for a provider, or its defaults. Effort "" means send none, and
+/// so does an effort the model was found not to take.
+pub func (string, string) choice(name: string) {
+    chosen = saved(name)
+    if let Some(list) = accepted(name, chosen.0) {
+        if !txt.contains(list, chosen.1) { return (chosen.0, "") }
+    }
+    return chosen
+}
+
+/// Per-conversation overrides never change the voice agent or the provider editor.
+/// Effort settings can be model-specific, so do not copy them across models.
+pub func (string, string) for_chat(name: string, selected: string) {
+    chosen = choice(name)
+    if selected.is_empty() || selected == chosen.0 { return chosen }
+    return (selected, "")
+}
+
+pub func bool model_id(id: string) {
+    if id.is_empty() || id.byte_len() > 256 { return false }
+    for c in id.chars() {
+        if txt.is_control(c) || txt.is_space(c) { return false }
+    }
+    return true
+}
+
+/// Called on a worker. Use the same one-day cache and authenticated model
+/// endpoint as the settings editor, with an explicit refresh for local servers.
+pub func Result<Vec<string>, string> chat_catalog(name: string, refresh: bool) {
+    guard let Some(p) = provider(name) else { return Err("Provedor indisponível.") }
+    if !refresh {
+        cached = cached_models(name)
+        if !cached.is_empty() { return Ok(cached) }
+    }
+    match api.list_models(p.host) {
+        Ok(list) => {
+            save_models_cache(name, list)
+            return Ok(list)
+        },
+        Err(why) => { return Err(why) },
+    }
+}
+
+/// How a provider says which efforts a model takes.
+pub enum Check {
+    /// One tiny call per level, once per model.
+    Ask(Kind),
+    /// Gemini's model page says whether the model thinks.
+    GeminiPage,
+    /// No way to ask: the provider's list as it is.
+    Trust,
+    /// Decision models and the ones without any effort.
+    Never,
+}
+
+pub func Check check(name: string) {
+    return match name {
+        "Grok Build" => Check::Ask(Kind::Grok),
+        "OpenAI Compatible" => Check::Ask(Kind::OpenAI),
+        "Anthropic" => Check::Ask(Kind::Anthropic),
+        "Google Gemini" => Check::GeminiPage,
+        "ChatGPT (seu plano)" | "OpenRouter" | "Moonshot Kimi" => Check::Trust,
+        _ => Check::Never,
+    }
+}
+
+pub func string cache_key(name: string, model: string) {
+    return "${name}/${model}"
+}
+
+/// The efforts `model` was found to take ("" not included), when it was checked.
+pub func Option<Vec<string>> accepted(name: string, model: string) {
+    list = parsed(storage.load("efforts.json")).inner(cache_key(name, model)).data
+    if !js.is_array(list) { return None }
+    return Some(obj.strings(list))
+}
+
+const MODELS_CACHE_TTL_SECS: int = 86400
+
+pub func Vec<string> cached_models(name: string) {
+    entry = parsed(storage.load("models-cache.json")).inner(name)
+    none: Vec<string> = []
+    if now_secs() - entry.num("ts", 0) > MODELS_CACHE_TTL_SECS { return none }
+    return entry.texts("models")
+}
+
+func void save_models_cache(name: string, list: Vec<string>) {
+    if list.is_empty() { return }
+    value = js.stringify(json { "ts": now_secs(), "models": list })
+    storage.store("models-cache.json", obj.put(storage.load("models-cache.json"), name, value) + "\n")
+}
+
+func void remember(name: string, model: string, list: Vec<string>) {
+    storage.store("efforts.json", obj.put(storage.load("efforts.json"), cache_key(name, model), obj.texts(list)) + "\n")
+}
+
+/// Finds out which efforts the model takes. None when the provider could not tell.
+func Option<Vec<string>> find_efforts(name: string, model: string) {
+    mut levels: Vec<string> = []
+    if let Some(p) = provider(name) {
+        for e in p.efforts {
+            if !e.0.is_empty() { levels.push(e.0) }
+        }
+    }
+    mut found: Vec<string> = []
+    match check(name) {
+        Check::Ask(kind) => {
+            for l in levels {
+                guard let Some(takes) = llm.accepts_effort(kind, model, l) else { return None }
+                if takes { found.push(l) }
+            }
+            return Some(found)
+        },
+        Check::GeminiPage => {
+            guard let Some(thinks) = api.gemini_thinks(model) else { return None }
+            return Some(thinks ? levels : found)
+        },
+        Check::Trust => { return Some(levels) },
+        Check::Never => { return Some(found) },
+    }
+}
+
+/// Background probe of a model's efforts.
+pub func Result<string, string> probe(name: string, model: string) {
+    guard let Some(list) = find_efforts(name, model) else { return Err("") }
+    remember(name, model, list)
+    return Ok(obj.texts(list))
+}
+
+/// The efforts a model takes, "Padrão do modelo" first; just that one while it is not known yet.
+pub func Vec<(string, string)> efforts(name: string, model: string) {
+    mut all = efforts_of("")
+    if let Some(p) = provider(name) { all = p.efforts }
+    mut out = [all[0]]
+    if check(name) == Check::Never { return out }
+    if let Some(list) = accepted(name, model) {
+        for e in all {
+            if !e.0.is_empty() && txt.contains(list, e.0) { out.push(e) }
+        }
+        return out
+    }
+    if name == "Grok Build" && model.starts_with("grok-4.7") { return all }
+    return out
+}
+
+/// Returns `(normal, fast)` when a model has a fast variant:
+/// Composer (`composer-*` -> `*-fast`),
+/// Gemini Flash (`gemini-*-flash` -> `*-flash-lite`), or any `*-fast` model.
+pub func Option<(string, string)> fast_pair(model: string) {
+    m = trim(model)
+    if m.is_empty() { return None }
+    lower = m.to_lowercase()
+    if lower.ends_with("-fast") { return Some((m.slice(0, m.byte_len() - 5), m)) }
+    if lower.starts_with("composer-") { return Some((m, "${m}-fast")) }
+    if lower.starts_with("gemini-") && lower.ends_with("-flash-lite") { return Some((m.slice(0, m.byte_len() - 5), m)) }
+    if lower.starts_with("gemini-") && lower.ends_with("-flash") { return Some((m, "${m}-lite")) }
+    return None
+}
+
+/// The logo of a model, or of its provider, by its name in `assets/providers`.
+pub func string icon_for(owner: string, model: string) {
+    m = model.to_lowercase()
+    if txt.holds_any(m, ["composer", "cursor"]) { return "grok" }
+    if m.contains("qwen") { return "qwen" }
+    if m.contains("grok") { return "grok_model" }
+    if m.contains("gemini") { return "gemini" }
+    if txt.holds_any(m, ["claude", "sonnet", "opus", "haiku"]) { return "claude" }
+    if txt.holds_any(m, ["gpt", "codex"]) || util.starts_with_any(m, ["o1", "o3", "o4"]) { return "openai" }
+    if m.contains("deepseek") { return "deepseek" }
+    if txt.holds_any(m, ["kimi", "moonshot"]) { return "moonshot" }
+    if m.contains("anthropic") { return "anthropic" }
+    for s in services() {
+        if s.name == owner { return s.icon }
+    }
+    p = owner.to_lowercase()
+    if p.contains("grok") { return "grok_model" }
+    if p.contains("jev") { return "jev" }
+    if p.contains("gemini") { return "gemini" }
+    if p.contains("opencode") { return "opencode" }
+    if p.contains("quebra") { return "quebragalho" }
+    if txt.holds_any(p, ["chatgpt", "openai"]) { return "openai" }
+    if p.contains("claude") { return "claude" }
+    if p.contains("anthropic") { return "anthropic" }
+    return "server"
+}
+
+test "model choices and efforts" {
+    assert level("Alto").unwrap() == "high"
+    assert level("Padrão").unwrap() == ""
+    assert level("x").is_none()
+    assert model_id("grok-4.7") && !model_id("a b")
+    assert fast_pair("composer-2").unwrap().1 == "composer-2-fast"
+    assert fast_pair("gemini-3-flash-lite").unwrap().0 == "gemini-3-flash"
+    assert icon_for("OpenRouter", "cursor/composer-2") == "grok"
+    assert icon_for("OpenRouter", "grok-4.7") == "grok_model"
+    assert icon_for("OpenRouter", "o3-mini") == "openai"
+    assert level_label("Grok Build", "low") == "Baixo"
+    assert check("Groq") == Check::Never
+}

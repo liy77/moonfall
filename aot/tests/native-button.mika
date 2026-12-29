@@ -1,0 +1,28 @@
+import { args, to_int } from @std
+import uia from "../src/uia.mika"
+import { Observer } from "../src/uia.mika"
+
+func main() {
+    input = args()
+    assert input.len() == 3
+    hwnd = to_int(input[0]) ?? 0
+    pid = to_int(input[1]) ?? 0
+    assert hwnd != 0 && pid != 0 && uia.window_process(hwnd) == pid
+    assert uia.window_title(hwnd) == "MoonFall probe " + input[2]
+    uia.init_thread()
+    observer = Observer::open().unwrap()
+    defer { observer.close() }
+    view = observer.observe(hwnd).unwrap()
+    defer { view.close() }
+    for i in 0..view.snapshot.elements.len() {
+        e = view.snapshot.elements[i]
+        if e.role == "button" && e.name == "Probe " + input[2] {
+            assert !view.invoke_button(i, "wrong", pid)
+            assert !view.invoke_button(i, e.name, uia.own_process())
+            assert view.invoke_button(i, e.name, pid)
+            println("invoke ok")
+            return
+        }
+    }
+    assert false, "Probe button not found"
+}

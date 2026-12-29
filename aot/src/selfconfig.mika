@@ -1,0 +1,316 @@
+// Requests about Luna herself, parsed locally. UI changes are applied on the UI tick.
+import { trim, join, split_words, strip_prefix } from @std
+import safety from "./safety.mika"
+import text from "./text.mika"
+import notes from "./notes.mika"
+import prefs from "./prefs.mika"
+import i18n from "./i18n.mika"
+import tray from "./tray.mika"
+import win from "./win32.mika"
+import context from "./context.mika"
+import links from "./links.mika"
+import { Signals } from "./word_signals.mika"
+
+// The two results a request about Luna herself can have.
+pub enum Outcome { Done(string), Opened(string) }
+enum Change { Signal(string, int), Settings(int), PlacePill, ClosePill }
+mut PENDING: Option<Vec<Change>> = None
+func void queue(change: Change) {
+    mut q: Vec<Change> = []
+    if let Some(old) = PENDING { q = old }
+    q.push(change)
+    PENDING = Some(q)
+}
+pub func void apply(b: Signals) {
+    changes = PENDING
+    PENDING = None
+    if let Some(all) = changes {
+        for change in all {
+            match change {
+                Change::Signal(name, value) => { b.set_i32(name, value) },
+                Change::Settings(tab) => { tray.open_settings(tab) },
+                Change::PlacePill => { tray.place_pill() },
+                Change::ClosePill => { tray.dismiss_pill() },
+            }
+        }
+    }
+}
+pub class SelfconfigHost {
+    SelfconfigHost() {}
+    pub void tick(mut self, b: Signals) { apply(b) }
+}
+
+pub func string without_name(value: string) {
+    t = trim(value)
+    folded = safety.fold(t)
+    for name in ["ei luna", "oi luna", "ola luna", "hey luna", "luna", "moonfall"] {
+        if folded.starts_with(name) {
+            rest = text.rest(folded, name.byte_len())
+            if rest.is_empty() || text.contains([",", " ", ".", "!", ":"], text.first_chars(rest, 1)) {
+                mut tail = text.chars_from(t, name.len(), t.len())
+                while !tail.is_empty() && text.contains([",", " ", ".", "!", ":"], text.first_chars(tail, 1)) { tail = text.chars_from(tail, 1, tail.len()) }
+                return tail
+            }
+        }
+    }
+    return t
+}
+func Vec<string> plain_words(value: string) {
+    mut cleaned = ""
+    for c in safety.fold(value).chars() { cleaned += text.is_word_char(c) || c == "-" ? c : " " }
+    return split_words(cleaned)
+}
+func bool has(words: Vec<string>, list: Vec<string>) {
+    for w in words { if text.contains(list, w) { return true } }
+    return false
+}
+func bool has_phrase(words: Vec<string>, phrase: string) { return (" " + join(words, " ") + " ").contains(" " + phrase + " ") }
+
+func Vec<string> self_words() { return ["voce", "vc", "ela", "se", "te", "barra", "barrinha", "pilula", "luna", "janelinha", "janela", "moonfall"] }
+
+func Vec<string> move() { return [
+    "vai", "va", "ir", "move", "mova", "mover", "moves", "coloca", "coloque", "colocar", "poe", "ponha", "por", "fica", "fique", "ficar",
+    "joga", "jogue", "manda", "mande", "leva", "leve", "levar", "passa", "passe", "passar", "muda", "mude", "mudar", "troca", "troque",
+    "trocar", "posiciona", "posicione", "aparece", "aparecer", "abre", "abra", "abrir", "desce", "sobe", "volta", "volte", "voltar",
+    "move-se", "go", "put",
+] }
+
+func Vec<string> down() { return ["baixo", "embaixo", "rodape", "inferior", "bottom", "down"] }
+
+func Vec<string> up() { return ["cima", "topo", "superior", "top", "up"] }
+
+func Vec<string> scrolled() { return ["pagina", "feed", "site", "rola", "rolar", "role", "timeline", "lista", "conversa", "chat", "texto", "video", "documento", "volume", "som", "brilho"] }
+
+func Vec<string> system_pages() { return [
+    "windows", "sistema", "computador", "pc", "notebook", "wifi", "wi-fi", "rede", "bluetooth", "som", "audio", "tela", "monitor",
+    "display", "brilho", "bateria", "energia", "notificacoes", "atualizacao", "atualizacoes", "update", "papel", "fundo", "mouse",
+    "teclado", "idioma", "data", "hora", "aplicativos", "armazenamento", "disco",
+] }
+
+func Vec<(Vec<string>, int, string)> tabs() { return [
+    (["provedores", "provedor", "modelo", "modelos", "ia", "api", "chave", "chaves", "providers"], 0, "Provedores"),
+    (["voz", "voice", "fala", "falar", "microfone"], 1, "Voz"),
+    (["atalho", "atalhos", "tecla", "teclas", "shortcut"], 2, "Atalho"),
+    (["acoes", "acao", "actions"], 3, "Ações"),
+    (["salvaguardas", "salvaguarda", "seguranca", "safeguards"], 4, "Salvaguardas"),
+    (["aparencia", "tema", "temas", "visual", "appearance"], 5, "Aparência"),
+    (["privacidade", "privacy"], 6, "Privacidade"),
+    (["geral", "general"], 7, "Geral"),
+    (["skills", "skill", "habilidades", "habilidade", "procedimentos"], 8, "Skills"),
+    (["memoria", "memorias", "memory", "lembrancas"], 9, "Memória"),
+    (["historico", "history"], 10, "Histórico"),
+    (["conexoes", "conexao", "integracoes", "connections", "contatos"], 11, "Conexões"),
+    (["mcp", "ferramentas", "tools"], 12, "MCP"),
+    (["downloads", "download", "baixados", "locais"], 13, "Downloads"),
+    (["mascote", "mascotes", "carinha", "mascot"], 14, "Mascotes"),
+] }
+
+func Vec<(Vec<string>, string, string)> switches() { return [
+    (["reacoes", "reacao", "emoji", "emojis", "reactions"], "reactions", "as reações"),
+    (["borda"], "screenBorder", "a borda da tela"),
+    (["memoria", "lembrar", "anotar"], "memAuto", "a memória automática"),
+    (["historico"], "journalOn", "o histórico"),
+    (["mascote", "carinha", "rostinho"], "mascot", "a mascote"),
+] }
+
+func Option<int> pill_position(words: Vec<string>) {
+    if !has(words, move()) || has(words, scrolled()) || has(words, ["monitor", "tela", "display", "screen", "monitores"]) { return None }
+    is_down = has(words, down())
+    is_up = has(words, up())
+    if is_down == is_up || !has(words, self_words()) { return None }
+    return Some(is_down ? 1 : 0)
+}
+enum MonitorTarget { Number(int), Primary, Pointer, Next(int), Side(bool) }
+func Option<MonitorTarget> monitor_target(words: Vec<string>) {
+    if !has(words, ["monitor", "monitores", "display", "screen", "tela", "telas"]) { return None }
+    if has(words, ["configuracao", "configuracoes", "brilho", "resolucao", "print", "captura", "bloqueia", "trava", "cheia", "inteira", "escala", "fundo", "papel", "descanso"]) { return None }
+    for phrase in ["do mouse", "onde esta o mouse", "onde ta o mouse", "segue o mouse", "seguir o mouse", "siga o mouse"] {
+        if has_phrase(words, phrase) { return Some(MonitorTarget::Pointer) }
+    }
+    if has(words, ["principal", "primario", "main", "primary"]) { return Some(MonitorTarget::Primary) }
+    ordinals = [("primeiro",1),("primeira",1),("1",1),("um",1),("segundo",2),("segunda",2),("2",2),("dois",2),("terceiro",3),("terceira",3),("3",3),("tres",3),("quarto",4),("quarta",4),("4",4),("quatro",4)]
+    for i in 0..words.len() {
+        for o in ordinals {
+            if o.0 != words[i] { continue }
+            near = (i+1 < words.len() && text.contains(["monitor","tela","display","screen"],words[i+1])) || (i > 0 && text.contains(["monitor","tela","display","screen"],words[i-1]))
+            if near && !(o.0 == "um" && !(i > 0 && text.contains(["monitor","tela"],words[i-1]))) { return Some(MonitorTarget::Number(o.1)) }
+        }
+    }
+    if has(words,["outro","outra","proximo","proxima","seguinte","next","other"]) { return Some(MonitorTarget::Next(1)) }
+    if has(words,["anterior","previous"]) { return Some(MonitorTarget::Next(-1)) }
+    if has(words,["esquerdo","esquerda","left"]) { return Some(MonitorTarget::Side(false)) }
+    if has(words,["direito","direita","right"]) { return Some(MonitorTarget::Side(true)) }
+    return None
+}
+func Option<int> settings_tab(words: Vec<string>) {
+    opens = has(words,["abre","abra","abrir","mostra","mostre","mostrar","vai","va","ir","entra","entre","open","show","go","quero","acessa","acesse"])
+    asks = has(words,["configuracoes","configuracao","config","configs","ajustes","ajuste","preferencias","opcoes","settings","aba"])
+    if !opens || !asks { return None }
+    mine = has(words,["sua","suas","seu","seus","luna","moonfall","aba"])
+    if has(words,system_pages()) && !mine { return None }
+    for tab in tabs() { if has(words,tab.0) { return Some(tab.1) } }
+    return Some(-1)
+}
+func Option<(string,int,string)> switch(words: Vec<string>) {
+    on = has(words,["liga","ligue","ligar","ativa","ative","ativar","habilita","habilite","habilitar","mostra","mostre","acende","acenda","volta","turn"]) && !has(words,["desliga","off"])
+    off = has(words,["desliga","desligue","desligar","desativa","desative","desativar","desabilita","desabilite","esconde","esconda","tira","tire","remove","remova","some","sumir","off"])
+    if on == off || words.len() > 8 || has(words,["tema"]) { return None }
+    for s in switches() { if has(words,s.0) { return Some((s.1,on ? 1 : 0,s.2)) } }
+    return None
+}
+func Option<(string,int,string)> theme(words: Vec<string>) {
+    if !has(words,["tema","modo","visual","aparencia","theme"]) || !has(words,["muda","mude","mudar","troca","troque","trocar","coloca","coloque","usa","use","poe","ponha","deixa","deixe","ativa","ative","liga"]) { return None }
+    if has(words,["ajustes","janela","app","aplicativo","configuracoes"]) {
+        if has(words,["luar"]) { return Some(("uiTheme",1,"Luar")) }
+        if has(words,["eclipse"]) { return Some(("uiTheme",2,"Eclipse")) }
+        if has_phrase(words,"lua nova") || has(words,["padrao"]) { return Some(("uiTheme",0,"Lua Nova")) }
+    }
+    if has(words,["claro","clara","light","branco","branca"]) { return Some(("pillTheme",2,"Claro")) }
+    if has(words,["escuro","escura","dark","preto","preta"]) { return Some(("pillTheme",1,"Escuro")) }
+    if has(words,["vidro","glass","liquid","transparente","padrao"]) { return Some(("pillTheme",0,"Liquid Glass")) }
+    if has(words,["luar"]) { return Some(("uiTheme",1,"Luar")) }
+    if has(words,["eclipse"]) { return Some(("uiTheme",2,"Eclipse")) }
+    return None
+}
+func string end_punctuation(value: string) {
+    mut t = trim(value)
+    while t.ends_with(".") || t.ends_with("!") || t.ends_with("?") { t = t.slice(0,t.byte_len()-1) }
+    return t
+}
+func string fact_end(value: string) {
+    mut t = value
+    while t.ends_with(".") || t.ends_with("!") { t = t.slice(0,t.byte_len()-1) }
+    return t
+}
+func Option<string> switch_target(value: string, words: Vec<string>) {
+    folded = safety.fold(end_punctuation(value))
+    for lead in ["troca pro ","troca para o ","troca para a ","troca para ","troque pro ","muda pro ","muda para o ","muda para ","mude para ","vai pro ","vai para o ","vai para a ","va para o ","me leva pro ","me leva para o ","mostra o ","mostra a ","mostre o ","foca no ","foca na ","volta pro ","volta para o "] {
+        if let Some(rest) = strip_prefix(folded,lead) {
+            r = trim(rest)
+            if r.is_empty() || split_words(r).len() > 4 || has(words,["monitor","tela","baixo","cima","aba","configuracoes","ajustes"]) { return None }
+            return Some(strip_prefix(r,"o ") ?? (strip_prefix(r,"a ") ?? r))
+        }
+    }
+    return None
+}
+func Option<string> after_lead(value: string, leads: Vec<string>) {
+    t = trim(value)
+    folded = safety.fold(t)
+    for lead in leads {
+        if folded.starts_with(lead) {
+            rest = trim(text.chars_from(t,lead.len(),t.len()))
+            if rest.len() >= 3 { return Some(rest) }
+            return None
+        }
+    }
+    return None
+}
+func Option<string> remember(value: string) {
+    mut leads = ["note that ","take a note that ","lembra que ","lembre que ","lembre-se que ","lembre-se de que ","lembra de que ","guarda que ","guarde que ","anota que ","anote que ","salva que ","memoriza que ","remember that "]
+    folded = safety.fold(trim(value))
+    if folded.starts_with("remember i ") || folded.starts_with("remember my ") { leads.push("remember ") }
+    return after_lead(value,leads)
+}
+func Option<string> forget(value: string) { return after_lead(value,["esquece que ","esqueca que ","esquece de que ","apaga da memoria que ","forget that ","esquece "]) }
+func bool asks_what_she_knows(words: Vec<string>) {
+    joined = join(words," ")
+    return text.holds_any(joined,["o que voce sabe sobre mim","o que voce sabe de mim","o que voce lembra de mim","o que voce lembra sobre mim","what do you know about me","o que tem na sua memoria","o que voce guardou"])
+}
+func Outcome done(value: string) { return Outcome::Done(i18n.tr(value)) }
+func Outcome move_to_monitor(target: MonitorTarget) {
+    count = win.monitor_count()
+    if count < 1 { return done("Não consegui ler os monitores deste computador.") }
+    mut choice = prefs.pill_monitor()
+    match target {
+        MonitorTarget::Pointer => { choice = 0 },
+        MonitorTarget::Primary => { choice = -1 },
+        MonitorTarget::Number(n) => {
+            if n > count {
+                if count == 1 { return done("Só tem um monitor ligado neste computador.") }
+                return Outcome::Done(i18n.tr("Só tem") + " "+ count.to_string()+" "+i18n.tr("monitores ligados."))
+            }
+            choice = n
+        },
+        // Tray display geometry/current display are not available. Do not guess.
+        _ => { return done("Não consegui ler os monitores deste computador.") },
+    }
+    prefs.set_pill_monitor(choice)
+    queue(Change::PlacePill)
+    if choice == 0 { return done("Pronto, eu abro no monitor onde estiver o mouse.") }
+    if choice == -1 { return done("Pronto, agora eu fico no monitor principal.") }
+    return Outcome::Done(i18n.tr("Pronto, agora eu fico no monitor") + " " + choice.to_string() + ".")
+}
+pub func Option<Outcome> run(value: string) {
+    t = without_name(value)
+    words = plain_words(t)
+    if words.is_empty() { return None }
+    if let Some(fact) = remember(t) {
+        match notes.add_fact(fact) {
+            Ok(_) => { return Some(Outcome::Done("✎ " + i18n.tr("Anotado na memória:") + " " + fact_end(fact))) },
+            Err(why) => { return Some(done(why)) },
+        }
+    }
+    if let Some(what) = forget(t) {
+        removed = notes.forget(what)
+        return Some(removed.is_empty() ? done("Não achei isso na minha memória.") : done("Esqueci: " + join(removed,"; ")))
+    }
+    if asks_what_she_knows(words) {
+        facts = notes.facts()
+        if facts.is_empty() { return Some(done("Ainda não guardei nada sobre você.")) }
+        mut recent: Vec<string> = []
+        mut i = facts.len()-1
+        while i >= 0 && recent.len() < 6 { recent.push(facts[i]); i -= 1 }
+        return Some(Outcome::Done(i18n.tr("Sei, entre outras coisas, que:") + " " + join(recent,"; ")))
+    }
+    if let Some(target) = monitor_target(words) { return Some(move_to_monitor(target)) }
+    if let Some(pos) = pill_position(words) {
+        prefs.set_signal("pillPos",pos)
+        queue(Change::Signal("pillPos",pos))
+        queue(Change::PlacePill)
+        return Some(done(pos == 1 ? "Pronto, agora eu fico embaixo." : "Pronto, agora eu fico em cima."))
+    }
+    if let Some(p) = theme(words) {
+        prefs.set_signal(p.0,p.1)
+        queue(Change::Signal(p.0,p.1))
+        return Some(Outcome::Done(i18n.tr("Tema") + " " + p.2 + "."))
+    }
+    if let Some(p) = switch(words) {
+        prefs.set_signal(p.0,p.1)
+        queue(Change::Signal(p.0,p.1))
+        return Some(Outcome::Done(i18n.tr(p.1 == 1 ? "Liguei" : "Desliguei") + " " + p.2 + "."))
+    }
+    if let Some(tab) = settings_tab(words) {
+        queue(Change::Settings(tab))
+        mut label = "Ajustes"
+        for t in tabs() { if t.1 == tab { label = "Ajustes › " + t.2 } }
+        return Some(Outcome::Opened(label))
+    }
+    if text.contains(["some","sai","fecha","pode fechar","tchau","vai embora","esconde","se esconde","fecha voce","close"],join(words," ")) {
+        queue(Change::ClosePill)
+        return Some(done("Até já!"))
+    }
+    if has_phrase(words,"janela anterior") || has_phrase(words,"app anterior") || has_phrase(words,"programa anterior") || text.contains(["volta","volta pro anterior","volta para o anterior","volta pra onde eu estava"],join(words," ")) { return Some(done("Não achei a janela anterior.")) }
+    if let Some(name) = switch_target(t,words) {
+        if let Some(shown) = context.focus(name) { return Some(Outcome::Done(i18n.tr("Troquei para") + " " + shown + ".")) }
+        if let Some(opened) = links.open_app(name) {
+            context.note_app(opened)
+            return Some(Outcome::Opened(opened))
+        }
+    }
+    return None
+}
+
+test "self_configuration_parsers" {
+    assert without_name("Luna, vai pro monitor 2") == "vai pro monitor 2", "selfconfig parser 1"
+    assert without_name("Lunatico") == "Lunatico", "selfconfig parser 2"
+    assert pill_position(plain_words("coloca voce embaixo")) == Some(1), "selfconfig parser 3"
+    assert pill_position(plain_words("rola a pagina para baixo")).is_none(), "selfconfig parser 4"
+    assert settings_tab(plain_words("abre sua configuracao de voz")) == Some(1), "selfconfig parser 5"
+    assert settings_tab(plain_words("abre configuracoes do windows")).is_none(), "selfconfig parser 6"
+    assert theme(plain_words("muda o tema dos ajustes para luar")).unwrap().0 == "uiTheme", "selfconfig parser 7"
+    assert switch(plain_words("desliga as reacoes")).unwrap().1 == 0, "selfconfig parser 8"
+    assert remember("lembra que eu uso Firefox") == Some("eu uso Firefox"), "selfconfig parser 9"
+    assert forget("esquece que eu uso Firefox") == Some("eu uso Firefox"), "selfconfig parser 10"
+    assert switch_target("troca pro Chrome",plain_words("troca pro Chrome")) == Some("chrome"), "selfconfig parser 11"
+    assert run("apenas uma frase sem comando").is_none()
+}

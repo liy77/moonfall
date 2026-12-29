@@ -1,0 +1,270 @@
+// One explicit control or drag request, resolved from the window without a model.
+import { trim, join, split, split_words } from @std
+import { fold } from "./safety.mika"
+import text from "./text.mika"
+
+pub class Quick {
+    words: Vec<string>
+    roles: Vec<string>
+    button: string
+    count: int
+}
+import { Element } from "./planner.mika"
+
+func Vec<string> opening() { return ["luna", "por", "favor", "pode", "agora", "please", "can", "you", "could", "vai", "ai", "entao", "ok"] }
+
+func Vec<string> closing() { return ["por", "favor", "please", "ai", "agora", "aqui", "now", "luna", "la", "ok"] }
+
+func Vec<string> verbs() { return [
+    "clica", "clique", "clicar", "clicando", "aperta", "aperte", "apertar", "toca", "toque", "pressiona", "pressione", "seleciona", "selecione",
+    "selecionar", "marca", "marque", "marcar", "desmarca", "desmarque", "click", "press", "tap", "select", "check", "clic", "pulsa", "selecciona", "cliquez", "appuie", "klick", "klicke", "clicca", "premi", "pressionar",
+] }
+
+func Vec<string> joining() { return ["em", "no", "na", "nos", "nas", "o", "a", "os", "as", "on", "the", "in", "de", "do", "da", "com", "nome", "chamado", "chamada", "sur", "le", "la", "el", "en", "auf", "den", "die", "il"] }
+
+func Vec<string> more() { return [
+    "e", "and", "depois", "then", "se", "if", "ate", "until", "quando", "when", "vezes", "times", "primeiro", "primeira", "segundo", "segunda",
+    "terceiro", "terceira", "ultimo", "ultima", "first", "second", "third", "last", "proximo", "proxima", "next", "direita", "esquerda", "cima", "baixo",
+    "right", "left", "above", "below", "isso", "isto", "esse", "essa", "this", "that", "nele", "nela", "nisso", "nesse", "nessa", "aqui", "here", "it", "et", "puis", "und", "dann", "y", "luego", "poi", "despues",
+] }
+
+func Vec<string> keys() { return ["enter", "esc", "escape", "tab", "espaco", "space", "tecla", "teclas", "key", "ctrl", "alt", "shift", "delete", "backspace"] }
+
+func Vec<(Vec<string>,Vec<string>)> kinds() { return [
+    (["botao", "button", "boton", "bouton", "schaltflache", "pulsante"], ["button", "link", "popUpButton"]),
+    (["link"], ["link", "button"]),
+    (["aba", "guia", "tab", "pestana", "onglet", "registerkarte", "scheda"], ["tab"]),
+    (["menu"], ["menuItem", "button", "popUpButton", "comboBox"]),
+    (["opcao", "option", "item"], ["menuItem", "listItem", "radio", "checkbox", "treeItem", "tab", "button", "link"]),
+    (["caixa", "checkbox"], ["checkbox", "radio"]),
+    (["campo", "field"], ["textField", "textArea", "comboBox"]),
+] }
+
+func Vec<string> drag_verbs() { return ["arrasta", "arraste", "arrastar", "arrastando", "solta", "solte", "soltar", "drag", "drop", "puxa"] }
+
+func Vec<string> places() { return ["para", "pra", "pro", "pros", "pras", "ate", "to", "into", "onto"] }
+
+func Vec<string> soft_places() { return ["no", "na", "em", "nos", "nas", "on", "in"] }
+
+func Vec<string> articles() { return ["o", "a", "os", "as", "um", "uma", "meu", "minha", "the", "my", "de", "do", "da", "dentro"] }
+
+func Vec<(Vec<string>,Vec<string>)> files() { return [
+    (["arquivo", "file"], []),
+    (["documento", "document", "texto"], ["doc", "docx", "docm", "odt", "rtf", "txt", "pdf"]),
+    (["pdf"], ["pdf"]),
+    (["foto", "imagem", "print", "picture", "photo", "image", "screenshot"], ["png", "jpg", "jpeg", "webp", "gif", "heic", "bmp", "svg"]),
+    (["planilha", "spreadsheet"], ["xlsx", "xls", "ods", "csv"]),
+    (["video", "clipe"], ["mp4", "mkv", "mov", "webm", "avi"]),
+    (["apresentacao", "slides", "presentation"], ["pptx", "ppt", "odp"]),
+] }
+
+func Vec<string> usable() { return ["button", "link", "textField", "textArea", "checkbox", "radio", "menuItem", "tab", "comboBox", "popUpButton", "listItem", "treeItem", "row"] }
+
+func Vec<string> words(value: string) { return text.words(fold(value)) }
+func Vec<string> roles_for(kind: string) {
+    for k in kinds() { if text.contains(k.0,kind) { return k.1 } }
+    none: Vec<string> = []
+    return none
+}
+pub func Quick named(name: string, kind: string) { return Quick { words:words(name), roles:roles_for(kind), button:"left", count:1 } }
+func Vec<string> portion(values: Vec<string>, start: int, end: int) {
+    mut out: Vec<string> = []
+    for i in start..end { out.push(values[i]) }
+    return out
+}
+func bool starts(values: Vec<string>, prefix: Vec<string>) {
+    if values.len() < prefix.len() { return false }
+    for i in 0..prefix.len() { if values[i] != prefix[i] { return false } }
+    return true
+}
+pub func Option<Quick> parse(request: string) {
+    all = words(request)
+    mut a = 0
+    mut z = all.len()
+    while a < z && text.contains(opening(),all[a]) { a += 1 }
+    if a+1 < z && all[a] == "haz" && all[a+1] == "clic" { a += 1 }
+    if a == z || !text.contains(verbs(),all[a]) { return None }
+    keyboard = text.contains(["aperta","aperte","apertar","press","pressiona","pressione","toca","toque","tap"],all[a])
+    a += 1
+    mut button = "left"
+    mut count = 1
+    for p in [(["duas","vezes"],"left",2),(["2","vezes"],"left",2),(["twice"],"left",2),(["com","o","botao","direito"],"right",1),(["com","botao","direito"],"right",1)] {
+        if starts(portion(all,a,z),p.0) { a += p.0.len(); button = p.1; count = p.2 }
+    }
+    while z > a && text.contains(closing(),all[z-1]) { z -= 1 }
+    mut roles: Vec<string> = []
+    while true {
+        if a == z { return None }
+        if z-a > 1 && text.contains(joining(),all[a]) { a += 1; continue }
+        kind = roles_for(all[a])
+        if !kind.is_empty() && roles.is_empty() && z-a > 1 { roles = kind; a += 1; continue }
+        break
+    }
+    left = portion(all,a,z)
+    if left.len() > 7 { return None }
+    for w in left {
+        if text.contains(more(),w) { return None }
+        if keyboard && roles.is_empty() && (text.contains(keys(),w) || w.len() == 1) { return None }
+    }
+    return Some(Quick { words:left, roles:roles, button:button, count:count })
+}
+pub class Drag {
+    what: string
+    onto: string
+    file: bool
+    endings: Vec<string>
+}
+func string trim_token(value: string) {
+    chars = value.chars()
+    mut a = 0
+    mut z = chars.len()
+    while a < z && !text.is_word_char(chars[a]) { a += 1 }
+    while z > a && !text.is_word_char(chars[z-1]) { z -= 1 }
+    return join(portion(chars,a,z),"")
+}
+func int trim_part(values: Vec<string>, a: int, z: int) {
+    mut at = a
+    while at < z && (text.contains(articles(),values[at]) || text.contains(soft_places(),values[at])) { at += 1 }
+    return at
+}
+func bool file_name(value: string) {
+    bits = split(value,".")
+    if bits.len() < 2 { return false }
+    end = bits[bits.len()-1]
+    if value.byte_len()-end.byte_len()-1 == 0 { return false }
+    if end.byte_len() < 2 || end.byte_len() > 5 { return false }
+    for c in end.chars() { if !text.is_ascii_word_char(c) { return false } }
+    return true
+}
+pub func Option<Drag> parse_drag(request: string) {
+    mut given: Vec<string> = []
+    mut all: Vec<string> = []
+    for w in split_words(request) {
+        t = trim_token(w)
+        if !t.is_empty() { given.push(t); all.push(fold(t)) }
+    }
+    mut a = 0
+    mut z = all.len()
+    while a < z && text.contains(opening(),all[a]) { a += 1 }
+    if a == z || !text.contains(drag_verbs(),all[a]) { return None }
+    a += 1
+    while z > a && text.contains(closing(),all[z-1]) { z -= 1 }
+    mut at = -1
+    for i in a..z { if text.contains(places(),all[i]) { at = i } }
+    if at < 0 { for i in a..z { if text.contains(soft_places(),all[i]) { at = i } } }
+    if at < 0 { return None }
+    a = trim_part(all,a,at)
+    dest = trim_part(all,at+1,z)
+    for i in a..at { if text.contains(more(),all[i]) { return None } }
+    for i in dest..z { if text.contains(more(),all[i]) { return None } }
+    if dest == z || z-dest > 5 || at-a > 8 { return None }
+    mut endings: Vec<string> = []
+    mut file = false
+    for i in a..at { if file_name(given[i]) { file = true } }
+    while a < at {
+        mut found = false
+        for kind in files() {
+            if !text.contains(kind.0,all[a]) { continue }
+            file = true
+            if !kind.1.is_empty() { endings = kind.1 }
+            a = trim_part(all,a+1,at)
+            while a < at && text.contains(["chamado","chamada","called","named"],all[a]) { a = trim_part(all,a+1,at) }
+            found = true
+            break
+        }
+        if !found { break }
+    }
+    if a == at { return None }
+    return Some(Drag { what:join(portion(given,a,at)," "), onto:join(portion(given,dest,z)," "), file:file, endings:endings })
+}
+func bool inside(x: (int,int,int,int), y: (int,int,int,int)) { return x.0 >= y.0 && x.1 >= y.1 && x.2 <= y.2 && x.3 <= y.3 }
+func bool all_in(wanted: Vec<string>, names: Vec<string>) {
+    for w in wanted { if !text.contains(names,w) { return false } }
+    return true
+}
+func int fit(wanted: Vec<string>, name: Vec<string>, any: bool) {
+    if name == wanted { return 3 }
+    mut size = 0
+    for w in wanted { size += w.len() }
+    if starts(name,wanted) && (any || size >= 4) && name.len() <= wanted.len()+4 { return 2 }
+    if (any || wanted.len() >= 2) && all_in(wanted,name) && name.len() <= wanted.len()+(any ? 6 : 4) { return 1 }
+    return 0
+}
+pub func Option<int> find_any(quick: Quick, elements: Vec<Element>) {
+    if quick.words.is_empty() { return None }
+    mut at = -1
+    mut best = 0
+    for i in 0..elements.len() {
+        e = elements[i]
+        if e.offscreen || e.password || e.rect.2 <= e.rect.0 || e.rect.3 <= e.rect.1 { continue }
+        score = fit(quick.words,words(e.name),true)
+        if score == 0 { continue }
+        mut smaller = false
+        if at >= 0 {
+            r = elements[at].rect
+            smaller = inside(e.rect,r) && (e.rect.2-e.rect.0)*(e.rect.3-e.rect.1) < (r.2-r.0)*(r.3-r.1)
+        }
+        if score > best || (score == best && smaller) { best = score; at = i }
+    }
+    if at < 0 { return None }
+    for i in 0..elements.len() {
+        e = elements[i]
+        if i != at && !e.offscreen && !e.password && e.rect.2 > e.rect.0 && e.rect.3 > e.rect.1 && best == 3 && words(e.name) == quick.words && !inside(e.rect,elements[at].rect) && !inside(elements[at].rect,e.rect) { return None }
+    }
+    return Some(at)
+}
+pub func Option<int> find(quick: Quick, elements: Vec<Element>) {
+    mut at = -1
+    mut best = 0
+    mut twice = false
+    for i in 0..elements.len() {
+        e = elements[i]
+        if e.offscreen || !e.enabled || e.password || !text.contains(usable(),e.role) || (!quick.roles.is_empty() && !text.contains(quick.roles,e.role)) { continue }
+        label = split(e.name,"	")[0].trim_end()
+        mut plain = label
+        if label.ends_with(")") {
+            mut last = -1
+            for j in 0..label.byte_len() { if label.byte_at(j) == 40 { last = j } }
+            if last > 0 { plain = label.slice(0,last) }
+        }
+        name = words(plain)
+        if name.is_empty() { continue }
+        score = fit(quick.words,name,false)
+        if score == 0 || score < best { continue }
+        if score == best && at >= 0 {
+            if !inside(elements[at].rect,e.rect) && !inside(e.rect,elements[at].rect) { twice = true }
+        } else { at = i; best = score; twice = false }
+    }
+    return at >= 0 && !twice ? Some(at) : None
+}
+func Element element(role: string, name: string, rect: (int,int,int,int)) {
+    none: Vec<string> = []
+    return Element { role:role,name:name,value:None,enabled:true,focused:false,selected:false,offscreen:false,password:false,actions:none,rect:rect }
+}
+test "ribbon_commands" {
+    for p in [("Haz clic en el botón Guardar","guardar"),("Cliquez sur le bouton Enregistrer","enregistrer"),("Klicke auf die Registerkarte Start","start"),("Clique na guia Inserir","inserir")] {
+        assert join(parse(p.0).unwrap().words," ") == p.1, p.0
+    }
+    assert parse("haz clic en guardar y enviar").is_none()
+}
+test "plain_requests_only" {
+    for p in [("Clica em Salvar","salvar","left",1),("Luna, por favor clica no botão Enviar mensagem aí","enviar mensagem","left",1),("clica duas vezes na Lixeira","lixeira","left",2),("clique com o botão direito em Documentos","documentos","right",1),("click the Save button","save button","left",1),("aperta o botão Enter","enter","left",1)] {
+        q = parse(p.0).unwrap()
+        assert join(q.words," ") == p.1 && q.button == p.2 && q.count == p.3, p.0
+    }
+    for other in ["aperta enter","clica em salvar e fecha a janela","clica no primeiro vídeo","clica nisso","clica","abre o Spotify","clica no botão da direita","aperta ctrl s","toca uma música e aumenta o volume"] { assert parse(other).is_none(), other }
+}
+test "things_to_drag" {
+    for p in [("Luna, arrasta o arquivo relatorio.pdf pro WhatsApp","relatorio.pdf","WhatsApp",true,""),("arraste a foto do cachorro para o Telegram, por favor","cachorro","Telegram",true,"png"),("arrasta Contrato Final no Discord","Contrato Final","Discord",false,""),("drag the PDF called invoice into my Slack","invoice","Slack",true,"pdf"),("arrasta o cartão Comprar leite para Feito","cartão Comprar leite","Feito",false,"")] {
+        d = parse_drag(p.0).unwrap()
+        assert d.what == p.1 && d.onto == p.2 && d.file == p.3 && text.item(d.endings,0,"") == p.4, p.0
+    }
+    for other in ["arrasta isso pra lá","arrasta o relatorio pro WhatsApp e manda oi","arrasta a janela para a esquerda","arrasta","abre o Spotify"] { assert parse_drag(other).is_none(), other }
+}
+test "one_match_or_none" {
+    page = [element("staticText","Salvar",(0,0,50,10)),element("button","Salvar",(0,20,50,40)),element("button","Salvar como…",(60,20,120,40)),element("tab","Preços",(0,50,50,70)),element("link","Preços",(0,90,50,110)),element("button","Apagar",(0,120,50,140)),element("button","Apagar",(60,120,90,140)),element("button","Tela cheia (f)",(0,150,50,170)),element("link","Ajuda",(0,200,90,220)),element("button","Ajuda",(10,202,80,218))]
+    for p in [("clica em salvar",1),("clica em salvar como",2),("clica na aba preços",3),("clica em tela cheia",7),("clica em ajuda",8)] { assert find(parse(p.0).unwrap(),page) == Some(p.1), p.0 }
+    for line in ["clica em preços","clica em apagar","clica em enviar"] { assert find(parse(line).unwrap(),page).is_none(), line }
+    toolbar = [element("button","Salvar como",(0,0,40,30)),element("button","&Salvar	Ctrl+S",(50,0,90,30))]
+    assert find(parse("clique em salvar").unwrap(),toolbar) == Some(1)
+}

@@ -1,0 +1,245 @@
+// Eyes for rhythm games: where the next notes are and when they are due, read only from the
+// picture. The per-pixel work runs in moonfall_native.dll (aot/native/rhythm.rs).
+//
+// Rings: circles that a larger ring closes in on (osu!). The note is due when they meet.
+// Lanes: notes that slide down in columns to a line (osu!mania, piano tiles).
+// Times are seconds on the clock of the frames that are fed in; `play.mika` moves and presses.
+import { CMemory } from @c
+import native from "./native.mika"
+import { Call } from "./native.mika"
+
+func void put_f(k: Call, i: int, value: float) {
+    k.block.set_f64(i * 8, value)
+}
+
+func float get_f(k: Call, i: int) {
+    return k.block.get_f64(i * 8)
+}
+
+/// A picture scaled down: the brightest channel, so a ring of any colour stands out.
+pub class Grey {
+    handle: int
+    w: int
+    h: int
+    step: int
+    k: Call
+
+    Grey() {
+        self.handle = native.call(40, 0, 0, 0)
+        self.w = 0
+        self.h = 0
+        self.step = 0
+        self.k = Call::new()
+    }
+
+    /// Takes a picture of four bytes a pixel, blue first.
+    pub void fill(mut self, pixels: int, w: int, h: int) {
+        if self.handle == 0 { return }
+        k = self.k
+        k.put(0, self.handle)
+        k.put(1, pixels)
+        k.put(2, w)
+        k.put(3, h)
+        self.step = k.run(41)
+        self.w = k.get(4)
+        self.h = k.get(5)
+    }
+
+    pub void close(mut self) {
+        if self.handle != 0 { _done = native.call(42, self.handle, 0, 0) }
+        self.handle = 0
+        self.k.close()
+    }
+}
+
+pub class Note {
+    id: int
+    due: float
+    lane: int
+    /// A long note: when to let go. 0 for a short one.
+    end: float
+}
+
+/// When and where to press.
+pub class Due {
+    id: int
+    x: float
+    y: float
+    due: float
+}
+
+pub class Rings {
+    handle: int
+    radius: float
+    speed: float
+    spin: Option<(float, float, float)>
+    scale: float
+    steady: bool
+    k: Call
+    out: CMemory
+
+    Rings(known: Option<(float, float)>) {
+        k = Call::new()
+        values = known ?? (0.0, 0.0)
+        k.put(0, known.is_none() ? 0 : 1)
+        put_f(k, 1, values.0)
+        put_f(k, 2, values.1)
+        self.handle = k.run(43)
+        self.radius = values.0
+        self.speed = values.1
+        self.spin = None
+        self.scale = 0.0
+        self.steady = false
+        self.k = k
+        self.out = CMemory::alloc(24)
+    }
+
+    Call args() {
+        self.k.put(0, self.handle)
+        return self.k
+    }
+
+    pub void feed(mut self, t: float, g: Grey) {
+        if self.handle == 0 || g.handle == 0 { return }
+        k = self.args()
+        put_f(k, 1, t)
+        k.put(2, g.handle)
+        k.put(7, self.out.address())
+        spinning = k.run(45) == 1
+        self.radius = get_f(k, 3)
+        self.speed = get_f(k, 4)
+        self.scale = get_f(k, 5)
+        self.steady = k.get(6) == 1
+        self.spin = None
+        if spinning { self.spin = Some((self.out.get_f64(0), self.out.get_f64(8), self.out.get_f64(16))) }
+    }
+
+    pub Option<Due> next() {
+        if self.handle == 0 { return None }
+        k = self.args()
+        if k.run(46) != 1 { return None }
+        return Some(Due { id: k.get(1), x: get_f(k, 2), y: get_f(k, 3), due: get_f(k, 4) })
+    }
+
+    pub void skip(id: int) {
+        if self.handle != 0 { _done = native.call(47, self.handle, id, 0) }
+    }
+
+    pub void leave_slider() {
+        if self.handle != 0 { _done = native.call(48, self.handle, 0, 0) }
+    }
+
+    pub float size() { return self.scale }
+
+    pub bool settled() { return self.steady }
+
+    pub void pressed(id: int, t: float) {
+        if self.handle == 0 { return }
+        k = self.args()
+        k.put(1, id)
+        put_f(k, 2, t)
+        _done = k.run(49)
+    }
+
+    pub void close(mut self) {
+        if self.handle != 0 { _done = native.call(44, self.handle, 0, 0) }
+        self.handle = 0
+        self.k.close()
+        self.out.free()
+    }
+}
+
+pub func Option<(float, float)> began(rings: Rings) {
+    if rings.handle == 0 { return None }
+    k = rings.args()
+    if k.run(50) != 1 { return None }
+    return Some((get_f(k, 1), get_f(k, 2)))
+}
+
+pub func (float, float) pace(rings: Rings) {
+    if rings.handle == 0 { return (0.0, 0.0) }
+    k = rings.args()
+    _done = k.run(52)
+    return (get_f(k, 1), get_f(k, 2))
+}
+
+pub func Option<(float, float)> ball(rings: Rings, t: float, g: Grey) {
+    if rings.handle == 0 || g.handle == 0 { return None }
+    k = rings.args()
+    put_f(k, 1, t)
+    k.put(2, g.handle)
+    if k.run(51) != 1 { return None }
+    return Some((get_f(k, 3), get_f(k, 4)))
+}
+
+const ROOM: int = 256
+
+pub class Lanes {
+    handle: int
+    k: Call
+    out: CMemory
+
+    Lanes(count: int) {
+        self.handle = native.call(53, count, 0, 0)
+        self.k = Call::new()
+        self.out = CMemory::alloc(ROOM * 32)
+    }
+
+    pub void feed(t: float, g: Grey) {
+        if self.handle == 0 || g.handle == 0 { return }
+        k = self.k
+        k.put(0, self.handle)
+        put_f(k, 1, t)
+        k.put(2, g.handle)
+        _done = k.run(55)
+    }
+
+    pub Vec<Note> coming() {
+        mut notes: Vec<Note> = []
+        if self.handle == 0 { return notes }
+        n = native.call(56, self.handle, self.out.address(), ROOM)
+        for i in 0..n {
+            at = i * 32
+            notes.push(Note { id: self.out.get_i64(at), lane: self.out.get_i64(at + 8), due: self.out.get_f64(at + 16), end: self.out.get_f64(at + 24) })
+        }
+        return notes
+    }
+
+    pub void pressed(id: int) {
+        if self.handle != 0 { _done = native.call(57, self.handle, id, 0) }
+    }
+
+    pub Option<float> end_of(id: int) {
+        if self.handle == 0 { return None }
+        k = self.k
+        k.put(0, self.handle)
+        k.put(1, id)
+        if k.run(58) != 1 { return None }
+        return Some(get_f(k, 2))
+    }
+
+    pub void close(mut self) {
+        if self.handle != 0 { _done = native.call(54, self.handle, 0, 0) }
+        self.handle = 0
+        self.k.close()
+        self.out.free()
+    }
+}
+
+test "frames cross into the native eyes" {
+    pixels = CMemory::alloc(1000 * 1000 * 4)
+    defer { pixels.free() }
+    mut g = Grey::new()
+    g.fill(pixels.address(), 1000, 1000)
+    assert g.step == 2 && g.w == 500 && g.h == 500
+    mut r = Rings::new(Some((40.0, 2.0)))
+    r.feed(1.0, g)
+    assert r.radius == 40.0 && r.speed == 2.0
+    assert r.next().is_none() && began(r).is_none()
+    r.close()
+    mut l = Lanes::new(4)
+    l.feed(1.0, g)
+    assert l.coming().is_empty() && l.end_of(1).is_none()
+    l.close()
+    g.close()
+}

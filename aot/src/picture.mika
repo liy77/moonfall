@@ -1,0 +1,47 @@
+// Pictures sent to a model as base64 JPEG.
+import { Image } from @image
+import { Buffer } from @buffer
+import { Binary } from @data
+import { max } from @cmp
+import web from "./web.mika"
+import { Picture } from "./shot.mika"
+
+/// A copy of `image` whose longest side is at most `side`.
+pub func Image fitted(image: Image, side: int) {
+    w = image.width()
+    h = image.height()
+    longest = max(w, h)
+    if longest <= side { return image.copy() }
+    return image.resize(max(w * side / longest, 1), max(h * side / longest, 1), 1)
+}
+
+pub func string base64(data: Buffer) {
+    encoded = Binary::base64_encode(data)
+    if !encoded.valid() { return "" }
+    out = web.decode(encoded, encoded.length())
+    encoded.free()
+    return out
+}
+
+pub func Option<Picture> jpeg(image: Image, quality: int) {
+    if !image.valid() { return None }
+    w = image.width()
+    h = image.height()
+    data = Buffer::alloc(w * h + 65536)
+    if !data.valid() { return None }
+    size = image.encode(data, quality)
+    encoded = size > 0 ? base64(data) : ""
+    data.free()
+    if encoded.is_empty() { return None }
+    return Some(Picture { base64: encoded, width: w, height: h, origin: (0, 0), scale: 1.0 })
+}
+
+test "pictures are fitted and encoded" {
+    image = Image::create(200, 100, 4278190335)
+    small = fitted(image, 50)
+    assert small.width() == 50 && small.height() == 25
+    shot = jpeg(small, 84).unwrap()
+    assert shot.base64.starts_with("/9j/")
+    small.close()
+    image.close()
+}

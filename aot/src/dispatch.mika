@@ -1,0 +1,68 @@
+// Runs the background work the interface modules queue.
+import { spawn_with } from @sync
+import attachments from "./attachments.mika"
+import context from "./context.mika"
+import local_ai from "./local_ai.mika"
+import mcp from "./mcp.mika"
+import mcp_host from "./mcp_host.mika"
+import model_picker from "./model_picker.mika"
+import models from "./models.mika"
+import providers from "./providers.mika"
+import quota from "./quota.mika"
+import roster from "./roster.mika"
+import { Task } from "./work.mika"
+import work from "./work.mika"
+
+func string arg(task: Task, i: int) {
+    return i < task.args.len() ? task.args[i] : ""
+}
+
+pub func Result<string, string> perform(task: Task) {
+    a = arg(task, 0)
+    b = arg(task, 1)
+    match task.kind {
+        "claude" => { return roster.check_claude() },
+        "catalog" => { return model_picker.load_catalog(a, !b.is_empty()) },
+        "efforts" => { return models.probe(a, b) },
+        "mark" => { return attachments.save_mark(a, b) },
+        "mcp" => { return mcp.refresh(a) },
+        "mcp_missing" => { return mcp.refresh_missing() },
+        "registry" => { return mcp_host.catalog(a) },
+        "quota" => { return quota.fetch_job(a) },
+        "usage" => { return quota.summary_job() },
+        "context_condense" => { return context.condense_work(a, b, task.id) },
+        "local_ai" => { return local_ai.download_model(a, b, task.id) },
+        "provider_test" => { return providers.test_provider(a, b) },
+        "provider_grok_login" => { return providers.grok_login(task.id) },
+        "provider_chatgpt_login" => { return providers.chatgpt_login(task.id) },
+        "provider_chatgpt_revoke" => { return providers.revoke_chatgpt(a, b) },
+        _ => { return Err("unknown task ${task.kind}") },
+    }
+}
+
+func void worker(task: Task) {
+    outcome = perform(task)
+    if task.detached {
+        work.close(task.id)
+        return
+    }
+    match outcome {
+        Ok(value) => { work.finish(task.id, value, false) },
+        Err(why) => { work.finish(task.id, why, true) },
+    }
+}
+
+/// Starts every queued task on its own thread.
+pub func void pump() {
+    for task in work.pending() {
+        _thread = spawn_with(task, worker)
+    }
+}
+
+test "unknown tasks fail" {
+    id = work.later("nothing", ["x"])
+    pump()
+    while !work.finished(id) { _r = work.rest(5, 0) }
+    assert work.result(id) == Err("unknown task nothing")
+    work.close(id)
+}

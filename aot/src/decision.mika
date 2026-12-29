@@ -1,0 +1,274 @@
+// The Decisão group at work: finding on the screen picture the thing the planner described
+// (`click "the red Subscribe button"`). Jev models answer a `box` question with the place in the
+// picture; the others (Gemini Decisions, decision models without boxes) answer a `choice` among
+// the controls read from the window. Requests go through Mikasa's `@ai`.
+import { AiClient } from @ai
+import js from @json
+import { System } from @system
+import { strip_prefix, to_int, trim } from @std
+import { now_nanos } from @time
+import { cred_read } from "./credentials.mika"
+import obj from "./obj.mika"
+import { Fields, fields, parsed } from "./obj.mika"
+import read from "./json_read.mika"
+import { Picture } from "./shot.mika"
+import txt from "./text.mika"
+import web from "./web.mika"
+
+const MAX_CHOICES: int = 40
+
+pub enum Wire {
+    /// `POST <base>/systemone` (Jev, OpenCode, QuebraGalho).
+    SystemOne(string, bool),
+    /// `POST v1beta/decisions` (Google Gemini Decisions).
+    Gemini,
+}
+
+pub class Decider {
+    label: string
+    host: string
+    model: string
+    wire: Wire
+
+    /// Only Jev models draw boxes; the others pick among the listed controls.
+    pub bool boxes() {
+        return self.wire != Wire::Gemini && trim(self.model).to_lowercase().starts_with("jev")
+    }
+
+    string base() {
+        match self.wire {
+            Wire::SystemOne(base, _) => { return base },
+            Wire::Gemini => { return "https://generativelanguage.googleapis.com/v1beta" },
+        }
+    }
+
+    bool opencode() {
+        match self.wire {
+            Wire::SystemOne(_, opencode) => { return opencode },
+            Wire::Gemini => { return false },
+        }
+    }
+}
+
+pub enum Found {
+    /// A box in picture fractions: left, top, right, bottom.
+    Box(float, float, float, float),
+    /// The index of a control of the snapshot.
+    Element(int),
+    Nothing,
+}
+
+static mut JEV_STATUS: int = 0
+mut SESSION: Option<string> = None
+
+/// The status of the last Jev request.
+pub func int jev_status() {
+    return JEV_STATUS
+}
+
+pub func void set_jev_status(status: int) {
+    JEV_STATUS = status
+}
+
+func string session_id() {
+    if let Some(id) = SESSION { return id }
+    id = "moonfall-${now_nanos()}-${System::process_id()}"
+    SESSION = Some(id)
+    return id
+}
+
+func string questions(boxes: bool, candidates: Vec<(int, string)>) {
+    if boxes {
+        return js.stringify(json {
+            "found": { "type": "noul", "instructions": "Is the thing described in `target` visible in the screen image `screen`? 1 means clearly visible." },
+            "where": { "type": "box", "instructions": "Draw the smallest box around the thing described in `target` in the screen image `screen`: the part a person would click." },
+        })
+    }
+    mut criteria: Vec<(string, string)> = []
+    for c in candidates {
+        if criteria.len() >= MAX_CHOICES { break }
+        criteria.push(("e${c.0 + 1}", c.1))
+    }
+    criteria.push(("none", "None of the options matches"))
+    return obj.wrap_object([obj.pair("pick", choice_question("Which control of the screen image is the thing described in `target`?", criteria))])
+}
+
+func string choice_question(instructions: string, criteria: Vec<(string, string)>) {
+    return obj.wrap_object([
+        obj.pair("type", obj.quote("choice")),
+        obj.pair("instructions", obj.quote(instructions)),
+        obj.pair("criteria", obj.text_map(criteria)),
+    ])
+}
+
+func string build(d: Decider, picture: Picture, what: string, candidates: Vec<(int, string)>) {
+    asked = obj.pair("questions", questions(d.boxes(), candidates))
+    model = obj.pair("model", obj.quote(d.model))
+    if d.wire == Wire::Gemini {
+        input = js.stringify(json [
+            { "type": "text", "text": "target: ${what}\nscreen: the attached screen image" },
+            { "type": "image", "data": picture.base64, "mime_type": "image/jpeg" },
+        ])
+        return obj.wrap_object([model, obj.pair("input", input), asked])
+    }
+    // With an image asset, state maps each evidence key to its value or asset key.
+    state = js.stringify(json { "screen": "screen", "target": what })
+    assets = js.stringify(json { "screen": { "type": "image", "format": "jpeg", "data_base64": picture.base64 } })
+    return obj.wrap_object([model, obj.pair("state", state), asked, obj.pair("assets", assets)])
+}
+
+func Option<float> number(v: Fields) {
+    if let Some(n) = obj.float_of(v.data) { return Some(n) }
+    if let Some(n) = v.real("value") { return Some(n) }
+    return v.real("score")
+}
+
+func Option<float> fraction(b: Fields, key: string) {
+    if let Some(v) = b.real(key) {
+        if v >= 0.0 && v <= 1.0 { return Some(v) }
+    }
+    return None
+}
+
+func string picked(pick: Fields, fallback: string) {
+    if read.is_text(pick.data) { return js.at_str(pick.data, "") }
+    return read.text_or(pick.inner("choice").data, read.text_or(pick.inner("value").data, fallback))
+}
+
+func Result<Found, string> read_answers(body: Fields, boxes: bool) {
+    if !body.holds("answers") { return Err("resposta sem answers") }
+    answers = body.inner("answers")
+    if boxes {
+        if let Some(p) = number(answers.inner("found")) {
+            if p < 0.5 { return Ok(Found::Nothing) }
+        }
+        w = answers.inner("where")
+        b = w.holds("box") ? w.inner("box") : w
+        guard let Some(l) = fraction(b, "left") else { return Err("caixa inválida") }
+        guard let Some(t) = fraction(b, "top") else { return Err("caixa inválida") }
+        guard let Some(r) = fraction(b, "right") else { return Err("caixa inválida") }
+        guard let Some(bt) = fraction(b, "bottom") else { return Err("caixa inválida") }
+        if r < l || bt < t { return Err("caixa invertida") }
+        return Ok(Found::Box(l, t, r, bt))
+    }
+    pick = answers.inner("pick")
+    key = picked(pick, "none")
+    confidence = pick.real("confidence") ?? 1.0
+    digits = strip_prefix(key, "e") ?? ""
+    if txt.all_digits(digits) {
+        n = to_int(digits) ?? 0
+        if n > 0 && confidence >= 0.4 { return Ok(Found::Element(n - 1)) }
+    }
+    return Ok(Found::Nothing)
+}
+
+func Result<Fields, string> ask(d: Decider, ai: AiClient, path: string, body: string, choosing: bool) {
+    reply = ai.call(path, body)
+    status = reply.status()
+    raw = reply.raw_json()
+    reply.close()
+    ai.close()
+    if d.host == "jev.dev" { JEV_STATUS = status }
+    if status == 200 {
+        if !js.is_valid(raw) { return Err("Resposta inesperada de ${d.label}.") }
+        return Ok(parsed(raw))
+    }
+    if status == 401 || status == 403 { return Err("${d.label} recusou a chave.") }
+    if choosing && (status == 402 || status == 429) { return Err("${d.label} está no limite desta conta.") }
+    if status == 402 { return Err("${d.label} está sem créditos nesta conta.") }
+    if status <= 0 { return Err("Sem resposta de ${d.label}.") }
+    return Err("${d.label} respondeu HTTP ${status}.")
+}
+
+/// Finds `what` on the picture. `candidates` are the snapshot's usable controls, by index, with
+/// a short label each (used by providers without boxes).
+pub func Result<Found, string> locate(d: Decider, picture: Picture, what: string, candidates: Vec<(int, string)>) {
+    key = trim(cred_read(d.host) ?? "")
+    if key.is_empty() { return Err("Falta a chave de ${d.label}.") }
+    if !d.boxes() && candidates.is_empty() { return Ok(Found::Nothing) }
+    ai = web.model(d.base(), d.model, key, 25)
+    mut path = "decisions"
+    if d.wire != Wire::Gemini {
+        path = "systemone"
+        ai.header("TypeSafe-Danger-Zone-Images", "true")
+        if d.opencode() { ai.header("x-opencode-session", session_id()) }
+    }
+    match ask(d, ai, path, build(d, picture, what, candidates), false) {
+        Ok(body) => { return read_answers(body, d.boxes()) },
+        Err(why) => { return Err(why) },
+    }
+}
+
+func Result<(string, float), string> read_choice(body: Fields, options: Vec<(string, string)>) {
+    pick = body.inner("answers").inner("pick")
+    key = picked(pick, "")
+    mut known = false
+    for o in options {
+        if o.0 == key { known = true }
+    }
+    if !known { return Err("resposta sem escolha") }
+    confidence = txt.higher(0.0, txt.lower(1.0, pick.real("confidence") ?? 1.0))
+    return Ok((key, confidence))
+}
+
+/// Asks `d` which of `options` (name, meaning) answers `question` about `state`.
+pub func Result<(string, float), string> choose(d: Decider, question: string, state: json, options: Vec<(string, string)>, seconds: int) {
+    if d.wire == Wire::Gemini { return Err("${d.label} não escolhe por texto.") }
+    if options.len() < 2 { return Err("faltam opções") }
+    key = trim(cred_read(d.host) ?? "")
+    if key.is_empty() { return Err("Falta a chave de ${d.label}.") }
+    mut criteria: Vec<(string, string)> = []
+    for o in options {
+        if criteria.len() >= 255 { break }
+        criteria.push(o)
+    }
+    body = obj.wrap_object([
+        obj.pair("model", obj.quote(d.model)),
+        obj.pair("state", js.stringify(state)),
+        obj.pair("questions", obj.wrap_object([obj.pair("pick", choice_question(question, criteria))])),
+    ])
+    ai = web.model(d.base(), d.model, key, seconds)
+    if d.opencode() { ai.header("x-opencode-session", session_id()) }
+    match ask(d, ai, "systemone", body, true) {
+        Ok(reply) => { return read_choice(reply, options) },
+        Err(why) => { return Err(why) },
+    }
+}
+
+func Picture pic() {
+    return Picture { base64: "QUJD", width: 100, height: 50, origin: (0, 0), scale: 1.0 }
+}
+
+test "jev_asks_for_a_box_with_the_image_asset" {
+    d = Decider { label: "Jev", host: "jev.dev", model: "jev-1.16.0", wire: Wire::SystemOne("https://api.typesafe.ai/v1", false) }
+    assert d.boxes()
+    none: Vec<(int, string)> = []
+    b = js.parse(build(d, pic(), "botão vermelho", none))
+    assert js.at_str(b, "state.screen") == "screen"
+    assert js.at_str(b, "assets.screen.data_base64") == "QUJD"
+    assert js.at_str(b, "questions.where.type") == "box"
+    found = read_answers(fields(json { "answers": { "found": 0.9, "where": { "left": 0.1, "top": 0.2, "right": 0.3, "bottom": 0.4 } } }), true).unwrap()
+    assert found == Found::Box(0.1, 0.2, 0.3, 0.4)
+    assert read_answers(fields(json { "answers": { "found": 0.1, "where": {} } }), true).unwrap() == Found::Nothing
+}
+
+test "a_choice_must_be_one_of_the_options" {
+    options = [("m0", "a"), ("m1", "b")]
+    found = read_choice(fields(json { "answers": { "pick": { "choice": "m1", "confidence": 0.7 } } }), options).unwrap()
+    assert found.0 == "m1" && found.1 == 0.7
+    match read_choice(fields(json { "answers": { "pick": { "choice": "m9" } } }), options) {
+        Ok(_) => { assert false },
+        Err(_) => {},
+    }
+}
+
+test "others_choose_among_controls" {
+    d = Decider { label: "Gemini", host: "generativelanguage.googleapis.com", model: "gemini-decision-2", wire: Wire::Gemini }
+    assert !d.boxes()
+    b = js.parse(build(d, pic(), "o sino", [(4, "button \"Notificações\"")]))
+    assert js.at_str(b, "questions.pick.criteria.e5") == "button \"Notificações\""
+    assert js.at_str(b, "input.1.mime_type") == "image/jpeg"
+    found = read_answers(fields(json { "answers": { "pick": { "choice": "e5", "confidence": 0.8 } } }), false).unwrap()
+    assert found == Found::Element(4)
+    assert read_answers(fields(json { "answers": { "pick": "none" } }), false).unwrap() == Found::Nothing
+}

@@ -1,0 +1,300 @@
+// Local, bounded commands. Never turn model output or web content into game input.
+import { trim, strip_prefix, strip_suffix, split, join } from @std
+import { CMemory } from @c
+import { sleep_ms } from @time
+import capture from "./capture.mika"
+import { Frame } from "./capture.mika"
+import cursor from "./cursor.mika"
+import uia from "./uia.mika"
+import work from "./work.mika"
+import text from "./text.mika"
+import win from "./win32.mika"
+import tools from "./tools.mika"
+import context from "./context.mika"
+
+pub enum Task { Help, Recipe(int, bool), Move(string, int) }
+
+func Vec<string> items() {
+    return ["tábuas|tabuas|planks", "graveto|gravetos|sticks", "bancada de trabalho|bancada|crafting table", "baú|bau|fornalha|chest|furnace", "tocha|tochas|torch", "picareta|pickaxe", "espada|sword", "pá|pa|shovel", "machado|axe", "enxada|hoe", "porta|door", "peitoral|chestplate", "bloco de ferro|iron block", "escada de mão|ladder", "alçapão|trapdoor", "laje|slab", "cama|bed", "caldeirão|cauldron", "barco|boat", "pão|pao|bread"]
+}
+
+func string punctuation(value: string) {
+    mut out = trim(value)
+    while out.ends_with(".") || out.ends_with("!") || out.ends_with("?") { out = out.slice(0, out.byte_len() - 1) }
+    return out
+}
+
+pub func Option<Task> parse(value: string) {
+    mut t = punctuation(value).to_lowercase()
+    t = strip_suffix(t, " por favor") ?? t
+    while t.ends_with(",") { t = t.slice(0, t.byte_len() - 1) }
+    t = trim(t)
+    if text.contains(["minecraft", "jogar minecraft", "jogue minecraft", "minecraft ajuda", "play minecraft"], t) { return Some(Task::Help) }
+    mut action: Option<string> = strip_prefix(t, "minecraft ")
+    if action.is_none() { action = strip_prefix(t, "minecraft, ") }
+    if action.is_none() { action = strip_suffix(t, " no minecraft") }
+    if action.is_none() { action = strip_suffix(t, " in minecraft") }
+    guard let Some(a) = action else { return None }
+    match a {
+        "pule" | "pular" | "jump" => { return Some(Task::Move("space", 150)) },
+        "avance" | "ande" | "forward" => { return Some(Task::Move("w", 550)) },
+        "volte" | "back" => { return Some(Task::Move("s", 400)) },
+        "mine" | "minerar" => { return Some(Task::Move("left", 850)) },
+        "coloque bloco" | "place block" => { return Some(Task::Move("right", 90)) },
+        _ => {},
+    }
+    for prefix in ["como fazer ", "como craftar ", "how to craft ", "craftar ", "crafte ", "craft ", "faça ", "faca ", "crie "] {
+        if let Some(item) = strip_prefix(a, prefix) {
+            mut name = item
+            for lead in ["uma ", "um ", "a "] { while name.starts_with(lead) { name = name.slice(lead.byte_len(), name.byte_len()) } }
+            for suffix in [" de madeira", " de pedra", " de ferro", " de ouro", " de diamante"] {
+                if let Some(base) = strip_suffix(name, suffix) { name = base; break }
+            }
+            names = items()
+            for i in 0..names.len() {
+                if text.contains(split(names[i], "|"), name) { return Some(Task::Recipe(i, prefix.starts_with("como") || prefix.starts_with("how"))) }
+            }
+            return Some(Task::Help)
+        }
+    }
+    return None
+}
+
+pub func Vec<int> recipe(index: int) {
+    // Filled from app/plans.mika, the shared recipe data of the original host.
+    if index == 0 { return [1, 0, 0, 0, 0, 0, 0, 0, 0] }
+    if index == 1 { return [1, 0, 0, 1, 0, 0, 0, 0, 0] }
+    if index == 2 { return [1, 1, 0, 1, 1, 0, 0, 0, 0] }
+    if index == 3 { return [1, 1, 1, 1, 0, 1, 1, 1, 1] }
+    if index == 4 { return [1, 0, 0, 2, 0, 0, 0, 0, 0] }
+    if index == 5 { return [1, 1, 1, 0, 2, 0, 0, 2, 0] }
+    if index == 6 { return [1, 0, 0, 1, 0, 0, 2, 0, 0] }
+    if index == 7 { return [1, 0, 0, 2, 0, 0, 2, 0, 0] }
+    if index == 8 { return [1, 1, 0, 1, 2, 0, 0, 2, 0] }
+    if index == 9 { return [1, 1, 0, 0, 2, 0, 0, 2, 0] }
+    if index == 10 { return [1, 1, 0, 1, 1, 0, 1, 1, 0] }
+    if index == 11 { return [1, 0, 1, 1, 1, 1, 1, 1, 1] }
+    if index == 12 { return [1, 1, 1, 1, 1, 1, 1, 1, 1] }
+    if index == 13 { return [1, 0, 1, 1, 1, 1, 1, 0, 1] }
+    if index == 14 { return [1, 1, 1, 1, 1, 1, 0, 0, 0] }
+    if index == 15 { return [1, 1, 1, 0, 0, 0, 0, 0, 0] }
+    if index == 16 { return [1, 1, 1, 2, 2, 2, 0, 0, 0] }
+    if index == 17 { return [1, 0, 1, 1, 0, 1, 1, 1, 1] }
+    if index == 18 { return [1, 0, 1, 1, 1, 1, 0, 0, 0] }
+    if index == 19 { return [1, 1, 1, 0, 0, 0, 0, 0, 0] }
+    return [0,0,0,0,0,0,0,0,0]
+}
+
+pub func string guide(index: int) {
+    cells = recipe(index)
+    mut rows: Vec<string> = []
+    mut first = 0
+    mut second = 0
+    for y in 0..3 {
+        mut row = ""
+        for x in 0..3 {
+            n = cells[y * 3 + x]
+            row += n == 0 ? "-" : (n == 1 ? "1" : "2")
+            if n == 1 { first += 1 }
+            if n == 2 { second += 1 }
+        }
+        rows.push(row)
+    }
+    return "Bancada " + join(rows, " / ") + ". Slot 1 ×${first}, slot 2 ×${second}. Use gravetos no 2 para ferramentas e tochas, tábuas para cama. Deixe o 9 vazio."
+}
+
+class Grid {
+    x: int
+    y: int
+    scale: int
+
+    bool gray(frame: Frame, x: int, y: int, shade: int) {
+        px = self.x + x * self.scale + self.scale / 2
+        py = self.y + y * self.scale + self.scale / 2
+        if px < 0 || py < 0 || px >= frame.width || py >= frame.height { return false }
+        at = (py * frame.width + px) * 4
+        for i in 0..3 {
+            d = frame.pixels.get_u8(at + i) - shade
+            if d < -5 || d > 5 { return false }
+        }
+        return true
+    }
+
+    bool empty(frame: Frame, x: int, y: int) {
+        for dy in -6..7 { for dx in -6..7 { if !self.gray(frame, x + dx, y + dy, 139) { return false } } }
+        return true
+    }
+
+    bool matches(f: Frame) {
+        for p in [(30,17), (66,53), (8,84), (152,120), (8,142), (152,142)] {
+            if !self.gray(f,p.0-1,p.1+7,55) || !self.gray(f,p.0+7,p.1-1,55) || !self.gray(f,p.0+16,p.1+7,255) || !self.gray(f,p.0+7,p.1+16,255) { return false }
+        }
+        return true
+    }
+
+    static Option<Grid> locate(f: Frame) {
+        mut scale = 8
+        while scale >= 1 {
+            if f.width >= 176 * scale && f.height >= 166 * scale {
+                for book in [0, 77] { for dy in -10..49 { for dx in -8..9 {
+                    grid = Grid { scale: scale, x: (f.width-176*scale)/2 + book*scale + dx, y: (f.height-166*scale)/2 + dy }
+                    if grid.matches(f) { return Some(grid) }
+                } } }
+            }
+            scale -= 1
+        }
+        return None
+    }
+}
+
+pub func bool game(hwnd: int) {
+    title = win.title_of(hwnd).to_lowercase()
+    program = context.process_name(win.process_of(hwnd))
+    return title.starts_with("minecraft ") && !title.contains("launcher") && (program == "java" || program == "javaw")
+}
+
+func bool ready(hwnd: int, cancel: int) {
+    return !work.cancelled(cancel) && !uia.escape_pressed() && uia.foreground() == hwnd
+}
+
+func bool send_move(key: string, down: bool) {
+    if key == "left" || key == "right" { return uia.hold_button(key, down) }
+    return uia.hold_keys(key, down)
+}
+
+class Bench {
+    hwnd: int
+    cancel: int
+    frame: Frame
+    grid: Grid
+
+    Option<Frame> check() {
+        if !ready(self.hwnd, self.cancel) { return None }
+        guard let Some(next) = capture.game_frame(self.hwnd) else { return None }
+        f = self.frame
+        if next.left != f.left || next.top != f.top || next.width != f.width || next.height != f.height || !self.grid.matches(next) {
+            next.close()
+            return None
+        }
+        return Some(next)
+    }
+
+    bool still() {
+        guard let Some(next) = self.check() else { return false }
+        next.close()
+        return true
+    }
+
+    bool click(x: int, y: int, button: string) {
+        f = self.frame
+        g = self.grid
+        px = f.left + (g.x + x * g.scale) * f.screen_width / f.width
+        py = f.top + (g.y + y * g.scale) * f.screen_height / f.height
+        if !ready(self.hwnd, self.cancel) || !uia.go(px, py) { return false }
+        sleep_ms(45)
+        c = cursor.pointer()
+        dx = c.0 > px ? c.0 - px : px - c.0
+        dy = c.1 > py ? c.1 - py : py - c.1
+        if dx > 3 || dy > 3 || !ready(self.hwnd, self.cancel) || !uia.hold_button(button, true) { return false }
+        sleep_ms(25)
+        if !uia.hold_button(button, false) { return false }
+        sleep_ms(60)
+        return true
+    }
+}
+
+func bool has_slot(cells: Vec<int>, slot: int) {
+    for c in cells { if c == slot { return true } }
+    return false
+}
+
+pub func Result<string, string> perform(hwnd: int, task: Task, cancel: int) {
+    if !game(hwnd) || (uia.foreground() != hwnd && !uia.activate(hwnd)) { return Err("Volte ao Minecraft Java em uma janela.") }
+    sleep_ms(160)
+    if !ready(hwnd, cancel) { return Err("A janela do jogo perdeu o foco.") }
+    mut index = -1
+    match task {
+        Task::Move(key, ms) => {
+            if !send_move(key, true) { return Err("O jogo não aceitou o comando.") }
+            mut ended = false
+            for _ in 0..ms / 10 {
+                if !ready(hwnd, cancel) { ended = true; break }
+                sleep_ms(10)
+            }
+            if !send_move(key, false) || ended || !ready(hwnd, cancel) { return Err("Movimento interrompido.") }
+            return Ok("Comando enviado ao jogo.")
+        },
+        Task::Recipe(i, false) => { index = i },
+        _ => {},
+    }
+    if index < 0 { return Err("Escolha uma receita.") }
+    cells = recipe(index)
+    error = "Abra uma bancada vazia com textura padrão, materiais nos slots 1 e 2 e slot 9 livre."
+    guard let Some(f) = capture.game_frame(hwnd) else { return Err(error) }
+    defer { f.close() }
+    guard let Some(grid) = Grid::locate(f) else { return Err(error) }
+    for n in 0..9 {
+        if !grid.empty(f, 38 + n % 3 * 18, 25 + n / 3 * 18) { return Err(error) }
+    }
+    if !grid.empty(f, 160, 150) || !grid.empty(f, 132, 43) || grid.empty(f, 16, 150) || (has_slot(cells, 2) && grid.empty(f, 34, 150)) { return Err(error) }
+    stop = "Parei. Confira a bancada e os itens no cursor antes de continuar."
+    bench = Bench { hwnd: hwnd, cancel: cancel, frame: f, grid: grid }
+    for slot in [1, 2] {
+        if !has_slot(cells, slot) { continue }
+        src = 16 + (slot - 1) * 18
+        if !bench.still() || !bench.click(src, 150, "left") { return Err(stop) }
+        for n in 0..cells.len() {
+            if cells[n] == slot && (!bench.still() || !bench.click(38 + n % 3 * 18, 25 + n / 3 * 18, "right")) { return Err(stop) }
+        }
+        if !bench.still() || !bench.click(src, 150, "left") { return Err(stop) }
+    }
+    guard let Some(after) = bench.check() else { return Err(stop) }
+    wrong = mismatched_grid(cells, after, grid) || grid.empty(after, 132, 43) || !grid.empty(after, 160, 150)
+    after.close()
+    if wrong { return Err(stop) }
+    if !bench.click(132, 43, "left") || !bench.still() || !bench.click(160, 150, "left") { return Err(stop) }
+    if !ready(hwnd, cancel) { return Err(stop) }
+    uia.go(f.left + f.screen_width / 2, f.top + f.screen_height / 2)
+    sleep_ms(100)
+    guard let Some(result) = bench.check() else { return Err(stop) }
+    missing = grid.empty(result, 160, 150)
+    result.close()
+    if missing { return Err(stop) }
+    return Ok("A bancada produziu um item no slot 9.")
+}
+func bool mismatched_grid(cells: Vec<int>, frame: Frame, grid: Grid) {
+    for n in 0..9 {
+        if grid.empty(frame,38+n%3*18,25+n/3*18) != (cells[n] == 0) { return true }
+    }
+    return false
+}
+
+test "only_explicit_game_commands_are_actions" {
+    match parse("craftar uma picareta de madeira no Minecraft") { Some(Task::Recipe(i, how)) => { assert i == 5 && !how }, _ => { assert false } }
+    match parse("como fazer pão no Minecraft?") { Some(Task::Recipe(i, how)) => { assert i == 19 && how }, _ => { assert false } }
+    match parse("Minecraft pule") { Some(Task::Move(key, ms)) => { assert key == "space" && ms == 150 }, _ => { assert false } }
+    assert parse("pesquise Minecraft pule").is_none()
+    assert parse("craftar machado").is_none()
+    assert parse("minecraft pule e depois saia").is_none()
+    assert recipe(5) == [1,1,1,0,2,0,0,2,0]
+    assert tools.web_query("Pesquise na web por árvores") == Some("árvores")
+    assert tools.web_query("pesquise árvores").is_none()
+    assert !game(0)
+    assert perform(0,Task::Move("w",550),0) == Err("Volte ao Minecraft Java em uma janela.")
+}
+
+test "grid_requires_all_six_recessed_edges" {
+    pixels = CMemory::alloc(640 * 400 * 4)
+    for i in 0..640 * 400 { pixels.set_u32(i * 4, 0x8B8B8B8B) }
+    f = Frame { width:640, height:400, screen_width:640, screen_height:400, left:0, top:0, pixels:pixels }
+    assert Grid::locate(f).is_none()
+    for p in [(30,17),(66,53),(8,84),(152,120),(8,142),(152,142)] {
+        for t in [(-1,7,55),(7,-1,55),(16,7,255),(7,16,255)] {
+            off = ((34+2*(p.1+t.1)+1)*640+144+2*(p.0+t.0)+1)*4
+            for i in 0..3 { pixels.set_u8(off+i, t.2) }
+        }
+    }
+    g = Grid::locate(f).unwrap()
+    assert g.x == 144 && g.y == 34 && g.scale == 2
+    f.close()
+}

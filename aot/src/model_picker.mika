@@ -1,0 +1,275 @@
+// Shared catalog for the provider editor and the chat. Only the caller persists a selection.
+import { max, min } from @cmp
+import js from @json
+import { join, split, split_words, strip_prefix, strip_suffix, trim } from @std
+import catalog from "./catalog.mika"
+import models from "./models.mika"
+import obj from "./obj.mika"
+import { parsed } from "./obj.mika"
+import roster from "./roster.mika"
+import { Index } from "./table.mika"
+import txt from "./text.mika"
+import util from "./util.mika"
+import { Signals } from "./word_signals.mika"
+import work from "./work.mika"
+
+pub func string model_mark(owner: string, id: string) {
+    family = models.icon_for(owner, id)
+    if family == "qwen" { return catalog.picture("models/qwen.png") }
+    return catalog.picture("providers/${family}.png")
+}
+
+func string undated(value: string) {
+    return strip_suffix(value, "-0309") ?? value
+}
+
+func string model_title(id: string) {
+    leaf = txt.rest(id, util.last_index(id, "/") + 1)
+    lower = leaf.to_lowercase()
+    mut mode = ""
+    if lower.contains("non-reasoning") { mode = " · Direto" }
+    else if lower.contains("reasoning") { mode = " · Raciocínio" }
+    else if lower.contains("multi-agent") { mode = " · Multiagente" }
+    if let Some(rest) = strip_prefix(lower, "grok-") {
+        grok = undated(rest)
+        mut version = grok
+        for ending in ["-non-reasoning", "-reasoning", "-multi-agent"] {
+            if let Some(v) = strip_suffix(grok, ending) {
+                version = v
+                break
+            }
+        }
+        return "Grok " + undated(version).replace("-", " ") + mode
+    }
+    mut parts: Vec<string> = []
+    for word in split(leaf.replace("_", "-"), "-") {
+        if word.is_empty() { continue }
+        w = word.to_lowercase()
+        if w == "gpt" { parts.push("GPT") }
+        else if w == "deepseek" { parts.push("DeepSeek") }
+        else { parts.push(util.capitalized(word)) }
+    }
+    return join(parts, " ")
+}
+
+// Keep a small strip of rows mounted, with an overlap on both sides of the viewport.
+const MODEL_WINDOW: int = 16
+
+func bool model_matches(id: string, query: string) {
+    if query.is_empty() { return true }
+    key = id.to_lowercase()
+    if key.contains(query) { return true }
+    title = model_title(id).to_lowercase()
+    for part in split_words(query) {
+        if !key.contains(part) && !title.contains(part) { return false }
+    }
+    return true
+}
+
+func int model_start(first: int, total: int, edge: int) {
+    limit = max(0, total - MODEL_WINDOW)
+    if edge == 1 { return min(first + 4, limit) }
+    if edge == -1 { return max(0, first - 4) }
+    return 0
+}
+
+/// Background load of a provider's models.
+pub func Result<string, string> load_catalog(provider: string, refresh: bool) {
+    mut name = provider
+    if name.is_empty() {
+        chain = roster.text_chain()
+        if chain.is_empty() { return Err("") }
+        name = chain[0].1
+    }
+    standard = models.choice(name).0
+    match models.chat_catalog(name, refresh) {
+        Ok(ids) => { return Ok(js.stringify(json { "name": name, "standard": standard, "ids": ids })) },
+        Err(_) => { return Ok(js.stringify(json { "name": name, "standard": standard })) },
+    }
+}
+
+pub class ModelMenu {
+    conversation: bool
+    waiting: int
+    provider: string
+    list: Vec<string>
+    filtered: Vec<string>
+    search: string
+    first: int
+    note: string
+
+    ModelMenu() {
+        self.conversation = false
+        self.waiting = 0
+        self.provider = ""
+        self.list = []
+        self.filtered = []
+        self.search = ""
+        self.first = 0
+        self.note = ""
+    }
+
+    pub void close(mut self) {
+        if self.waiting != 0 {
+            work.cancel(self.waiting)
+            work.close(self.waiting)
+            self.waiting = 0
+        }
+    }
+
+    pub void open(mut self, b: Signals, provider: string, selected: string, refresh: bool, conversation: bool) {
+        if refresh && self.waiting != 0 { return }
+        self.close()
+        self.provider = provider
+        self.conversation = conversation
+        self.list = []
+        self.search = ""
+        self.first = 0
+        for s in ["tuneBar", "tuneMax", "tuneFast", "tuneCount", "modelAction", "modelEdge"] { b.set_i32(s, 0) }
+        owner = provider.is_empty() ? "Auto" : provider
+        b.set("modelSelected", selected)
+        b.set("modelQuery", "")
+        b.set("modelOwnerIcon", catalog.icon(owner))
+        b.set("modelOwner", owner)
+        b.set("modelPick", "")
+        if !provider.is_empty() && selected != "Padrão" && models.model_id(selected) { self.list.push(selected) }
+        self.filtered = txt.copy(self.list)
+        self.note = "Buscando modelos…"
+        self.rows(b, 0)
+        self.waiting = work.later("catalog", [provider, refresh ? "1" : ""])
+    }
+
+    Option<string> submitted() {
+        if self.search.is_empty() { return None }
+        lower = self.search.to_lowercase()
+        for id in self.filtered {
+            if id.to_lowercase() == lower { return Some(id) }
+        }
+        if !self.filtered.is_empty() { return Some(self.filtered[0]) }
+        return Some(self.search)
+    }
+
+    void rows(mut self, b: Signals, edge: int) {
+        start = model_start(self.first, self.filtered.len(), edge)
+        if edge != 0 && start == self.first { return }
+        // Re-anchor to the same model. A new query instead pulls the last slot up to the first.
+        from = edge == 0 ? max(1, b.get_i32("modelRows")) : 1 + max(0, start - self.first)
+        to = edge == 0 ? 1 : 1 + max(0, self.first - start)
+        self.first = start
+        count = min(MODEL_WINDOW, max(0, self.filtered.len() - start))
+        for i in 0..count {
+            id = self.filtered[start + i]
+            b.set("modelItem${i}", id)
+            b.set("modelTitle${i}", model_title(id))
+            b.set("modelMark${i}", model_mark(self.provider, id))
+        }
+        b.set_i32("modelRows", count)
+        // Scroll indices are one-based.
+        b.set_i32("modelFrom", from)
+        b.set_i32("modelHold", to)
+        b.set_i32("modelTick", b.get_i32("modelTick") + 1)
+        if self.search.is_empty() {
+            b.set("modelNote", self.note)
+        } else if count == 0 {
+            b.set("modelNote", models.model_id(self.search) ? "Enter para selecionar este ID" : "Nenhum modelo encontrado")
+        } else {
+            b.set("modelNote", "Enter para selecionar o primeiro resultado")
+        }
+    }
+
+    pub Option<(string, string)> selection(b: Signals, action: int) {
+        mut id = ""
+        if action == 114 {
+            id = self.submitted() ?? ""
+        } else {
+            pick = b.get("modelPick")
+            if txt.contains(self.filtered, pick) { id = pick }
+        }
+        if !self.provider.is_empty() && models.model_id(id) { return Some((self.provider, id)) }
+        if self.waiting == 0 { b.set("modelNote", "Informe um ID válido, sem espaços.") }
+        return None
+    }
+
+    pub void tick(mut self, b: Signals) {
+        mut changed = false
+        if let Some(done) = work.take(self.waiting) {
+            self.waiting = 0
+            match done {
+                Ok(encoded) => {
+                    d = parsed(encoded)
+                    name = d.str_of("name")
+                    standard = d.str_of("standard")
+                    self.provider = name
+                    b.set("modelOwnerIcon", catalog.icon(name))
+                    b.set("modelOwner", name)
+                    if models.model_id(standard) && !txt.contains(self.list, standard) { self.list.push(standard) }
+                    if d.holds("ids") {
+                        mut unique = Index::new()
+                        for id in self.list { unique.place(id) }
+                        for id in d.texts("ids") {
+                            if models.model_id(id) && !unique.has(id) {
+                                unique.place(id)
+                                self.list.push(id)
+                            }
+                        }
+                        self.note = self.conversation ? "Somente nesta conversa" : b.get("modelSelected")
+                    } else {
+                        self.note = "Lista indisponível. Digite o ID do modelo."
+                    }
+                    changed = true
+                },
+                Err(_) => {
+                    b.set("modelNote", "Configure um provedor de texto primeiro.")
+                    return
+                },
+            }
+        }
+        edge = b.get_i32("modelEdge")
+        if edge != 0 { b.set_i32("modelEdge", 0) }
+        query = trim(b.get("modelQuery"))
+        if changed || query != self.search {
+            self.search = query
+            lower = query.to_lowercase()
+            mut found: Vec<string> = []
+            mut exact = -1
+            for id in self.list {
+                if model_matches(id, lower) {
+                    if exact < 0 && !lower.is_empty() && id.to_lowercase() == lower { exact = found.len() }
+                    found.push(id)
+                }
+            }
+            if exact > 0 { found = util.inserted(util.without(found, exact), 0, found[exact]) }
+            self.filtered = found
+            self.rows(b, 0)
+        } else if edge != 0 {
+            self.rows(b, edge)
+        }
+    }
+}
+
+test "continuous_catalog_and_search" {
+    assert model_matches("grok-4.20-0309-non-reasoning", "grok direto")
+    assert !model_matches("grok-4.7", "direto")
+    mut first = 0
+    repeat 200 { first = model_start(first, 503, 1) }
+    assert first + MODEL_WINDOW == 503
+    repeat 200 { first = model_start(first, 503, -1) }
+    assert first == 0
+    assert model_start(0, 7, 1) == 0
+    mut menu = ModelMenu::new()
+    menu.filtered = ["grok-4.7", "grok-4"]
+    menu.search = "Grok-4"
+    assert menu.submitted().unwrap() == "grok-4"
+    menu.search = "grok"
+    assert menu.submitted().unwrap() == "grok-4.7"
+    menu.filtered = []
+    menu.search = "local/custom"
+    assert menu.submitted().unwrap() == "local/custom"
+}
+
+test "model_families_follow_id_even_when_the_provider_is_a_router" {
+    assert model_title("xai/grok-4.20-0309-non-reasoning") == "Grok 4.20 · Direto"
+    assert model_title("grok-4.20-0309-reasoning") == "Grok 4.20 · Raciocínio"
+    assert model_title("grok-4.20-multi-agent-0309") == "Grok 4.20 · Multiagente"
+    assert model_title("cursor/composer-2") == "Composer 2"
+}

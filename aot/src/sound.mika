@@ -1,0 +1,98 @@
+// The system's media controls and the speakers' volume.
+import { CMemory } from @c
+import { spawn_with, join } from @sync
+import com from "./com.mika"
+import text from "./text.mika"
+
+pub enum Media { Play, Pause, Next, Previous }
+pub enum Volume { Up, Down, Mute, Unmute, Set(int) }
+
+class Job {
+    media: Media
+    volume: Volume
+    done: Option<bool>
+    level: Option<(int, bool)>
+}
+
+func Option<bool> media_now(what: Media) {
+    com.init()
+    statics = com.factory("Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager", "2050c4ee11a057deaed7c97c70338245")
+    if statics == 0 { return None }
+    defer { com.release(statics) }
+    cell = CMemory::alloc(8)
+    defer { cell.free() }
+    if !com.await_into(com.get(statics, 6), cell.address()) { return None }
+    manager = cell.get_ptr(0)
+    if manager == 0 { return None }
+    defer { com.release(manager) }
+    session = com.get(manager, 6)
+    if session == 0 { return None }
+    defer { com.release(session) }
+    index = match what {
+        Media::Play => 10,
+        Media::Pause => 11,
+        Media::Next => 16,
+        Media::Previous => 17,
+    }
+    cell.set_i64(0, 0)
+    if !com.await_into(com.get(session, index), cell.address()) { return None }
+    return Some(cell.get_u8(0) != 0)
+}
+
+func void media_job(given: Job) {
+    mut job = given
+    job.done = media_now(job.media)
+}
+
+/// The app playing now, through the system's media controls.
+pub func Option<bool> control_media(what: Media) {
+    job = Job { media: what, volume: Volume::Up, done: None, level: None }
+    _joined = join(spawn_with(job, media_job))
+    return job.done
+}
+
+func Option<(int, bool)> volume_now(what: Volume) {
+    com.init()
+    e = com.create("bcde0395e52f467c8e3dc4579291692e", "a95664d296144f35a746de8db63617e6")
+    if e == 0 { return None }
+    defer { com.release(e) }
+    device = com.get2(e, 4, 0, 0)
+    if device == 0 { return None }
+    defer { com.release(device) }
+    iid = com.guid("5cdf2c82841e454697220cf74078229a")
+    defer { iid.free() }
+    v = com.get3(device, 3, iid.address(), 23, 0)
+    if v == 0 { return None }
+    defer { com.release(v) }
+    guard let Some(level) = com.real32(v, 9) else { return None }
+    mut target: Option<float> = None
+    match what {
+        Volume::Up => { target = Some(text.lower(level + 0.1, 1.0)) },
+        Volume::Down => { target = Some(text.higher(level - 0.1, 0.0)) },
+        Volume::Set(n) => {
+            f = n as f64
+            target = Some(f / 100.0)
+        },
+        Volume::Mute => { if com.call2(v, 14, 1, 0) < 0 { return None } },
+        Volume::Unmute => { if com.call2(v, 14, 0, 0) < 0 { return None } },
+    }
+    if let Some(t) = target {
+        if com.call_f32(v, 7, t, 0) < 0 || com.call2(v, 14, 0, 0) < 0 { return None }
+    }
+    guard let Some(now) = com.real32(v, 9) else { return None }
+    guard let Some(muted) = com.number(v, 15) else { return None }
+    percent = (now * 100.0).round() as int
+    return Some((percent, muted != 0))
+}
+
+func void volume_job(given: Job) {
+    mut job = given
+    job.level = volume_now(job.volume)
+}
+
+/// The default speakers' volume; returns the new level in percent and whether muted.
+pub func Option<(int, bool)> control_volume(what: Volume) {
+    job = Job { media: Media::Play, volume: what, done: None, level: None }
+    _joined = join(spawn_with(job, volume_job))
+    return job.level
+}

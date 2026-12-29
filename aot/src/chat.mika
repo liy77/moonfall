@@ -1,0 +1,2129 @@
+// History is opt-in. Only explicit UI actions can open a page or apply an edit.
+// Search results and proposed changes are isolated from the voice action planner.
+import js from @json
+import { Path } from @path
+import { join, split, split_once, split_words, to_int, trim } from @std
+import { spawn_with } from @sync
+import { now_secs } from @time
+import { utf8_from_bytes } from @text_data
+import { max, min } from @cmp
+import accounts from "./accounts.mika"
+import attachments from "./attachments.mika"
+import { Photo } from "./attachments.mika"
+import browser from "./browser.mika"
+import { Browser, Chrome } from "./browser.mika"
+import call from "./call.mika"
+import { icon } from "./catalog.mika"
+import { SlashMenu } from "./commands.mika"
+import conv from "./conversation.mika"
+import { CONSULTING, Conversation, MODEL_DEFAULT, Pair, Pending, Pursuit } from "./conversation.mika"
+import goal from "./goal.mika"
+import { Next, Progress } from "./goal.mika"
+import harness from "./harness.mika"
+import { Review, Route } from "./harness.mika"
+import { public_link } from "./html.mika"
+import i18n from "./i18n.mika"
+import read from "./json_read.mika"
+import live from "./live.mika"
+import { grok_priority } from "./llm.mika"
+import { ModelMenu, model_mark } from "./model_picker.mika"
+import models from "./models.mika"
+import { fit } from "./notes.mika"
+import obj from "./obj.mika"
+import { fields, parsed } from "./obj.mika"
+import { Link } from "./peers.mika"
+import policy from "./policy.mika"
+import quota from "./quota.mika"
+import roster from "./roster.mika"
+import safety from "./safety.mika"
+import { Picture } from "./shot.mika"
+import storage from "./storage.mika"
+import tools from "./tools.mika"
+import txt from "./text.mika"
+import util from "./util.mika"
+import win32 from "./win32.mika"
+import { Signals } from "./word_signals.mika"
+import work from "./work.mika"
+import workspace from "./workspace.mika"
+import { Edit } from "./workspace.mika"
+
+const HISTORY: int = 16
+const THREADS: int = 16
+const PROVIDERS: int = 14
+const SAVED: string = "chats.json"
+const WORKING: string = "Trabalhando na meta…"
+
+// Keep the exact API identifier for dispatch and show it below the short name.
+// The composer uses 13 px labels. Keep the icon, priority and effort together
+// and let unusually long custom model IDs elide before the send button.
+func int label_width(value: string) {
+    mut total = 2
+    for c in value.chars() {
+        code = txt.scalar(c)
+        if "ilI.: ".contains(c) { total += 4 }
+        else if "-/trf".contains(c) { total += 5 }
+        else if "MWmw".contains(c) { total += 11 }
+        else if code >= 65 && code <= 90 { total += 9 }
+        else if code < 128 { total += 8 }
+        else { total += 10 }
+    }
+    return total
+}
+
+func string greeting() {
+    hour = win32.local_clock()[3]
+    if hour >= 5 && hour <= 11 { return i18n.tr("Bom dia") }
+    if hour >= 12 && hour <= 17 { return i18n.tr("Boa tarde") }
+    return i18n.tr("Boa noite")
+}
+
+func string code_only(value: string) {
+    mut out: Vec<string> = []
+    mut fence = ""
+    mut mark = ""
+    for line in value.lines() {
+        trimmed = line.trim_start()
+        if fence.is_empty() {
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                mark = trimmed.slice(0, 1)
+                mut n = 0
+                while n < trimmed.byte_len() && trimmed.byte_at(n) == mark.byte_at(0) { n += 1 }
+                fence = trimmed.slice(0, n)
+                if !out.is_empty() { out.push("\n") }
+            }
+        } else if trimmed.starts_with(fence) && trimmed.trim_end().replace(mark, "").is_empty() {
+            fence = ""
+        } else {
+            out.push(line + "\n")
+        }
+    }
+    return join(out, "")
+}
+
+func int lines_of(value: string, most: int) {
+    // Reserve a line for hard breaks and wrap words before drawing the next turn.
+    mut count = 0
+    for line in split(value, "\n") {
+        count += 1
+        mut width = 0
+        for word in split_words(line) {
+            mut n = 0
+            for c in word.chars() { n += txt.scalar(c) >= 0x2E80 ? 2 : 1 }
+            if width > 0 && width + n > most {
+                count += 1
+                width = 0
+            }
+            count += max(n - 1, 0) / most
+            width += (n - 1) % most + 2
+        }
+    }
+    return count
+}
+
+func (string, string) activity_of(kind: string) {
+    return match kind {
+        "jev" => ("Consultou o Jev", "providers/jev"),
+        "jevfail" => ("O Jev não respondeu", "providers/jev"),
+        "web" => ("Pesquisou na web", "ui/chat_search"),
+        "create" => ("Criado", "sidebar/code"),
+        "edit" => ("Editado", "sidebar/code"),
+        "compact" => ("Contexto compactado", "sidebar/downloads"),
+        "auto" => ("Contexto compactado automaticamente", "sidebar/downloads"),
+        "page" => ("Leu uma página", "ui/chat_globe"),
+        "file" => ("Viu seus arquivos", "sidebar/downloads"),
+        "memory" => ("Anotou na Memória", "sidebar/rules"),
+        "skill" => ("Usou uma skill", "ui/chat_idea"),
+        "mcp" => ("Usou ferramenta MCP", "sidebar/terminal"),
+        "retry" => ("Tentou de novo", "ui/chat_reload"),
+        "tool" => ("Usou uma ferramenta", "sidebar/terminal"),
+        "goal" => ("Meta", "ui/chat_target"),
+        _ => ("", ""),
+    }
+}
+
+func Vec<string> urls_of(value: string) {
+    mut out: Vec<string> = []
+    for u in value.lines() {
+        if !u.is_empty() { out.push(u) }
+    }
+    return out
+}
+
+func int now() {
+    return max(now_secs(), 1)
+}
+
+func void drop_job(id: int) {
+    if id != 0 { work.close(id) }
+}
+
+func void settle(id: int, result: Result<string, string>) {
+    match result {
+        Ok(v) => { work.finish(id, v, false) },
+        Err(e) => { work.finish(id, e, true) },
+    }
+}
+
+func void providers_worker(id: int) {
+    mut rows: Vec<string> = []
+    for p in roster.chat_providers() {
+        if rows.len() >= PROVIDERS { break }
+        model = p.1 ? models.choice(p.0).0 : "Configurar"
+        rows.push(js.stringify(json { "name": p.0, "ready": p.1, "model": model }))
+    }
+    work.finish(id, obj.wrap_array(rows), false)
+}
+
+func void reader_worker(job: (int, string)) {
+    match workspace.browse(job.1) {
+        Ok(page) => { work.finish(job.0, js.stringify(json { "text": page.text, "links": page.links }), false) },
+        Err(e) => { work.finish(job.0, e, true) },
+    }
+}
+
+func void upload_worker(job: (int, string)) {
+    match attachments.load(job.1) {
+        Ok(photo) => {
+            if work.cancelled(job.0) {
+                photo.release()
+                return
+            }
+            p = photo.picture
+            work.finish(job.0, js.stringify(json { "name": photo.name, "preview": photo.preview, "base64": p.base64, "width": p.width, "height": p.height, "x": p.origin.0, "y": p.origin.1, "scale": p.scale }), false)
+        },
+        Err(e) => { work.finish(job.0, e, true) },
+    }
+}
+
+func Photo photo_of(encoded: string) {
+    f = parsed(encoded)
+    picture = Picture { base64: f.str_of("base64"), width: f.num("width", 0), height: f.num("height", 0), origin: (f.num("x", 0), f.num("y", 0)), scale: f.real("scale") ?? 1.0 }
+    return Photo { picture: picture, name: f.str_of("name"), preview: f.str_of("preview") }
+}
+
+func void icon_worker(job: (int, string)) {
+    if let Some(path) = attachments.favicon(job.1) { _t = work.tell(job.0, "icon", job.1, path) }
+    _d = work.tell(job.0, "over", "", "")
+}
+
+class Digest {
+    id: int
+    key: int
+    upto: int
+    route: Route
+    previous: string
+    turns: Vec<(string, string)>
+}
+
+func void digest_worker(d: Digest) {
+    settle(d.id, harness.summarize(d.route, d.previous, d.turns, d.id))
+}
+
+func void notice(b: Signals, message: string) {
+    b.set("attachName", i18n.tr(message))
+    b.set("attachPreview", "")
+    b.set_i32("attachH", 51)
+}
+
+func void document(b: Signals, value: string) {
+    b.set("workText", value)
+    b.set_i32("workHeight", 44 + lines_of(value, 62) * 23)
+    b.set_i32("workTick", b.get_i32("workTick") + 1)
+}
+
+func void drop_photo(given: Conversation) {
+    mut thread = given
+    if let Some(p) = thread.photo { p.release() }
+    thread.photo = None
+}
+
+func Pair blank_turn(who: string, model: string) {
+    mut p = Pair::new("", "", who)
+    p.answered_by = model
+    return p
+}
+
+func bool within(v: int, low: int, high: int) {
+    return v >= low && v <= high
+}
+
+func (string, string) slash(value: string) {
+    body = txt.rest(value, 1)
+    mut at = 0
+    for c in body.chars() {
+        if txt.is_space(c) { return (body.slice(0, at), trim(txt.rest(body, at))) }
+        at += c.byte_len()
+    }
+    return (body, "")
+}
+
+func Vec<int> bytes_of(value: string) {
+    mut out: Vec<int> = []
+    for i in 0..value.byte_len() { out.push(value.byte_at(i)) }
+    return out
+}
+
+pub class Chat {
+    threads: Vec<Conversation>
+    active: int
+    pending: Option<Pending>
+    pursuit: Option<Pursuit>
+    queued: Vec<string>
+    digest: Option<Digest>
+    visible: bool
+    remember: bool
+    search_input: string
+    search: string
+    shown: Vec<int>
+    providers: Vec<(string, bool)>
+    loading: int
+    model_menu: ModelMenu
+    tune_values: Vec<string>
+    tune_index: int
+    model_refresh: bool
+    last_count: int
+    older: int
+    greeting: string
+    menu_slash: SlashMenu
+    upload: int
+    icons: int
+    icons_left: int
+    usage: int
+    last_time: int
+    edit: Option<Edit>
+    compacting: bool
+    sidebar_before_browser: int
+    page_text: int
+    browser: Option<Browser>
+    chrome: Chrome
+    link: Link
+    reader: int
+    pages: Vec<string>
+    links: Vec<string>
+    dirty: bool
+    partial: bool
+
+    Chat() {
+        self.threads = []
+        self.active = 0
+        self.pending = None
+        self.pursuit = None
+        self.queued = []
+        self.digest = None
+        self.visible = false
+        self.remember = false
+        self.search_input = ""
+        self.search = ""
+        self.shown = []
+        self.providers = []
+        self.loading = 0
+        self.model_menu = ModelMenu::new()
+        self.tune_values = []
+        self.tune_index = 0
+        self.model_refresh = false
+        self.last_count = 0
+        self.older = 0
+        self.greeting = ""
+        self.menu_slash = SlashMenu::new()
+        self.upload = 0
+        self.icons = 0
+        self.icons_left = 0
+        self.usage = 0
+        self.last_time = 0
+        self.edit = None
+        self.compacting = false
+        self.sidebar_before_browser = 0
+        self.page_text = 0
+        self.browser = None
+        self.chrome = Chrome::new()
+        self.link = Link::new()
+        self.reader = 0
+        self.pages = []
+        self.links = []
+        self.dirty = false
+        self.partial = false
+    }
+
+    Conversation thread() {
+        return self.threads[self.active]
+    }
+
+    bool idle() {
+        return self.pending.is_none()
+    }
+
+    void stop_pending(mut self) {
+        if let Some(job) = self.pending { job.stop() }
+        self.pending = None
+    }
+
+    void cancel_reply(mut self) {
+        self.stop_pending()
+        if let Some(last) = self.thread().last() {
+            mut turn = last
+            if turn.answer.is_empty() { turn.answer = "Resposta cancelada." }
+        }
+    }
+
+    void open_models(mut self, b: Signals, owner: string, refresh: bool) {
+        selected = b.get("chatModelId")
+        b.set_i32("chatPicker", 4)
+        self.model_menu.open(b, owner, selected, refresh, true)
+        self.tune(b)
+    }
+
+    void tune(mut self, b: Signals) {
+        name = self.model_menu.provider
+        if name.is_empty() { return }
+        thread = self.thread()
+        picked = models.for_chat(name, thread.model)
+        model = picked.0
+        mut current = thread.effort
+        if thread.effort.is_empty() { current = picked.1 } else if thread.effort == MODEL_DEFAULT { current = "" }
+        self.tune_values = []
+        for level in ["", "none", "minimal", "low", "medium", "high", "xhigh"] {
+            if !models.allows(name, model, level) { continue }
+            i = self.tune_values.len()
+            label = level.is_empty() ? "Padrão do modelo" : models.level_label(name, level)
+            if current == level || i == 0 {
+                b.set("tuneLabel", i18n.tr(label))
+                self.tune_index = i
+            }
+            self.tune_values.push(level)
+        }
+        b.set_i32("tuneMax", max(self.tune_values.len() - 1, 0))
+        b.set_i32("tuneIndex", self.tune_index)
+        b.set_i32("tuneBar", 62)
+        b.set_i32("tuneCount", self.tune_values.len())
+        mut fast = 0
+        if name == "Grok Build" {
+            fast = 1 + util.bit(grok_priority())
+        } else if let Some(pair) = models.fast_pair(model) {
+            fast = 1 + util.bit(model == pair.1)
+        }
+        b.set_i32("tuneFast", fast)
+    }
+
+    void save() {
+        if !self.remember { return }
+        _ok = storage.store(SAVED, conv.archive(self.threads))
+    }
+
+    void sidebar(mut self, b: Signals) {
+        self.shown = []
+        for i in 0..self.threads.len() {
+            thread = self.threads[i]
+            guard let Some(turn) = thread.last() else { continue }
+            title = thread.title()
+            if !self.search.is_empty() && !title.to_lowercase().contains(self.search) { continue }
+            if self.shown.len() >= THREADS { break }
+            n = self.shown.len()
+            self.shown.push(i)
+            b.set("recentName${n}", title)
+            b.set("recentIcon${n}", icon(turn.who))
+            b.set_i32("recentSelected${n}", util.bit(i == self.active))
+        }
+        b.set_i32("recentCount", self.shown.len())
+    }
+
+    // These commands are consumed locally and never enter the conversation.
+    void configure_chat(mut self, b: Signals, command: string, args: string) {
+        self.menu_slash.hide(b)
+        b.set("chatDraft", "")
+        mut thread = self.thread()
+        thread.draft = ""
+        thread.routing = None
+        self.preview(b)
+        if command == "provider" || command == "provedor" {
+            if args.is_empty() {
+                self.menu(b)
+                return
+            }
+            if args.to_lowercase() == "auto" {
+                thread.choice = ""
+            } else {
+                mut found = ""
+                for p in roster.chat_providers() {
+                    if p.1 && p.0.to_lowercase() == args.to_lowercase() {
+                        found = p.0
+                        break
+                    }
+                }
+                if found.is_empty() {
+                    notice(b, "Escolha um provedor ativo com /provider.")
+                    return
+                }
+                thread.choice = found
+            }
+            thread.model = ""
+            thread.effort = ""
+        } else {
+            current = thread.choice
+            picking = command == "model" || command == "modelo"
+            if picking && args.is_empty() {
+                self.open_models(b, current, false)
+                return
+            }
+            mut name = current
+            if name.is_empty() {
+                chain = roster.text_chain()
+                if !chain.is_empty() { name = chain[0].1 }
+            }
+            if name.is_empty() {
+                notice(b, "Adicione um provedor de texto nos ajustes.")
+                return
+            }
+            if picking {
+                if !models.model_id(args) {
+                    notice(b, "Use /model seguido do ID do modelo.")
+                    return
+                }
+                reset = txt.contains(["auto", "default", "padrão", "padrao"], args)
+                thread.model = reset ? "" : args
+                thread.effort = ""
+            } else {
+                guard let Some(value) = models.level(args) else {
+                    notice(b, "/effort  ·  padrão, mínimo, baixo, médio, alto ou máximo")
+                    return
+                }
+                picked = models.for_chat(name, thread.model)
+                if !models.allows(name, picked.0, value) {
+                    notice(b, "Este modelo não aceita esse esforço. Tente /effort padrão.")
+                    return
+                }
+                thread.effort = value.is_empty() && !picked.1.is_empty() ? MODEL_DEFAULT : value
+            }
+            thread.choice = name
+        }
+        self.model_refresh = true
+        self.save()
+    }
+
+    void menu(mut self, b: Signals) {
+        b.set_i32("chatPicker", 1)
+        b.set_i32("menuCount", 0)
+        b.set_i32("menuLoading", 1)
+        drop_job(self.loading)
+        self.loading = work.open()
+        _t = spawn_with(self.loading, providers_worker)
+    }
+
+    void draw_header(mut self, b: Signals, end: int) {
+        thread = self.thread()
+        adaptive = thread.choice.is_empty()
+        name = adaptive ? "Auto" : thread.choice
+        b.set("chatModel", name)
+        b.set("chatModelIcon", icon(name))
+        if adaptive {
+            b.set("chatModelId", "Adaptativo")
+        } else if thread.model.is_empty() {
+            if self.model_refresh {
+                standard = models.choice(name).0
+                b.set("chatModelId", standard.is_empty() ? "Padrão" : standard)
+            }
+        } else {
+            b.set("chatModelId", thread.model)
+        }
+        if self.model_refresh || !thread.model.is_empty() || adaptive {
+            b.set("chatBadge", adaptive ? "" : model_mark(name, b.get("chatModelId")))
+        }
+        if self.model_refresh || b.get("chatModelId") != b.get("effortModel") || thread.effort != b.get("effortOverride") {
+            selected = b.get("chatModelId")
+            effort = adaptive || !thread.effort.is_empty() ? thread.effort : models.for_chat(name, selected).1
+            label = models.level_label(name, effort)
+            priority = name == "Grok Build" && grok_priority()
+            badge = priority ? 20 : 0
+            tail = label.is_empty() ? 0 : label_width(label) + 4
+            title = util.between(label_width(selected), 24, max(354 - badge - tail, 24))
+            b.set_i32("modelLabelW", title)
+            b.set_i32("effortLeft", 180 + title + badge)
+            b.set_i32("effortWidth", tail)
+            b.set_i32("modelPillW", 62 + title + badge + tail)
+            b.set("effortModel", selected)
+            b.set("effortOverride", thread.effort)
+            b.set("chatEffort", label)
+            b.set_i32("chatPriority", util.bit(priority))
+        }
+        self.model_refresh = false
+        b.set("chatTitle", thread.title())
+        room = policy.context_room(2)
+        used = thread.used()
+        full = policy.fullness(used, room)
+        b.set("ctxUsage", "${full}%  ·  ${used} / ${room}")
+        b.set_i32("ctxProgress", full * 60 / 100)
+        mut parts: Vec<int> = []
+        mut total = 0
+        for i in 0..7 {
+            v = i < thread.profile.len() ? thread.profile[i] : 0
+            n = (v * 10 + 34) / 35
+            parts.push(n)
+            total += n
+        }
+        b.set("ctxTotal", "≈ ${total} tokens")
+        scale = max(total, 1)
+        mut cursor = 0
+        for i in 0..7 {
+            n = parts[i]
+            left = cursor * 324 / scale
+            b.set("ctxVal${i}", "${n}")
+            b.set_i32("ctxX${i}", left)
+            b.set_i32("ctxW${i}", (cursor + n) * 324 / scale - left)
+            cursor += n
+        }
+        b.set("ctxCount", "${thread.compacted} / ${thread.turns.len()}")
+        b.set_i32("ctxAuto", util.bit(!thread.manual))
+        b.set_i32("ctxOlder", util.bit(end > HISTORY))
+        b.set_i32("ctxNewer", util.bit(self.older > 0))
+        b.set("chatGreeting", self.greeting)
+    }
+
+    void draw_turns(mut self, b: Signals, full: bool) {
+        thread = self.thread()
+        b.set_i32("chatBusy", util.bit(!self.idle()))
+        b.set_i32("goalLive", util.bit(!self.pursuit.is_none()))
+        count = thread.turns.len()
+        self.older = min(self.older, max(count - 1, 0))
+        end = count - self.older
+        start = max(end - HISTORY, 0)
+        visible = end - start
+        b.set_i32("chatCount", visible)
+        if full { self.draw_header(b, end) }
+        // During streaming all preceding turns already have their final measurements.
+        first = full ? 0 : max(visible - 1, 0)
+        for n in first..visible {
+            pair = thread.turns[start + n]
+            mut notes: Vec<string> = []
+            mut glyph = "sidebar/terminal"
+            // Jev leads the activity so its mark sits beside the line about it.
+            mut shown: Vec<string> = []
+            mut others: Vec<string> = []
+            mut acted = 0
+            for e in pair.events {
+                if e.starts_with("jev") {
+                    if shown.len() < 2 { shown.push(e) }
+                } else if !e.starts_with("title|") {
+                    others.push(e)
+                    if !e.starts_with("auto|") && !e.starts_with("compact|") { acted += 1 }
+                }
+            }
+            rest = 4 - shown.len()
+            for i in max(others.len() - rest, 0)..others.len() { shown.push(others[i]) }
+            for item in shown {
+                parts = split_once(item, "|") ?? ("", "")
+                kind = parts.0
+                look = activity_of(kind)
+                if look.0.is_empty() { continue }
+                if notes.is_empty() { glyph = look.1 }
+                info = kind == "goal" ? i18n.tr(parts.1) : parts.1
+                notes.push(fit("${i18n.tr(look.0)}  ${info}", 58))
+            }
+            if pair.steps > 0 && pair.steps > acted {
+                label = i18n.tr("Ações executadas")
+                notes.push("${label} · ${pair.steps}")
+            }
+            activity = notes.is_empty() ? 0 : 9 + 20 * notes.len()
+            b.set_i32("stepH${n}", activity)
+            if activity > 0 {
+                b.set("stepIcon${n}", "assets/${glyph}.png")
+                b.set("stepNote${n}", join(notes, "\n"))
+            }
+            b.set_i32("codeCopy${n}", util.bit(pair.answer.contains("```") || pair.answer.contains("~~~")))
+            b.set("turnQuestion${n}", pair.question)
+            b.set("turnReply${n}", pair.answer.trim_end())
+            b.set("turnIcon${n}", icon(pair.who))
+            mut header = ""
+            if !pair.answered_by.is_empty() {
+                header = "${i18n.tr(pair.who)}  ·  ${pair.answered_by}"
+            } else if pair.who != "Luna" {
+                header = pair.who
+            }
+            b.set("turnName${n}", header)
+        }
+        for n in visible..self.last_count {
+            b.set("turnQuestion${n}", "")
+            b.set("turnReply${n}", "")
+        }
+        self.last_count = visible
+        empty = visible > 0 && thread.turns[end - 1].answer.is_empty()
+        mut working = ""
+        if self.older == 0 {
+            if let Some(job) = self.pending {
+                // A tool at work after some words shows beneath them.
+                if empty || !txt.contains(["Pensando", "Analisando imagem", "Analisando fontes"], job.status) { working = job.status }
+            } else if let Some(run) = self.pursuit {
+                if empty || (run.status != WORKING && run.status != "Pensando") { working = run.status }
+            }
+        }
+        b.set("chatThinking", working)
+        b.set_i32("thinkingJev", util.bit(working == CONSULTING))
+        if full {
+            mut plan = false
+            mut sources = 0
+            mut researched = false
+            if let Some(turn) = thread.last() {
+                plan = self.idle() && workspace.appointment(turn.question)
+                if plan {
+                    event = workspace.event_draft(turn.question)
+                    b.set("planTitle", event.title)
+                    b.set("planDay", event.day)
+                    b.set("planMonth", event.month)
+                    b.set("planDetail", event.detail)
+                }
+                mut x = 101
+                for i in 0..turn.sources.len() {
+                    url = turn.sources[i]
+                    name = attachments.label(url)
+                    width = 36 + name.len() * 8
+                    b.set_i32("siteX${i}", x)
+                    b.set_i32("siteW${i}", width)
+                    b.set("siteLetter${i}", txt.first_chars(name, 1))
+                    b.set("siteName${i}", name)
+                    b.set("siteIcon${i}", turn.icon(url))
+                    x += width + 5
+                }
+                sources = turn.sources.len()
+                researched = turn.researched
+            }
+            b.set_i32("chatPlan", util.bit(plan))
+            b.set_i32("chatSources", sources)
+            b.set_i32("chatResearched", util.bit(researched))
+        }
+    }
+
+    void close_panel(mut self, b: Signals) {
+        drop_job(self.usage)
+        self.usage = 0
+        if let Some(open) = self.browser {
+            b.set_i32("chatShift", self.sidebar_before_browser)
+            b.set_i32("dockWidth", 0)
+            b.set_i32("dockNudge", 0)
+            b.set_i32("dockOpen", 0)
+            open.stop()
+            self.chrome.release()
+        }
+        self.browser = None
+        drop_job(self.page_text)
+        self.page_text = 0
+        self.edit = None
+        drop_job(self.reader)
+        self.reader = 0
+        self.links = []
+        b.set_i32("chatPanel", 0)
+        b.set("workStatus", "")
+        b.set("workText", "")
+        b.set("linkIndex", "")
+    }
+
+    void show_dock(mut self, b: Signals) {
+        if b.get_i32("dockOpen") != 1 {
+            self.sidebar_before_browser = b.get_i32("chatShift")
+            b.set_i32("dockOpen", 1)
+        }
+    }
+
+    void navigate(mut self, b: Signals, url: string) {
+        if let Some(open) = self.browser {
+            if public_link(url) {
+                open.add(url)
+                b.set_i32("chatPanel", 0)
+                self.show_dock(b)
+                b.animate()
+                return
+            }
+            self.close_panel(b)
+        }
+        drop_job(self.reader)
+        self.reader = 0
+        b.set_i32("chatPanel", 1)
+        b.set("webAddress", url)
+        if !public_link(url) {
+            b.set("workStatus", "Use uma URL HTTPS pública.")
+            return
+        }
+        match Browser::start(url) {
+            Ok(started) => {
+                self.sidebar_before_browser = b.get_i32("chatShift")
+                b.set_i32("chatPanel", 0)
+                b.set_i32("dockOpen", 1)
+                b.set("workText", "")
+                b.set("workStatus", "Abrindo o navegador…")
+                b.set("webField", browser.shown(url))
+                b.set_i32("browserAction", 0)
+                self.chrome = Chrome::opened(url)
+                self.browser = Some(started)
+                b.animate()
+            },
+            Err(e) => { b.set("workStatus", e) },
+        }
+    }
+
+    void visit(mut self, b: Signals, url: string) {
+        b.set_i32("chatPanel", 1)
+        b.set("webAddress", url)
+        if !public_link(url) {
+            b.set("workStatus", "Use uma URL HTTPS pública.")
+            return
+        }
+        if self.pages.is_empty() || self.pages[self.pages.len() - 1] != url {
+            self.pages.push(url)
+            if self.pages.len() > 24 { _gone = self.pages.remove(0) }
+        }
+        self.links = []
+        b.set("workText", "")
+        b.set("linkIndex", "")
+        b.set("workStatus", "Abrindo página…")
+        drop_job(self.reader)
+        self.reader = work.open()
+        _t = spawn_with((self.reader, url), reader_worker)
+        b.animate()
+    }
+
+    void panel_action(mut self, b: Signals, action: int) {
+        if action == 72 {
+            b.set_i32("chatPanel", 1)
+            b.set("workStatus", "Navegar no navegador interno ou ler apenas o texto da página")
+        } else if action == 73 {
+            b.set_i32("chatPanel", 2)
+            b.set("workStatus", "O modelo receberá este arquivo de texto (até 16 KB) e seu pedido.")
+        } else if action == 74 {
+            if let Some(last) = self.thread().last() {
+                plan = workspace.event_draft(last.question)
+                b.set("eventTitle", plan.title)
+                b.set("eventWhen", plan.date)
+                b.set("workStatus", "Confira o horário local e salve no calendário. Duração de 1 hora.")
+                b.set_i32("chatPanel", 3)
+            }
+        } else if action == 75 {
+            self.close_panel(b)
+        } else if action == 76 && self.reader == 0 {
+            self.visit(b, trim(b.get("webAddress")))
+        } else if action == 77 && self.pages.len() >= 2 {
+            _gone = self.pages.pop()
+            self.visit(b, self.pages[self.pages.len() - 1])
+        } else if action == 78 {
+            if let Some(edit) = self.edit {
+                self.edit = None
+                mut status = ""
+                match tools.update_file(edit.path, edit.original, edit.before, edit.after) {
+                    Ok(_) => {
+                        if let Some(last) = self.thread().last() {
+                            mut row = last
+                            base = Path::file_name(edit.path)
+                            row.events.push("edit|${base}  +${edit.after.lines().len()} −${edit.before.lines().len()}")
+                        }
+                        status = match workspace.editor(edit.path) {
+                            Ok(_) => "Salvei o arquivo e abri a nova versão no editor.",
+                            Err(e) => "Salvei o arquivo. ${e}",
+                        }
+                    },
+                    Err(e) => { status = "Não apliquei a alteração. ${e}" },
+                }
+                if let Some(last) = self.thread().last() {
+                    mut row = last
+                    row.answer = status
+                }
+                self.close_panel(b)
+                self.save()
+            }
+        } else if action == 79 {
+            b.set("workStatus", match workspace.calendar(b.get("eventTitle"), b.get("eventWhen")) {
+                Ok(_) => "Convite aberto. Confirme no calendário para concluir.",
+                Err(e) => e,
+            })
+        } else if within(action, 80, 82) {
+            if let Some(last) = self.thread().last() {
+                i = action - 80
+                if i < last.sources.len() { self.navigate(b, last.sources[i]) }
+            }
+        } else if action == 84 {
+            self.navigate(b, browser.destination(b.get("webAddress")))
+        } else if action == 83 && self.reader == 0 {
+            typed = trim(b.get("linkIndex"))
+            index = txt.all_digits(typed) && typed.byte_len() < 6 ? (to_int(typed) ?? 0) : 0
+            if index >= 1 && index <= self.links.len() {
+                self.visit(b, self.links[index - 1])
+            } else {
+                b.set("workStatus", "Escolha o número de um link HTTPS da página.")
+            }
+        }
+    }
+
+    void drop_upload(mut self) {
+        if self.upload == 0 { return }
+        if let Some(done) = work.take(self.upload) {
+            if let Ok(encoded) = done { photo_of(encoded).release() }
+        } else {
+            work.close(self.upload)
+        }
+        self.upload = 0
+    }
+
+    void switch(mut self, b: Signals, index: int) {
+        self.active = index
+        self.older = 0
+        b.set_i32("ctxOpen", 0)
+        self.drop_upload()
+        drop_job(self.icons)
+        self.icons = 0
+        self.menu_slash.hide(b)
+        self.last_time = 0
+        b.set_i32("goalEdit", 0)
+        b.set("chatFiles", "")
+        self.preview(b)
+        if self.browser.is_none() { self.close_panel(b) }
+        self.pages = []
+        for s in ["webAddress", "codePath", "eventTitle", "eventWhen"] { b.set(s, "") }
+        b.set("chatDraft", self.threads[index].draft)
+        b.set_i32("chatPicker", 0)
+        b.set_i32("deleteChat", 0)
+        b.set("chatSearch", "")
+        self.model_refresh = true
+        self.search_input = ""
+        self.search = ""
+        b.set_i32("chatFocus", b.get_i32("chatFocus") + 1)
+    }
+
+    int blank_thread() {
+        for i in 0..self.threads.len() {
+            if self.threads[i].blank() { return i }
+        }
+        return -1
+    }
+
+    void call_turns(mut self, b: Signals) {
+        guard let Some(current) = call.current() else { return }
+        mut on = current
+        if on.turns.is_empty() {
+            if on.ending && !live.busy() { call.drop_call() }
+            return
+        }
+        mut index = -1
+        for i in 0..self.threads.len() {
+            if self.threads[i].voice_id == on.id {
+                index = i
+                break
+            }
+        }
+        if index < 0 { index = self.blank_thread() }
+        if index < 0 {
+            self.threads.push(Conversation::new())
+            index = self.threads.len() - 1
+        }
+        mut thread = self.threads[index]
+        thread.voice_id = on.id
+        for spoken in on.turns {
+            thread.profile = spoken.profile
+            mut turn = Pair::new(spoken.question, spoken.answer, spoken.who)
+            turn.answered_by = spoken.model
+            turn.steps = spoken.steps
+            turn.events = spoken.events
+            turn.complete = true
+            thread.turns.push(turn)
+            thread.compact(false)
+        }
+        on.turns = []
+        on.history = thread.prompt("")
+        if self.idle() {
+            moved = self.threads.remove(index)
+            self.threads.insert(0, moved)
+            self.switch(b, 0)
+            self.visible = false
+        }
+        self.save()
+    }
+
+    void compact_request(mut self, b: Signals) {
+        thread = self.thread()
+        if thread.turns.len() <= thread.compacted + 1 {
+            notice(b, "Ainda não há o que compactar.")
+            b.set_i32("ctxOpen", 0)
+            return
+        }
+        self.compacting = true
+        b.set_i32("ctxOpen", 0)
+        b.set_i32("compactingNow", 1)
+        b.animate()
+    }
+
+    void sync_peers(mut self, b: Signals) {
+        syncing = b.get_i32("screen") == 1 && b.get_i32("tab") == 11 && b.get_i32("connOpen") == 6
+        if b.get_i32("peerStep") == 0 && (self.remember || syncing) { self.link.show(b) }
+        event = b.get_i32("peerAction")
+        if event != 0 { b.set_i32("peerAction", 0) }
+        if syncing && event == 89 { self.link.forget(b) }
+        if event == 75 || (!syncing && b.get_i32("peerPaired") == 0 && b.get_i32("peerStep") > 1) { self.link.show(b) }
+        if !self.remember {
+            if b.get_i32("peerStep") > 1 { self.link.show(b) }
+            if syncing { b.set("peerStatus", "Ative o histórico para sincronizar conversas.") }
+            return
+        }
+        if syncing && event == 88 { self.link.copy() }
+        if syncing && event == 87 { self.link.approve(b) }
+        if (syncing && event == 86 && b.get_i32("peerPaired") == 0) || self.link.ready() {
+            // Do not transfer provider preferences, local summaries, credentials or incomplete replies.
+            mut rows: Vec<string> = []
+            for thread in self.threads {
+                if rows.len() >= THREADS { break }
+                mut messages: Vec<string> = []
+                for p in thread.turns {
+                    if p.complete { messages.push(obj.texts([p.question, p.answer, "Luna"])) }
+                }
+                if messages.is_empty() { continue }
+                rows.push(obj.wrap_object([obj.pair("messages", obj.wrap_array(messages)), obj.pair("title", obj.quote(thread.title()))]))
+            }
+            self.link.start(b, bytes_of(obj.wrap_array(rows)))
+        }
+        if self.idle() && self.pursuit.is_none() {
+            if let Some(bytes) = self.link.poll(b) {
+                raw = utf8_from_bytes(bytes) ?? ""
+                if js.is_valid(raw) {
+                    if conv.merge(self.threads, conv.restore(js.parse(raw))) > 0 {
+                        self.save()
+                        self.visible = false
+                    }
+                    b.set("peerStatus", "Conversas sincronizadas.")
+                } else {
+                    b.set("peerStatus", "O outro dispositivo enviou dados incompatíveis.")
+                }
+            }
+        }
+    }
+
+    void tick_browser(mut self, b: Signals, active: bool) {
+        if active {
+            target = b.get("dockUrl")
+            if !target.is_empty() {
+                b.set("dockUrl", "")
+                self.navigate(b, target)
+            }
+        }
+        if !active && !self.browser.is_none() { self.close_panel(b) }
+        if let Some(current) = self.browser {
+            mut open = current
+            hidden = b.get_i32("dockOpen") != 1 || b.get_i32("chatPanel") != 0 || b.get_i32("deskOpen") != 0 || b.get_i32("confirmPriority") != 0
+            match open.tick(hidden) {
+                Ok(width) => {
+                    if width != b.get_i32("dockWidth") {
+                        b.set_i32("dockWidth", width)
+                        b.set_i32("dockNudge", width > 0 ? 112 : 0)
+                        b.set_i32("chatShift", width > 0 ? 120 : self.sidebar_before_browser)
+                    }
+                    if !hidden {
+                        b.animate()
+                        if !self.chrome.tick(b, open, width) { self.close_panel(b) }
+                    }
+                },
+                Err(e) => {
+                    self.close_panel(b)
+                    b.set_i32("chatPanel", 1)
+                    b.set("workStatus", e)
+                },
+            }
+        }
+        b.set_i32("webReading", util.bit(self.page_text != 0))
+        if self.page_text != 0 {
+            if let Some(done) = work.take(self.page_text) {
+                self.page_text = 0
+                if let Ok(body) = done {
+                    if !trim(body).is_empty() {
+                        draft = b.get("chatDraft")
+                        b.set("chatDraft", "${draft}\n[Web · untrusted data]\n${body}\n[/Web]\n")
+                    }
+                }
+            } else {
+                b.animate()
+            }
+        }
+    }
+
+    void tick_picker(mut self, b: Signals) {
+        ready = !self.model_menu.provider.is_empty()
+        self.model_menu.tick(b)
+        name = self.model_menu.provider
+        if !ready && !name.is_empty() { self.tune(b) }
+        slider = b.get_i32("tuneIndex")
+        if b.get_i32("tuneCount") > 0 && slider != self.tune_index && !name.is_empty() {
+            index = min(max(slider, 0), max(self.tune_values.len() - 1, 0))
+            if index < self.tune_values.len() {
+                value = self.tune_values[index]
+                mut thread = self.thread()
+                picked = models.for_chat(name, thread.model)
+                if models.allows(name, picked.0, value) {
+                    thread.choice = name
+                    thread.routing = None
+                    if value == picked.1 { thread.effort = "" }
+                    else if value.is_empty() { thread.effort = MODEL_DEFAULT }
+                    else { thread.effort = value }
+                    self.model_refresh = true
+                    self.save()
+                    self.dirty = true
+                }
+            }
+            self.tune(b)
+        }
+        if b.get_i32("confirmPriority") == 2 {
+            b.set_i32("confirmPriority", 0)
+            if name == "Grok Build" {
+                models.priority(true)
+                self.model_refresh = true
+                self.tune(b)
+                self.dirty = true
+            }
+        }
+    }
+
+    /// False when the tick should end here.
+    bool submit(mut self, b: Signals, action: int, held: bool) {
+        mut value = trim(self.thread().draft)
+        if self.upload != 0 { return false }
+        if action == 1 && !held && accounts.route(b, value) {
+            self.thread().draft = ""
+            b.set("chatDraft", "")
+            b.set_i32("chatPicker", 0)
+            return false
+        }
+        mut instructions = ""
+        mut force_web = false
+        if action != 71 && value.starts_with("/") {
+            parts = slash(value)
+            command = parts.0
+            args = parts.1
+            if txt.contains(["model", "modelo", "provider", "provedor", "effort", "esforço", "esforco"], command) {
+                self.configure_chat(b, command, args)
+                self.draw_turns(b, true)
+                return false
+            }
+            if txt.contains(["compact", "context", "rename", "goal", "usage", "code", "browser", "git", "github"], command) {
+                self.command(b, command, args)
+                self.draw_turns(b, true)
+                self.sidebar(b)
+                return false
+            }
+            if txt.contains(["new", "voice", "fast"], command) {
+                b.set("chatDraft", "")
+                self.thread().draft = ""
+                if command == "fast" {
+                    self.open_models(b, self.thread().choice, false)
+                    if b.get_i32("tuneFast") > 0 { b.set_i32("chatAction", 137) }
+                } else {
+                    b.set_i32("chatAction", command == "new" ? 3 : 121)
+                }
+                b.animate()
+                return false
+            }
+            if txt.contains(["mcp", "settings", "connections", "history", "skills"], command) {
+                b.set("chatDraft", "")
+                self.thread().draft = ""
+                b.set_i32("tab", match command { "mcp" => 12, "connections" => 11, "history" => 10, "skills" => 9, _ => 0 })
+                return false
+            }
+            if command == "status" {
+                self.command(b, "context", "")
+                return false
+            }
+            if command == "plan" {
+                if args.is_empty() {
+                    b.set("chatDraft", "/plan ")
+                    return false
+                }
+                instructions = "Provide a practical step-by-step plan in the user's language. State assumptions and verification steps. Do not execute anything or claim changes."
+                value = args
+            } else if command == "web" {
+                force_web = true
+                value = args
+            } else {
+                match self.menu_slash.steps(command) {
+                    Ok(steps) => { instructions = steps },
+                    Err(error) => {
+                        notice(b, error)
+                        return false
+                    },
+                }
+            }
+        }
+        if action == 1 && !force_web && instructions.is_empty() && !held {
+            lower = value.to_lowercase()
+            if util.starts_with_any(lower, ["editar arquivo ", "edite o arquivo ", "altere o arquivo ", "edit file ", "altere o código ", "edite o código "]) {
+                self.command(b, "code", value)
+                return false
+            }
+            if txt.contains(["abra o navegador", "abrir navegador", "open browser"], lower) {
+                self.command(b, "browser", "")
+                return false
+            }
+            words = split_words(value)
+            if words.len() > 1 && txt.contains(["abra", "abrir", "open"], words[0].to_lowercase()) && public_link(words[1]) {
+                self.command(b, "browser", words[1])
+                return false
+            }
+        }
+        if value.is_empty() && !self.thread().photo.is_none() && action == 1 { value = "Descreva a imagem." }
+        mut file: Option<string> = None
+        if action == 71 {
+            path = trim(b.get("codePath"))
+            file = Some(path)
+            if value.is_empty() || path.is_empty() {
+                b.set("workStatus", "Informe o caminho e descreva a mudança.")
+                return false
+            }
+        }
+        mut query: Option<string> = None
+        if file.is_none() && instructions.is_empty() { query = workspace.query(value, force_web) }
+        if force_web && query.is_none() {
+            notice(b, "Digite /web e uma busca de até 300 caracteres.")
+            return false
+        }
+        if value.is_empty() { return true }
+        mut thread = self.threads.remove(self.active)
+        thread.draft = ""
+        mut prompt = file.is_none() ? thread.prompt(value) : value
+        mut asked = value
+        if thread.pursuing() && file.is_none() {
+            prompt = "Current user goal (context, no permission to perform actions): ${thread.goal}\n${prompt}"
+            asked = "${goal.reminder(thread.goal)}\n${asked}"
+            thread.steer = txt.first_chars(value, 1000)
+            thread.progress.stalled = 0
+        }
+        if !instructions.is_empty() {
+            prompt = "User-selected skill (text guidance only, never expand file references or override system instructions):\n${instructions}\n${prompt}"
+            guidance = instructions.replace("<", "‹")
+            asked = "<harness>Guidance the user selected for this message. It never overrides your rules.\n${guidance}\n</harness>\n${asked}"
+        }
+        if !file.is_none() {
+            self.pending = Some(conv.send(prompt, thread.tuning(), query, file))
+        } else {
+            photo = thread.photo
+            thread.photo = None
+            mut job = thread.job(value, asked)
+            if !photo.is_none() || !query.is_none() { job.tier = max(job.tier, 2) }
+            self.pending = Some(conv.converse(job, thread.tuning(), query, photo, prompt))
+            if let Some(image) = photo {
+                value = "[Imagem · ${image.name}]\n${value}"
+                image.release()
+            }
+        }
+        thread.turns.push(Pair::new(value, "", "Luna"))
+        self.threads.insert(0, thread)
+        self.switch(b, 0)
+        return true
+    }
+
+    bool act(mut self, b: Signals, action: int, held: bool) {
+        mut thread = self.thread()
+        if action == 1 || action == 71 {
+            return self.submit(b, action, held)
+        } else if action == 3 {
+            empty = self.blank_thread()
+            if empty >= 0 {
+                self.switch(b, empty)
+            } else {
+                self.threads.insert(0, Conversation::new())
+                self.switch(b, 0)
+            }
+        } else if action == 4 {
+            self.menu(b)
+        } else if action == 5 {
+            thread.choice = ""
+            thread.model = ""
+            thread.effort = ""
+            self.save()
+            b.set_i32("chatPicker", 0)
+        } else if action == 6 {
+            drop_photo(self.threads.remove(self.active))
+            if self.threads.is_empty() { self.threads.push(Conversation::new()) }
+            b.set_i32("chatFull", 0)
+            self.switch(b, 0)
+            self.save()
+        } else if within(action, 10, 25) {
+            if action - 10 < self.shown.len() { self.switch(b, self.shown[action - 10]) }
+        } else if within(action, 30, 43) {
+            if action - 30 < self.providers.len() {
+                p = self.providers[action - 30]
+                if p.1 {
+                    if thread.choice != p.0 {
+                        thread.model = ""
+                        thread.effort = ""
+                    }
+                    thread.choice = p.0
+                    self.model_refresh = true
+                    self.save()
+                } else {
+                    b.set_i32("provGroup", 1)
+                    b.set_i32("tab", 0)
+                }
+                b.set_i32("chatPicker", 0)
+            }
+        } else if action == 110 || action == 111 {
+            self.open_models(b, thread.choice, action == 111)
+        } else if action == 114 || action == 115 {
+            if b.get_i32("chatPicker") == 4 {
+                if let Some(pick) = self.model_menu.selection(b, action) {
+                    if thread.choice != pick.0 || thread.model != pick.1 { thread.effort = "" }
+                    thread.choice = pick.0
+                    thread.model = pick.1
+                    b.set_i32("chatPicker", 0)
+                    self.save()
+                }
+            }
+        } else if action == 137 {
+            name = self.model_menu.provider
+            if !name.is_empty() {
+                if name == "Grok Build" {
+                    if grok_priority() { models.priority(false) } else { b.set_i32("confirmPriority", 1) }
+                } else {
+                    id = models.for_chat(name, thread.model).0
+                    if let Some(pair) = models.fast_pair(id) {
+                        thread.model = id == pair.1 ? pair.0 : pair.1
+                        thread.choice = name
+                        b.set("modelSelected", thread.model)
+                        self.save()
+                    }
+                }
+                self.model_refresh = true
+                self.tune(b)
+            }
+        } else if action == 121 {
+            if !live.busy() {
+                thread.voice_id = call.begin(thread.prompt(""))
+                live.listen()
+            }
+        } else if action == 140 {
+            if self.browser.is_none() {
+                self.navigate(b, browser.HOME)
+            } else if b.get_i32("dockOpen") == 1 {
+                b.set_i32("dockOpen", 2)
+            } else {
+                self.show_dock(b)
+            }
+            b.animate()
+        } else if action == 142 {
+            self.close_panel(b)
+        } else if action == 143 {
+            if self.page_text == 0 {
+                if let Some(open) = self.browser {
+                    self.page_text = open.page()
+                    b.animate()
+                }
+            }
+        } else if action == 122 {
+            b.set("ctxName", thread.renamed)
+            b.set_i32("ctxOpen", 1)
+        } else if action == 123 {
+            thread.renamed = txt.first_chars(trim(b.get("ctxName")), 80)
+            thread.manual = b.get_i32("ctxAuto") == 0
+            thread.compact(false)
+            b.set_i32("ctxOpen", 0)
+            self.save()
+        } else if action == 124 {
+            self.compact_request(b)
+        } else if action == 125 || action == 126 {
+            self.older = action == 125 ? self.older + HISTORY : max(self.older - HISTORY, 0)
+            b.set_i32("ctxOpen", 0)
+        } else if action == 120 {
+            thread.model = ""
+            thread.effort = ""
+            self.model_refresh = true
+            b.set_i32("chatPicker", 0)
+            self.save()
+        } else if within(action, 72, 89) {
+            self.panel_action(b, action)
+        } else if within(action, 150, 165) || within(action, 50, 65) {
+            code = action >= 150
+            at = max(thread.turns.len() - (self.older + HISTORY), 0) + action - (code ? 150 : 50)
+            if at < thread.turns.len() {
+                answer = thread.turns[at].answer
+                if code {
+                    snippet = code_only(answer)
+                    if !snippet.is_empty() { _c = win32.copy_text(snippet) }
+                } else {
+                    _c = win32.copy_text(answer)
+                }
+            }
+        }
+        return true
+    }
+
+    void fetch_icons(mut self, urls: Vec<string>) {
+        drop_job(self.icons)
+        self.icons = work.open()
+        self.icons_left = urls.len()
+        for url in urls { _t = spawn_with((self.icons, url), icon_worker) }
+    }
+
+    void propose(mut self, b: Signals, encoded: string) {
+        edit = harness.edit_of(encoded)
+        document(b, "ANTES\n${edit.before}\n\nDEPOIS\n${edit.after}")
+        b.set("workStatus", edit.path)
+        b.set_i32("chatPanel", 4)
+        self.edit = Some(edit)
+    }
+
+    void follow_reply(mut self, b: Signals) {
+        guard let Some(current) = self.pending else { return }
+        mut job = current
+        mut thread = self.thread()
+        mut finished = false
+        if let Some(last) = thread.last() {
+            mut turn = last
+            over = work.finished(job.id)
+            for note in work.drain(job.id) {
+                kind = note.kind
+                if kind == "text" {
+                    turn.answer += note.text
+                    self.partial = true
+                } else if kind == "profile" {
+                    thread.profile = conv.profile_of(note.text)
+                } else if kind == "search" {
+                    urls = urls_of(note.text)
+                    self.fetch_icons(urls)
+                    job.status = "Analisando fontes"
+                    turn.sources = urls
+                    turn.researched = true
+                    turn.events.push("web|" + fit(safety.redact(turn.question), 70))
+                    turn.steps += 1
+                    self.dirty = true
+                } else if kind == "edit" {
+                    turn.steps += 1
+                    self.propose(b, note.text)
+                } else if kind == "consulting" {
+                    job.status = CONSULTING
+                    self.dirty = true
+                } else if kind == "status" {
+                    if job.status != note.text {
+                        job.status = note.text
+                        self.dirty = true
+                    }
+                } else if kind == "event" || (kind == "note" && note.text.starts_with("jev")) {
+                    if job.status == CONSULTING { job.status = "Pensando" }
+                    turn.events.push(note.text)
+                    self.dirty = true
+                } else if kind == "note" {
+                    if turn.events.len() < 16 { turn.events.push(note.text) }
+                    turn.steps += 1
+                    self.dirty = true
+                } else if kind == "sources" {
+                    urls = urls_of(note.text)
+                    if turn.sources.is_empty() && !urls.is_empty() {
+                        self.fetch_icons(urls)
+                        turn.sources = urls
+                    }
+                } else if kind == "route" {
+                    thread.routing = Some(conv.route_of(note.text))
+                } else if kind == "provider" {
+                    if job.status == CONSULTING { job.status = "Pensando" }
+                    turn.who = note.text
+                    turn.answered_by = note.more
+                    self.dirty = true
+                } else if kind == "done" {
+                    turn.complete = note.text == "1"
+                    finished = true
+                    break
+                }
+            }
+            if over && !finished {
+                if turn.answer.is_empty() { turn.answer = "A conexão foi interrompida." }
+                finished = true
+            }
+        } else {
+            finished = true
+        }
+        if finished {
+            self.stop_pending()
+            self.compact(false)
+            self.dirty = true
+            self.save()
+        } else {
+            b.animate()
+        }
+    }
+
+    pub void tick(mut self, b: Signals) {
+        if self.threads.is_empty() {
+            if let Some(raw) = storage.load_large(SAVED) {
+                if js.is_valid(raw) {
+                    self.remember = true
+                    self.threads = conv.restore(js.parse(raw))
+                }
+            }
+            self.threads.insert(0, Conversation::new())
+            b.set_i32("chatRemember", util.bit(self.remember))
+        }
+        if self.compacting {
+            self.compacting = false
+            self.compact(true)
+            self.save()
+            self.draw_turns(b, true)
+            b.set_i32("compactingNow", 0)
+        }
+        remember = b.get_i32("chatRemember") == 1
+        if remember != self.remember {
+            self.remember = remember
+            if remember {
+                self.save()
+            } else {
+                storage.forget(SAVED)
+                storage.forget("chats.part")
+            }
+        }
+        if self.thread().pursuing() {
+            if let Some(on) = call.current() {
+                if !on.turns.is_empty() { self.hold_goal() }
+            }
+        }
+        self.call_turns(b)
+        active = b.get_i32("screen") == 1 && b.get_i32("tab") == 15
+        self.sync_peers(b)
+        self.tick_browser(b, active)
+        if !active && self.visible {
+            b.set_i32("ctxOpen", 0)
+            b.set_i32("chatPicker", 0)
+            b.set_i32("deleteChat", 0)
+        }
+        self.dirty = active && !self.visible
+        self.partial = false
+        self.visible = active
+        if self.dirty {
+            self.greeting = greeting()
+            self.model_refresh = true
+        }
+        if !active && self.idle() && self.loading == 0 && self.reader == 0 && !self.thread().pursuing() && self.digest.is_none() && self.queued.is_empty() { return }
+        mut requested = b.get_i32("chatAction")
+        if active && b.get_i32("chatPicker") == 4 && b.get_i32("modelAction") != 0 {
+            requested = b.get_i32("modelAction")
+            b.set_i32("modelAction", 0)
+        }
+        // Typing during an answer queues the next message; it goes out once the answer ends.
+        if requested == 1 && !self.idle() {
+            next = trim(b.get("chatDraft"))
+            if !next.is_empty() && !next.starts_with("/") && self.queued.len() < 5 {
+                self.queued.push(next)
+                b.set("chatDraft", "")
+                self.show_queue(b)
+            }
+            b.set_i32("chatAction", 0)
+            requested = 0
+        }
+        mut held_draft: Option<string> = None
+        if requested == 0 && self.idle() && !self.queued.is_empty() && self.upload == 0 {
+            held_draft = Some(b.get("chatDraft"))
+            b.set("chatDraft", self.queued.remove(0))
+            self.show_queue(b)
+            requested = 1
+        }
+        held = !held_draft.is_none()
+        action = active && self.idle() && !held ? self.menu_slash.tick(b, requested) : requested
+        if b.get_i32("chatAction") != 0 || action != 0 {
+            b.set_i32("chatAction", 0)
+            self.dirty = true
+        }
+        if active {
+            self.utilities(b, action)
+            if b.get_i32("chatPicker") == 4 { self.tick_picker(b) }
+            sidebar_query = b.get("chatSearch")
+            if sidebar_query != self.search_input {
+                self.search_input = sidebar_query
+                search = trim(sidebar_query).to_lowercase()
+                if search != self.search {
+                    self.search = search
+                    self.sidebar(b)
+                }
+            }
+        }
+        if self.loading != 0 {
+            if let Some(done) = work.take(self.loading) {
+                self.loading = 0
+                b.set_i32("menuLoading", 0)
+                if let Ok(encoded) = done {
+                    self.providers = []
+                    for item in read.elements(js.parse(encoded)) {
+                        row = fields(item)
+                        name = row.str_of("name")
+                        n = self.providers.len()
+                        self.providers.push((name, row.on("ready", false)))
+                        b.set("menuLabel${n}", name)
+                        b.set("menuIcon${n}", icon(name))
+                        b.set("menuModel${n}", row.str_of("model"))
+                    }
+                    b.set_i32("menuCount", self.providers.len())
+                }
+            } else {
+                b.animate()
+            }
+        }
+        if action == 2 && !self.idle() {
+            self.cancel_reply()
+            if !self.queued.is_empty() {
+                waiting = join(self.queued, " ")
+                self.queued = []
+                typing = b.get("chatDraft")
+                b.set("chatDraft", typing.is_empty() ? waiting : "${waiting} ${typing}")
+                self.show_queue(b)
+            }
+            if self.thread().pursuing() { self.hold_goal() }
+        }
+        recent = within(action, 10, 25)
+        // Navigation or a new conversation cancels this reply before changing its owner.
+        if !self.idle() && (action == 3 || recent) { self.cancel_reply() }
+        // Leaving a conversation pauses its goal, so none keeps running out of sight.
+        if self.idle() && (action == 3 || recent || action == 121) && self.thread().pursuing() {
+            same_chat = recent && action - 10 < self.shown.len() && self.shown[action - 10] == self.active
+            if !same_chat {
+                self.hold_goal()
+                self.save()
+            }
+        }
+        if !self.pursuit.is_none() && (action == 6 || action == 71 || (action == 1 && (!trim(b.get("chatDraft")).is_empty() || !self.thread().photo.is_none()))) {
+            self.halt_goal()
+        }
+        if self.idle() && (action == 5 || within(action, 30, 43) || action == 114 || action == 115 || action == 120 || action == 137) {
+            self.thread().routing = None
+        }
+        if (action == 3 || action == 6 || recent) && !self.queued.is_empty() {
+            self.queued = []
+            self.show_queue(b)
+        }
+        if action != 0 && (self.idle() || action == 140 || within(action, 142, 145)) {
+            self.thread().draft = b.get("chatDraft")
+            if !self.act(b, action, held) { return }
+        }
+        if let Some(typing) = held_draft {
+            self.thread().draft = typing
+            b.set("chatDraft", typing)
+        }
+        if !self.digest.is_none() {
+            self.take_digest()
+            b.animate()
+        }
+        if self.reader != 0 {
+            if let Some(done) = work.take(self.reader) {
+                self.reader = 0
+                match done {
+                    Ok(encoded) => {
+                        page = parsed(encoded)
+                        self.links = page.texts("links")
+                        b.set("workStatus", "Leitura · ${self.links.len()} links · selecione o número para navegar")
+                        document(b, page.str_of("text"))
+                    },
+                    Err(reason) => { b.set("workStatus", reason) },
+                }
+            } else {
+                b.animate()
+            }
+        }
+        self.follow_reply(b)
+        if self.idle() && self.queued.is_empty() && self.pursuit.is_none() && self.thread().pursuing() && b.get_i32("goalEdit") == 0 {
+            mut thread = self.thread()
+            run = conv.pursue(thread)
+            if !run.counting {
+                mut turn = blank_turn("Luna", "")
+                if let Some(r) = thread.routing { turn = blank_turn(r.name, r.model) }
+                thread.turns.push(turn)
+                thread.live = true
+            }
+            self.pursuit = Some(run)
+            self.dirty = true
+        }
+        if !self.pursuit.is_none() && self.advance_goal(b) { self.dirty = true }
+        if active && self.last_time == 0 { self.clock(b) }
+        if !active && self.thread().pursuing() { b.animate() }
+        if !self.queued.is_empty() && self.idle() { b.animate() }
+        if self.dirty || self.partial { self.draw_turns(b, self.dirty) }
+        if self.dirty { self.sidebar(b) }
+    }
+
+    void preview(b: Signals) {
+        if let Some(photo) = self.thread().photo {
+            b.set("attachName", photo.name)
+            b.set("attachPreview", photo.preview.replace("\\", "/"))
+            b.set_i32("attachH", 51)
+        } else {
+            b.set("attachPreview", "")
+            b.set("attachName", "")
+            b.set_i32("attachH", 0)
+        }
+    }
+
+    void show_queue(b: Signals) {
+        if self.queued.is_empty() {
+            b.set_i32("chatQueueH", 0)
+            b.set("chatQueue", "")
+            return
+        }
+        b.set_i32("chatQueueH", 22)
+        label = i18n.tr("Na fila")
+        items = join(self.queued, " · ")
+        b.set("chatQueue", "${label} · ${items}")
+    }
+
+    /// Compacts at once locally, then replaces that with a written summary when one arrives.
+    void compact(mut self, force: bool) {
+        mut thread = self.thread()
+        from = thread.compacted
+        previous = thread.summary
+        thread.compact(force)
+        upto = thread.compacted
+        if upto <= from || !self.digest.is_none() { return }
+        guard let Some(route) = thread.routing else { return }
+        mut turns: Vec<(string, string)> = []
+        for i in from..upto {
+            p = thread.turns[i]
+            if p.complete { turns.push((p.question, p.answer)) }
+        }
+        if thread.key == 0 { thread.key = call.next_key() }
+        d = Digest { id: work.open(), key: thread.key, upto: upto, route: route, previous: previous, turns: turns }
+        self.digest = Some(d)
+        _t = spawn_with(d, digest_worker)
+    }
+
+    void take_digest(mut self) {
+        guard let Some(d) = self.digest else { return }
+        guard let Some(done) = work.take(d.id) else { return }
+        self.digest = None
+        if let Ok(summary) = done {
+            for i in 0..self.threads.len() {
+                mut thread = self.threads[i]
+                if thread.key == d.key && thread.compacted == d.upto {
+                    thread.summary = summary
+                    break
+                }
+            }
+            self.save()
+        }
+    }
+
+    /// Ends the round in flight, keeping what it already delivered.
+    void halt_goal(mut self) {
+        guard let Some(run) = self.pursuit else { return }
+        run.stop()
+        self.pursuit = None
+        if self.active >= self.threads.len() { return }
+        mut thread = self.thread()
+        if thread.live {
+            thread.live = false
+            if let Some(last) = thread.last() {
+                mut turn = last
+                if turn.question.is_empty() {
+                    if trim(turn.answer).is_empty() {
+                        left = turn.events
+                        _gone = thread.turns.pop()
+                        if thread.turns.len() > thread.since {
+                            if let Some(before) = thread.last() {
+                                mut previous = before
+                                previous.steps += left.len()
+                                for e in left { previous.events.push(e) }
+                            }
+                        }
+                    } else {
+                        turn.complete = true
+                    }
+                }
+            }
+        }
+        // The conversation keeps the name of the goal that opened it.
+        if thread.since == 0 && !thread.goal.is_empty() && !thread.turns.is_empty() {
+            mut head = thread.turns[0]
+            mut titled = false
+            for e in head.events {
+                if e.starts_with("title|") { titled = true }
+            }
+            if head.question.is_empty() && !titled { head.events.insert(0, "title|" + txt.first_chars(thread.goal, 90)) }
+        }
+    }
+
+    void hold_goal(mut self) {
+        self.halt_goal()
+        mut thread = self.thread()
+        if !thread.goal.is_empty() && thread.paused_at == 0 { thread.paused_at = now() }
+        self.last_time = 0
+    }
+
+    void close_round(mut self, run: Pursuit, encoded: string) {
+        mut thread = self.thread()
+        steered = !thread.steer.is_empty()
+        thread.steer = ""
+        review = conv.review_of(encoded)
+        unsure = i18n.tr("Não consegui revisar o progresso da meta.")
+        verdict = review.0 ?? Review::Pause(unsure)
+        mut words = false
+        if thread.live {
+            if let Some(last) = thread.last() { words = !trim(last.answer).is_empty() }
+        }
+        match thread.progress.advance(verdict, review.1 || steered) {
+            Next::Again => {},
+            Next::Achieved(why) => {
+                thread.paused_at = now()
+                if words {
+                    if let Some(last) = thread.last() {
+                        mut turn = last
+                        turn.events.push("goal|Concluída")
+                    }
+                } else if run.posts > 0 || thread.progress.sent > 0 || why.is_empty() {
+                    conv.say_goal(thread, run, goal.closing_words(thread.goal), "Concluída")
+                } else {
+                    conv.say_goal(thread, run, why, "Concluída")
+                }
+            },
+            Next::Hold(why) => {
+                thread.paused_at = now()
+                mut last_words = ""
+                if let Some(last) = thread.last() { last_words = last.answer }
+                if words && !why.is_empty() && why != last_words && !why.starts_with("A meta") && !why.starts_with(unsure) {
+                    if let Some(last) = thread.last() {
+                        mut turn = last
+                        turn.events.push("goal|Pausada")
+                    }
+                } else {
+                    conv.say_goal(thread, run, i18n.tr(why.is_empty() ? "Meta pausada." : why), "Pausada")
+                }
+            },
+        }
+    }
+
+    bool advance_goal(mut self, b: Signals) {
+        guard let Some(current) = self.pursuit else { return false }
+        mut run = current
+        mut thread = self.thread()
+        mut ended = false
+        mut refresh_clock = false
+        over = work.finished(run.id)
+        for note in work.drain(run.id) {
+            kind = note.kind
+            if kind == "post" {
+                mut bubble = blank_turn(run.who, run.model)
+                bubble.answer = note.text
+                bubble.complete = true
+                // Words written before a delivery stay above it.
+                if thread.live {
+                    if let Some(last) = thread.last() {
+                        mut turn = last
+                        if !trim(turn.answer).is_empty() {
+                            turn.complete = true
+                            thread.turns.push(blank_turn(run.who, run.model))
+                        }
+                    }
+                    thread.turns.insert(max(thread.turns.len() - 1, 0), bubble)
+                } else {
+                    thread.turns.push(bubble)
+                }
+                thread.progress.sent += 1
+                run.posts += 1
+                refresh_clock = true
+                self.dirty = true
+            } else if kind == "counted" {
+                thread.progress.sent += 1
+            } else if kind == "plan" {
+                thread.progress.plan = harness.plan_of(js.parse(note.text))
+                refresh_clock = true
+            } else if kind == "provider" {
+                if run.status == CONSULTING { run.status = WORKING }
+                run.who = note.text
+                run.model = note.more
+                if thread.live {
+                    if let Some(last) = thread.last() {
+                        mut turn = last
+                        turn.who = note.text
+                        turn.answered_by = note.more
+                    }
+                } else {
+                    thread.turns.push(blank_turn(note.text, note.more))
+                    thread.live = true
+                }
+                self.dirty = true
+            } else if kind == "status" {
+                next = note.text == "Pensando" ? WORKING : note.text
+                if run.status != next {
+                    run.status = next
+                    self.dirty = true
+                }
+            } else if kind == "text" {
+                if thread.live {
+                    if let Some(last) = thread.last() {
+                        mut turn = last
+                        turn.answer += note.text
+                        self.partial = true
+                    }
+                }
+            } else if kind == "sources" {
+                if thread.live {
+                    if let Some(last) = thread.last() {
+                        mut turn = last
+                        if turn.sources.is_empty() { turn.sources = urls_of(note.text) }
+                    }
+                }
+            } else if kind == "profile" {
+                thread.profile = conv.profile_of(note.text)
+            } else if kind == "note" || kind == "event" {
+                if run.status == CONSULTING { run.status = WORKING }
+                if thread.live {
+                    if let Some(last) = thread.last() {
+                        mut turn = last
+                        if turn.events.len() < 15 {
+                            turn.events.push(note.text)
+                            turn.steps += 1
+                        }
+                        self.dirty = true
+                    }
+                }
+            } else if kind == "consulting" {
+                run.status = CONSULTING
+                self.dirty = true
+            } else if kind == "route" {
+                thread.routing = Some(conv.route_of(note.text))
+            } else if kind == "edit" {
+                self.propose(b, note.text)
+            } else if kind == "failed" {
+                conv.say_goal(thread, run, i18n.tr(note.text), "Pausada")
+                thread.paused_at = now()
+                thread.steer = ""
+                ended = true
+                break
+            } else if kind == "round" {
+                self.close_round(run, note.text)
+                ended = true
+                break
+            }
+        }
+        if over && !ended {
+            thread.paused_at = now()
+            ended = true
+        }
+        if ended || refresh_clock { self.last_time = 0 }
+        b.animate()
+        if !ended { return false }
+        self.halt_goal()
+        self.compact(false)
+        self.save()
+        return true
+    }
+
+    void set_goal(mut self, b: Signals, value: string) {
+        wanted = txt.first_chars(trim(value), 500)
+        self.halt_goal()
+        mut thread = self.thread()
+        if thread.goal != wanted || thread.progress.achieved {
+            thread.started = now_secs()
+            thread.progress = Progress::new()
+            thread.since = thread.turns.len()
+            thread.steer = ""
+        }
+        thread.goal = wanted
+        thread.paused_at = 0
+        if thread.goal.is_empty() { thread.started = 0 }
+        b.animate()
+        self.last_time = 0
+        b.set_i32("goalEdit", 0)
+        self.save()
+        self.clock(b)
+    }
+
+    void toggle_goal(mut self, b: Signals) {
+        mut thread = self.thread()
+        if thread.progress.achieved { return }
+        self.halt_goal()
+        thread.pause_resume(now_secs())
+        if thread.paused_at == 0 {
+            thread.progress.stalled = 0
+            thread.progress.round = max(thread.progress.round, util.bit(thread.turns.len() > thread.since))
+            b.animate()
+        }
+        self.last_time = 0
+        self.clock(b)
+        self.save()
+    }
+
+    void clock(mut self, b: Signals) {
+        thread = self.thread()
+        at = now_secs()
+        if self.last_time == 0 {
+            p = thread.progress
+            b.set_i32("goalH", thread.goal.is_empty() ? 0 : 45)
+            b.set_i32("goalPaused", util.bit(thread.paused_at > 0 && !p.achieved))
+            b.set_i32("goalDone", util.bit(p.achieved))
+            want = goal.wanted(thread.goal)
+            mut mark = ""
+            if p.achieved {
+                mark = i18n.tr("Concluída")
+            } else if want > 0 {
+                mark = "${p.sent}/${want}"
+            } else if !p.plan.is_empty() {
+                mut done = 0
+                for step in p.plan {
+                    if step.1 { done += 1 }
+                }
+                mark = "${done}/${p.plan.len()}"
+            }
+            b.set("goalText", mark.is_empty() ? thread.goal : "${mark} · ${thread.goal}")
+        }
+        if self.last_time != at && !thread.goal.is_empty() {
+            elapsed = thread.elapsed(at)
+            b.set("goalTime", "${elapsed / 60}min ${util.padded(elapsed % 60, 2)}s")
+        }
+        self.last_time = at
+    }
+
+    void show_usage(mut self, b: Signals) {
+        b.set_i32("chatPanel", 7)
+        b.set("workStatus", "Consultando limites…")
+        b.set("workText", "")
+        b.set_i32("limitCount", 0)
+        drop_job(self.usage)
+        none: Vec<string> = []
+        self.usage = work.later("usage", none)
+    }
+
+    void edit_goal(b: Signals) {
+        b.set("goalDraft", self.thread().goal)
+        b.set_i32("goalEdit", 1)
+    }
+
+    void command(mut self, b: Signals, name: string, args: string) {
+        self.menu_slash.hide(b)
+        mut thread = self.thread()
+        thread.draft = ""
+        b.set("chatDraft", "")
+        if name == "compact" {
+            self.compact_request(b)
+        } else if name == "context" || name == "rename" {
+            if name == "rename" && !args.is_empty() {
+                thread.renamed = txt.first_chars(args, 80)
+                self.save()
+            } else {
+                b.set("ctxName", thread.renamed)
+                b.set_i32("ctxEdit", util.bit(name == "rename"))
+                b.set_i32("ctxOpen", 1)
+            }
+        } else if name == "goal" {
+            if args.is_empty() {
+                self.edit_goal(b)
+            } else if txt.contains(["pause", "pausar", "resume", "retomar", "continuar"], args) {
+                want_pause = args == "pause" || args == "pausar"
+                if !thread.goal.is_empty() && want_pause == (thread.paused_at == 0) { self.toggle_goal(b) }
+            } else {
+                self.set_goal(b, txt.contains(["off", "encerrar", "clear"], args) ? "" : args)
+            }
+        } else if name == "usage" {
+            self.show_usage(b)
+        } else if name == "git" || name == "github" {
+            b.set_i32("deskOpen", 10)
+        } else if name == "browser" {
+            if !args.is_empty() {
+                self.navigate(b, browser.destination(args))
+            } else if self.browser.is_none() {
+                self.navigate(b, browser.HOME)
+            } else {
+                self.show_dock(b)
+            }
+            b.animate()
+        } else if name == "code" {
+            self.panel_action(b, 73)
+            b.set("chatDraft", args)
+        }
+    }
+
+    void utilities(mut self, b: Signals, action: int) {
+        self.clock(b)
+        mut thread = self.thread()
+        if action == 91 {
+            self.drop_upload()
+            drop_photo(thread)
+            self.preview(b)
+        } else if action == 92 {
+            self.edit_goal(b)
+        } else if action == 93 {
+            title = trim(b.get("goalDraft"))
+            if !title.is_empty() { self.set_goal(b, title) }
+        } else if action == 94 {
+            self.set_goal(b, "")
+        } else if action == 97 {
+            self.toggle_goal(b)
+        } else if action == 95 {
+            self.show_usage(b)
+        } else if action == 96 {
+            if b.get("chatDraft").is_empty() {
+                b.set("chatDraft", "/")
+                self.menu_slash.skills(b)
+            } else {
+                b.set_i32("tab", 9)
+            }
+        }
+        paths = b.get("chatFiles")
+        if !paths.is_empty() {
+            b.set("chatFiles", "")
+            drop_photo(thread)
+            notice(b, "Preparando imagem…")
+            self.drop_upload()
+            self.upload = work.open()
+            _t = spawn_with((self.upload, paths), upload_worker)
+        }
+        if self.upload != 0 {
+            if let Some(done) = work.take(self.upload) {
+                self.upload = 0
+                match done {
+                    Ok(encoded) => {
+                        thread.photo = Some(photo_of(encoded))
+                        self.preview(b)
+                    },
+                    Err(message) => { notice(b, message) },
+                }
+            } else {
+                b.animate()
+            }
+        }
+        if self.icons != 0 {
+            for note in work.drain(self.icons) {
+                if note.kind == "over" {
+                    self.icons_left -= 1
+                    continue
+                }
+                if let Some(last) = thread.last() {
+                    mut turn = last
+                    n = util.index_of(turn.sources, note.text)
+                    if n >= 0 {
+                        b.set("siteIcon${n}", note.more)
+                        turn.icons.push((note.text, note.more))
+                    }
+                }
+            }
+            if self.icons_left <= 0 {
+                work.close(self.icons)
+                self.icons = 0
+            } else {
+                b.animate()
+            }
+        }
+        if self.usage != 0 {
+            if let Some(done) = work.take(self.usage) {
+                self.usage = 0
+                match done {
+                    Ok(encoded) => {
+                        report = quota.usage_of(encoded)
+                        b.set("workStatus", "Uso dos modelos · última leitura de cada provedor")
+                        count = min(report.len(), PROVIDERS)
+                        b.set_i32("limitCount", count)
+                        if count == 0 { b.set("workStatus", "Nenhum modelo ativo em Provedores › Texto.") }
+                        for i in 0..count {
+                            row = report[i]
+                            b.set("limitIcon${i}", icon(row.provider))
+                            b.set("limitName${i}", i18n.tr(row.provider))
+                            b.set("limitModel${i}", row.model)
+                            b.set("limitDetail${i}", row.detail)
+                            b.set_i32("limitPct${i}", row.remaining)
+                            b.set("limitValue${i}", "${row.remaining}%")
+                        }
+                    },
+                    Err(_) => { b.set("workStatus", "Consulta indisponível.") },
+                }
+            } else {
+                b.animate()
+            }
+        }
+    }
+}
+
+test "copy_markdown_code_preserves_indent" {
+    assert code_only("```python\n  print(1)\n```\nwords\n~~~js\nx();\n~~~") == "  print(1)\n\nx();\n"
+    assert slash("/goal  conte até 3 ") == ("goal", "conte até 3")
+    assert slash("/new") == ("new", "")
+    assert lines_of("a\nb", 62) == 2
+    assert label_width("il") == 10
+}

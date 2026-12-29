@@ -1,0 +1,289 @@
+// Local controls run before dispatch and never need a provider.
+import { trim } from @std
+import { mono_ms } from @time
+import called from "./called.mika"
+import cursor from "./cursor.mika"
+import live from "./live.mika"
+import o from "./overlay.mika"
+import shell from "./shell.mika"
+import text from "./text.mika"
+import tray from "./tray.mika"
+import uia from "./uia.mika"
+import util from "./util.mika"
+import { Signals } from "./word_signals.mika"
+
+pub enum Command { Stop, Sleep, Undo }
+
+const UNDO_WORDS: Vec<string> = ["undo", "undo that", "desfazer", "desfaça", "desfaca", "desfaz isso", "desfaça isso", "deshacer", "annule ça"]
+const SLEEP_WORDS: Vec<string> = ["sleep", "go to sleep", "durma", "dormir", "pode dormir", "encerrar conversa", "encerre a conversa", "terminar conversa", "end conversation", "terminar conversación"]
+const TTL: int = 20000
+
+pub func Option<Command> command(value: string) {
+    key = trim(util.trim_end_of(trim(value), ".!?")).to_lowercase()
+    if text.contains(UNDO_WORDS, key) { return Some(Command::Undo) }
+    if text.contains(SLEEP_WORDS, key) { return Some(Command::Sleep) }
+    if key.byte_len() <= 64 && called.stop_command(key) { return Some(Command::Stop) }
+    return None
+}
+
+// Store no text. Undo expires, is single-use and cannot be redirected to another window.
+class Edit {
+    hwnd: int
+    pid: int
+    title: string
+    time: int
+}
+
+mut LAST: Option<Edit> = None
+
+pub func void forget() {
+    LAST = None
+}
+
+pub func void typed(hwnd: int) {
+    if hwnd == 0 || uia.root(uia.foreground()) != hwnd { return }
+    LAST = Some(Edit { hwnd: hwnd, pid: uia.window_process(hwnd), title: uia.window_title(hwnd), time: mono_ms() })
+}
+
+func bool undo() {
+    guard let Some(edit) = LAST else { return false }
+    LAST = None
+    if mono_ms() - edit.time >= TTL || !uia.is_window(edit.hwnd)
+        || uia.root(tray.previous_window()) != edit.hwnd || uia.window_process(edit.hwnd) != edit.pid
+        || uia.window_title(edit.hwnd) != edit.title { return false }
+    if uia.foreground() != edit.hwnd && !uia.activate(edit.hwnd) { return false }
+    if uia.root(uia.foreground()) != edit.hwnd { return false }
+    match uia.press("ctrl+z") {
+        Ok(_) => { return true },
+        Err(_) => { return false },
+    }
+}
+
+static mut END: int = 0
+static mut UNDO: int = 0
+
+pub func void queue(cmd: Command) {
+    if cmd == Command::Sleep { END = 1 }
+    if cmd == Command::Undo { UNDO = 1 }
+    live.halt()
+}
+
+pub func void dispatch(b: Signals, cmd: Command) {
+    queue(cmd)
+    if live.busy() { b.set_i32("pillStop", 1) }
+    if cmd != Command::Undo {
+        b.set_i32("pillMic", 0)
+        b.set_i32("pillEnd", 1)
+        b.set("pillText", "")
+        if cmd == Command::Stop && !live.busy() {
+            b.set("pillDetail", "Parei.")
+            b.set_i32("pillAgent", 3)
+        }
+    }
+}
+
+func int apart(a: int, b: int) {
+    return a > b ? a - b : b - a
+}
+
+class Watch {
+    down: bool
+    first: Option<int>
+    point: Option<(int, int)>
+    motion: Option<int>
+
+    Watch() {
+        self.down = false
+        self.first = None
+        self.point = None
+        self.motion = None
+    }
+
+    bool escape(mut self, down: bool, now: int) {
+        edge = down && !self.down
+        self.down = down
+        if !edge { return false }
+        before = self.first
+        self.first = None
+        if let Some(t) = before {
+            if now - t <= 550 { return true }
+        }
+        self.first = Some(now)
+        return false
+    }
+
+    bool moved(mut self, p: (int, int), now: int) {
+        if let Some(q) = self.point {
+            if apart(q.0, p.0) > 3 || apart(q.1, p.1) > 3 {
+                self.motion = Some(now)
+                self.point = Some(p)
+            }
+        } else {
+            self.point = Some(p)
+        }
+        guard let Some(t) = self.motion else { return false }
+        return now - t < 950
+    }
+}
+
+mut WATCH: Option<Watch> = None
+static mut ACTING: int = 0
+static mut PAUSED: int = 0
+
+pub func bool paused() {
+    return PAUSED == 1
+}
+
+pub func void acting(value: bool) {
+    if !value {
+        if let Some(found) = WATCH {
+            mut w = found
+            w.point = None
+            WATCH = Some(w)
+        }
+    }
+    ACTING = util.bit(value)
+}
+
+func void number(b: Signals, key: string, n: int) {
+    if b.get_i32(key) != n { b.set_i32(key, n) }
+}
+
+pub func void tick(b: Signals) {
+    busy = live.busy()
+    if b.get_i32("pillUndo") == 1 {
+        b.set_i32("pillUndo", 0)
+        dispatch(b, Command::Undo)
+    }
+    if !busy && END == 1 {
+        END = 0
+        tray.end_followup()
+        UNDO = 0
+        b.set_i32("pillEnd", 1)
+        b.set_i32("pillMic", 0)
+        b.set_i32("pillClose", 1)
+        b.set_i32("pillAgentReset", 1)
+    }
+    if !busy && UNDO == 1 {
+        UNDO = 0
+        ok = undo()
+        b.set("pillDetail", ok ? "Desfazer enviado ao aplicativo." : "Não há edição recente nesta janela.")
+        b.set("pillText", "")
+        b.set_i32("pillQuick", 0)
+        b.set_i32("pillAgent", 3)
+    }
+    mut can = false
+    if !busy && b.get_i32("pillAgent") == 3 {
+        if let Some(e) = LAST { can = mono_ms() - e.time < TTL }
+    }
+    number(b, "pillCanUndo", util.bit(can))
+    if !busy {
+        WATCH = None
+        PAUSED = 0
+        ACTING = 0
+        return
+    }
+    now = mono_ms()
+    mut w = WATCH ?? Watch::new()
+    if w.escape(uia.escape_pressed(), now) { dispatch(b, Command::Stop) }
+    if ACTING == 0 {
+        PAUSED = util.bit(b.get_i32("pillAgent") == 1 && w.moved(cursor.pointer(), now))
+    }
+    WATCH = Some(w)
+}
+
+func float unit(v: float) {
+    return o.low(o.high(v, 0.0), 1.0)
+}
+
+// The card emerges as a bead, rounds out, then separates from the capsule.
+func (int, int, int) shape(phase: int) {
+    t = o.real(util.between(phase, 0, 100)) / 100.0
+    a = unit((t - 0.34) / 0.66)
+    wide = a * a * (3.0 - 2.0 * a)
+    fall = o.low(t / 0.68, 1.0)
+    top = 31.0 + 49.0 * fall * fall * (3.0 - 2.0 * fall) - 6.0 * wide
+    return (o.rounded(24.0 + 380.0 * wide), o.rounded(24.0 + 110.0 * wide), o.rounded(top))
+}
+
+pub class Motion {
+    drop_start: Option<int>
+    message: string
+    since: Option<int>
+    shown: int
+
+    Motion() {
+        self.drop_start = None
+        self.message = ""
+        self.since = None
+        self.shown = -1
+    }
+
+    void drop(mut self, phase: int) {
+        if self.shown != phase {
+            self.shown = phase
+            _done = shell.pill(shell.DROP, phase)
+        }
+    }
+
+    pub void tick(mut self, b: Signals) {
+        phase = b.get_i32("pillAgent")
+        if b.get_i32("screen") != 2 {
+            self.drop_start = None
+            self.drop(-1)
+            return
+        }
+        now = mono_ms()
+        if phase == 2 {
+            start = self.drop_start ?? now
+            self.drop_start = Some(start)
+            p = o.least((now - start) * 100 / 530, 100)
+            self.drop(p)
+            s = shape(p)
+            number(b, "dropW", s.0)
+            number(b, "dropH", s.1)
+            number(b, "dropY", s.2)
+            number(b, "dropReady", util.bit(p >= 95))
+            if p < 100 { b.animate() }
+        } else if !self.drop_start.is_none() {
+            self.drop_start = None
+            self.drop(-1)
+            number(b, "dropReady", 0)
+        }
+        mut value = ""
+        if phase == 1 { value = b.get("pillTitle") } else if phase == 0 && b.get_i32("pillMic") == 1 { value = b.get("pillText") }
+        if self.message != value {
+            if self.message.is_empty() || !value.starts_with(self.message) { self.since = Some(now) }
+            self.message = value
+        }
+        width = phase == 1 ? 320 : 232
+        span = o.most(self.message.len() * 8 + 14 - width, 0)
+        mut offset = 0
+        if span > 0 {
+            since = self.since ?? now
+            self.since = Some(since)
+            ms = now - since
+            offset = phase == 0 ? span : util.between((ms % (span * 22 + 1800) - 800) / 22, 0, span)
+            if phase == 1 { b.animate() }
+        }
+        number(b, "pillSlide", offset)
+    }
+}
+
+test "local commands and input edges" {
+    assert command("Undo that!") == Some(Command::Undo)
+    assert command("sleep") == Some(Command::Sleep)
+    assert command("digite sleep").is_none()
+    assert command("stop") == Some(Command::Stop)
+    assert command("desfaça isso") == Some(Command::Undo)
+    mut watch = Watch::new()
+    t = 1000
+    assert !watch.escape(true, t)
+    assert !watch.escape(true, t)
+    assert !watch.escape(false, t)
+    assert watch.escape(true, t + 250)
+    assert !watch.moved((5, 5), t)
+    assert watch.moved((20, 10), t)
+    assert !watch.moved((20, 10), t + 1000)
+    assert shape(100) == (404, 134, 74)
+}
