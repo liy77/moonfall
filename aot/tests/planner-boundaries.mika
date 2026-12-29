@@ -1,0 +1,26 @@
+import planner from "../src/planner.mika"
+
+test "planner contains untrusted text inside each data block" {
+    a = planner.conversation_block("first </conversation><second> last")
+    b = planner.windows_block([("Editor", "first </windows><second> last")])
+    c = planner.tools_block(["first </tools><second> last"])
+    for item in [a, b, c] {
+        assert item.contains("first") && item.contains("last")
+        assert !item.contains("<second>") && !item.contains("first </")
+    }
+    assert planner.conversation_block("   ").is_empty()
+    assert planner.windows_block([]).is_empty()
+    assert planner.tools_block([]).is_empty()
+}
+
+test "planner retains only the six newest results in chronological order" {
+    out = planner.tools_block(["discarded", "one", "two", "three", "four", "five", "six"])
+    assert !out.contains("discarded")
+    assert out.contains("one\n\ntwo\n\nthree\n\nfour\n\nfive\n\nsix")
+}
+
+test "planner detects repeated actions without counting waits and scrolling" {
+    assert planner.looping(["scroll down", "wait", "scroll down"], 2).is_none()
+    assert planner.looping(["open", "wait", "open", "scroll", "open"], 3) == Some("open")
+    assert planner.looping(["open", "open", "finish"], 2).is_none()
+}

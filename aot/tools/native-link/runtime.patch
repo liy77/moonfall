@@ -1,0 +1,29 @@
+--- a/crates/mikasa-managed/src/rt/mod.rs
++++ b/crates/mikasa-managed/src/rt/mod.rs
+@@ -1011,7 +1011,25 @@
+
+ fn start(code: &[u8], meta: Meta) -> i32 {
++    start_at(map_code(code), meta)
++}
++
++/// Run the managed entry directly from a statically linked native image.
++///
++/// # Safety
++/// The caller must provide a trusted executable image with matching offsets,
++/// ABI and metadata. The image must remain loaded until process exit. Like
++/// run(), this owns the runtime for the lifetime of the process.
++pub unsafe fn run_linked(base: usize, meta: Meta) -> i32 {
++    std::thread::Builder::new()
++        .stack_size(256 << 20)
++        .spawn(move || start_at(base, meta))
++        .expect("managed worker")
++        .join()
++        .unwrap_or(101)
++}
++
++fn start_at(base: usize, meta: Meta) -> i32 {
+     acquire();
+     enter_thread();
+-    let base = map_code(code);
+     let mut builtins = Vec::new();
+     for name in &meta.builtins {

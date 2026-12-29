@@ -1,0 +1,23 @@
+# Native MoonFall linker for Windows x64
+
+This tool calls Mikasa's managed compiler, writes its x64 functions to a COFF text section and puts the metadata in read-only data. MSVC links them with the runtime archive. The app enters the linked functions through the runtime context. It does not reopen its own executable to extract code.
+
+Use PowerShell 7, Rust with the x64 MSVC target, Visual Studio C++ tools and the Windows SDK. The development checkout expects MoonFall and Projects/mikasa-aot under the same parent directory. The latter must include the managed crate, its standard libraries and the run_linked runtime entry. The local checkout already includes that entry. runtime.patch records the change for a matching checkout missing it.
+
+From MoonFall, run the following after building the renderer with aot/tools/build.ps1.
+
+```powershell
+./aot/tools/native-link/build.ps1 -Debug -Probe
+```
+
+The probe compiles and runs the module suites, checks failure exits for contracts, checks a standalone executable without source, then opens the real UI hidden under a separate application data directory for five ticks and checks its live signals. Keep the compiler, runtime archive and Windows import library together when building. The application still needs mui_host.dll, gecko.js and the ui folder.
+
+To package a release using the same linker with the existing packaging script, run the following in a fresh PowerShell session.
+
+```powershell
+./aot/tools/native-link/build.ps1
+$env:MIKASA_MANAGED = (Resolve-Path dist/managed-check/target/release/moonfall-link.exe).Path
+./aot/tools/build.ps1
+```
+
+The default packaging path remains available while the full application is being ported. The renderer is a separate native DLL. Building a GUI executable does not establish feature parity with the desktop host.
