@@ -5,7 +5,7 @@ pub fn app_version() -> String {
 }
 
 pub fn default_model() -> String {
-    "auto-smart".to_string()
+    "default".to_string()
 }
 
 pub fn default_mode() -> String {

@@ -1,18 +1,18 @@
-// MoonFall — vibrancy sidebar, custom titlebar, no background art.
-// Pattern from remote-control.macos.mui + mocida vibrancy/glass examples.
-// background MUST be #00000000 or Liquid Glass / vibrancy dies.
+// MoonFall — native window controls and a vibrancy sidebar.
+// Native glass uses the best available window backdrop on each platform.
+// Leave the window and root backgrounds transparent to reveal the material.
 
 App() {
   name: "MoonFall"
   id: "ai.moonfall.app"
   width: 380
-  height: 580
+  height: 480
   minWidth: 340
-  minHeight: 520
+  minHeight: 460
   background: #00000000
-  backdrop: "vibrancy-sidebar"
-  titlebar: "custom"
+  backdrop: "glass"
   msaa: 4
+  aa: "ssaa2x"
   renderQuality: "high"
   mainContent: MoonFallRoot
   host: "."
@@ -22,7 +22,7 @@ view MoonFallRoot() {
   mut page = signal("welcome")
   mut logged_in = signal(false)
   mut email = signal("")
-  mut model = signal("auto-smart")
+  mut model = signal("default")
   mut mode = signal("dry-run")
   mut status = signal("")
   mut prompt = signal("")
@@ -49,7 +49,9 @@ view MoonFallRoot() {
   mut pick_provider_trigger = signal(0)
   mut switch_account_trigger = signal(0)
   mut cycle_model_trigger = signal(0)
-  mut models_label = signal("auto-smart")
+  mut cycle_mic_trigger = signal(0)
+  mut mic_label = signal("Procurando microfones…")
+  mut models_label = signal("default")
   mut brain_status = signal("brain…")
   mut setup_step = signal("1")
   mut api_key = signal("")
@@ -63,7 +65,6 @@ view MoonFallRoot() {
     width: Window.width,
     height: Window.height,
     background: #00000000,
-    paddingTop: 36,
     onKeyInput: { |event|
       if event.key == "Escape" {
         ink_visible = false
@@ -133,7 +134,9 @@ view MoonFallRoot() {
         cycle_model_trigger: cycle_model_trigger,
         save_key_trigger: save_key_trigger,
         login_trigger: login_trigger,
-        restart_brain_trigger: restart_brain_trigger
+        restart_brain_trigger: restart_brain_trigger,
+        cycle_mic_trigger: cycle_mic_trigger,
+        mic_label: mic_label
       )
     } else {
       MainShell(
@@ -232,17 +235,17 @@ view SetupAccounts(page, provider, pick_provider_trigger, status, setup_step, ac
         Stack(orientation: horizontal, align: center, gap: 12, height: 44, padding: 6) {
           Image("mocida://provider-openai.png", width: 22, height: 22, fillMode: fit, antialiasing: true)
           Text("OpenAI", size: 15, color: #F5F5F7, weight: bold, fontFamily: "Source Sans 3")
-          Button("Usar", width: 72, height: 30, radius: 15, background: #48484A, textColor: #F5F5F7, fontFamily: "Source Sans 3", cursor: pointer, onClick: { provider = "openai"; pick_provider_trigger = pick_provider_trigger + 1 })
+          Button("Em breve", width: 72, height: 30, radius: 15, background: #48484A, textColor: #F5F5F7, fontFamily: "Source Sans 3", enabled: false)
         }
         Stack(orientation: horizontal, align: center, gap: 12, height: 44, padding: 6) {
           Image("mocida://provider-anthropic.png", width: 22, height: 22, fillMode: fit, antialiasing: true)
           Text("Anthropic", size: 15, color: #F5F5F7, weight: bold, fontFamily: "Source Sans 3")
-          Button("Usar", width: 72, height: 30, radius: 15, background: #48484A, textColor: #F5F5F7, fontFamily: "Source Sans 3", cursor: pointer, onClick: { provider = "anthropic"; pick_provider_trigger = pick_provider_trigger + 1 })
+          Button("Em breve", width: 72, height: 30, radius: 15, background: #48484A, textColor: #F5F5F7, fontFamily: "Source Sans 3", enabled: false)
         }
         Stack(orientation: horizontal, align: center, gap: 12, height: 44, padding: 6) {
           Image("mocida://provider-openrouter.png", width: 22, height: 22, fillMode: fit, antialiasing: true)
           Text("OpenRouter", size: 15, color: #F5F5F7, weight: bold, fontFamily: "Source Sans 3")
-          Button("Usar", width: 72, height: 30, radius: 15, background: #48484A, textColor: #F5F5F7, fontFamily: "Source Sans 3", cursor: pointer, onClick: { provider = "openrouter"; pick_provider_trigger = pick_provider_trigger + 1 })
+          Button("Em breve", width: 72, height: 30, radius: 15, background: #48484A, textColor: #F5F5F7, fontFamily: "Source Sans 3", enabled: false)
         }
       }
     }
@@ -508,7 +511,7 @@ view SetupReady(finish_setup_trigger, hide_trigger, status, setup_step) {
   }
 }
 
-view SettingsPane(page, provider, models_label, account_label, accounts_line, api_key, status, pick_provider_trigger, switch_account_trigger, cycle_model_trigger, save_key_trigger, login_trigger, restart_brain_trigger) {
+view SettingsPane(page, provider, models_label, account_label, accounts_line, api_key, status, pick_provider_trigger, switch_account_trigger, cycle_model_trigger, save_key_trigger, login_trigger, restart_brain_trigger, cycle_mic_trigger, mic_label) {
   Stack(
     orientation: vertical,
     align: stretch,
@@ -522,98 +525,39 @@ view SettingsPane(page, provider, models_label, account_label, accounts_line, ap
       MouseArea(width: 32, height: 32, background: #FFFFFF12, hoverBackground: #FFFFFF20, radius: 16, cursor: pointer, onClick: { page = "main" }) {
         Image("mocida://ui-back.png", width: 16, height: 16, fillMode: fit, antialiasing: true, anchor: center)
       }
-      Text("Configurações", size: 17, color: #F5F5F7, weight: bold, fontFamily: "SF Pro Text")
+      Text("Configurações", size: 17, color: #F5F5F7, weight: bold, fontFamily: "Source Sans 3")
     }
 
     Rectangle(width: Window.width - 36, height: 64, background: #FFFFFF10, radius: 14, padding: 12) {
       Stack(orientation: horizontal, align: center, gap: 12, width: Window.width - 60, height: 40) {
         Image("mocida://ui-set-person.png", width: 28, height: 28, fillMode: fit, antialiasing: true)
         Stack(orientation: vertical, gap: 2, width: Window.width - 168, justify: center) {
-          Text("CONTA", size: 10, color: #98989D, weight: bold, fontFamily: "SF Pro Text")
-          Text(account_label, size: 13, color: #F5F5F7, weight: bold, fontFamily: "SF Pro Text", width: Window.width - 168, wrap: ellipsis)
+          Text("CONTA", size: 10, color: #98989D, weight: bold, fontFamily: "Source Sans 3")
+          Text(account_label, size: 13, color: #F5F5F7, weight: bold, fontFamily: "Source Sans 3", width: Window.width - 168, wrap: ellipsis)
         }
         MouseArea(width: 88, height: 32, background: #FFFFFF14, hoverBackground: #FFFFFF22, radius: 16, cursor: pointer, onClick: { switch_account_trigger = switch_account_trigger + 1 }) {
           Stack(orientation: horizontal, align: center, justify: center, gap: 6, width: 88, height: 32, anchor: center) {
             Image("mocida://ui-set-swap.png", width: 13, height: 13, fillMode: fit, antialiasing: true)
-            Text("Trocar", size: 12, color: #EBEBF5, weight: bold, fontFamily: "SF Pro Text")
+            Text("Trocar", size: 12, color: #EBEBF5, weight: bold, fontFamily: "Source Sans 3")
           }
         }
       }
     }
 
-    Rectangle(width: Window.width - 36, height: 118, background: #FFFFFF10, radius: 14, padding: 12) {
-      Stack(orientation: vertical, gap: 8, width: Window.width - 60) {
-        Text("PROVEDOR", size: 10, color: #98989D, weight: bold, fontFamily: "SF Pro Text")
-        Stack(orientation: horizontal, gap: 8, height: 36) {
-          if provider == "cursor" {
-            MouseArea(width: 158, height: 34, background: #0A84FF, hoverBackground: #409CFF, radius: 10, cursor: pointer, onClick: { provider = "cursor"; pick_provider_trigger = pick_provider_trigger + 1 }) {
-              Stack(orientation: horizontal, align: center, justify: center, gap: 8, width: 158, height: 34, anchor: center) {
-                Image("mocida://provider-cursor.png", width: 18, height: 18, fillMode: fit, antialiasing: true)
-                Text("Cursor", size: 13, color: #FFFFFF, weight: bold, fontFamily: "SF Pro Text")
-              }
-            }
-          } else {
-            MouseArea(width: 158, height: 34, background: #FFFFFF12, hoverBackground: #FFFFFF1C, radius: 10, cursor: pointer, onClick: { provider = "cursor"; pick_provider_trigger = pick_provider_trigger + 1 }) {
-              Stack(orientation: horizontal, align: center, justify: center, gap: 8, width: 158, height: 34, anchor: center) {
-                Image("mocida://provider-cursor.png", width: 18, height: 18, fillMode: fit, antialiasing: true)
-                Text("Cursor", size: 13, color: #EBEBF5, fontFamily: "SF Pro Text")
-              }
-            }
-          }
-          if provider == "openai" {
-            MouseArea(width: 158, height: 34, background: #0A84FF, hoverBackground: #409CFF, radius: 10, cursor: pointer, onClick: { provider = "openai"; pick_provider_trigger = pick_provider_trigger + 1 }) {
-              Stack(orientation: horizontal, align: center, justify: center, gap: 8, width: 158, height: 34, anchor: center) {
-                Image("mocida://provider-openai.png", width: 18, height: 18, fillMode: fit, antialiasing: true)
-                Text("OpenAI", size: 13, color: #FFFFFF, weight: bold, fontFamily: "SF Pro Text")
-              }
-            }
-          } else {
-            MouseArea(width: 158, height: 34, background: #FFFFFF12, hoverBackground: #FFFFFF1C, radius: 10, cursor: pointer, onClick: { provider = "openai"; pick_provider_trigger = pick_provider_trigger + 1 }) {
-              Stack(orientation: horizontal, align: center, justify: center, gap: 8, width: 158, height: 34, anchor: center) {
-                Image("mocida://provider-openai.png", width: 18, height: 18, fillMode: fit, antialiasing: true)
-                Text("OpenAI", size: 13, color: #EBEBF5, fontFamily: "SF Pro Text")
-              }
-            }
-          }
-        }
-        Stack(orientation: horizontal, gap: 8, height: 36) {
-          if provider == "anthropic" {
-            MouseArea(width: 158, height: 34, background: #0A84FF, hoverBackground: #409CFF, radius: 10, cursor: pointer, onClick: { provider = "anthropic"; pick_provider_trigger = pick_provider_trigger + 1 }) {
-              Stack(orientation: horizontal, align: center, justify: center, gap: 8, width: 158, height: 34, anchor: center) {
-                Image("mocida://provider-anthropic.png", width: 18, height: 18, fillMode: fit, antialiasing: true)
-                Text("Anthropic", size: 13, color: #FFFFFF, weight: bold, fontFamily: "SF Pro Text")
-              }
-            }
-          } else {
-            MouseArea(width: 158, height: 34, background: #FFFFFF12, hoverBackground: #FFFFFF1C, radius: 10, cursor: pointer, onClick: { provider = "anthropic"; pick_provider_trigger = pick_provider_trigger + 1 }) {
-              Stack(orientation: horizontal, align: center, justify: center, gap: 8, width: 158, height: 34, anchor: center) {
-                Image("mocida://provider-anthropic.png", width: 18, height: 18, fillMode: fit, antialiasing: true)
-                Text("Anthropic", size: 13, color: #EBEBF5, fontFamily: "SF Pro Text")
-              }
-            }
-          }
-          if provider == "openrouter" {
-            MouseArea(width: 158, height: 34, background: #0A84FF, hoverBackground: #409CFF, radius: 10, cursor: pointer, onClick: { provider = "openrouter"; pick_provider_trigger = pick_provider_trigger + 1 }) {
-              Stack(orientation: horizontal, align: center, justify: center, gap: 8, width: 158, height: 34, anchor: center) {
-                Image("mocida://provider-openrouter.png", width: 18, height: 18, fillMode: fit, antialiasing: true)
-                Text("Router", size: 13, color: #FFFFFF, weight: bold, fontFamily: "SF Pro Text")
-              }
-            }
-          } else {
-            MouseArea(width: 158, height: 34, background: #FFFFFF12, hoverBackground: #FFFFFF1C, radius: 10, cursor: pointer, onClick: { provider = "openrouter"; pick_provider_trigger = pick_provider_trigger + 1 }) {
-              Stack(orientation: horizontal, align: center, justify: center, gap: 8, width: 158, height: 34, anchor: center) {
-                Image("mocida://provider-openrouter.png", width: 18, height: 18, fillMode: fit, antialiasing: true)
-                Text("Router", size: 13, color: #EBEBF5, fontFamily: "SF Pro Text")
-              }
-            }
+    Rectangle(width: Window.width - 36, height: 64, background: #FFFFFF10, radius: 14, padding: 12) {
+      Stack(orientation: vertical, gap: 5, width: Window.width - 60) {
+        Text("MICROFONE", size: 10, color: #98989D, weight: bold, fontFamily: "Source Sans 3")
+        Stack(orientation: horizontal, align: center, gap: 10, width: Window.width - 60, height: 24) {
+          Text(mic_label, size: 12, color: #F5F5F7, weight: bold, fontFamily: "Source Sans 3", width: Window.width - 150, wrap: ellipsis)
+          MouseArea(width: 72, height: 24, background: #FFFFFF14, hoverBackground: #FFFFFF22, radius: 8, cursor: pointer, onClick: { cycle_mic_trigger = cycle_mic_trigger + 1 }) {
+            Text("Trocar", size: 12, color: #EBEBF5, weight: bold, fontFamily: "Source Sans 3", anchor: center)
           }
         }
       }
     }
-
     Rectangle(width: Window.width - 36, height: 118, background: #FFFFFF10, radius: 14, padding: 12) {
       Stack(orientation: vertical, gap: 8, width: Window.width - 60) {
-        Text("CHAVE", size: 10, color: #98989D, weight: bold, fontFamily: "SF Pro Text")
+        Text("CHAVE", size: 10, color: #98989D, weight: bold, fontFamily: "Source Sans 3")
         Input(
           value: api_key,
           placeholder: "colar API key…",
@@ -623,20 +567,20 @@ view SettingsPane(page, provider, models_label, account_label, accounts_line, ap
           radius: 10,
           padding: 10,
           height: 34,
-          fontFamily: "SF Pro Text",
+          fontFamily: "Source Sans 3",
           onChange: { |v| api_key = v }
         )
         Stack(orientation: horizontal, gap: 8, height: 36) {
           MouseArea(width: 158, height: 34, background: #0A84FF, hoverBackground: #409CFF, radius: 10, cursor: pointer, onClick: { save_key_trigger = save_key_trigger + 1 }) {
             Stack(orientation: horizontal, align: center, justify: center, gap: 7, width: 158, height: 34, anchor: center) {
               Image("mocida://ui-set-key-dark.png", width: 15, height: 15, fillMode: fit, antialiasing: true)
-              Text("Salvar", size: 13, color: #FFFFFF, weight: bold, fontFamily: "SF Pro Text")
+              Text("Salvar", size: 13, color: #FFFFFF, weight: bold, fontFamily: "Source Sans 3")
             }
           }
           MouseArea(width: 158, height: 34, background: #FFFFFF14, hoverBackground: #FFFFFF22, radius: 10, cursor: pointer, onClick: { provider = "cursor"; login_trigger = login_trigger + 1 }) {
             Stack(orientation: horizontal, align: center, justify: center, gap: 7, width: 158, height: 34, anchor: center) {
               Image("mocida://ui-set-login.png", width: 15, height: 15, fillMode: fit, antialiasing: true)
-              Text("Login Cursor", size: 13, color: #EBEBF5, fontFamily: "SF Pro Text")
+              Text("Login Cursor", size: 13, color: #EBEBF5, fontFamily: "Source Sans 3")
             }
           }
         }
@@ -647,27 +591,27 @@ view SettingsPane(page, provider, models_label, account_label, accounts_line, ap
       Stack(orientation: vertical, gap: 10, width: Window.width - 60) {
         Stack(orientation: horizontal, align: center, gap: 8, height: 28) {
           Image("mocida://ui-set-spark.png", width: 16, height: 16, fillMode: fit, antialiasing: true)
-          Text("MODELO", size: 10, color: #98989D, weight: bold, fontFamily: "SF Pro Text")
-          Text(models_label, size: 14, color: #F5F5F7, weight: bold, fontFamily: "SF Pro Text", width: Window.width - 140, wrap: ellipsis)
+          Text("MODELO", size: 10, color: #98989D, weight: bold, fontFamily: "Source Sans 3")
+          Text(models_label, size: 14, color: #F5F5F7, weight: bold, fontFamily: "Source Sans 3", width: Window.width - 140, wrap: ellipsis)
         }
         Stack(orientation: horizontal, gap: 8, height: 36) {
           MouseArea(width: 158, height: 34, background: #FFFFFF14, hoverBackground: #FFFFFF22, radius: 10, cursor: pointer, onClick: { cycle_model_trigger = cycle_model_trigger + 1 }) {
             Stack(orientation: horizontal, align: center, justify: center, gap: 7, width: 158, height: 34, anchor: center) {
               Image("mocida://ui-set-spark.png", width: 15, height: 15, fillMode: fit, antialiasing: true)
-              Text("Próximo", size: 13, color: #EBEBF5, fontFamily: "SF Pro Text")
+              Text("Próximo", size: 13, color: #EBEBF5, fontFamily: "Source Sans 3")
             }
           }
           MouseArea(width: 158, height: 34, background: #FFFFFF14, hoverBackground: #FFFFFF22, radius: 10, cursor: pointer, onClick: { restart_brain_trigger = restart_brain_trigger + 1 }) {
             Stack(orientation: horizontal, align: center, justify: center, gap: 7, width: 158, height: 34, anchor: center) {
               Image("mocida://ui-set-refresh.png", width: 15, height: 15, fillMode: fit, antialiasing: true)
-              Text("Reiniciar brain", size: 13, color: #EBEBF5, fontFamily: "SF Pro Text")
+              Text("Reiniciar brain", size: 13, color: #EBEBF5, fontFamily: "Source Sans 3")
             }
           }
         }
       }
     }
 
-    Text(status, size: 11, color: #98989D, fontFamily: "SF Pro Text", width: Window.width - 36, wrap: ellipsis, marginTop: 2)
+    Text(status, size: 11, color: #98989D, fontFamily: "Source Sans 3", width: Window.width - 36, wrap: ellipsis, marginTop: 2)
   }
 }
 
@@ -684,8 +628,8 @@ view MainShell(mode, status, prompt, log_line, models_label, send_trigger, resta
     Stack(orientation: horizontal, align: center, gap: 10, width: Window.width - 32, height: 40) {
       Image("mocida://icon.png", width: 28, height: 28, fillMode: fit, radius: 7, antialiasing: true)
       Stack(orientation: vertical, gap: 1, width: Window.width - 100, justify: center) {
-        Text("MoonFall", size: 15, color: #F5F5F7, weight: bold, fontFamily: "SF Pro Text")
-        Text(status, size: 11, color: #98989D, fontFamily: "SF Pro Text", width: Window.width - 100, wrap: ellipsis)
+        Text("MoonFall", size: 17, color: #F5F5F7, weight: bold, fontFamily: "Source Sans 3")
+        Text(status, size: 11, color: #98989D, fontFamily: "Source Sans 3", width: Window.width - 100, wrap: ellipsis)
       }
       MouseArea(width: 32, height: 32, background: #FFFFFF12, hoverBackground: #FFFFFF20, radius: 16, cursor: pointer, onClick: { page = "settings" }) {
         Image("mocida://ui-gear.png", width: 16, height: 16, fillMode: fit, antialiasing: true, anchor: center)
@@ -693,21 +637,21 @@ view MainShell(mode, status, prompt, log_line, models_label, send_trigger, resta
     }
 
     Stack(orientation: horizontal, align: center, gap: 8, width: Window.width - 32, height: 22, marginTop: 6) {
-      Text(brain_status, size: 11, color: #98989D, fontFamily: "SF Pro Text", width: Window.width - 100, wrap: ellipsis)
+      Text(brain_status, size: 11, color: #98989D, fontFamily: "Source Sans 3", width: Window.width - 100, wrap: ellipsis)
       MouseArea(width: 52, height: 22, background: #00000000, cursor: pointer, onClick: { restart_brain_trigger = restart_brain_trigger + 1 }) {
-        Text("Retry", size: 11, color: #0A84FF, weight: bold, fontFamily: "SF Pro Text", anchor: center)
+        Text("Reiniciar", size: 11, color: #68B5FF, weight: bold, fontFamily: "Source Sans 3", anchor: center)
       }
     }
 
     // SwiftUI-style ask row
-    Rectangle(width: Window.width - 32, height: 48, background: #FFFFFF12, radius: 14, padding: 8, marginTop: 14) {
+    Rectangle(width: Window.width - 32, height: 48, background: #FFFFFF18, radius: 14, padding: 8, marginTop: 10) {
       Stack(orientation: horizontal, align: center, gap: 8, width: Window.width - 48, height: 32) {
         if talking {
-          MouseArea(width: 32, height: 32, background: #FA6B38, hoverBackground: #FF8455, radius: 16, cursor: pointer, onClick: { talk_trigger = talk_trigger + 1; talking = false; status = "Pronto" }) {
+          MouseArea(width: 32, height: 32, background: #E45555, hoverBackground: #F06D6D, radius: 16, cursor: pointer, onClick: { talk_trigger = talk_trigger + 1; talking = false; status = "Pronto" }) {
             Image("mocida://ui-mic-dark.png", width: 15, height: 15, fillMode: fit, antialiasing: true, anchor: center)
           }
         } else {
-          MouseArea(width: 32, height: 32, background: #FA6B38, hoverBackground: #FF8455, radius: 16, cursor: pointer, onClick: { talk_trigger = talk_trigger + 1; talking = true; status = "Ouvindo… solte ^Space" }) {
+          MouseArea(width: 32, height: 32, background: #0A84FF, hoverBackground: #409CFF, radius: 16, cursor: pointer, onClick: { talk_trigger = talk_trigger + 1; talking = true; status = "Ouvindo em português…" }) {
             Image("mocida://ui-mic-dark.png", width: 15, height: 15, fillMode: fit, antialiasing: true, anchor: center)
           }
         }
@@ -720,7 +664,7 @@ view MainShell(mode, status, prompt, log_line, models_label, send_trigger, resta
           radius: 8,
           padding: 4,
           width: Window.width - 140,
-          fontFamily: "SF Pro Text",
+          fontFamily: "Source Sans 3",
           onChange: { |v| prompt = v }
         )
         MouseArea(width: 32, height: 32, background: #FFFFFF14, hoverBackground: #FFFFFF22, radius: 16, cursor: pointer, onClick: { send_trigger = send_trigger + 1 }) {
@@ -729,29 +673,23 @@ view MainShell(mode, status, prompt, log_line, models_label, send_trigger, resta
       }
     }
 
-    Stack(orientation: horizontal, align: center, gap: 6, marginTop: 10, width: Window.width - 32, height: 20) {
-      Text("Segure", size: 11, color: #98989D, fontFamily: "SF Pro Text")
-      Rectangle(width: 54, height: 18, background: #FFFFFF12, radius: 5, padding: 2) {
-        Text("⌃Space", size: 10, color: #EBEBF5, weight: bold, fontFamily: "SF Pro Text", align: center, anchor: center)
-      }
-      Text("para falar de qualquer app", size: 11, color: #98989D, fontFamily: "SF Pro Text")
-    }
+    Text("Toque no microfone para começar ou parar", size: 11, color: #A5A5AD, fontFamily: "Source Sans 3", marginTop: 8)
 
-    Text("MODO", size: 10, color: #98989D, weight: bold, fontFamily: "SF Pro Text", marginTop: 16)
+    Text("MODO", size: 10, color: #A5A5AD, weight: bold, fontFamily: "Source Sans 3", marginTop: 12)
     Rectangle(width: Window.width - 32, height: 36, background: #FFFFFF10, radius: 10, padding: 3, marginTop: 6) {
       Stack(orientation: horizontal, align: center, gap: 2, width: Window.width - 38, height: 30) {
         if mode == "dry-run" {
           MouseArea(width: 110, height: 30, background: #0A84FF, hoverBackground: #409CFF, radius: 8, cursor: pointer, onClick: { mode = "dry-run"; status = "Dry-run" }) {
             Stack(orientation: horizontal, align: center, justify: center, gap: 5, width: 110, height: 30, anchor: center) {
               Image("mocida://ui-mode-dry.png", width: 14, height: 14, fillMode: fit, antialiasing: true)
-              Text("Dry-run", size: 12, color: #FFFFFF, weight: bold, fontFamily: "SF Pro Text")
+              Text("Dry-run", size: 12, color: #FFFFFF, weight: bold, fontFamily: "Source Sans 3")
             }
           }
         } else {
           MouseArea(width: 110, height: 30, background: #00000000, hoverBackground: #FFFFFF12, radius: 8, cursor: pointer, onClick: { mode = "dry-run"; status = "Dry-run" }) {
             Stack(orientation: horizontal, align: center, justify: center, gap: 5, width: 110, height: 30, anchor: center) {
               Image("mocida://ui-mode-dry.png", width: 14, height: 14, fillMode: fit, antialiasing: true)
-              Text("Dry-run", size: 12, color: #EBEBF5, fontFamily: "SF Pro Text")
+              Text("Dry-run", size: 12, color: #EBEBF5, fontFamily: "Source Sans 3")
             }
           }
         }
@@ -759,14 +697,14 @@ view MainShell(mode, status, prompt, log_line, models_label, send_trigger, resta
           MouseArea(width: 110, height: 30, background: #0A84FF, hoverBackground: #409CFF, radius: 8, cursor: pointer, onClick: { mode = "guide"; status = "Guide" }) {
             Stack(orientation: horizontal, align: center, justify: center, gap: 5, width: 110, height: 30, anchor: center) {
               Image("mocida://ui-mode-guide.png", width: 14, height: 14, fillMode: fit, antialiasing: true)
-              Text("Guide", size: 12, color: #FFFFFF, weight: bold, fontFamily: "SF Pro Text")
+              Text("Guide", size: 12, color: #FFFFFF, weight: bold, fontFamily: "Source Sans 3")
             }
           }
         } else {
           MouseArea(width: 110, height: 30, background: #00000000, hoverBackground: #FFFFFF12, radius: 8, cursor: pointer, onClick: { mode = "guide"; status = "Guide" }) {
             Stack(orientation: horizontal, align: center, justify: center, gap: 5, width: 110, height: 30, anchor: center) {
               Image("mocida://ui-mode-guide.png", width: 14, height: 14, fillMode: fit, antialiasing: true)
-              Text("Guide", size: 12, color: #EBEBF5, fontFamily: "SF Pro Text")
+              Text("Guide", size: 12, color: #EBEBF5, fontFamily: "Source Sans 3")
             }
           }
         }
@@ -774,40 +712,40 @@ view MainShell(mode, status, prompt, log_line, models_label, send_trigger, resta
           MouseArea(width: 110, height: 30, background: #0A84FF, hoverBackground: #409CFF, radius: 8, cursor: pointer, onClick: { mode = "drive"; status = "Drive" }) {
             Stack(orientation: horizontal, align: center, justify: center, gap: 5, width: 110, height: 30, anchor: center) {
               Image("mocida://ui-mode-drive.png", width: 14, height: 14, fillMode: fit, antialiasing: true)
-              Text("Drive", size: 12, color: #FFFFFF, weight: bold, fontFamily: "SF Pro Text")
+              Text("Drive", size: 12, color: #FFFFFF, weight: bold, fontFamily: "Source Sans 3")
             }
           }
         } else {
           MouseArea(width: 110, height: 30, background: #00000000, hoverBackground: #FFFFFF12, radius: 8, cursor: pointer, onClick: { mode = "drive"; status = "Drive" }) {
             Stack(orientation: horizontal, align: center, justify: center, gap: 5, width: 110, height: 30, anchor: center) {
               Image("mocida://ui-mode-drive.png", width: 14, height: 14, fillMode: fit, antialiasing: true)
-              Text("Drive", size: 12, color: #EBEBF5, fontFamily: "SF Pro Text")
+              Text("Drive", size: 12, color: #EBEBF5, fontFamily: "Source Sans 3")
             }
           }
         }
       }
     }
 
-    Text(format("Modelo · {}", models_label), size: 11, color: #98989D, fontFamily: "SF Pro Text", marginTop: 10, width: Window.width - 32, wrap: ellipsis)
+    Text(format("Modelo · {}", models_label), size: 11, color: #98989D, fontFamily: "Source Sans 3", marginTop: 10, width: Window.width - 32, wrap: ellipsis)
 
-    Stack(orientation: horizontal, align: center, gap: 8, marginTop: 16, width: Window.width - 32, height: 20) {
-      Text("Recente", size: 12, color: #F5F5F7, weight: bold, fontFamily: "SF Pro Text")
-      Text(account_label, size: 11, color: #636366, fontFamily: "SF Pro Text", width: Window.width - 120, wrap: ellipsis)
+    Stack(orientation: horizontal, align: center, gap: 8, marginTop: 12, width: Window.width - 32, height: 20) {
+      Text("Recente", size: 12, color: #F5F5F7, weight: bold, fontFamily: "Source Sans 3")
+      Text(account_label, size: 11, color: #636366, fontFamily: "Source Sans 3", width: Window.width - 120, wrap: ellipsis)
     }
-    Text(log_line, size: 12, color: #98989D, fontFamily: "SF Pro Text", marginTop: 6, width: Window.width - 32, wrap: ellipsis)
+    Text(log_line, size: 12, color: #98989D, fontFamily: "Source Sans 3", marginTop: 6, width: Window.width - 32, wrap: ellipsis)
 
-    Stack(orientation: horizontal, align: center, gap: 16, marginTop: 20, width: Window.width - 32, height: 28) {
+    Stack(orientation: horizontal, align: center, gap: 16, marginTop: 12, width: Window.width - 32, height: 28) {
       MouseArea(width: 64, height: 28, background: #00000000, cursor: pointer, onClick: { status = "Histórico em breve" }) {
-        Text("Histórico", size: 12, color: #98989D, fontFamily: "SF Pro Text", anchor: center)
+        Text("Histórico", size: 12, color: #98989D, fontFamily: "Source Sans 3", anchor: center)
       }
       MouseArea(width: 64, height: 28, background: #00000000, cursor: pointer, onClick: { page = "settings" }) {
-        Text("Ajustes", size: 12, color: #98989D, fontFamily: "SF Pro Text", anchor: center)
+        Text("Ajustes", size: 12, color: #98989D, fontFamily: "Source Sans 3", anchor: center)
       }
       MouseArea(width: 48, height: 28, background: #00000000, cursor: pointer, onClick: { hide_trigger = hide_trigger + 1 }) {
-        Text("Tray", size: 12, color: #98989D, fontFamily: "SF Pro Text", anchor: center)
+        Text("Bandeja", size: 12, color: #98989D, fontFamily: "Source Sans 3", anchor: center)
       }
       MouseArea(width: 40, height: 28, background: #00000000, cursor: pointer, onClick: { quit_trigger = quit_trigger + 1 }) {
-        Text("Sair", size: 12, color: #98989D, fontFamily: "SF Pro Text", anchor: center)
+        Text("Sair", size: 12, color: #98989D, fontFamily: "Source Sans 3", anchor: center)
       }
     }
 

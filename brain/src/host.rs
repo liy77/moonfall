@@ -21,6 +21,7 @@ use std::time::Duration;
 struct State {
     inbox: VecDeque<String>,
     client: Option<TcpStream>,
+    websocket: bool,
     listening: bool,
 }
 
@@ -32,6 +33,7 @@ fn state() -> &'static Mutex<State> {
         Mutex::new(State {
             inbox: VecDeque::new(),
             client: None,
+            websocket: false,
             listening: false,
         })
     })
@@ -61,7 +63,10 @@ fn handle_client(mut stream: TcpStream) {
                 if !upgraded {
                     let as_str = String::from_utf8_lossy(&buf);
                     if as_str.starts_with("GET ") && as_str.contains("Upgrade: websocket") {
-                        if let Some(key_line) = as_str.lines().find(|l| l.to_lowercase().starts_with("sec-websocket-key:")) {
+                        if let Some(key_line) = as_str
+                            .lines()
+                            .find(|l| l.to_lowercase().starts_with("sec-websocket-key:"))
+                        {
                             let key = key_line.split(':').nth(1).unwrap_or("").trim();
                             let accept = ws_accept(key);
                             let resp = format!(
@@ -74,6 +79,7 @@ fn handle_client(mut stream: TcpStream) {
                             if let Ok(mut s) = state().lock() {
                                 if let Ok(clone) = stream.try_clone() {
                                     s.client = Some(clone);
+                                    s.websocket = true;
                                 }
                             }
                             continue;
@@ -88,6 +94,7 @@ fn handle_client(mut stream: TcpStream) {
                         if let Ok(mut s) = state().lock() {
                             if let Ok(clone) = stream.try_clone() {
                                 s.client = Some(clone);
+                                s.websocket = false;
                             }
                         }
                         if !buf.is_empty() {
@@ -99,6 +106,7 @@ fn handle_client(mut stream: TcpStream) {
                         if let Ok(mut s) = state().lock() {
                             if let Ok(clone) = stream.try_clone() {
                                 s.client = Some(clone);
+                                s.websocket = false;
                             }
                         }
                         // fall through to parse
@@ -114,7 +122,10 @@ fn handle_client(mut stream: TcpStream) {
                     drain_messages(&mut buf, true);
                 }
             }
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
+            Err(ref e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
                 continue;
             }
             Err(_) => break,
@@ -324,21 +335,33 @@ pub fn host_poll() -> String {
 
 pub fn host_reply(json: &str) -> bool {
     if let Ok(mut s) = state().lock() {
+        let websocket = s.websocket;
         if let Some(ref mut client) = s.client {
-            // Send as WS text frame (unmasked server→client) when possible; also NDJSON.
             let payload = json.as_bytes();
             let mut frame = Vec::new();
-            frame.push(0x81);
-            if payload.len() < 126 {
-                frame.push(payload.len() as u8);
+            if websocket {
+                frame.push(0x81);
+                if payload.len() < 126 {
+                    frame.push(payload.len() as u8);
+                } else if payload.len() <= u16::MAX as usize {
+                    frame.push(126);
+                    frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+                } else {
+                    frame.push(127);
+                    frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+                }
+                frame.extend_from_slice(payload);
             } else {
-                frame.push(126);
-                frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+                frame.extend_from_slice(payload);
+                frame.push(b'\n');
             }
-            frame.extend_from_slice(payload);
-            let _ = client.write_all(&frame);
-            let _ = client.write_all(b"\n");
-            let _ = client.flush();
+            if client
+                .write_all(&frame)
+                .and_then(|_| client.flush())
+                .is_err()
+            {
+                return false;
+            }
             return true;
         }
     }
@@ -346,10 +369,7 @@ pub fn host_reply(json: &str) -> bool {
 }
 
 pub fn host_has_client() -> bool {
-    state()
-        .lock()
-        .map(|s| s.client.is_some())
-        .unwrap_or(false)
+    state().lock().map(|s| s.client.is_some()).unwrap_or(false)
 }
 
 pub fn host_sleep_ms(ms: i64) {

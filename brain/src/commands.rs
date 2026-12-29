@@ -10,8 +10,18 @@ pub fn is_mutating(verb: &str) -> bool {
 pub fn is_guide_ok(verb: &str) -> bool {
     matches!(
         verb,
-        "say" | "done" | "note" | "task" | "wait" | "inspect" | "point" | "circle"
-            | "arrow" | "highlight" | "clear" | "move"
+        "say"
+            | "done"
+            | "note"
+            | "task"
+            | "wait"
+            | "inspect"
+            | "point"
+            | "circle"
+            | "arrow"
+            | "highlight"
+            | "clear"
+            | "move"
     )
 }
 
@@ -44,9 +54,29 @@ fn normalize_verb(raw: &str) -> String {
 fn known_verb(verb: &str) -> bool {
     matches!(
         verb,
-        "move" | "click" | "double" | "drag" | "scroll" | "type" | "press" | "hold"
-            | "release" | "wait" | "inspect" | "say" | "done" | "task" | "note" | "point"
-            | "focus" | "open" | "ink" | "circle" | "arrow" | "highlight" | "clear"
+        "move"
+            | "click"
+            | "double"
+            | "drag"
+            | "scroll"
+            | "type"
+            | "press"
+            | "hold"
+            | "release"
+            | "wait"
+            | "inspect"
+            | "say"
+            | "done"
+            | "task"
+            | "note"
+            | "point"
+            | "focus"
+            | "open"
+            | "ink"
+            | "circle"
+            | "arrow"
+            | "highlight"
+            | "clear"
     )
 }
 

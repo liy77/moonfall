@@ -15,10 +15,14 @@ name = "moonfall"
 path = "src/main.rs"
 
 [dependencies]
+serde_json = "1"
 mocida = { path = "../../mocida/mocida-rs/mocida" }
 mui-runtime = { path = "../../mocida/mocida-rs/mui-runtime" }
 # Same tree as mocida-rs expects (Projects/mikasa → copper-lang on this Mac)
 mui-syntax = { path = "../../mikasa/crates/mui-syntax" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

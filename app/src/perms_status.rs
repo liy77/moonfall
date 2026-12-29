@@ -15,7 +15,7 @@ pub fn accessibility_ok() -> bool {
 
 #[cfg(not(target_os = "macos"))]
 pub fn accessibility_ok() -> bool {
-    false
+    cfg!(windows)
 }
 
 #[cfg(target_os = "macos")]
@@ -25,5 +25,5 @@ pub fn screen_ok() -> bool {
 
 #[cfg(not(target_os = "macos"))]
 pub fn screen_ok() -> bool {
-    false
+    cfg!(windows)
 }

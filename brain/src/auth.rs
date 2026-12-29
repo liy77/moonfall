@@ -46,43 +46,29 @@ pub fn is_logged_in() -> bool {
     !read_api_key().is_empty()
 }
 
-pub fn rpc(vendor_dir: &str, args: &str) -> String {
-    let script = PathBuf::from(vendor_dir).join("cursor_rpc.mjs");
-    let output = if cfg!(windows) {
-        Command::new("cmd")
-            .args([
-                "/C",
-                &format!(
-                    "cd /d \"{}\" && node \"{}\" {}",
-                    vendor_dir,
-                    script.display(),
-                    args
-                ),
-            ])
-            .output()
-    } else {
-        Command::new("sh")
-            .args([
-                "-c",
-                &format!(
-                    "cd \"{}\" && node \"{}\" {}",
-                    vendor_dir,
-                    script.display(),
-                    args
-                ),
-            ])
-            .output()
-    };
+pub fn rpc(vendor_dir: &str, args: &[&str]) -> String {
+    let output = Command::new("node")
+        .current_dir(vendor_dir)
+        .arg("cursor_rpc.mjs")
+        .args(args)
+        .output();
     match output {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned(),
-        Err(_) => String::new(),
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
+        Ok(o) => {
+            eprintln!("Cursor RPC failed: {}", String::from_utf8_lossy(&o.stderr));
+            String::new()
+        }
+        Err(e) => {
+            eprintln!("Could not start Cursor RPC: {e}");
+            String::new()
+        }
     }
 }
 
 pub fn load_prefs() -> String {
     let path = moonfall_config_dir().join("prefs.json");
     std::fs::read_to_string(path)
-        .unwrap_or_else(|_| "{\"model\":\"auto-smart\",\"mode\":\"dry-run\"}".into())
+        .unwrap_or_else(|_| "{\"model\":\"default\",\"mode\":\"dry-run\"}".into())
 }
 
 pub fn save_local_prefs(model: &str, mode: &str) -> bool {

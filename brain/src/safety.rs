@@ -28,9 +28,7 @@ fn json_get(obj: &str, key: &str) -> String {
     if rest.starts_with("false") {
         return "false".into();
     }
-    let end = rest
-        .find([',', '}'])
-        .unwrap_or(rest.len());
+    let end = rest.find([',', '}']).unwrap_or(rest.len());
     rest[..end].trim().to_string()
 }
 

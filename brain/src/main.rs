@@ -10,46 +10,22 @@ mod safety;
 
 use act::{act_click, act_move, act_open, act_press, act_scroll, act_type, act_wait};
 use auth::{is_logged_in, load_prefs, moonfall_config_dir};
-use capture::capture_hint;
+use capture::capture_jpeg_path;
 use host::{host_listen, host_poll, host_reply, host_sleep_ms};
-use planner::plan_with_cursor;
+use planner::{plan_instant, plan_with_cursor};
 use safety::{gate, mode_valid};
 
 fn field(obj: &str, key: &str) -> String {
-    let needle = format!("\"{key}\"");
-    let Some(i) = obj.find(&needle) else {
-        return String::new();
-    };
-    let rest = obj[i + needle.len()..].trim_start();
-    let Some(rest) = rest.strip_prefix(':') else {
-        return String::new();
-    };
-    let rest = rest.trim_start();
-    if let Some(body) = rest.strip_prefix('"') {
-        let mut out = String::new();
-        let mut chars = body.chars().peekable();
-        while let Some(ch) = chars.next() {
-            if ch == '\\' {
-                if let Some(n) = chars.next() {
-                    out.push(n);
-                }
-                continue;
-            }
-            if ch == '"' {
-                break;
-            }
-            out.push(ch);
-        }
-        return out;
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(obj) else { return String::new(); };
+    let found = value.get(key)
+        .or_else(|| value.get("data").and_then(|v| v.get(key)))
+        .or_else(|| value.get("args").and_then(|v| v.get(key)));
+    match found {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        Some(serde_json::Value::Bool(b)) => b.to_string(),
+        _ => String::new(),
     }
-    if rest.starts_with("true") {
-        return "true".into();
-    }
-    if rest.starts_with("false") {
-        return "false".into();
-    }
-    let end = rest.find([',', '}']).unwrap_or(rest.len());
-    rest[..end].trim().to_string()
 }
 
 fn envelope(type_name: &str, session: &str, data_json: &str) -> String {
@@ -68,188 +44,67 @@ fn vendor_dir() -> String {
     "../vendor".into()
 }
 
-fn num_field(obj: &str, key: &str) -> f64 {
-    field(obj, key).parse().unwrap_or(0.0)
-}
-
 fn extract_commands_array(plan: &str) -> String {
-    let Some(ci) = plan.find("\"commands\"") else {
-        return "[]".into();
-    };
-    let rest = &plan[ci + 10..];
-    let Some(colon) = rest.find(':') else {
-        return "[]".into();
-    };
-    let rest = rest[colon + 1..].trim_start();
-    if !rest.starts_with('[') {
-        return "[]".into();
-    }
-    let mut depth = 0i32;
-    for (k, ch) in rest.chars().enumerate() {
-        if ch == '[' {
-            depth += 1;
-        }
-        if ch == ']' {
-            depth -= 1;
-            if depth == 0 {
-                return rest[..=k].to_string();
-            }
-        }
-    }
-    "[]".into()
+    serde_json::from_str::<serde_json::Value>(plan).ok()
+        .and_then(|v| v.get("commands").cloned())
+        .filter(|v| v.is_array()).unwrap_or_else(|| serde_json::json!([])).to_string()
 }
 
 fn send_commands(session: &str, cmds_json: &str, mode: &str) {
-    let parts: Vec<&str> = cmds_json.split("\"verb\"").collect();
-    let mut preview = String::from("[");
-    let mut results = String::from("[");
-    let mut pfirst = true;
-    let mut rfirst = true;
-
-    for part in parts.iter().skip(1) {
-        let mut chunk = format!("{{\"verb\"{part}");
-        if let Some(deeper) = chunk.find("\"mutating\"") {
-            if let Some(rel) = chunk[deeper..].find('}') {
-                chunk = chunk[..deeper + rel + 1].to_string();
-            }
-        }
-        let decision = gate(&chunk, mode);
+    let commands: Vec<serde_json::Value> = serde_json::from_str(cmds_json).unwrap_or_default();
+    let mut preview = Vec::new();
+    let mut results = Vec::new();
+    for command in commands {
+        let verb = command.get("verb").and_then(|v| v.as_str()).unwrap_or("");
+        let args = command.get("args").cloned().unwrap_or_else(|| serde_json::json!({}));
+        let get_str = |name: &str| args.get(name).and_then(|v| v.as_str()).unwrap_or("");
+        let get_num = |name: &str| args.get(name).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let decision = gate(&command.to_string(), mode);
         let action = field(&decision, "action");
-        let verb = field(&chunk, "verb");
-
         if action == "deny" {
-            host_reply(&envelope(
-                "error",
-                session,
-                &format!("{{\"message\":\"{}\"}}", field(&decision, "reason")),
-            ));
+            host_reply(&envelope("error", session, &serde_json::json!({"message":field(&decision,"reason")}).to_string()));
             continue;
         }
-
         if action == "preview" || mode == "dry-run" {
-            if !pfirst {
-                preview.push(',');
-            }
-            pfirst = false;
-            preview.push_str(&chunk);
-            if matches!(verb.as_str(), "click" | "move" | "point" | "double") {
-                let ink = format!(
-                    "{{\"kind\":\"point\",\"x\":{},\"y\":{},\"label\":\"{}\"}}",
-                    field(&chunk, "x"),
-                    field(&chunk, "y"),
-                    field(&chunk, "label")
-                );
-                host_reply(&envelope("ink.draw", session, &ink));
-            } else if verb == "circle" {
-                let ink = format!(
-                    "{{\"kind\":\"circle\",\"x\":{},\"y\":{},\"r\":{}}}",
-                    field(&chunk, "x"),
-                    field(&chunk, "y"),
-                    field(&chunk, "r")
-                );
-                host_reply(&envelope("ink.draw", session, &ink));
-            } else if verb == "highlight" {
-                let ink = format!(
-                    "{{\"kind\":\"highlight\",\"x\":{},\"y\":{},\"w\":{},\"h\":{}}}",
-                    field(&chunk, "x"),
-                    field(&chunk, "y"),
-                    field(&chunk, "w"),
-                    field(&chunk, "h")
-                );
-                host_reply(&envelope("ink.draw", session, &ink));
-            }
+            preview.push(command.clone());
+            let ink = match verb {
+                "click" | "move" | "point" | "double" => Some(serde_json::json!({"kind":"point","x":get_num("x"),"y":get_num("y"),"label":get_str("label")})),
+                "circle" => Some(serde_json::json!({"kind":"circle","x":get_num("x"),"y":get_num("y"),"r":get_num("r")})),
+                "highlight" => Some(serde_json::json!({"kind":"highlight","x":get_num("x"),"y":get_num("y"),"w":get_num("w"),"h":get_num("h")})),
+                _ => None,
+            };
+            if let Some(ink) = ink { host_reply(&envelope("ink.draw",session,&ink.to_string())); }
             continue;
         }
-
         if action == "confirm" {
-            host_reply(&envelope(
-                "confirm.request",
-                session,
-                &format!(
-                    "{{\"command\":{chunk},\"reason\":\"{}\"}}",
-                    field(&decision, "reason")
-                ),
-            ));
+            host_reply(&envelope("confirm.request",session,&serde_json::json!({"command":command,"reason":field(&decision,"reason")}).to_string()));
             continue;
         }
-
         if mode == "guide" {
-            if matches!(
-                verb.as_str(),
-                "point" | "circle" | "highlight" | "arrow" | "clear"
-            ) {
-                host_reply(&envelope("ink.draw", session, &chunk));
-            } else if verb == "say" {
-                host_reply(&envelope(
-                    "say",
-                    session,
-                    &format!("{{\"text\":\"{}\"}}", field(&chunk, "text")),
-                ));
-            }
-            if !rfirst {
-                results.push(',');
-            }
-            rfirst = false;
-            results.push_str(&chunk);
+            if matches!(verb,"point"|"circle"|"highlight"|"arrow"|"clear") { host_reply(&envelope("ink.draw",session,&command.to_string())); }
+            else if verb == "say" { host_reply(&envelope("say",session,&serde_json::json!({"text":get_str("text")}).to_string())); }
+            results.push(command.clone());
             continue;
         }
-
-        let mut status = "ok";
-        match verb.as_str() {
-            "move" => {
-                act_move(num_field(&chunk, "x"), num_field(&chunk, "y"));
-            }
+        let outcome = match verb {
+            "move" => Some(act_move(get_num("x"),get_num("y"))),
             "click" | "double" => {
-                let mut btn = field(&chunk, "button");
-                if btn.is_empty() {
-                    btn = "left".into();
-                }
-                act_click(num_field(&chunk, "x"), num_field(&chunk, "y"), &btn);
-                if verb == "double" {
-                    act_click(num_field(&chunk, "x"), num_field(&chunk, "y"), &btn);
-                }
-            }
-            "type" => {
-                act_type(&field(&chunk, "text"));
-            }
-            "press" | "hold" => {
-                act_press(&field(&chunk, "key"));
-            }
-            "scroll" => {
-                act_scroll(num_field(&chunk, "dx"), num_field(&chunk, "dy"));
-            }
-            "open" => {
-                act_open(&field(&chunk, "text"));
-            }
-            "wait" => {
-                let ms = field(&chunk, "ms").parse::<i64>().unwrap_or(0);
-                act_wait(ms);
-            }
-            "say" => {
-                host_reply(&envelope(
-                    "say",
-                    session,
-                    &format!("{{\"text\":\"{}\"}}", field(&chunk, "text")),
-                ));
-            }
-            _ => status = "skipped",
-        }
-        if !rfirst {
-            results.push(',');
-        }
-        rfirst = false;
-        results.push_str(&format!(
-            "{{\"command\":{chunk},\"status\":\"{status}\"}}"
-        ));
+                let button = if get_str("button").is_empty() {"left"} else {get_str("button")};
+                let first=act_click(get_num("x"),get_num("y"),button);
+                Some(if verb=="double" && first {act_click(get_num("x"),get_num("y"),button)} else {first})
+            },
+            "type" => Some(act_type(get_str("text"))),
+            "press" | "hold" => Some(act_press(get_str("key"))),
+            "scroll" => Some(act_scroll(get_num("dx"),get_num("dy"))),
+            "open" => Some(act_open(get_str("text"))),
+            "wait" => Some(act_wait(args.get("ms").and_then(|v| v.as_i64()).unwrap_or(0))),
+            "say" => {host_reply(&envelope("say",session,&serde_json::json!({"text":get_str("text")}).to_string()));Some(true)},
+            _ => None,
+        };
+        let status=match outcome {Some(true)=>"ok",Some(false)=>"failed",None=>"skipped"};
+        results.push(serde_json::json!({"command":command,"status":status}));
     }
-
-    preview.push(']');
-    results.push(']');
-    host_reply(&envelope(
-        "computer.commands",
-        session,
-        &format!("{{\"preview\":{preview},\"results\":{results},\"mode\":\"{mode}\"}}"),
-    ));
+    host_reply(&envelope("computer.commands",session,&serde_json::json!({"preview":preview,"results":results,"mode":mode}).to_string()));
 }
 
 fn handle_message(msg: &str, mode: &mut String, model: &mut String, session: &mut String) {
@@ -300,9 +155,18 @@ fn handle_message(msg: &str, mode: &mut String, model: &mut String, session: &mu
             return;
         }
         let vendor = vendor_dir();
-        let cwd = moonfall_config_dir().to_string_lossy().into_owned();
-        let hint = capture_hint();
-        let plan = plan_with_cursor(&vendor, model, mode, &text, &hint, &cwd);
+        let config_dir = moonfall_config_dir();
+        let _ = std::fs::create_dir_all(&config_dir);
+        let cwd = config_dir.to_string_lossy().into_owned();
+        let frame = if plan_instant(&text).is_empty() { capture_jpeg_path() } else { String::new() };
+        let plan = plan_with_cursor(&vendor, model, mode, &text, &frame, &cwd);
+        if !frame.is_empty() {
+            let _ = std::fs::remove_file(&frame);
+        }
+        if field(&plan, "source") == "cursor" && field(&plan, "status") == "unknown" {
+            host_reply(&envelope("error", session, r#"{"message":"Planejador indisponível. Verifique o login Cursor e o log do brain."}"#));
+            return;
+        }
         let cmds = extract_commands_array(&plan);
         host_reply(&envelope(
             "computer.label.updated",
@@ -342,7 +206,7 @@ fn main() {
     }
     let mut model = field(&prefs, "model");
     if model.is_empty() {
-        model = "auto-smart".into();
+        model = "default".into();
     }
     let mut session = String::from("s_local");
 
@@ -359,5 +223,21 @@ fn main() {
         } else {
             host_sleep_ms(40);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn input_field_decodes_escaped_text() {
+        let message = serde_json::json!({"type":"input.text.append", "data":{"text":"Olá\n\"teste\""}}).to_string();
+        assert_eq!(field(&message, "text"), "Olá\n\"teste\"");
+    }
+    #[test]
+    fn command_array_accepts_unicode() {
+        let plan = r#"{"commands":[{"verb":"say","args":{"text":"olá"}}]}"#;
+        let actual: serde_json::Value = serde_json::from_str(&extract_commands_array(plan)).unwrap();
+        assert_eq!(actual[0]["args"]["text"], "olá");
     }
 }

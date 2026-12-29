@@ -1,5 +1,9 @@
 //! MoonFall host — tray companion + brain supervisor + Freefall-style setup.
 
+mod voice;
+mod tts;
+mod voice_gate;
+mod screen_border;
 mod accounts;
 mod brain_proc;
 mod login_job;
@@ -8,6 +12,8 @@ mod perms_status;
 mod hotkey;
 mod soft_cursor;
 mod tray_host;
+#[cfg(windows)]
+mod tray_windows;
 mod ui_sound;
 
 #[path = "backend_gen.rs"]
@@ -17,7 +23,7 @@ use accounts::AccountsState;
 use brain_proc::{mark_setup_done, setup_done, SharedBrain};
 use login_job::LoginPhase;
 use std::sync::Mutex;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -179,7 +185,7 @@ fn register_local_fonts() {
     let pairs = [
         ("Literata", fonts.join("Literata-SemiBold.ttf")),
         ("Source Sans 3", fonts.join("SourceSans3-Regular.ttf")),
-        ("Source Sans 3", fonts.join("SourceSans3-Semibold.ttf")),
+        ("Source Sans 3 Semibold", fonts.join("SourceSans3-Semibold.ttf")),
     ];
     for (fam, path) in pairs {
         if path.is_file() {
@@ -192,7 +198,21 @@ fn register_local_fonts() {
 }
 
 fn read_mui() -> String {
-    std::fs::read_to_string(mui_path()).unwrap_or_else(|_| MUI_BAKED.to_string())
+    let path = std::env::var_os("MOONFALL_MUI_PATH").map(PathBuf::from).unwrap_or_else(mui_path);
+    let source = std::fs::read_to_string(path).unwrap_or_else(|_| MUI_BAKED.to_string());
+    #[cfg(windows)]
+    let source = source
+        .replace("Companion na tray · dry-run por padrão", "Dry-run por padrão")
+        .replace("O MoonFall detecta o que o macOS já liberou.", "Verifique o acesso aos recursos do sistema.")
+        .replace("Em Pendente: toque Permitir e arraste MoonFall na lista.", "Confira as permissões do sistema quando necessário.")
+        .replace("Na barra de menu", "Tudo pronto")
+        .replace("Ícone da lua: Abrir, Esconder,\\nReiniciar brain, Sair.", "Abra o MoonFall para começar.")
+        .replace("Esconder na tray", "Esconder na bandeja")
+        .replace("Text(\"Segure\"", "Text(\"Clique no\"")
+        .replace("⌃Space", "microfone")
+        .replace("para falar de qualquer app", "para gravar uma frase")
+        .replace("Text(\"Tray\"", "Text(\"Bandeja\"");
+    source
 }
 
 fn auth_json_path() -> PathBuf {
@@ -268,6 +288,9 @@ fn save_key_for_provider(
     key: &str,
     email: &str,
 ) -> Result<(), String> {
+    if !matches!(provider, "cursor" | "demo") {
+        return Err("Este provedor ainda não está conectado ao planejador".into());
+    }
     let key = key.trim();
     if key.len() < 8 && provider != "demo" {
         return Err("key muito curta".into());
@@ -334,19 +357,19 @@ fn moon_cursor_path() -> Option<PathBuf> {
 }
 
 fn install_moon_cursor() {
-    let Some(path) = moon_cursor_path() else {
-        return;
-    };
-    let p = path.to_string_lossy();
-    // Hotspot = tip of the arrow (top-left).
-    let hx = 2;
-    let hy = 2;
-    let _ = mocida::Cursor::Default.set_image(&p, hx, hy);
-    let _ = mocida::Cursor::Pointer.set_image(&p, hx, hy);
-    let _ = mocida::Cursor::Crosshair.set_image(&p, hx, hy);
-    mocida::Cursor::Default.apply();
-    // Freefall-style soft overlay on the whole Mac (needs Accessibility).
-    soft_cursor::start(&path, hx, hy);
+    #[cfg(windows)]
+    soft_cursor::start(Path::new(""), 0, 0);
+    #[cfg(not(windows))]
+    {
+        let Some(path) = moon_cursor_path() else { return; };
+        let p = path.to_string_lossy();
+        let (hx, hy) = (2, 2);
+        let _ = mocida::Cursor::Default.set_image(&p, hx, hy);
+        let _ = mocida::Cursor::Pointer.set_image(&p, hx, hy);
+        let _ = mocida::Cursor::Crosshair.set_image(&p, hx, hy);
+        mocida::Cursor::Default.apply();
+        soft_cursor::start(&path, hx, hy);
+    }
 }
 
 fn brain_send(brain: &SharedBrain, mode: &str, model: &str, text: &str) -> String {
@@ -362,56 +385,64 @@ fn brain_send(brain: &SharedBrain, mode: &str, model: &str, text: &str) -> Strin
         return "brain offline — use Reiniciar brain no tray ou na janela".into();
     };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(90)));
-    let _ = stream.write_all(b"MOONFALL\n");
-
-    let session = format!(
-        r#"{{"type":"session.create","data":{{"mode":"{mode}","modes":["dry-run","guide","drive"],"model":"{model}"}}}}"#
-    );
-    let _ = stream.write_all(session.as_bytes());
-    let _ = stream.write_all(b"\n");
-
-    let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
-    let input =
-        format!(r#"{{"type":"input.text.append","data":{{"text":"{escaped}"}}}}"#);
-    let _ = stream.write_all(input.as_bytes());
-    let _ = stream.write_all(b"\n");
-    let _ = stream.flush();
-
-    let mut buf = Vec::new();
-    let mut tmp = [0u8; 8192];
-    let mut last = String::from("enviado");
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while std::time::Instant::now() < deadline {
-        match stream.read(&mut tmp) {
-            Ok(0) => break,
-            Ok(n) => {
-                buf.extend_from_slice(&tmp[..n]);
-                let s = String::from_utf8_lossy(&buf);
-                for line in s.lines() {
-                    let t = line.trim();
-                    if let Some(start) = t.find('{') {
-                        let json = &t[start..];
-                        if json.contains("computer.commands")
-                            || json.contains("ink.draw")
-                            || json.contains("say")
-                            || json.contains("error")
-                        {
-                            last = json.to_string();
-                        }
-                        if json.contains("computer.commands") {
-                            return last;
-                        }
+    let session = serde_json::json!({"type":"session.create","data":{"mode":mode,"model":model}});
+    let input = serde_json::json!({"type":"input.text.append","data":{"text":text}});
+    if stream.write_all(b"MOONFALL\n").is_err()
+        || writeln!(stream,"{session}").is_err()
+        || writeln!(stream,"{input}").is_err()
+        || stream.flush().is_err()
+    {
+        return serde_json::json!({"type":"error","data":{"message":"Falha ao enviar pedido ao brain"}}).to_string();
+    }
+    let mut reader = BufReader::new(stream);
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                if let Ok(message) = serde_json::from_str::<serde_json::Value>(&line) {
+                    match message.get("type").and_then(|v| v.as_str()) {
+                        Some("computer.commands") | Some("error") => return message.to_string(),
+                        _ => {}
                     }
                 }
             }
-            Err(_) => break,
         }
     }
-    last
+    serde_json::json!({"type":"error","data":{"message":"Brain não respondeu ao pedido"}}).to_string()
+
+}
+
+/// Present the planner's result as user-facing text, rather than raw protocol JSON.
+fn summarize_reply(reply: &str) -> String {
+    let Ok(doc) = serde_json::from_str::<serde_json::Value>(reply) else { return reply.chars().take(200).collect(); };
+    let data = &doc["data"];
+    if doc["type"] == "error" {
+        return data["message"].as_str().unwrap_or("Falha no planejamento").chars().take(200).collect();
+    }
+    let entries = data["preview"].as_array().filter(|a| !a.is_empty()).or_else(|| data["results"].as_array());
+    let Some(entries) = entries else { return "Nenhuma ação retornada".into(); };
+    let mut messages = Vec::new();
+    let mut actions = Vec::new();
+    for item in entries {
+        let command = item.get("command").unwrap_or(item);
+        let verb = command["verb"].as_str().unwrap_or("");
+        if matches!(verb, "say" | "done" | "note") {
+            if let Some(text) = command["args"]["text"].as_str().filter(|s| !s.is_empty()) {
+                if !messages.iter().any(|m: &String| m == text) { messages.push(text.to_string()); }
+            }
+        } else if !verb.is_empty() {
+            actions.push(verb);
+        }
+    }
+    let text = if !messages.is_empty() { messages.join(" · ") }
+        else if !actions.is_empty() { format!("Ações: {}", actions.join(", ")) }
+        else { "Nenhuma ação retornada".into() };
+    text.chars().take(200).collect()
 }
 
 fn parse_ink(reply: &str) -> Option<(i32, i32, String)> {
-    if !reply.contains("ink.draw") && !reply.contains("\"x\"") {
+    if !reply.contains("ink.draw") {
         return None;
     }
     let x = reply
@@ -473,6 +504,14 @@ fn install_panic_log() {
 }
 
 fn main() {
+    #[cfg(windows)]
+    {
+        let mut args = std::env::args().skip(1);
+        if args.next().as_deref() == Some("--moonfall-cursor-guardian") {
+            if let Some(pid) = args.next().and_then(|s| s.parse().ok()) { soft_cursor::guardian(pid); }
+            return;
+        }
+    }
     install_panic_log();
     if let Err(e) = run_gui() {
         eprintln!("moonfall: {e}");
@@ -507,9 +546,6 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
 
     mui_runtime::prefer_custom_titlebar(&cfg);
     mui_runtime::prefer_renderer(&cfg);
-    // Mac vibrancy / Liquid Glass: transparent SDL window before App::new.
-    // Opaque clear kills the OS effect (same fix as remote-control build-ui.sh).
-    mocida::app::request_transparent(true);
 
     let bundle = manifest_dir().join("app.bundle");
     if bundle.is_file() {
@@ -532,10 +568,6 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
         app.set_min_size(cfg.min_width, cfg.min_height);
     }
     mui_runtime::apply_render_config(&mut app, &cfg);
-    // Explicit MSAA / AA even if .mui parsing skipped a field.
-    app.set_msaa_samples(4);
-    app.set_render_quality(mocida::RenderQuality::High);
-    app.set_aa_mode(mocida::AAMode::Coverage);
     mui_runtime::apply_backdrop(&cfg);
     let _ = app.set_window_icon("mocida://icon.png");
     install_moon_cursor();
@@ -623,7 +655,7 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
         "log_line".into(),
         "Dry-run aponta. Drive só quando você pedir.".into(),
     );
-    initial.insert("models_label".into(), "auto-smart".into());
+    initial.insert("models_label".into(), "default".into());
     initial.insert(
         "brain_status".into(),
         brain
@@ -684,6 +716,17 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
     let last_finish = Rc::new(RefCell::new(0i32));
     let last_hide = Rc::new(RefCell::new(0i32));
     let last_talk = Rc::new(RefCell::new(0i32));
+    let last_mic = Rc::new(RefCell::new(0i32));
+    let mic_path = repo_root().join(".local").join("voice").join("microphone.txt");
+    let mut mic_selected = std::fs::read_to_string(&mic_path).ok().map(|v|v.trim().to_string()).filter(|v|!v.is_empty());
+    let mut mic_devices: Vec<String> = Vec::new();
+    let (mic_tx,mic_rx)=std::sync::mpsc::channel();
+    std::thread::spawn(move || { let _=mic_tx.send(voice::microphones()); });
+    let mut voice_result: Option<voice::Session> = None;
+    let mut voice_gate = voice_gate::VoiceGate::default();
+    let mut voice_stopping = false;
+    let mut voice_plans = std::collections::VecDeque::<(String, String, String, bool)>::new();
+    let mut voice_plan: Option<std::sync::mpsc::Receiver<(String, String, bool)>> = None;
     let last_quit_ui = Rc::new(RefCell::new(0i32));
     let last_save_key = Rc::new(RefCell::new(0i32));
     let last_pick = Rc::new(RefCell::new(0i32));
@@ -695,22 +738,25 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
     let status_tick = Rc::new(Cell::new(0u32));
     let pending_test_guide = Rc::new(Cell::new(test_perm_guide));
     // Tray-first: after setup, start hidden — open via tray popover / Abrir janela.
-    let pending_tray_hide = Rc::new(Cell::new(start_page == "main"));
+    let pending_tray_hide = Rc::new(Cell::new(cfg!(target_os = "macos") && start_page == "main"));
     let tick_slot = Rc::clone(&slot);
     let brain_tick = Arc::clone(&brain);
     let login_tick = Arc::clone(&login);
     let accounts_tick = Arc::clone(&accounts_shared);
     let sounds_tick = sounds.clone();
 
+    let rebuild_pending = Rc::new(Cell::new(false));
     let rebuild = {
+        let rebuild_pending = Rc::clone(&rebuild_pending);
         let tick_slot = Rc::clone(&tick_slot);
         let source_cell = Rc::clone(&source_cell);
         move || {
-            let seed = tick_slot
-                .borrow()
-                .as_ref()
-                .map(|r| r.values())
-                .unwrap_or_default();
+            let Ok(mut slot) = tick_slot.try_borrow_mut() else {
+                rebuild_pending.set(true);
+                return;
+            };
+            let seed = slot.as_ref().map(|r| r.values()).unwrap_or_default();
+            rebuild_pending.set(false);
             let src = source_cell.borrow().clone();
             let loaded = mui_syntax::loader::load_from(&src, Path::new("MoonFall.mui"));
             let comps = loaded.registry();
@@ -720,7 +766,7 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                     unsafe {
                         mocida::sys::UIApp_SetChildren(app_ptr, raw);
                     }
-                    *tick_slot.borrow_mut() = Some(r);
+                    *slot = Some(r);
                 }
             }
         }
@@ -728,6 +774,7 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
 
     app.on_tick(move || {
         let result = panic::catch_unwind(AssertUnwindSafe(|| {
+            if rebuild_pending.get() { rebuild(); }
             if quit_flag.load(Ordering::SeqCst) || tray_host::take_quit() {
                 if let Ok(mut b) = brain_tick.lock() {
                     b.stop();
@@ -739,11 +786,13 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
             // Tray popover open/close — do NOT open the main window.
             if let Some(shown) = tray_host::take_toggle() {
                 sounds_tick.tray();
+                #[cfg(windows)]
+                if shown { mocida::app::window_show(); }
                 if let Some(r) = tick_slot.borrow().as_ref() {
                     r.set_str(
                         "status",
                         if shown {
-                            "Menu da tray aberto"
+                            if cfg!(windows) { "MoonFall aberto" } else { "Menu da tray aberto" }
                         } else {
                             "Menu da tray fechado"
                         },
@@ -772,7 +821,7 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(r) = tick_slot.borrow().as_ref() {
                     r.set_str("prompt", &prompt);
                     let mode = r.get_str("mode").unwrap_or_else(|| "dry-run".into());
-                    let model = r.get_str("model").unwrap_or_else(|| "auto-smart".into());
+                    let model = r.get_str("model").unwrap_or_else(|| "default".into());
                     r.set_str("status", "Planejando…");
                     tray_host::set_status("Planejando…");
                     let reply = brain_send(&brain_tick, &mode, &model, &prompt);
@@ -780,7 +829,7 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         "log_line",
                         &backend::format_plan_log(
                             &mode,
-                            &reply.chars().take(200).collect::<String>(),
+                            &summarize_reply(&reply),
                         ),
                     );
                     if let Some((x, y, label)) = parse_ink(&reply) {
@@ -819,6 +868,9 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
             if hide_flag.swap(false, Ordering::SeqCst) {
                 sounds_tick.tray();
                 tray_host::set_visible(false);
+            }
+            if tray_host::take_hide() {
+                if tray_host::available() { window_hide_g(); }
             }
             if tray_host::take_restart() {
                 restart_flag.store(true, Ordering::SeqCst);
@@ -917,6 +969,34 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
 
             // Structural if/page changes — without this, "Começar" crashes / blanks.
             if let Some(r) = tick_slot.borrow().as_ref() {
+                if let Ok(result)=mic_rx.try_recv() {
+                    match result {
+                        Ok(devices) => {
+                            mic_devices=devices;
+                            if !mic_selected.as_ref().is_some_and(|name|mic_devices.contains(name)) {
+                                mic_selected=mic_devices.first().cloned();
+                            }
+                            r.set_str("mic_label",mic_selected.as_deref().unwrap_or("Nenhum microfone"));
+                        }
+                        Err(error) => r.set_str("mic_label",&error),
+                    }
+                }
+                let mic_n=r.get("cycle_mic_trigger").unwrap_or(0);
+                if mic_n != *last_mic.borrow() {
+                    *last_mic.borrow_mut()=mic_n;
+                    if !mic_devices.is_empty() {
+                        let current=mic_selected.as_ref().and_then(|name|mic_devices.iter().position(|d|d==name)).unwrap_or(0);
+                        mic_selected=Some(mic_devices[(current+1)%mic_devices.len()].clone());
+                        if let Some(name)=mic_selected.as_ref() {
+                            if let Some(parent)=mic_path.parent() { let _=std::fs::create_dir_all(parent); }
+                            if std::fs::write(&mic_path,name).is_err() { r.set_str("status","Não foi possível salvar o microfone"); }
+                            else { r.set_str("status",if voice_result.is_some() { "Microfone muda na próxima escuta" } else { "Microfone selecionado" }); }
+                            r.set_str("mic_label",name);
+                        }
+                    } else {
+                        r.set_str("status","Nenhum microfone encontrado");
+                    }
+                }
                 r.poll_timers();
             }
             let dirty = tick_slot
@@ -932,6 +1012,7 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
             soft_cursor::tick();
             perm_guide::tick();
             let n = status_tick.get();
+            #[cfg(not(windows))]
             if n % 30 == 0 {
                 mocida::Cursor::Default.apply();
             }
@@ -1039,7 +1120,10 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                     let provider = r.get_str("provider").unwrap_or_else(|| "cursor".into());
                     r.set_str("accounts_line", &provider);
                     if let Ok(mut st) = accounts_tick.lock() {
-                        if provider == "demo" {
+                        if !matches!(provider.as_str(), "cursor" | "demo") {
+                            r.set_str("provider", "cursor");
+                            r.set_str("status", "Este provedor ainda não está disponível; use Cursor");
+                        } else if provider == "demo" {
                             accounts::set_active(&mut st, "demo");
                             r.set_str("status", "Demo ativo — sem key");
                             sync_account_ui(r, &st);
@@ -1183,38 +1267,94 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                 if hide_n != *last_hide.borrow() {
                     *last_hide.borrow_mut() = hide_n;
                     sounds_tick.tray();
-                    tray_host::set_visible(false);
-                    window_hide_g();
-                    r.set_str("status", "Na tray — clique o ícone para voltar");
-                }
-
-                // Mic button / talk_trigger toggle (UI).
-                let talk_n = r.get("talk_trigger").unwrap_or(0);
-                if talk_n != *last_talk.borrow() {
-                    *last_talk.borrow_mut() = talk_n;
-                    sounds_tick.click();
-                    let on = r.get("talking").unwrap_or(0) != 0;
-                    // MUI already flipped talking in onClick; sync status/audio.
-                    if on {
-                        r.set_str("status", "Ouvindo… solte ^Space quando terminar");
-                        mocida::app::window_show();
-                        tray_host::set_visible(true);
+                    if tray_host::available() {
+                        tray_host::set_visible(false);
+                        window_hide_g();
+                        r.set_str("status", "Na tray — clique o ícone para voltar");
                     } else {
-                        r.set_str("status", "Áudio capturado — envie o pedido");
+                        r.set_str("status", "Use minimizar para manter a janela acessível");
                     }
                 }
 
-                // Global Control+Space push-to-talk.
-                if let Some(down) = hotkey::take_edge() {
-                    sounds_tick.click();
-                    if down {
+                // Capture continuously; each pause produces an independent request.
+                let talk_n = r.get("talk_trigger").unwrap_or(0);
+                if talk_n != *last_talk.borrow() {
+                    *last_talk.borrow_mut() = talk_n;
+                    if voice_result.is_none() {
+                        voice_gate = voice_gate::VoiceGate::default();
+                        voice_result = Some(voice::start(repo_root(),mic_selected.clone()));
+                        voice_stopping = false;
                         r.set_int("talking", 1);
-                        r.set_str("status", "Ouvindo… (^Space)");
-                        mocida::app::window_show();
-                        tray_host::set_visible(true);
-                    } else {
+                        r.set_str("status", "Preparando reconhecimento de voz…");
+                    } else if !voice_stopping {
+                        if let Some(session) = &voice_result { session.stop(); }
+                        voice_stopping = true;
                         r.set_int("talking", 0);
-                        r.set_str("status", "Soltou ^Space — diga o pedido ou Enviar");
+                        r.set_str("status", "Finalizando reconhecimento…");
+                    }
+                }
+                if let Some(session) = &voice_result {
+                    match session.events.try_recv() {
+                        Ok(Ok(voice::Text::Listening)) => {
+                            if !voice_stopping { r.set_str("status", "Ouvindo em português — clique para parar"); }
+                        }
+                        Ok(Ok(voice::Text::Interrupted)) => {
+                            voice_gate = voice_gate::VoiceGate::default();
+                            if !voice_stopping { r.set_str("status", "Ouvindo em português — clique para parar"); }
+                        }
+                        Ok(Ok(voice::Text::Partial(text))) => {
+                            r.set_str("prompt", &text);
+                            match voice_gate.consume(&text, false) {
+                                Ok(commands) => {
+                                    for command in commands {
+                                        let mode=r.get_str("mode").unwrap_or_else(|| "dry-run".into());
+                                        let model=r.get_str("model").unwrap_or_else(|| "default".into());
+                                        voice_plans.push_back((mode,model,command,true));
+                                    }
+                                    r.set_str("status", "Ouvindo…");
+                                }
+                                Err(()) => r.set_str("status", "Transcrição mudou; revise e envie o restante"),
+                            }
+                        }
+                        Ok(Ok(voice::Text::Final(text))) => {
+                            r.set_str("prompt", &text);
+                            match voice_gate.consume(&text, true) {
+                                Ok(commands) => {
+                                    for command in commands {
+                                        let mode=r.get_str("mode").unwrap_or_else(|| "dry-run".into());
+                                        let model=r.get_str("model").unwrap_or_else(|| "default".into());
+                                        voice_plans.push_back((mode,model,command,true));
+                                    }
+                                    r.set_str("status", "Fala reconhecida — processando…");
+                                }
+                                Err(()) => r.set_str("status", "Transcrição mudou; revise e envie o restante"),
+                            }
+                        }
+                        Ok(Err(error)) => { r.set_str("status", &format!("Voz: {error}")); r.set_int("talking", 0); voice_result = None; }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => { r.set_str("status", if voice_stopping { "Microfone desligado" } else { "Microfone desconectado" }); r.set_int("talking", 0); voice_result = None; }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    }
+                }
+                if let Some(rx) = &voice_plan {
+                    match rx.try_recv() {
+                        Ok((mode, reply, speak)) => {
+                            let spoken = summarize_reply(&reply);
+                            r.set_str("log_line", &backend::format_plan_log(&mode, &spoken));
+                            if speak { tts::speak(&spoken); }
+                            if let Some((x,y,label)) = parse_ink(&reply) { r.set_int("ink_x",x); r.set_int("ink_y",y); r.set_str("ink_label",&label); r.set_int("ink_visible",1); }
+                            r.set_str("status", if reply.contains("\"type\":\"error\"") { "Falha no planejamento" } else if voice_result.is_some() && !voice_stopping { "Ouvindo em português — clique para parar" } else { "Pronto" });
+                            voice_plan = None;
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => { r.set_str("status", "Falha no planejamento de voz"); voice_plan = None; }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    }
+                }
+                if voice_plan.is_none() {
+                    if let Some((mode,model,prompt,speak)) = voice_plans.pop_front() {
+                        let brain = Arc::clone(&brain_tick);
+                        let (tx,rx) = std::sync::mpsc::channel();
+                        std::thread::spawn(move || { let reply=brain_send(&brain,&mode,&model,&prompt); let _=tx.send((mode,reply,speak)); });
+                        voice_plan = Some(rx);
                     }
                 }
 
@@ -1229,12 +1369,12 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                     *last_try.borrow_mut() = try_n;
                     r.set_str("status", "Dry-run de teste…");
                     r.set_str("mode", "dry-run");
-                    let reply = brain_send(&brain_tick, "dry-run", "auto-smart", "scroll down");
+                    let reply = brain_send(&brain_tick, "dry-run", "default", "scroll down");
                     r.set_str(
                         "log_line",
                         &backend::format_plan_log(
                             "dry-run",
-                            &reply.chars().take(200).collect::<String>(),
+                            &summarize_reply(&reply),
                         ),
                     );
                     if let Some((x, y, label)) = parse_ink(&reply) {
@@ -1243,7 +1383,7 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         r.set_str("ink_label", &label);
                         r.set_int("ink_visible", 1);
                     }
-                    r.set_str("status", "Dry-run ok — nada foi clicado");
+                    r.set_str("status", if reply.contains("computer.commands") { "Dry-run ok — nada foi clicado" } else { "Falha no teste; verifique o brain" });
                     r.set_str("page", "ready");
                     r.set_str("setup_step", "4");
                 }
@@ -1283,23 +1423,9 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         r.set_str("log_line", "Digite um pedido primeiro.");
                     } else {
                         let mode = r.get_str("mode").unwrap_or_else(|| "dry-run".into());
-                        let model = r.get_str("model").unwrap_or_else(|| "auto-smart".into());
+                        let model = r.get_str("model").unwrap_or_else(|| "default".into());
                         r.set_str("status", "Planejando…");
-                        let reply = brain_send(&brain_tick, &mode, &model, &prompt);
-                        r.set_str(
-                            "log_line",
-                            &backend::format_plan_log(
-                                &mode,
-                                &reply.chars().take(240).collect::<String>(),
-                            ),
-                        );
-                        if let Some((x, y, label)) = parse_ink(&reply) {
-                            r.set_int("ink_x", x);
-                            r.set_int("ink_y", y);
-                            r.set_str("ink_label", &label);
-                            r.set_int("ink_visible", 1);
-                        }
-                        r.set_str("status", "Pronto");
+                        voice_plans.push_back((mode,model,prompt,false));
                     }
                 }
             }
@@ -1310,10 +1436,55 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
+    tts::prepare();
+    screen_border::start();
     app.run();
+    screen_border::stop();
+    soft_cursor::stop();
+    tray_host::stop();
 
     if let Ok(mut b) = brain.lock() {
         b.stop();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod visual_config_tests {
+    #[test]
+    fn planner_summary_hides_protocol_and_shows_response() {
+        let reply = r#"{"type":"computer.commands","data":{"preview":[{"verb":"say","args":{"text":"MoonFall"}}],"results":[]}}"#;
+        assert_eq!(super::summarize_reply(reply), "MoonFall");
+    }
+    #[test]
+    fn native_button_inherits_theme_tokens() {
+        use mocida::sys;
+        #[repr(C)]
+        struct Style { background: sys::UIColor, border: sys::UIColor, text: sys::UIColor }
+        #[repr(C)]
+        struct ButtonPrefix { tag: *const std::ffi::c_char, margins: [f32; 4], background: *mut std::ffi::c_void, label: *mut std::ffi::c_void, styles: [Style; 4] }
+        unsafe {
+            let saved = *sys::UITheme_GetGlobal();
+            let mut theme: sys::UITheme = std::mem::zeroed();
+            sys::UITheme_FillDark(&mut theme);
+            theme.primary.r = 17; theme.primary.g = 83; theme.primary.b = 151;
+            sys::UITheme_SetGlobal(&theme);
+            let button = sys::UIButton_Create(c"Test".as_ptr(), 13.0);
+            assert!(!button.is_null());
+            let normal = &(*(button as *const ButtonPrefix)).styles[0];
+            assert_eq!((normal.background.r, normal.background.g, normal.background.b), (17,83,151));
+            sys::UIButton_Destroy(button);
+            sys::UITheme_SetGlobal(&saved);
+        }
+    }
+    #[test]
+    fn moonfall_requests_portable_glass_and_smoothing() {
+        let doc = mui_syntax::parse(super::MUI_BAKED);
+        assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+        let view = mui_runtime::entry_view(&doc).unwrap();
+        let cfg = mui_runtime::window_config(&doc, &view.name);
+        assert_eq!(cfg.backdrop.as_deref(), Some("glass"));
+        assert_eq!(cfg.aa.as_deref(), Some("ssaa2x"));
+        assert!(!cfg.wants_custom_titlebar(), "native window controls must remain available");
+    }
 }

@@ -147,7 +147,9 @@ fn move_to(x: f64, y: f64) -> bool {
 
 #[cfg(target_os = "windows")]
 fn click_at(x: f64, y: f64, button: &str) -> bool {
-    let _ = move_to(x, y);
+    if !move_to(x, y) {
+        return false;
+    }
     let (down, up) = if button == "right" {
         ("0x0008", "0x0010")
     } else {
@@ -164,32 +166,62 @@ fn click_at(x: f64, y: f64, button: &str) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn type_text(text: &str) -> bool {
-    let escaped = text.replace('"', "`\"");
-    let script = format!(
-        "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait(\"{}\")",
-        escaped
-    );
+fn send_keys(keys: &str) -> bool {
     Command::new("powershell")
-        .args(["-NoProfile", "-Command", &script])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .env("MOONFALL_SEND_KEYS", keys)
+        .args(["-NoProfile", "-NonInteractive", "-Command", "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait($env:MOONFALL_SEND_KEYS)"])
+        .status().map(|s| s.success()).unwrap_or(false)
+}
+
+#[cfg(target_os = "windows")]
+fn type_text(text: &str) -> bool {
+    let mut escaped = String::new();
+    for ch in text.chars() {
+        match ch {
+            '+' | '^' | '%' | '~' | '(' | ')' | '[' | ']' | '{' | '}' => {
+                escaped.push('{');
+                escaped.push(ch);
+                escaped.push('}');
+            }
+            '\n' => escaped.push_str("{ENTER}"),
+            '\r' => {}
+            _ => escaped.push(ch),
+        }
+    }
+    send_keys(&escaped)
 }
 
 #[cfg(target_os = "windows")]
 fn press_key(combo: &str) -> bool {
-    let mut s = combo.to_lowercase();
-    s = s.replace("cmd+", "^").replace("ctrl+", "^");
-    s = s.replace("alt+", "%").replace("shift+", "+");
-    s = s
-        .replace("return", "{ENTER}")
-        .replace("enter", "{ENTER}")
-        .replace("escape", "{ESC}")
-        .replace("esc", "{ESC}")
-        .replace("tab", "{TAB}")
-        .replace("space", " ");
-    type_text(&s)
+    let parts: Vec<_> = combo.split('+').map(str::trim).collect();
+    let Some((key, modifiers)) = parts.split_last() else {
+        return false;
+    };
+    let mut sequence = String::new();
+    for modifier in modifiers {
+        match modifier.to_lowercase().as_str() {
+            "cmd" | "ctrl" | "control" => sequence.push('^'),
+            "alt" => sequence.push('%'),
+            "shift" => sequence.push('+'),
+            _ => return false,
+        }
+    }
+    match key.to_lowercase().as_str() {
+        "return" | "enter" => sequence.push_str("{ENTER}"),
+        "escape" | "esc" => sequence.push_str("{ESC}"),
+        "tab" => sequence.push_str("{TAB}"),
+        "space" => sequence.push(' '),
+        "backspace" => sequence.push_str("{BACKSPACE}"),
+        "delete" => sequence.push_str("{DELETE}"),
+        "up" | "down" | "left" | "right" => {
+            sequence.push_str(&format!("{{{}}}", key.to_uppercase()))
+        }
+        key if key.len() == 1 && key.chars().all(|c| c.is_ascii_alphanumeric()) => {
+            sequence.push_str(key)
+        }
+        _ => return false,
+    }
+    send_keys(&sequence)
 }
 
 #[cfg(target_os = "windows")]

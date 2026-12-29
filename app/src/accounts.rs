@@ -38,7 +38,7 @@ fn keys_path() -> PathBuf {
 
 pub fn default_model_for(provider: &str) -> &'static str {
     match provider {
-        "cursor" => "auto-smart",
+        "cursor" => "default",
         "openai" => "gpt-4.1",
         "anthropic" => "claude-sonnet-4",
         "openrouter" => "openrouter/auto",
@@ -48,7 +48,7 @@ pub fn default_model_for(provider: &str) -> &'static str {
 
 pub fn models_for(provider: &str) -> &'static [&'static str] {
     match provider {
-        "cursor" => &["auto-smart", "auto", "composer-2.5"],
+        "cursor" => &["default", "composer-2.5"],
         "openai" => &["gpt-4.1", "gpt-4.1-mini", "o3", "o4-mini"],
         "anthropic" => &["claude-sonnet-4", "claude-opus-4", "claude-haiku-4"],
         "openrouter" => &["openrouter/auto", "anthropic/claude-sonnet-4", "openai/gpt-4.1"],
@@ -113,8 +113,11 @@ fn parse_accounts(raw: &str) -> AccountsState {
         let provider = json_str(&obj, "provider").unwrap_or_else(|| "demo".into());
         let label = json_str(&obj, "label").unwrap_or_else(|| provider_label(&provider));
         let email = json_str(&obj, "email").unwrap_or_default();
-        let model = json_str(&obj, "model")
+        let mut model = json_str(&obj, "model")
             .unwrap_or_else(|| default_model_for(&provider).to_string());
+        if provider == "cursor" && matches!(model.as_str(), "auto-smart" | "auto" | "demo") {
+            model = "default".into();
+        }
         state.accounts.push(Account {
             id,
             provider,

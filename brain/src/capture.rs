@@ -1,5 +1,4 @@
-//! Screen capture helpers — returns a short text hint + optional JPEG path.
-//! Full pixel pipelines vary by OS; we capture a downscaled JPEG when tools exist.
+//! Screen capture helpers. Captures a JPEG for the planner and removes it after use.
 
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -44,7 +43,7 @@ $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
 $bmp.Save('{}', [System.Drawing.Imaging.ImageFormat]::Jpeg)
 $g.Dispose(); $bmp.Dispose()
 "#,
-            path.replace('\\', "\\\\")
+            path.replace('\'', "''")
         );
         let ok = Command::new("powershell")
             .args(["-NoProfile", "-Command", &script])
@@ -59,14 +58,48 @@ $g.Dispose(); $bmp.Dispose()
     String::new()
 }
 
-/// Short hint for the planner when we cannot send image bytes to Cursor yet.
-pub fn capture_hint() -> String {
-    let path = capture_jpeg_path();
-    if path.is_empty() {
-        return "screen: capture unavailable".into();
+/// Read the physical dimensions from a JPEG SOF marker, without decoding pixels.
+pub fn jpeg_dimensions(path: &str) -> Option<(u32, u32)> {
+    let data = std::fs::read(path).ok()?;
+    jpeg_dimensions_bytes(&data)
+}
+fn jpeg_dimensions_bytes(data: &[u8]) -> Option<(u32, u32)> {
+    if !data.starts_with(&[0xff, 0xd8]) { return None; }
+    let mut i = 2;
+    while i + 3 < data.len() {
+        if data[i] != 0xff { return None; }
+        while i < data.len() && data[i] == 0xff { i += 1; }
+        let marker = *data.get(i)?; i += 1;
+        if marker == 0xd9 || marker == 0xda { return None; }
+        if marker == 0x01 || (0xd0..=0xd8).contains(&marker) { continue; }
+        let len = u16::from_be_bytes([*data.get(i)?, *data.get(i+1)?]) as usize;
+        if len < 2 || i.checked_add(len)? > data.len() { return None; }
+        if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) {
+            if len < 7 { return None; }
+            let h = u16::from_be_bytes([data[i+3],data[i+4]]) as u32;
+            let w = u16::from_be_bytes([data[i+5],data[i+6]]) as u32;
+            return if w > 0 && h > 0 { Some((w,h)) } else { None };
+        }
+        i += len;
     }
-    let meta = std::fs::metadata(&path)
-        .map(|m| m.len())
-        .unwrap_or(0);
-    format!("screen: latest frame saved at {} ({} bytes). Infer UI from user intent.", path, meta)
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reads_jpeg_dimensions_and_rejects_truncation() {
+        let data = [0xff,0xd8,0xff,0xc0,0,7,8,0x05,0xa0,0x0d,0x70];
+        assert_eq!(super::jpeg_dimensions_bytes(&data),Some((3440,1440)));
+        assert_eq!(super::jpeg_dimensions_bytes(&data[..8]),None);
+    }
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn captures_a_real_jpeg() {
+        let path = super::capture_jpeg_path();
+        assert!(!path.is_empty(), "screen capture failed");
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        assert!(bytes.starts_with(&[0xff, 0xd8, 0xff]));
+    }
 }

@@ -9,6 +9,7 @@
  *   node cursor_rpc.mjs plan --model auto-smart --prompt "..." [--cwd PATH]
  */
 import { Cursor, Agent } from "@cursor/sdk";
+import { plannerMessage } from "./planner_message.mjs";
 import { readFileSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -69,7 +70,9 @@ if (cmd === "models") {
 }
 
 if (cmd === "plan") {
-  const modelId = arg("--model", "auto-smart");
+  const requestedModel = arg("--model", "default");
+  // Older MoonFall installs stored aliases removed from recent Cursor SDKs.
+  const modelId = ["auto-smart", "auto", "demo"].includes(requestedModel) ? "default" : requestedModel;
   const prompt = arg("--prompt", "");
   const cwd = arg("--cwd", process.cwd());
   if (!prompt) {
@@ -77,18 +80,18 @@ if (cmd === "plan") {
     process.exit(2);
   }
 
-  const params =
-    modelId === "auto-smart"
-      ? [{ id: "optimize_for", value: "balanced" }]
-      : [];
+  const params = [];
 
-  await using agent = await Agent.create({
+  const agent = await Agent.create({
     apiKey,
+    tools: [],
     model: { id: modelId, params },
     local: { cwd },
   });
 
-  const run = await agent.send(prompt);
+  const imagePath = arg("--image", "");
+  const message = plannerMessage(prompt, imagePath);
+  const run = await agent.send(message);
   let text = "";
   for await (const event of run.stream()) {
     if (event.type === "assistant") {
@@ -105,6 +108,7 @@ if (cmd === "plan") {
       result: result.result ?? null,
     }),
   );
+  agent.close();
   process.exit(result.status === "error" ? 1 : 0);
 }
 
