@@ -1,0 +1,146 @@
+// What the agent's worker and the pill share during a turn.
+import { split } from @std
+import { mono_ms, sleep_ms } from @time
+import { Answer } from "./approval.mika"
+import safety from "./safety.mika"
+import txt from "./text.mika"
+import work from "./work.mika"
+
+const CONFIRM_SECONDS: int = 15
+
+/// How a memory note starts in the activity log; those lines also stay under the reply.
+pub const MEMO: string = "✎ Anotando na memória: "
+
+pub enum Outcome {
+    Done,
+    Finished(string),
+    Answer(string),
+    Local(string),
+    Ask(string),
+    Choose(string, Vec<string>),
+    Message(string),
+    Cancelled,
+}
+
+pub class State {
+    cancel: int
+    request: string
+    pill: int
+    title: string
+    detail: string
+    /// 1 working, 2 waiting for a confirmation.
+    phase: int
+    decision: Option<bool>
+    outcome: Option<Outcome>
+    /// The emoji the planner chose for this turn (index into `planner.REACTIONS`, 1-based).
+    reaction: int
+    /// What was done in this turn, shown under the request while the pill is expanded.
+    log: Vec<string>
+
+    pub static State begin(request: string, shown: string, pill: int) {
+        none: Vec<string> = []
+        return State { cancel: work.open(), request: request, pill: pill, title: "Pensando…", detail: short(shown, 80), phase: 1, decision: None, outcome: None, reaction: 0, log: none }
+    }
+
+    pub bool cancelled() { return work.cancelled(self.cancel) }
+
+    pub void log_activity(mut self, value: string) {
+        line = short(value, 56)
+        n = self.log.len()
+        if n > 0 && self.log[n - 1] == line { return }
+        self.log.push(line)
+        if self.log.len() > 4 { _gone = self.log.remove(0) }
+    }
+
+    pub void status(mut self, title: string) {
+        if !title.starts_with("Pensando") { self.log_activity(title) }
+        self.title = title
+    }
+
+    /// Asks the person in the pill; silence for 15 seconds is a no.
+    pub bool confirm(mut self, summary: string) {
+        spoken = Answer::listen(summary)
+        self.detail = summary
+        self.title = spoken.is_none() ? "Posso continuar?" : "Posso continuar? Diga sim ou não."
+        self.decision = None
+        self.phase = 2
+        // A spoken answer starts after the question is read aloud, so it gets that time too.
+        seconds = spoken.is_none() ? CONFIRM_SECONDS : CONFIRM_SECONDS + 10
+        end = mono_ms() + seconds * 1000
+        mut answer = false
+        while mono_ms() < end && !self.cancelled() {
+            if let Some(d) = self.decision {
+                answer = d
+                break
+            }
+            if let Some(a) = spoken {
+                if let Some(d) = a.answer() {
+                    answer = d
+                    break
+                }
+            }
+            sleep_ms(40)
+        }
+        if let Some(a) = spoken {
+            mut heard = a
+            heard.drop()
+        }
+        self.phase = 1
+        self.detail = ""
+        self.decision = None
+        return answer
+    }
+
+    /// The outcome of a refused question.
+    pub Outcome refused(otherwise: string) {
+        return self.cancelled() ? Outcome::Cancelled : Outcome::Message(otherwise)
+    }
+}
+
+pub func string short(value: string, most: int) requires { most > 0 } {
+    clean = txt.spaced(value)
+    if clean.len() <= most { return clean }
+    return txt.first_chars(clean, most - 1) + "…"
+}
+
+/// The end of a path, which tells files apart, for a question in the narrow pill.
+pub func string brief_path(path: string) {
+    mut parts: Vec<string> = []
+    for p in split(path.replace("\\", "/"), "/") {
+        if !p.is_empty() { parts.push(p) }
+    }
+    n = parts.len()
+    if n < 3 { return short(path, 60) }
+    folder = short(parts[n - 2], 24)
+    name = short(parts[n - 1], 44)
+    return "…/${folder}/${name}"
+}
+
+pub func bool secret(value: string) {
+    return safety.has_card_or_id(value) || safety.has_secret(value)
+}
+
+pub func bool orders(value: string) {
+    return safety.injection_score([(value, false)]) >= 0.5
+}
+
+pub func string last_of(values: Vec<string>) {
+    return txt.item(values, values.len() - 1, "")
+}
+
+test "short text is cut on characters" {
+    assert short("  oi   mundo ", 20) == "oi mundo"
+    assert short("açãoação", 4) == "açã…"
+    assert brief_path("C:\\a\\b\\c.txt") == "…/b/c.txt"
+}
+
+test "the activity log keeps four lines" {
+    mut s = State::begin("x", "x", 0)
+    for i in 0..6 { s.status("passo ${i}") }
+    s.status("passo 5")
+    assert s.log.len() == 4 && s.log[0] == "passo 2"
+    work.cancel(s.cancel)
+    assert !s.confirm("Posso?")
+    assert s.refused("não") == Outcome::Cancelled
+    work.close(s.cancel)
+}

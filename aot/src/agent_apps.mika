@@ -1,96 +1,187 @@
-// Screen control helpers used by the Windows agent.
-import safety from "./safety.mika"
+// Finding things in apps by their names, for the steps of `agent_turn.mika`.
 import { Element } from "./planner.mika"
+import quick from "./quick.mika"
+import { Quick } from "./quick.mika"
+import safety from "./safety.mika"
+import txt from "./text.mika"
+import util from "./util.mika"
 
 const SEARCH_FIELD: Vec<string> = ["search", "pesquis", "busca", "procur", "find", "where would you like", "aonde"]
+const FILE_ROLES: Vec<string> = ["listItem", "row", "cell", "treeItem", "staticText", "button", "textField"]
+const PERSON_ROLES: Vec<string> = ["listItem", "button", "link", "row", "cell", "treeItem", "staticText"]
 
-func bool same_words(name: string, words: Vec<string>) {
-    folded = safety.fold(name)
-    mut found: Vec<string> = []
-    mut word = ""
-    for c in folded.chars() {
-        if c.is_alphanumeric() { word += c }
-        else if !word.is_empty() { found.push(word); word = "" }
-    }
-    if !word.is_empty() { found.push(word) }
+pub func Vec<string> words_of(value: string) {
+    return txt.words(safety.fold(value))
+}
+
+pub func bool same_words(name: string, words: Vec<string>) {
     if words.is_empty() { return false }
-    for wanted in words {
-        if !found.contains(wanted) { return false }
+    has = words_of(name)
+    for w in words {
+        if !txt.contains(has, w) { return false }
     }
     return true
 }
 
-func bool is_field(e: Element) {
-    return (e.role == "textField" || e.role == "textArea" || e.role == "comboBox" || e.role == "document") && e.enabled && !e.password && !e.offscreen
+pub func bool is_field(e: Element) {
+    return txt.contains(["textField", "textArea", "comboBox", "document"], e.role) && e.enabled && !e.password && !e.offscreen
 }
 
-func bool is_search(e: Element) {
-    folded = safety.fold(e.name)
-    for term in SEARCH_FIELD { if folded.contains(term) { return true } }
+pub func bool is_search(e: Element) {
+    return txt.holds_any(safety.fold(e.name), SEARCH_FIELD)
+}
+
+func Option<int> named_item(elements: Vec<Element>, name: string) {
+    mut other: Option<int> = None
+    for i in 0..elements.len() {
+        e = elements[i]
+        if e.offscreen || !txt.contains(FILE_ROLES, e.role) || safety.fold(e.name.trim()) != name { continue }
+        if e.role == "listItem" { return Some(i) }
+        if other.is_none() { other = Some(i) }
+    }
+    return other
+}
+
+/// The item of a file in the file manager, also where names go without their ending.
+pub func Option<int> file_item(elements: Vec<Element>, file: string) {
+    full = safety.fold(file)
+    found = named_item(elements, full)
+    if !found.is_none() { return found }
+    dot = util.last_index(full, ".")
+    if dot < 0 { return None }
+    return named_item(elements, full.slice(0, dot))
+}
+
+/// Where the message is written: a field that is no search, the lowest one.
+pub func Option<int> compose_field(elements: Vec<Element>) {
+    mut best = -1
+    for i in 0..elements.len() {
+        e = elements[i]
+        if !is_field(e) || e.role == "document" || is_search(e) { continue }
+        if best < 0 || e.rect.3 >= elements[best].rect.3 { best = i }
+    }
+    return best < 0 ? None : Some(best)
+}
+
+/// The conversation open now is with this person: the window, the field or something above the
+/// messages says the name.
+pub func bool talking_to(title: string, elements: Vec<Element>, person: Vec<string>, compose: int) {
+    if same_words(title, person) || same_words(elements[compose].name, person) { return true }
+    field = elements[compose].rect
+    // The header sits over the field, in its column; the list of chats is beside it.
+    for i in 0..elements.len() {
+        e = elements[i]
+        if i == compose || e.offscreen || is_field(e) { continue }
+        if e.rect.0 >= field.0 - 160 && e.rect.3 < field.1 && e.rect.1 < 220 && same_words(e.name, person) { return true }
+    }
     return false
 }
 
-/// Finds a file row by its complete name, then by its name without the extension.
-pub func Option<int> file_item(elements: Vec<Element>, file: string) {
-    full = safety.fold(file.trim())
-    stem = full
-    dot = full.find(".")
-    if dot >= 0 { stem = full.slice(0, dot) }
-    mut exact = -1
-    mut by_stem = -1
+pub func Option<int> with_person(title: string, elements: Vec<Element>, person: Vec<string>) {
+    guard let Some(field) = compose_field(elements) else { return None }
+    return talking_to(title, elements, person, field) ? Some(field) : None
+}
+
+pub func Option<int> field_named(asked: Quick, elements: Vec<Element>) {
+    found = quick.find(asked, elements)
+    if !found.is_none() { return found }
+    mut only = -1
     for i in 0..elements.len() {
-        e = elements[i]
-        valid = !e.offscreen && (e.role == "listItem" || e.role == "row" || e.role == "cell" || e.role == "treeItem" || e.role == "staticText" || e.role == "button" || e.role == "textField")
-        if !valid { continue }
-        name = safety.fold(e.name.trim())
-        if name == full && e.role == "listItem" { return Some(i) }
-        if name == full && exact < 0 { exact = i }
-        if name == stem && e.role == "listItem" { by_stem = i }
-        else if name == stem && by_stem < 0 { by_stem = i }
+        if is_field(elements[i]) && same_words(elements[i].name, asked.words) {
+            if only >= 0 { return None }
+            only = i
+        }
     }
-    if exact >= 0 { return Some(exact) }
-    if by_stem >= 0 { return Some(by_stem) }
+    return only < 0 ? None : Some(only)
+}
+
+pub func Option<int> shown_words(title: string, elements: Vec<Element>, words: Vec<string>) {
+    if same_words(title, words) { return Some(0) }
+    for e in elements {
+        if !e.offscreen && same_words(e.name, words) { return Some(0) }
+    }
     return None
 }
 
-/// The lowest enabled message field that is not a search box.
-pub func Option<int> compose_field(elements: Vec<Element>) {
-    mut chosen = -1
-    mut bottom = -2147483647
+pub func Option<int> tab_named(elements: Vec<Element>, words: Vec<string>) {
     for i in 0..elements.len() {
-        e = elements[i]
-        if is_field(e) && e.role != "document" && !is_search(e) && e.rect.3 >= bottom {
-            bottom = e.rect.3
-            chosen = i
-        }
+        if elements[i].role == "tab" && same_words(elements[i].name, words) { return Some(i) }
     }
-    return chosen >= 0 ? Some(chosen) : None
+    return None
 }
 
-/// Checks the visible conversation header and title, excluding the adjacent chat list.
-pub func bool talking_to(title: string, elements: Vec<Element>, person: Vec<string>, compose: int) {
-    if compose < 0 || compose >= elements.len() { return false }
-    if same_words(title, person) || same_words(elements[compose].name, person) { return true }
-    field = elements[compose].rect
+pub func Option<int> search_field(elements: Vec<Element>) {
+    for i in 0..elements.len() {
+        if is_field(elements[i]) && is_search(elements[i]) { return Some(i) }
+    }
+    return None
+}
+
+pub func Option<int> person_result(elements: Vec<Element>, words: Vec<string>) {
     for i in 0..elements.len() {
         e = elements[i]
-        if i != compose && !e.offscreen && !is_field(e) && e.rect.0 >= field.0 - 160 && e.rect.3 < field.1 && e.rect.1 < 220 && same_words(e.name, person) { return true }
+        if !is_field(e) && !e.offscreen && txt.contains(PERSON_ROLES, e.role) && same_words(e.name, words) { return Some(i) }
     }
-    return false
+    return None
+}
+
+/// How the search for a person opens in the messengers people use; empty for the others.
+pub func string people_keys(app: string, window: string) {
+    a = safety.fold(app)
+    w = safety.fold(window)
+    pairs = [("slack", "ctrl+k"), ("discord", "ctrl+k"), ("telegram", "ctrl+k"), ("whatsapp", "ctrl+f"), ("teams", "ctrl+e"), ("signal", "ctrl+f")]
+    for p in pairs {
+        if a.contains(p.0) || w.contains(p.0) { return p.1 }
+    }
+    return ""
+}
+
+pub func string address_of(elements: Vec<Element>) {
+    for e in elements {
+        if e.role != "textField" { continue }
+        if let Some(v) = e.value {
+            if v.contains(".") && !v.contains(" ") && v.contains("/") { return v }
+        }
+    }
+    return ""
+}
+
+pub func bool unchanged(a: Vec<Element>, b: Vec<Element>) {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        x = a[i]
+        y = b[i]
+        if x.name != y.name || x.rect != y.rect || x.selected != y.selected || x.focused != y.focused || x.enabled != y.enabled || x.value != y.value { return false }
+    }
+    return true
 }
 
 func Element element(role: string, name: string, rect: (int, int, int, int)) {
-    return Element { role: role, name: name, value: None, enabled: true, focused: false, selected: false, offscreen: false, password: false, actions: [], rect: rect }
+    mut e = Element::zero()
+    e.role = role
+    e.name = name
+    e.enabled = true
+    e.rect = rect
+    return e
 }
 
 test "finds files and people" {
-    folder: Vec<Element> = [element("staticText", "relatorio", (0, 0, 9, 9)), element("listItem", "Relatório.pdf", (0, 20, 99, 40)), element("listItem", "Relatório final.pdf", (0, 40, 99, 60))]
+    folder = [element("staticText", "relatorio", (0, 0, 9, 9)), element("listItem", "Relatório.pdf", (0, 20, 99, 40)), element("listItem", "Relatório final.pdf", (0, 40, 99, 60))]
     assert file_item(folder, "relatório.pdf") == Some(1)
     assert file_item(folder, "relatorio.docx") == Some(0)
     assert file_item(folder, "outro.pdf").is_none()
-    chat: Vec<Element> = [element("textField", "Pesquisar", (0, 10, 200, 40)), element("listItem", "Ana Souza", (0, 60, 200, 100)), element("listItem", "João Lima", (0, 100, 200, 140)), element("button", "Ana Souza", (420, 10, 600, 50)), element("textField", "Digite uma mensagem", (420, 700, 900, 740))]
+    chat = [
+        element("textField", "Pesquisar", (0, 10, 200, 40)),
+        element("listItem", "Ana Souza", (0, 60, 200, 100)),
+        element("listItem", "João Lima", (0, 100, 200, 140)),
+        element("button", "Ana Souza", (420, 10, 600, 50)),
+        element("textField", "Digite uma mensagem", (420, 700, 900, 740)),
+    ]
     assert compose_field(chat) == Some(4)
     assert talking_to("WhatsApp", chat, ["ana", "souza"], 4)
+    // João is only in the list of chats: the open one is not his.
     assert !talking_to("WhatsApp", chat, ["joao"], 4)
     assert talking_to("João Lima | Slack", chat, ["joao"], 4)
+    assert people_keys("Slack", "") == "ctrl+k"
+    assert unchanged(chat, chat) && !unchanged(chat, folder)
 }

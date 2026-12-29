@@ -1,0 +1,523 @@
+// The rounds of an agent turn: read the screen, ask a Texto provider for plan lines and run them.
+import { min, max } from @cmp
+import { join, split } from @std
+import sync from @sync
+import { spawn, spawn_with } from @sync
+import { mono_ms, sleep_ms } from @time
+import { Outcome, State, short } from "./agent_state.mika"
+import { NOT_PLAYING, TOO_LONG, Turn } from "./agent_turn.mika"
+import { Session as Border } from "./border.mika"
+import call from "./call.mika"
+import connections from "./connections.mika"
+import context from "./context.mika"
+import crafting from "./crafting.mika"
+import { Task } from "./crafting.mika"
+import { Session as Pointer } from "./cursor.mika"
+import date from "./date.mika"
+import i18n from "./i18n.mika"
+import { game_text } from "./intent.mika"
+import llm from "./llm.mika"
+import { Ask, Failure, Kind, Sink } from "./llm.mika"
+import mcp from "./mcp.mika"
+import models from "./models.mika"
+import notes from "./notes.mika"
+import planner from "./planner.mika"
+import { Extras, Notes, Sight, Snapshot } from "./planner.mika"
+import policy from "./policy.mika"
+import prefs from "./prefs.mika"
+import quick from "./quick.mika"
+import roster from "./roster.mika"
+import safeguards from "./safeguards.mika"
+import safety from "./safety.mika"
+import { Picture } from "./shot.mika"
+import tools from "./tools.mika"
+import tray from "./tray.mika"
+import txt from "./text.mika"
+import uia from "./uia.mika"
+import { Observer } from "./uia.mika"
+import util from "./util.mika"
+import win32 from "./win32.mika"
+import work from "./work.mika"
+
+const NO_PROVIDER: string = "Para eu agir na tela, ative um provedor em Ajustes › Provedores › Texto: Grok com a chave da xAI, ChatGPT, Claude, Gemini, Anthropic ou OpenAI."
+
+func string search_summary(found: string) {
+    cards = found.lines()
+    mut out: Vec<string> = []
+    mut i = 0
+    while i + 2 < cards.len() && out.len() < 2 {
+        domain = txt.item(split(cards[i + 1], "/"), 2, "")
+        out.push(short(util.trim_start_of(cards[i], "- "), 65) + " · " + domain)
+        i += 3
+    }
+    return join(out, "\n")
+}
+
+// Only original requests reach this entry point. Search results remain display data.
+func Option<Outcome> direct(given: State) {
+    mut state = given
+    request = state.request
+    if state.cancelled() { return Some(Outcome::Cancelled) }
+    if let Some(query) = tools.web_query(request) {
+        if query.is_empty() || query.len() > 300 { return Some(Outcome::Message("Informe uma busca de até 300 caracteres.")) }
+        state.status("Pesquisando na web…")
+        results = tools.web_search(query)
+        if state.cancelled() { return Some(Outcome::Cancelled) }
+        match results {
+            Ok(found) => { return Some(Outcome::Local(search_summary(found))) },
+            Err(e) => { return Some(Outcome::Message(e)) },
+        }
+    }
+    if txt.contains(["demonstrar confirmação", "demo confirmation", "demonstrar confirmacao"], request.to_lowercase()) {
+        accepted = state.confirm("Abrir a prévia do MoonFall? Esta demonstração não altera nenhum arquivo.")
+        return Some(Outcome::Local(accepted ? "Confirmação recebida." : "Demonstração encerrada."))
+    }
+    guard let Some(task) = crafting.parse(request) else { return None }
+    match task {
+        Task::Help => { return Some(Outcome::Local("Minecraft Java: diga ‘Minecraft pule’ ou ‘como craftar picareta no Minecraft’. Para executar, abra a bancada com os materiais e diga ‘craftar picareta no Minecraft’.")) },
+        Task::Recipe(i, guide) => {
+            if guide { return Some(Outcome::Local(crafting.guide(i))) }
+        },
+        _ => {},
+    }
+    hwnd = uia.root(tray.previous_window())
+    if hwnd == 0 || !crafting.game(hwnd) { return Some(Outcome::Message("Deixe o Minecraft Java em primeiro plano antes de chamar a Luna.")) }
+    target = safety.fold("java javaw minecraft " + uia.window_title(hwnd) + " " + request)
+    for rule in safeguards.load().rules {
+        if rule.1 && !rule.0.trim().is_empty() && safety.any_phrase(target, [safety.fold(rule.0)]) {
+            return Some(Outcome::Message("Uma salvaguarda bloqueou o comando."))
+        }
+    }
+    mut summary = "Enviar ‘${request}’ ao Minecraft uma vez?"
+    if let Task::Recipe(i, _) = task { summary = "${request}? " + crafting.guide(i) }
+    if !state.confirm(summary) || state.cancelled() { return Some(Outcome::Cancelled) }
+    state.status("Minecraft · Esc para parar")
+    match crafting.perform(hwnd, task, state.cancel) {
+        Ok(done) => { return Some(Outcome::Local(done)) },
+        Err(e) => { return Some(Outcome::Message(e)) },
+    }
+}
+
+/// The fallback model that last answered, so the next request does not wait on a failing one.
+mut LAST_GOOD: Option<(Kind, int)> = None
+static mut LAST_READY: int = -100000
+
+func int first_provider(chain: Vec<(Kind, string)>, last: Option<(Kind, int)>) {
+    guard let Some(l) = last else { return 0 }
+    if mono_ms() - l.1 >= 600000 { return 0 }
+    return index_of(chain, l.0, 0)
+}
+
+func int index_of(chain: Vec<(Kind, string)>, kind: Kind, fallback: int) {
+    for i in 0..chain.len() {
+        if chain[i].0 == kind { return i }
+    }
+    return fallback
+}
+
+func void ready_worker() {
+    chain = roster.text_chain()
+    at = first_provider(chain, LAST_GOOD)
+    for k in 0..min(chain.len(), 2) { llm.warm(chain[(at + k) % chain.len()].0) }
+}
+
+/// Opens the connections to the provider that will be asked and to its spare, before the request
+/// is said. Called when Luna starts to listen.
+pub func void get_ready() {
+    if mono_ms() - LAST_READY < 45000 { return }
+    LAST_READY = mono_ms()
+    _thread = spawn(ready_worker)
+}
+
+/// The model and effort saved for a provider. Speed over depth: a desktop step needs little
+/// thought, and every round waits on it.
+func (string, string) quick_choice(name: string) {
+    c = models.choice(name)
+    if txt.contains(["medium", "high", "xhigh"], c.1) { return (c.0, "low") }
+    return c
+}
+
+/// A model of the same provider that answers without thinking first, when its catalog lists one.
+func Option<(string, string)> quicker(name: string, saved: string, catalog: Vec<string>) {
+    if name == "Grok Build" {
+        if saved.contains("non-reasoning") { return None }
+        mut found = ""
+        for id in catalog {
+            if id.starts_with("grok-") && id.contains("non-reasoning") && !id.contains("multi-agent") && id > found { found = id }
+        }
+        return Some((found.is_empty() ? "grok-4.20-0309-non-reasoning" : found, ""))
+    }
+    if models.allows(name, saved, "none") { return Some((saved, "none")) }
+    if models.allows(name, saved, "minimal") { return Some((saved, "minimal")) }
+    return None
+}
+
+func (string, string) quick_for(kind: Kind, name: string) {
+    saved = quick_choice(name)
+    catalog = name == "Grok Build" ? models.cached_models(name) : []
+    if let Some(q) = quicker(name, saved.0, catalog) {
+        if llm.sees_images(kind, q.0) { return q }
+    }
+    return saved
+}
+
+func string now_text() {
+    c = win32.local_clock()
+    days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    day = days[date.weekday(date.days_from(c[0], c[1], c[2]))]
+    y = util.padded(c[0], 4)
+    mo = util.padded(c[1], 2)
+    d = util.padded(c[2], 2)
+    h = util.padded(c[3], 2)
+    mi = util.padded(c[4], 2)
+    return "${day}, ${y}-${mo}-${d} ${h}:${mi}"
+}
+
+class Flow {
+    ask: Ask
+    id: int
+    sink: Sink
+    result: Option<Result<Kind, Failure>>
+}
+
+func void flow_worker(f: Flow) {
+    f.result = Some(llm.stream(f.ask, f.id, f.sink))
+}
+
+/// Streams the plan on another thread while this one runs each closed line.
+func Result<Kind, Failure> stream_into(given: Turn, ask: Ask) {
+    mut turn = given
+    id = work.open()
+    sink = Sink::to(id, "", "")
+    f = Flow { ask: ask, id: id, sink: sink, result: None }
+    thread = spawn_with(f, flow_worker)
+    mut reading = true
+    loop {
+        finished = !f.result.is_none()
+        if reading && turn.cancelled() {
+            reading = false
+            work.cancel(id)
+        }
+        for note in work.drain(id) {
+            if reading && note.kind == "text" && !turn.feed(note.text) {
+                reading = false
+                work.cancel(id)
+            }
+        }
+        if finished { break }
+        sleep_ms(5)
+    }
+    _joined = sync.join(thread)
+    _all = sink.close()
+    work.close(id)
+    if reading && turn.outcome.is_none() && !turn.end_round && !turn.buffer.trim().is_empty() {
+        rest = turn.buffer.trim()
+        turn.buffer = ""
+        _go = turn.handle(rest)
+    }
+    turn.collect()
+    result = f.result.unwrap()
+    if !reading { return Ok(ask.kind) }
+    return result
+}
+
+func int bytes_of(values: Vec<string>) {
+    mut n = 0
+    for v in values { n += v.byte_len() }
+    return n
+}
+
+func bool fresh_step(h: string) {
+    return !h.starts_with("(") && !h.starts_with("wait") && !h.contains("(failed") && !h.contains("(refused")
+}
+
+func bool nothing_done(history: Vec<string>) {
+    for h in history {
+        if !(h.starts_with("(") || h.contains("(failed")) { return false }
+    }
+    return true
+}
+
+class Plan {
+    chain: Vec<(Kind, string)>
+    quicks: Vec<(string, string)>
+    current: int
+    /// Speed first; the saved model takes over once a round went wrong.
+    careful: bool
+    system: string
+    conversation: string
+    saved: Notes
+    mcp_size: int
+
+}
+
+func (string, string) choice_of(plan: Plan, i: int) {
+    return plan.careful ? quick_choice(plan.chain[i].1) : plan.quicks[i]
+}
+
+func Result<bool, string> ask_round(given: Turn, p: Plan, snapshot: Snapshot, window: string, stay_home: bool, round: int, rounds: int, repeated: Option<string>) {
+    mut turn = given
+    mut plan = p
+    chain = plan.chain
+    mut first_failure: Option<string> = None
+    mut tried = 0
+    loop {
+        kind = chain[plan.current].0
+        name = chain[plan.current].1
+        c = choice_of(plan, plan.current)
+        model = c.0
+        last = tried + 1 >= chain.len()
+        other = (plan.current + 1) % chain.len()
+        mut spare: Option<(Kind, string, string)> = None
+        if !last && chain[other].0 != Kind::Claude {
+            o = choice_of(plan, other)
+            spare = Some((chain[other].0, o.0, o.1))
+        }
+        mut picture: Option<Picture> = None
+        mut size: Option<(int, int)> = None
+        if !stay_home && llm.sees_images(kind, model) {
+            if let Some(pic) = turn.picture {
+                picture = Some(pic)
+                size = Some((pic.width, pic.height))
+            }
+        }
+        turn.sight = Sight { picture: size, locator: !turn.decider.is_none() && !turn.blind }
+        results = planner.tools_block(turn.tool_results)
+        mut prompt = plan.conversation
+        if turn.blind {
+            prompt += planner.blind_prompt(turn.request, window, turn.history, plan.saved)
+        } else {
+            prompt += planner.user_prompt(turn.request, snapshot, turn.history, round > 0, plan.saved, size)
+        }
+        prompt += results + planner.progress_block(round, rounds, repeated, turn.closing)
+        if !turn.closing {
+            if let Some(game) = turn.game {
+                g = game_text(game)
+                prompt += "\nGOAL: this request is to actually play a rhythm game. Reach real gameplay on the screen, step by step, then write play ${g}. Opening the site is only the beginning. For an online game with no site named, use web with the game's name and \"play online in browser\", or open a Google search for it, and enter a result that runs in the browser. Do not answer or finish before gameplay runs.\n"
+            }
+        }
+        // Count bytes of the assembled request, never log its contents.
+        system = plan.system
+        total = system.byte_len()
+        mut sys = system.find("STEPS BY NAME")
+        if sys < 0 { sys = total }
+        sys = min(sys, max(0, total - plan.mcp_size))
+        facts = bytes_of(plan.saved.facts)
+        mut skills = 0
+        for s in plan.saved.skills { skills += s.0.byte_len() + s.1.byte_len() }
+        used = results.byte_len() + bytes_of(turn.history)
+        call.voice_profile(name, model, [sys, max(0, total - sys - plan.mcp_size), facts, skills, plan.mcp_size, used, max(0, prompt.byte_len() - facts - skills - used)], turn.steps)
+        turn.round_actions = 0
+        turn.invalid = 0
+        turn.end_round = false
+        turn.lines = 0
+        turn.looked = false
+        turn.moved = false
+        turn.screen_actions = 0
+        turn.buffer = ""
+        ask = Ask { kind: kind, model: model, effort: c.1, system: system, user: prompt, picture: picture, spare: spare, last: last }
+        match stream_into(turn, ask) {
+            Ok(who) => {
+                // The spare was quicker: it goes first for the rest of the request.
+                plan.current = index_of(chain, who, plan.current)
+                return Ok(true)
+            },
+            Err(f) => {
+                if turn.cancelled() || turn.lines != 0 || !turn.outcome.is_none() { return Err(f.message) }
+                if !plan.careful && (model != quick_choice(name).0 || f.image_refused()) {
+                    plan.careful = true
+                    continue
+                }
+                if f.image_refused() { continue }
+                if first_failure.is_none() { first_failure = Some(f.message) }
+                tried += 1
+                if tried < chain.len() {
+                    // Round the chain: the ones before a remembered fallback get their turn too.
+                    plan.current = (plan.current + 1) % chain.len()
+                    mut s = turn.state
+                    s.status(llm.label(kind) + " falhou; usando " + llm.label(chain[plan.current].0) + "…")
+                    continue
+                }
+                plan.current = 0
+                return Err(first_failure ?? f.message)
+            },
+        }
+    }
+}
+
+func Outcome rounds_of(given: Turn, found: Option<Vec<(Kind, string)>>) {
+    mut turn = given
+    mut state = turn.state
+    if let Some(o) = turn.quick() { return o }
+    if let Some(o) = turn.quick_drag() { return o }
+    if turn.cancelled() { return Outcome::Cancelled }
+    mut chain: Vec<(Kind, string)> = []
+    if let Some(c) = found { chain = c } else { chain = roster.text_chain() }
+    if chain.is_empty() { return Outcome::Message(NO_PROVIDER) }
+    turn.decider = roster.decider()
+    mut ids: Vec<string> = []
+    for s in connections.connected() { ids.push(s.id) }
+    mut people: Vec<string> = []
+    for c in connections.contacts() { people.push(c.name) }
+    extras = Extras {
+        reactions: prefs.reactions(), remember: prefs.memory_auto(), connections: ids,
+        email: !connections.email_from().is_none(), whatsapp: people, locator: !turn.decider.is_none(),
+        mcp_tools: mcp.prompt_list(),
+    }
+    kept = notes.for_request(turn.request)
+    mut open: Vec<(string, string)> = []
+    for w in context.windows() { open.push((w.program, w.title)) }
+    langs = i18n.langs()
+    at = i18n.current()
+    language = at >= 0 && at < langs.len() ? langs[at].0 : "pt-BR"
+    conversation = planner.environment_block(now_text(), language) + planner.conversation_block(context.block()) + planner.windows_block(open)
+    tools.warm()
+    mut quicks: Vec<(string, string)> = []
+    for c in chain { quicks.push(quick_for(c.0, c.1)) }
+    // The provider that answered last keeps the turn; a failure before any line moves on.
+    mut plan = Plan {
+        chain: chain, quicks: quicks, current: first_provider(chain, LAST_GOOD), careful: false,
+        system: planner.system_prompt(extras), conversation: conversation,
+        saved: Notes { facts: kept.0, skills: kept.1 }, mcp_size: extras.mcp_tools.byte_len(),
+    }
+    game = !turn.game.is_none()
+    mut advancing = false
+    mut next = 0
+    loop {
+        rounds = policy.desktop_rounds(game, advancing)
+        round = next
+        if round >= rounds { break }
+        next += 1
+        if turn.cancelled() { return Outcome::Cancelled }
+        if mono_ms() >= turn.deadline { return Outcome::Message(TOO_LONG) }
+        // Running out of time closes the request the same way as running out of rounds.
+        turn.closing = round + 1 == rounds || (round > 0 && turn.deadline - mono_ms() < 8000)
+        repeated = planner.looping(turn.history, policy.repeats())
+        if !repeated.is_none() { plan.careful = true }
+        began = turn.history.len()
+        // Reading the screen costs about a second: a request that does not need it goes without.
+        if turn.blind {
+            turn.drop_live()
+            turn.picture = None
+        } else {
+            turn.observe()
+        }
+        state.status("Pensando…")
+        snapshot = turn.snapshot()
+        stay_home = turn.blind || planner.picture_can_stay_home(turn.request, snapshot)
+        window = turn.hwnd != 0 ? uia.window_title(turn.hwnd) : "desktop"
+        result = ask_round(turn, plan, snapshot, window, stay_home, round, rounds, repeated)
+        if result.is_ok() {
+            if plan.current == 0 {
+                LAST_GOOD = None
+            } else if first_provider(chain, LAST_GOOD) != plan.current {
+                LAST_GOOD = Some((chain[plan.current].0, mono_ms()))
+            }
+        }
+        if let Some(o) = turn.take_outcome() { return o }
+        if turn.cancelled() { return Outcome::Cancelled }
+        if let Err(message) = result { return Outcome::Message(message) }
+        // Blind only while the plan keeps to Luna's own tools.
+        turn.blind = turn.blind && !turn.looked && turn.screen_actions == 0 && turn.invalid == 0
+        if turn.closing { break }
+        mut misses = 0
+        for h in turn.history {
+            if h.contains("(failed") || h.contains("(refused") { misses += 1 }
+        }
+        if policy.escalate(round, misses, turn.misread, game) { plan.careful = true }
+        // A request still making headway keeps going a little longer.
+        if round + 2 == rounds {
+            mut fresh = false
+            for i in min(began, turn.history.len())..turn.history.len() {
+                if fresh_step(turn.history[i]) { fresh = true }
+            }
+            if fresh && planner.looping(turn.history, policy.repeats()).is_none() { advancing = true }
+        }
+        if turn.round_actions == 0 && !turn.end_round {
+            unplayed = game && !turn.playing()
+            // An empty plan gets one more look, with the screen and the stronger model.
+            if (round == 0 || turn.blind || unplayed) && turn.retries < 2 {
+                turn.retries += 1
+                turn.blind = false
+                plan.careful = true
+                turn.history.push("(nothing was done in the last round: do what is left of the request, or explain with cannot)")
+                continue
+            }
+            if unplayed { return Outcome::Message(NOT_PLAYING) }
+            if nothing_done(turn.history) { return Outcome::Message("Não entendi o que fazer aqui. Tente dizer de outro jeito.") }
+            last = txt.item(turn.history, turn.history.len() - 1, "")
+            if planner.two_parts(turn.request) || last.contains("(failed") { return Outcome::Message("Não tenho certeza de que terminei tudo. Confira a tela.") }
+            return Outcome::Done
+        }
+    }
+    if game && !turn.playing() { return Outcome::Message(NOT_PLAYING) }
+    if game { return Outcome::Done }
+    return Outcome::Message("Parei antes de terminar o pedido. Confira a tela e me diga o que falta.")
+}
+
+func Outcome run(state: State, target: int) {
+    if state.cancelled() { return Outcome::Cancelled }
+    request = state.request
+    // Keep local commands independent of network discovery. For other requests,
+    // fail before activating the target window when no provider is configured.
+    local = !quick.parse(request).is_none() || !quick.parse_drag(request).is_none()
+    mut discovered: Option<Vec<(Kind, string)>> = None
+    if !local {
+        chain = roster.text_chain()
+        if chain.is_empty() { return Outcome::Message(NO_PROVIDER) }
+        discovered = Some(chain)
+    }
+    uia.init_thread()
+    guard let Ok(observer) = Observer::open() else { return Outcome::Message("Não consegui ler a tela (UI Automation indisponível).") }
+    pointer = Pointer::start()
+    mut border: Option<Border> = None
+    if prefs.screen_border() { border = Some(Border::start()) }
+    own = uia.own_process()
+    mut hwnd = 0
+    if target != 0 && uia.is_window(target) && uia.window_process(target) != own {
+        hwnd = uia.root(target)
+        _ok = uia.activate(hwnd)
+    }
+    mut turn = Turn::begin(state, observer, own, hwnd)
+    outcome = rounds_of(turn, discovered)
+    turn.drop_live()
+    observer.close()
+    if let Some(b) = border { b.close() }
+    pointer.close()
+    return outcome
+}
+
+/// The worker thread of a turn.
+pub func void worker(given: State) {
+    mut state = given
+    mut outcome = Outcome::Cancelled
+    if let Some(result) = direct(state) {
+        outcome = result
+    } else {
+        // The app the request or the conversation is about, else the window in use.
+        outcome = run(state, context.target_window(state.request))
+    }
+    state.outcome = Some(outcome)
+    work.finish(state.cancel, "", false)
+}
+
+test "a cancelled turn ends at once" {
+    s = State::begin("teste", "teste", 0)
+    work.cancel(s.cancel)
+    _joined = sync.join(spawn_with(s, worker))
+    assert work.finished(s.cancel) && s.outcome == Some(Outcome::Cancelled)
+    work.close(s.cancel)
+}
+
+test "providers and quick models" {
+    chain: Vec<(Kind, string)> = [(Kind::Grok, "Grok"), (Kind::OpenAI, "OpenAI")]
+    assert first_provider(chain, None) == 0
+    assert first_provider(chain, Some((Kind::OpenAI, mono_ms()))) == 1
+    assert first_provider(chain, Some((Kind::OpenAI, mono_ms() - 700000))) == 0
+    q = quicker("Grok Build", "grok-4", ["grok-4.1-non-reasoning", "grok-4.3-non-reasoning", "grok-5"])
+    assert q == Some(("grok-4.3-non-reasoning", ""))
+    assert quicker("Grok Build", "grok-4-non-reasoning", []).is_none()
+    assert now_text().contains(", 20")
+    assert search_summary("- Lua\nhttps://lua.org/a\nx\n- Sol\nhttps://sol.org\ny") == "Lua · lua.org\nSol · sol.org"
+    assert nothing_done(["(x)", "a (failed)"]) && !nothing_done(["click @e1"])
+}

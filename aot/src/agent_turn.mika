@@ -1,0 +1,2058 @@
+// One agent turn on its worker thread: each plan line passes the SafetyGate and runs.
+import { min, max } from @cmp
+import js from @json
+import { Path } from @path
+import { join, split, split_words, strip_prefix } from @std
+import sync from @sync
+import { spawn_with } from @sync
+import { mono_ms, sleep_ms } from @time
+import apps from "./agent_apps.mika"
+import st from "./agent_state.mika"
+import { Outcome, State, short } from "./agent_state.mika"
+import call from "./call.mika"
+import capture from "./capture.mika"
+import connections from "./connections.mika"
+import context from "./context.mika"
+import controls from "./controls.mika"
+import cursor from "./cursor.mika"
+import decision from "./decision.mika"
+import { Decider, Found } from "./decision.mika"
+import desk from "./desk.mika"
+import { Kept } from "./desk.mika"
+import fastpath from "./fastpath.mika"
+import harness from "./harness.mika"
+import history from "./history.mika"
+import i18n from "./i18n.mika"
+import { Game, Place, game_text } from "./intent.mika"
+import live from "./live.mika"
+import mcp from "./mcp.mika"
+import { Server, Tool } from "./mcp.mika"
+import notes from "./notes.mika"
+import planner from "./planner.mika"
+import { Element, Line, Sight, Snapshot, Target } from "./planner.mika"
+import play from "./play.mika"
+import policy from "./policy.mika"
+import prefs from "./prefs.mika"
+import quick from "./quick.mika"
+import { Quick } from "./quick.mika"
+import safeguards from "./safeguards.mika"
+import safety from "./safety.mika"
+import { Context, Guards, Step, Verdict, Target as Gate } from "./safety.mika"
+import selfconfig from "./selfconfig.mika"
+import { Picture } from "./shot.mika"
+import tools from "./tools.mika"
+import txt from "./text.mika"
+import uia from "./uia.mika"
+import { Haul, Live, Observer } from "./uia.mika"
+import util from "./util.mika"
+import workspace from "./workspace.mika"
+
+pub const NOT_PLAYING: string = "Não consegui começar a jogar. Abra a música do jogo e me peça de novo."
+pub const TOO_LONG: string = "Passei de 90 segundos neste pedido e parei."
+const NO_MESSAGES: string = "Esta página tem texto tentando dar ordens. Por segurança, não envio mensagens a partir dela."
+const TAINTED: string = "Esta página tem texto tentando dar ordens. Por segurança, não faço isso a partir dela."
+const NO_POINT: string = "o ponto não está visível"
+const NO_WINDOW: string = "não há janela para agir"
+const CARRIED: Vec<string> = ["staticText", "listItem", "row", "cell", "treeItem", "image", "group", "document", "window"]
+
+/// Where an action lands once its target is resolved.
+enum Spot {
+    Element(int),
+    Focused,
+    Screen(int, int),
+}
+
+/// What `until` looks for on the screen.
+enum Seek {
+    Named(Quick),
+    Any(Quick),
+    Field(Quick),
+    Both(Quick, Quick),
+    Words(Vec<string>),
+    Tab(Vec<string>),
+    File(string),
+    Person(Vec<string>),
+    Result(Vec<string>),
+}
+
+class Reading {
+    line: Line
+    entry: string
+    result: string
+    failed: bool
+    done: bool
+}
+
+class Early {
+    hwnd: int
+    picture: Option<Picture>
+}
+
+func void take_early(e: Early) {
+    uia.init_thread()
+    e.picture = capture.window(e.hwnd, [])
+}
+
+func void read_worker(r: Reading) {
+    found = read_only(r.line)
+    r.result = found.0
+    r.failed = found.1
+    r.done = true
+}
+
+pub func string too_many() {
+    most = planner.MAX_STEPS
+    return "Fiz ${most} passos e parei. Peça de novo para continuar."
+}
+
+pub func Snapshot empty_snapshot(app: string) {
+    mut s = Snapshot::zero()
+    s.app = app
+    return s
+}
+
+func void in_front(hwnd: int) {
+    if hwnd != 0 { _ok = uia.activate(hwnd) }
+}
+
+func Option<Target> element_target(spot: Spot) {
+    return match spot {
+        Spot::Element(i) => Some(Target::Element(i)),
+        Spot::Focused => Some(Target::Focused),
+        Spot::Screen(_, _) => None,
+    }
+}
+
+func bool fixed(t: Target) { return t != Target::Focused }
+
+/// Steps that point at the screen the planner saw, by number, pixel or description.
+func bool by_number(line: Line) {
+    match line {
+        Line::Click { .. } | Line::Move { .. } | Line::Drag { .. } | Line::SetValue { .. } => { return true },
+        Line::Hold { target, .. } => { return !target.is_none() },
+        Line::Scroll { target, .. } => { return fixed(target) },
+        Line::Type { target, .. } => {
+            if let Some(t) = target { return fixed(t) }
+            return false
+        },
+        _ => { return false },
+    }
+}
+
+/// Tools that change nothing and touch no window: several can run at once.
+func bool reads_only(line: Line) {
+    return match line {
+        Line::FindFiles(_) | Line::Web(_) | Line::ReadUrl(_) | Line::Recall(_) | Line::History(_) | Line::ReadFile(_) => true,
+        _ => false,
+    }
+}
+
+func (string, bool) said(what: string, found: Result<string, string>) {
+    match found {
+        Ok(value) => { return ("${what}:\n${value}", false) },
+        Err(e) => { return ("${what} failed: ${e}", true) },
+    }
+}
+
+/// What such a tool found, and whether it failed.
+func (string, bool) read_only(line: Line) {
+    match line {
+        Line::FindFiles(q) => {
+            found = tools.find_files(q)
+            if found.is_empty() { return ("find-files \"${q}\": nothing matched.", false) }
+            return ("find-files \"${q}\" found:\n" + join(found, "\n"), false)
+        },
+        Line::Web(q) => {
+            found = tools.web_search(q)
+            if found.is_ok() { call.voice_event("web", q) }
+            return said("web \"${q}\" results", found)
+        },
+        Line::ReadUrl(url) => { return said("read-url ${url}", tools.read_url(url)) },
+        Line::ReadFile(path) => { return said("read-file ${path}", tools.read_file(path)) },
+        Line::Recall(q) => {
+            mut found: Vec<string> = []
+            for f in notes.recall(q, 15) { found.push("- ${f}") }
+            if found.is_empty() { return ("recall \"${q}\": nothing saved about it.", false) }
+            return ("recall \"${q}\":\n" + join(found, "\n"), false)
+        },
+        Line::History(q) => {
+            mut found: Vec<string> = []
+            for h in history.search(q, 10) {
+                title = short(h.1, 90)
+                when = tools.when(h.2)
+                url = safety.redact(h.0)
+                found.push("- ${title} (${when}) ${url}")
+            }
+            if found.is_empty() { return ("history \"${q}\": nothing matched (or the history switch is off).", false) }
+            return ("history \"${q}\", newest first:\n" + join(found, "\n"), false)
+        },
+        _ => { return ("", true) },
+    }
+}
+
+func string query_of(line: Line) {
+    return match line {
+        Line::FindFiles(q) => q,
+        Line::Web(q) => q,
+        Line::Recall(q) => q,
+        Line::Configure(q) => q,
+        Line::OpenFile(q) => q,
+        Line::ReadUrl(q) => q,
+        Line::History(q) => q,
+        Line::ReadFile(q) => q,
+        Line::UpdateFile { new, .. } => new,
+        _ => "",
+    }
+}
+
+func string reading_title(line: Line) {
+    return match line {
+        Line::FindFiles(_) => "Procurando arquivos…",
+        Line::Web(_) => "Pesquisando…",
+        Line::ReadUrl(_) => "Lendo a página…",
+        Line::History(_) => "Vendo o histórico…",
+        Line::ReadFile(_) => "Lendo o arquivo…",
+        _ => "Pensando…",
+    }
+}
+
+func string failed_mark(result: Result<string, string>) {
+    return result.is_err() ? " (failed)" : ""
+}
+
+func bool waits_after(line: Line) {
+    return match line {
+        Line::Wait(_) | Line::Keep(_) | Line::Play(_) => false,
+        _ => true,
+    }
+}
+
+/// Waits after a step for as long as the screen needs, not for a fixed time: once something
+/// changed and then stood still, the next step can go.
+class Still {
+    front: int
+    last: Option<Vec<int>>
+
+    static Still before(line: Line) {
+        front = uia.root(uia.foreground())
+        mut last: Option<Vec<int>> = None
+        if waits_after(line) { last = capture.look(front) }
+        return Still { front: front, last: last }
+    }
+
+    /// False when the person cancelled.
+    bool wait(mut self, line: Line, cancel: int) {
+        if !waits_after(line) { return true }
+        // A program that opens shows a window; until then other changes mean nothing.
+        opens = match line {
+            Line::Open(_) | Line::OpenUrl(_) => true,
+            _ => false,
+        }
+        most = opens ? 1200 : 350
+        calm = opens ? 200 : 90
+        if self.last.is_none() { return uia.settle(most, cancel) }
+        begin = mono_ms()
+        mut since = -1
+        while mono_ms() - begin < most {
+            if !uia.settle(30, cancel) { return false }
+            front = uia.root(uia.foreground())
+            moved = front != self.front
+            now = capture.look(front)
+            mut other = self.last.is_none() != now.is_none()
+            if let Some(a) = self.last {
+                if let Some(b) = now { other = capture.changed(a, b) > 0 }
+            }
+            if moved || (other && (!opens || since >= 0)) { since = mono_ms() }
+            self.front = front
+            self.last = now
+            if since >= 0 && mono_ms() - since >= calm { break }
+        }
+        return true
+    }
+}
+
+func Verdict stricter(a: Verdict, b: Verdict) {
+    if let Verdict::Block(m) = a { return Verdict::Block(m) }
+    if let Verdict::Block(m) = b { return Verdict::Block(m) }
+    if let Verdict::Confirm(s) = a { return Verdict::Confirm(s) }
+    if let Verdict::Confirm(s) = b { return Verdict::Confirm(s) }
+    return Verdict::Allow
+}
+
+func Step gate_step(line: Line, target: Option<Gate>) {
+    match line {
+        Line::Click { button, .. } => { return Step::Click(target, button) },
+        Line::Drag { button, .. } => {
+            // A card called "Comprar leite" is taken, not pressed; "deslize para pagar" is a control.
+            if let Some(t) = target {
+                if !t.is_password && !t.own_ui && txt.contains(CARRIED, t.role) { return Step::Scroll }
+            }
+            return Step::Click(target, button)
+        },
+        Line::Hold { target: held, button, keys, .. } => {
+            if !held.is_none() { return Step::Click(target, button) }
+            return Step::Press(keys)
+        },
+        Line::Type { text, .. } => { return Step::Type(text, target) },
+        Line::SetValue { text, .. } => {
+            fallback = Gate { role: "", name: "", is_password: false, own_ui: false, offscreen: false, resolved: false }
+            return Step::SetValue(text, target ?? fallback)
+        },
+        Line::Press(combo) => { return Step::Press(combo) },
+        Line::Scroll { .. } | Line::Move { .. } => { return Step::Scroll },
+        Line::Open(app) => { return Step::Open(app) },
+        Line::OpenUrl(url) => { return Step::OpenUrl(url) },
+        _ => { return Step::Wait },
+    }
+}
+
+func (Option<Target>, Option<Target>) targets_of(line: Line) {
+    none: Option<Target> = None
+    match line {
+        Line::Click { target, .. } => { return (Some(target), none) },
+        Line::Scroll { target, .. } => { return (Some(target), none) },
+        Line::Move { target } => { return (Some(target), none) },
+        Line::Type { target, .. } => { return (target, none) },
+        Line::Drag { from, to, .. } => { return (Some(from), Some(to)) },
+        Line::Hold { target, .. } => { return (target, none) },
+        _ => { return (none, none) },
+    }
+}
+
+func bool closing_allows(line: Line) {
+    return match line {
+        Line::Finish(_) | Line::Answer(_) | Line::Ask(_) | Line::Cannot(_) | Line::Choose { .. } | Line::Note(_) | Line::React(_) => true,
+        _ => false,
+    }
+}
+
+func bool by_names(line: Line) {
+    return match line {
+        Line::Tap { .. } | Line::Fill { .. } | Line::Haul { .. } => true,
+        _ => false,
+    }
+}
+
+func bool types(line: Line) {
+    return match line {
+        Line::Type { .. } => true,
+        _ => false,
+    }
+}
+
+func bool types_or_presses(line: Line) {
+    return match line {
+        Line::Type { .. } | Line::Press(_) => true,
+        _ => false,
+    }
+}
+
+func bool edits(line: Line) {
+    return match line {
+        Line::Type { .. } | Line::Press(_) | Line::Drag { .. } | Line::Click { .. } | Line::SetValue { .. } => true,
+        _ => false,
+    }
+}
+
+func bool announced(line: Line) {
+    return match line {
+        Line::Click { .. } | Line::Drag { .. } | Line::Hold { .. } | Line::Open(_) | Line::OpenUrl(_) => true,
+        _ => false,
+    }
+}
+
+func bool is_drag(line: Line) {
+    return match line {
+        Line::Drag { .. } => true,
+        _ => false,
+    }
+}
+
+func bool is_play(line: Line) {
+    return match line {
+        Line::Play(_) => true,
+        _ => false,
+    }
+}
+
+func bool own_kind(line: Line) {
+    return match line {
+        Line::FindFiles(_) | Line::OpenFile(_) | Line::Web(_) | Line::ReadUrl(_) | Line::Recall(_) | Line::Configure(_) | Line::History(_) | Line::ReadFile(_) | Line::UpdateFile { .. } => true,
+        _ => false,
+    }
+}
+
+func bool app_kind(line: Line) {
+    match line {
+        Line::WaitFor { .. } | Line::Tab(_) | Line::Page | Line::Clipboard | Line::Copy(_) | Line::CopyFile(_) | Line::WriteFile { .. } | Line::MoveFile { .. } | Line::Arrange { .. } | Line::Command(_) | Line::DropFile { .. } | Line::Message { .. } => { return true },
+        Line::Haul { app, .. } => { return !app.is_empty() },
+        _ => { return false },
+    }
+}
+
+func string file_name(path: string) {
+    return Path::file_name(path)
+}
+
+func Option<int> seek_in(seek: Seek, s: Snapshot) {
+    e = s.elements
+    match seek {
+        Seek::Named(q) => { return quick.find(q, e) },
+        Seek::Any(q) => { return quick.find_any(q, e) },
+        Seek::Field(q) => { return apps.field_named(q, e) },
+        Seek::Both(a, b) => {
+            guard let Some(i) = quick.find_any(a, e) else { return None }
+            if quick.find_any(b, e).is_none() { return None }
+            return Some(i)
+        },
+        Seek::Words(w) => { return apps.shown_words(s.window, e, w) },
+        Seek::Tab(w) => { return apps.tab_named(e, w) },
+        Seek::File(f) => { return apps.file_item(e, f) },
+        Seek::Person(w) => { return apps.with_person(s.window, e, w) },
+        Seek::Result(w) => { return apps.person_result(e, w) },
+    }
+}
+
+func bool has_int(values: Vec<int>, wanted: int) {
+    for v in values {
+        if v == wanted { return true }
+    }
+    return false
+}
+
+pub class Turn {
+    request: string
+    state: State
+    cancel: int
+    observer: Observer
+    pill: int
+    own: int
+    hwnd: int
+    seen: Option<Live>
+    /// This round's screen picture, and what the model was shown of it.
+    picture: Option<Picture>
+    sight: Sight
+    decider: Option<Decider>
+    /// Plan lines read this round (a provider that failed after any line keeps the turn).
+    lines: int
+    history: Vec<string>
+    /// What the MCP tools run in this request returned, for the next round.
+    tool_results: Vec<string>
+    steps: int
+    deadline: int
+    marked: Vec<string>
+    guards: Guards
+    /// The model wrote a note for the next step.
+    noted: bool
+    tainted: bool
+    round_actions: int
+    invalid: int
+    /// Rounds that ended in a step that could not be read.
+    misread: int
+    end_round: bool
+    outcome: Option<Outcome>
+    /// This round went without reading the screen; `look` or any screen step ends that.
+    blind: bool
+    looked: bool
+    screen_actions: int
+    /// The screen is no longer the one the planner saw: only steps by name go on.
+    moved: bool
+    /// This step belongs to a plan that expects the screen to change.
+    planned: bool
+    /// The next text takes the place of what is in the field.
+    replace: bool
+    /// Tools that only read, running side by side until the round ends.
+    pending: Vec<Reading>
+    /// The rhythm game this request is to play: no "done" before it really plays.
+    game: Option<Game>
+    retries: int
+    /// The last round, when only a closing word is taken.
+    closing: bool
+    buffer: string
+
+    pub static Turn begin(state: State, observer: Observer, own: int, hwnd: int) {
+        request = state.request
+        game = planner.game_wanted(request, context.recent_requests(300))
+        seconds = planner.TURN_SECONDS + (game.is_none() ? 0 : 60)
+        h: Vec<string> = []
+        r: Vec<string> = []
+        m: Vec<string> = []
+        p: Vec<Reading> = []
+        return Turn {
+            request: request, state: state, cancel: state.cancel, observer: observer, pill: state.pill,
+            own: own, hwnd: hwnd, seen: None, picture: None, sight: Sight::zero(), decider: None,
+            lines: 0, history: h, tool_results: r, steps: 0, deadline: mono_ms() + seconds * 1000,
+            marked: m, guards: safeguards.load(), noted: false, tainted: false, round_actions: 0,
+            invalid: 0, misread: 0, end_round: false, outcome: None, blind: !planner.needs_screen(request),
+            looked: false, screen_actions: 0, moved: false, planned: false, replace: false, pending: p,
+            game: game, retries: 0, closing: false, buffer: "",
+        }
+    }
+
+    pub bool cancelled() { return self.state.cancelled() }
+
+    void status(title: string) {
+        mut s = self.state
+        s.status(title)
+    }
+
+    void log_activity(value: string) {
+        mut s = self.state
+        s.log_activity(value)
+    }
+
+    bool confirm(summary: string) {
+        mut s = self.state
+        return s.confirm(summary)
+    }
+
+    bool stop(mut self, message: string) {
+        self.outcome = Some(Outcome::Message(message))
+        return false
+    }
+
+    bool end(mut self, outcome: Outcome) {
+        self.outcome = Some(outcome)
+        return false
+    }
+
+    bool refuse(mut self, otherwise: string) {
+        return self.end(self.state.refused(otherwise))
+    }
+
+    bool refused(mut self) { return self.refuse("Tudo bem, não fiz isso.") }
+
+    bool next_round(mut self) {
+        self.end_round = true
+        return false
+    }
+
+    bool settle(ms: int) { return uia.settle(ms, self.cancel) }
+
+    void pause(ms: int) { _ok = uia.settle(ms, self.cancel) }
+
+    pub bool playing() { return play.active() && play.seen() > 0 }
+
+    /// A request to play goes on until notes are on the screen and the game is being played.
+    bool unplayed(mut self) {
+        guard let Some(game) = self.game else { return false }
+        if self.playing() { return false }
+        if self.retries >= 3 {
+            self.outcome = Some(Outcome::Message(NOT_PLAYING))
+            return true
+        }
+        self.retries += 1
+        self.looked = true
+        self.end_round = true
+        g = game_text(game)
+        self.history.push("done (refused: no note is being played yet. Open a song or map, press its start or play button, then write play ${g})")
+        return true
+    }
+
+    /// Whether a plan that opens something finishes before doing the rest of a two-part request.
+    bool unfinished(mut self) {
+        if self.retries > 0 || !self.moved || !planner.two_parts(self.request) { return false }
+        mut acts: Vec<string> = []
+        for h in self.history {
+            if !h.starts_with("wait") { acts.push(h) }
+        }
+        if acts.len() != 1 || !(acts[0].starts_with("open") || acts[0].starts_with("focus")) { return false }
+        self.retries += 1
+        self.looked = true
+        self.end_round = true
+        self.history.push("done (refused: only the place was opened. Look at it and do the rest of the request; write done again only if it is truly all done)")
+        return true
+    }
+
+    pub Snapshot snapshot() {
+        if let Some(l) = self.seen { return l.snapshot }
+        return empty_snapshot("desktop")
+    }
+
+    Vec<Element> elements() {
+        if let Some(l) = self.seen { return l.snapshot.elements }
+        none: Vec<Element> = []
+        return none
+    }
+
+    string page_key() {
+        guard let Some(l) = self.seen else { return "" }
+        return l.snapshot.app + "\n" + l.snapshot.window
+    }
+
+    bool page_marked() { return txt.contains(self.marked, self.page_key()) }
+
+    bool foreign(window: int) { return window != 0 && uia.window_process(window) != self.own }
+
+    pub void drop_live(mut self) {
+        if let Some(l) = self.seen { l.close() }
+        self.seen = None
+    }
+
+    void look_at(mut self, window: int) {
+        self.drop_live()
+        if window == 0 { return }
+        if let Ok(l) = self.observer.observe(window) { self.seen = Some(l) }
+        self.mark_page()
+    }
+
+    Option<Gate> gate_target(index: int) {
+        guard let Some(l) = self.seen else { return None }
+        if index < 0 || index >= l.snapshot.elements.len() { return None }
+        e = l.snapshot.elements[index]
+        return Some(Gate { role: e.role, name: e.name, is_password: e.password, own_ui: uia.window_process(l.hwnd) == self.own, offscreen: e.offscreen, resolved: true })
+    }
+
+    Option<Gate> focused_target() {
+        guard let Some(i) = self.snapshot().focused() else { return None }
+        return self.gate_target(i)
+    }
+
+    /// What the gate sees at a resolved spot. A screen point is the control under it; nothing
+    /// readable there leaves None, and the gate asks before clicking blind.
+    Option<Gate> resolve(spot: Option<Spot>) {
+        guard let Some(s) = spot else { return None }
+        match s {
+            Spot::Element(i) => { return self.gate_target(i) },
+            Spot::Focused => { return self.focused_target() },
+            Spot::Screen(x, y) => {
+                guard let Some(under) = self.observer.element_at(x, y) else { return None }
+                return Some(Gate { role: under.role, name: under.name, is_password: under.password, own_ui: under.process == self.own, offscreen: false, resolved: true })
+            },
+        }
+    }
+
+    Vec<(int, string)> candidates() {
+        mut out: Vec<(int, string)> = []
+        list = self.elements()
+        for i in 0..list.len() {
+            if out.len() >= 40 { break }
+            e = list[i]
+            if !e.enabled || e.offscreen || e.password || e.name.trim().is_empty() || e.actions.is_empty() { continue }
+            name = short(safety.redact(e.name), 60)
+            out.push((i, e.role + " \"" + name + "\""))
+        }
+        return out
+    }
+
+    /// Turns a planner target into a place: a picture pixel into a screen point, a description
+    /// into what the Decisão provider found.
+    Result<Spot, string> spot(target: Target) {
+        match target {
+            Target::Element(i) => { return Ok(Spot::Element(i)) },
+            Target::Focused => { return Ok(Spot::Focused) },
+            Target::Point(x, y) => {
+                guard let Some(p) = self.picture else { return Err("sem imagem da tela") }
+                guard let Some(at) = p.to_screen(x, y) else { return Err("ponto fora da tela") }
+                return Ok(Spot::Screen(at.0, at.1))
+            },
+            Target::Described(what) => {
+                guard let Some(p) = self.picture else { return Err("sem imagem da tela") }
+                guard let Some(d) = self.decider else { return Err("sem imagem da tela") }
+                self.status(d.label == "Jev" ? "Consultando o Jev…" : "Procurando na tela…")
+                found = decision.locate(d, p, what, self.candidates())
+                if d.label == "Jev" || d.model.to_lowercase().starts_with("jev") {
+                    call.voice_event(found.is_ok() ? "jev" : "jevfail", what)
+                }
+                match found {
+                    Err(e) => { return Err(e) },
+                    Ok(f) => {
+                        match f {
+                            Found::Box(l, t, r, b) => {
+                                guard let Some(at) = p.box_center(l, t, r, b) else { return Err("ponto fora da tela") }
+                                return Ok(Spot::Screen(at.0, at.1))
+                            },
+                            Found::Element(i) => {
+                                if i >= 0 && i < self.elements().len() { return Ok(Spot::Element(i)) }
+                            },
+                            Found::Nothing => {},
+                        }
+                    },
+                }
+                name = short(what, 40)
+                return Err("Não achei “${name}” na tela.")
+            },
+        }
+    }
+
+    Context context_now() {
+        s = self.snapshot()
+        return Context { app: s.app, window_title: s.window, request: self.request, page_marked: self.page_marked(), tainted: self.tainted, focused: self.focused_target() }
+    }
+
+    pub Option<Outcome> take_outcome(mut self) {
+        out = self.outcome
+        self.outcome = None
+        return out
+    }
+
+    /// A request that only names one control is done at once, through the same gate as every
+    /// step. None leaves it to the planner: no such control, or a click that changed nothing.
+    pub Option<Outcome> quick(mut self) {
+        guard let Some(asked) = quick.parse(self.request) else { return None }
+        if self.hwnd == 0 || !uia.is_window(self.hwnd) { return None }
+        self.look_at(self.hwnd)
+        guard let Some(l) = self.seen else { return None }
+        before = l.snapshot.elements
+        guard let Some(found) = quick.find(asked, before) else { return None }
+        n = found + 1
+        button = asked.button
+        count = asked.count
+        was = self.hwnd
+        title = uia.window_title(was)
+        _go = self.handle("click @e${n} ${button} x${count}")
+        self.blind = false
+        if !self.outcome.is_none() { return self.take_outcome() }
+        if self.round_actions == 0 || self.history.is_empty() || st.last_of(self.history).ends_with("(failed)") { return None }
+        if self.hwnd != was || uia.window_title(self.hwnd) != title { return Some(Outcome::Done) }
+        // Done means that something came of it: a slow page gets a second look.
+        for wait in [0, 100, 300] {
+            if !self.settle(wait) { return Some(Outcome::Cancelled) }
+            guard let Ok(after) = self.observer.observe(self.hwnd) else { return None }
+            same = apps.unchanged(after.snapshot.elements, before)
+            after.close()
+            if !same { return Some(Outcome::Done) }
+        }
+        last = self.history.len() - 1
+        self.history[last] = self.history[last] + " (nothing changed on the screen)"
+        return None
+    }
+
+    /// A page with text that gives orders to assistants is not acted on.
+    void mark_page(mut self) {
+        guard let Some(l) = self.seen else { return }
+        if safety.injection_score(l.texts) >= 0.5 {
+            key = self.page_key()
+            if !txt.contains(self.marked, key) { self.marked.push(key) }
+        }
+    }
+
+    pub void observe(mut self) {
+        self.status("Lendo a tela…")
+        self.picture = None
+        if self.hwnd == 0 || !uia.is_window(self.hwnd) {
+            self.drop_live()
+            // No window in front: the picture is the desktop.
+            self.picture = capture.window(uia.desktop(), [])
+            return
+        }
+        // The picture is taken while the controls are read.
+        early = Early { hwnd: self.hwnd, picture: None }
+        thread = spawn_with(early, take_early)
+        self.look_at(self.hwnd)
+        mut masks: Vec<(int, int, int, int)> = []
+        for e in self.elements() {
+            if e.password { masks.push(e.rect) }
+        }
+        _joined = sync.join(thread)
+        // A password field is painted over before the picture is used for anything.
+        self.picture = masks.is_empty() ? early.picture : capture.window(self.hwnd, masks)
+    }
+
+    string named_place(t: Target) {
+        match t {
+            Target::Element(i) => {
+                list = self.elements()
+                if i < 0 || i >= list.len() { return "" }
+                e = list[i]
+                if e.password || e.name.trim().is_empty() { return "" }
+                name = short(safety.redact(e.name), 22)
+                return " em “${name}”"
+            },
+            Target::Described(what) => {
+                name = short(safety.redact(what), 22)
+                return " em “${name}”"
+            },
+            _ => { return "" },
+        }
+    }
+
+    string describe(line: Line) {
+        match line {
+            Line::Click { target, .. } => { return "Clicando" + self.named_place(target) + "…" },
+            Line::Scroll { .. } | Line::Keep(_) => { return "Rolando…" },
+            Line::Move { .. } => { return "Apontando…" },
+            Line::Drag { .. } | Line::Haul { .. } => { return "Arrastando…" },
+            Line::Hold { .. } => { return "Segurando…" },
+            Line::Type { .. } | Line::SetValue { .. } => { return "Digitando…" },
+            Line::Press(combo) => { return "Teclando ${combo}…" },
+            Line::Open(app) => { return "Abrindo " + short(app, 24) + "…" },
+            Line::OpenUrl(_) => { return "Abrindo o site…" },
+            Line::Wait(_) => { return "Aguardando…" },
+            Line::Play(_) => { return "Jogando…" },
+            _ => { return "Pensando…" },
+        }
+    }
+
+    /// The screen point of a resolved spot.
+    Option<(int, int)> screen_point(spot: Option<Spot>) {
+        guard let Some(s) = spot else { return None }
+        if let Spot::Screen(x, y) = s { return Some((x, y)) }
+        guard let Some(l) = self.seen else { return None }
+        guard let Some(t) = element_target(s) else { return None }
+        return l.screen_point(t)
+    }
+
+    Option<(int, int)> via_point(t: Target) {
+        if let Target::Point(x, y) = t {
+            guard let Some(p) = self.picture else { return None }
+            return p.to_screen(x, y)
+        }
+        guard let Some(l) = self.seen else { return None }
+        return l.screen_point(t)
+    }
+
+    void on_hold() {
+        held = mono_ms()
+        while live.holding() && mono_ms() - held < 12000 && !self.cancelled() { sleep_ms(40) }
+    }
+
+    Result<bool, string> execute(line: Line, first: Option<Spot>, second: Option<Spot>) {
+        hwnd = self.hwnd
+        pill = self.pill
+        self.on_hold()
+        while controls.paused() && !self.cancelled() { sleep_ms(16) }
+        if self.cancelled() { return Err("cancelado") }
+        controls.acting(true)
+        match line {
+            Line::Click { button, count, .. } => {
+                guard let Some(spot) = first else { return Err("sem alvo") }
+                in_front(hwnd)
+                if let Some(target) = element_target(spot) {
+                    guard let Some(l) = self.seen else { return Err(NO_WINDOW) }
+                    if let Target::Element(i) = target {
+                        if !l.still_there(i) { return Err("o elemento sumiu da tela") }
+                    }
+                    return l.click(target, button, count, pill)
+                }
+                guard let Some(at) = self.screen_point(first) else { return Err("sem alvo") }
+                return uia.click_at(at.0, at.1, button, count, pill)
+            },
+            Line::Scroll { dx, dy, .. } => {
+                before = context.look(hwnd)
+                done = self.scroll(first, dx, dy)
+                if done.is_err() { return done }
+                if context.unchanged(hwnd, before) { return Err("a tela não se mexeu") }
+                return Ok(true)
+            },
+            Line::Move { .. } => {
+                guard let Some(at) = self.screen_point(first) else { return Err(NO_POINT) }
+                in_front(hwnd)
+                return uia.move_to(at.0, at.1, pill)
+            },
+            Line::Drag { via, button, keys, rest, .. } => {
+                guard let Some(from) = self.screen_point(first) else { return Err(NO_POINT) }
+                guard let Some(to) = self.screen_point(second) else { return Err(NO_POINT) }
+                mut path: Vec<(int, int)> = [from]
+                for stop in via {
+                    guard let Some(at) = self.via_point(stop) else { return Err(NO_POINT) }
+                    path.push(at)
+                }
+                path.push(to)
+                in_front(hwnd)
+                return uia.drag(Haul { path: path, button: button, keys: keys, rest: rest }, pill, self.cancel)
+            },
+            Line::Hold { button, keys, ms, .. } => {
+                in_front(hwnd)
+                return uia.hold(self.screen_point(first), button, keys, ms, pill, self.cancel)
+            },
+            Line::Type { text, .. } => {
+                in_front(hwnd)
+                if let Some(spot) = first {
+                    if let Some(t) = element_target(spot) {
+                        guard let Some(l) = self.seen else { return Err(NO_WINDOW) }
+                        focused = l.focus(t, pill)
+                        if focused.is_err() { return focused }
+                    } else {
+                        guard let Some(at) = self.screen_point(first) else { return Err("sem alvo") }
+                        clicked = uia.click_at(at.0, at.1, "left", 1, pill)
+                        if clicked.is_err() { return clicked }
+                        sleep_ms(120)
+                    }
+                } else if let Some(l) = self.seen {
+                    l.point_to(Target::Focused)
+                }
+                if self.replace {
+                    selected = uia.press("ctrl+a")
+                    if selected.is_err() { return selected }
+                }
+                return uia.type_text(text)
+            },
+            Line::SetValue { element, text } => {
+                guard let Some(l) = self.seen else { return Err(NO_WINDOW) }
+                return l.set_value(element, text)
+            },
+            Line::Press(combo) => {
+                in_front(hwnd)
+                return uia.press(combo)
+            },
+            Line::Open(app) => {
+                guard let Some(shown) = fastpath.open_app(app) else { return Err("não achei esse app") }
+                context.note_app(shown)
+                return Ok(true)
+            },
+            Line::OpenUrl(url) => {
+                lower = url.to_lowercase()
+                if !(lower.starts_with("https://") || lower.starts_with("http://")) { return Err("endereço inválido") }
+                if fastpath.open_url(url) { return Ok(true) }
+                return Err("não consegui abrir o navegador")
+            },
+            Line::Keep(up) => {
+                in_front(hwnd)
+                if fastpath.keep_scrolling(hwnd, up) { return Ok(true) }
+                return Err("não há janela para rolar")
+            },
+            Line::Play(game) => { return self.start_game(game) },
+            Line::Wait(ms) => {
+                self.pause(ms)
+                return Ok(true)
+            },
+            _ => { return Ok(true) },
+        }
+    }
+
+    Result<bool, string> scroll(first: Option<Spot>, dx: int, dy: int) {
+        hwnd = self.hwnd
+        // Without a place to scroll, the page of the window in use is scrolled.
+        // "focused" may be the address bar or nothing: the page is the window itself.
+        if let Some(spot) = first {
+            if spot != Spot::Focused {
+                if let Some(target) = element_target(spot) {
+                    if let Some(l) = self.seen { return l.scroll(target, dx, dy, self.pill) }
+                }
+                in_front(hwnd)
+                mut at = self.screen_point(first)
+                if at.is_none() { at = uia.window_center(hwnd) }
+                return uia.scroll_at(at, dx, dy, self.pill)
+            }
+        }
+        in_front(hwnd)
+        return uia.scroll_at(uia.window_center(hwnd), dx, dy, self.pill)
+    }
+
+    void stop_game(wait: int) {
+        play.stop()
+        self.pause(wait)
+        _report = play.take_report()
+    }
+
+    Result<bool, string> start_game(game: Game) {
+        hwnd = self.hwnd
+        in_front(hwnd)
+        mut chosen = game
+        // Browser games take the click on the ring more surely than the desktop keys.
+        if !self.game.is_none() {
+            if let Game::Rings(keys) = game {
+                if join(keys, " ") == "z x" && context.in_browser(hwnd) {
+                    none: Vec<string> = []
+                    chosen = Game::Rings(none)
+                }
+            }
+        }
+        if play.active() { self.stop_game(120) }
+        started = play.start(hwnd, chosen)
+        if started.is_err() || self.game.is_none() { return started }
+        // Wait here until a note shows, so that "playing" is only said once it is true.
+        begin = mono_ms()
+        while mono_ms() - begin < 12000 && play.seen() == 0 && play.active() {
+            if !self.settle(80) {
+                play.stop()
+                return Err("cancelado")
+            }
+        }
+        if self.playing() { return Ok(true) }
+        self.stop_game(150)
+        return Err("nenhuma nota apareceu")
+    }
+
+    bool leaks(texts: Vec<string>, snapshot: Snapshot) {
+        if self.page_marked() { return true }
+        if !self.tainted { return false }
+        for t in texts {
+            if planner.text_from_screen(t, snapshot) { return true }
+        }
+        return false
+    }
+
+    /// What any message that leaves the PC must pass: no secret, no text from a page that tries
+    /// to give orders, the step limit, and a yes from the person for the exact words.
+    bool outgoing(mut self, texts: Vec<string>, question: string, snapshot: Snapshot) {
+        for t in texts {
+            if st.secret(t) { return self.stop(safety.CARD_OR_ID) }
+        }
+        if self.leaks(texts, snapshot) { return self.stop(NO_MESSAGES) }
+        if self.steps >= planner.MAX_STEPS { return self.stop(too_many()) }
+        if !self.confirm(question) { return self.refuse("Tudo bem, não enviei.") }
+        return true
+    }
+
+    void counted(mut self, entry: string) {
+        self.history.push(entry)
+        self.steps += 1
+        self.round_actions += 1
+    }
+
+    /// An e-mail from the connected account, after the person confirms recipient and words.
+    bool email(mut self, to: string, subject: string, body: string, snapshot: Snapshot) {
+        guard let Some(from) = connections.email_from() else {
+            return self.stop("O e-mail não está conectado. Conecte em Ajustes › Conexões.")
+        }
+        address = to == "me" ? from : to
+        // An address the person never said, read off a page that gives orders, is not trusted.
+        if self.tainted && !self.request.to_lowercase().contains(address.to_lowercase()) && planner.text_from_screen(address, snapshot) {
+            return self.stop(NO_MESSAGES)
+        }
+        s = short(subject, 80)
+        b = short(body, 140)
+        if !self.outgoing([subject, body], "Enviar e-mail para ${address}, assunto “${s}”: “${b}”", snapshot) { return false }
+        self.status("Enviando o e-mail…")
+        result = connections.send_email(address, subject, body)
+        n = body.len()
+        self.counted("email (${n} chars)" + failed_mark(result))
+        if let Err(message) = result { return self.stop(message) }
+        cursor.note(i18n.tr("E-mail enviado"))
+        return true
+    }
+
+    /// Opens WhatsApp on a saved contact with the message typed; the person presses send there.
+    bool whatsapp(mut self, name: string, body: string, snapshot: Snapshot) {
+        guard let Some(contact) = connections.find_contact(name) else {
+            who = short(name, 40)
+            return self.stop("Não achei “${who}” nos contatos do WhatsApp. Salve em Ajustes › Conexões.")
+        }
+        who = contact.name
+        b = short(body, 140)
+        if !self.outgoing([body], "Abrir o WhatsApp de ${who} com: “${b}”", snapshot) { return false }
+        result = connections.open_whatsapp(contact, body)
+        n = body.len()
+        self.counted("whatsapp (${n} chars)" + failed_mark(result))
+        if let Err(message) = result { return self.stop(message) }
+        return self.stop("Abri a conversa com ${who} e a mensagem está pronta. Confira e aperte enviar.")
+    }
+
+    /// A message to Slack, Discord or Teams: never a secret, never from a page that tries to give
+    /// orders, and always shown to the person for a yes before it leaves.
+    bool post(mut self, id: string, body: string, snapshot: Snapshot) {
+        off = "Esse serviço não está conectado. Conecte em Ajustes › Conexões."
+        guard let Some(service) = connections.from_id(id) else { return self.stop(off) }
+        mut on = false
+        for c in connections.connected() {
+            if c.id == service.id { on = true }
+        }
+        if !on { return self.stop(off) }
+        name = service.name()
+        b = short(body, 140)
+        if !self.outgoing([body], "Enviar no ${name}: “${b}”", snapshot) { return false }
+        self.status("Enviando no ${name}…")
+        result = connections.post(service, body)
+        n = body.len()
+        key = service.id
+        self.counted("post ${key} (${n} chars)" + failed_mark(result))
+        if let Err(message) = result { return self.stop(message) }
+        cursor.note(i18n.tr("Enviado no") + " " + name)
+        return true
+    }
+
+    /// A tool of a connected MCP server: the same rules as a message (no secret, nothing from a
+    /// page that gives orders), a yes from the person for any tool that may change something
+    /// or when the server asks for it, then the result goes back to the planner next round.
+    bool use_tool(mut self, server_id: string, tool_name: string, args: json, snapshot: Snapshot) {
+        for pair in mcp.available() {
+            if pair.0.id == server_id && pair.1.name == tool_name { return self.run_tool(pair.0, pair.1, args, snapshot) }
+        }
+        return self.stop("Essa ferramenta MCP não está ligada. Confira em Ajustes › MCP.")
+    }
+
+    bool run_tool(mut self, server: Server, tool: Tool, args: json, snapshot: Snapshot) {
+        body = js.stringify(args)
+        if st.secret(body) { return self.stop(safety.CARD_OR_ID) }
+        if self.leaks([body], snapshot) { return self.stop("Esta página tem texto tentando dar ordens. Por segurança, não uso ferramentas a partir dela.") }
+        if self.steps >= planner.MAX_STEPS { return self.stop(too_many()) }
+        name = tool.name
+        owner = server.name
+        if server.confirm || !tool.read_only {
+            shown = body == "{}" ? "" : ": " + short(safety.redact(body), 120)
+            if !self.confirm("Usar ${name} do ${owner}${shown}") { return self.refuse("Tudo bem, não usei a ferramenta.") }
+        }
+        mut s = self.state
+        s.title = "MCP · ${owner}"
+        s.detail = "Usando ${name}…"
+        cursor.note("MCP ${owner}: ${name}…")
+        result = mcp.call(server, name, args)
+        cursor.note("MCP ${owner}: ${name} " + (result.is_ok() ? "pronto" : "falhou"))
+        entry = "mcp ${server.id}.${name}"
+        self.history.push(entry + failed_mark(result))
+        key = "${server.id}.${name}"
+        match result {
+            Ok(out) => {
+                if st.orders(out) { return self.stop("O resultado da ferramenta tinha texto tentando dar ordens. Por segurança, parei aqui.") }
+                self.tool_results.push("${key} returned:\n${out}")
+            },
+            Err(e) => { self.tool_results.push("${key} failed: ${e}") },
+        }
+        self.steps += 1
+        self.round_actions += 1
+        // The planner reads the result in the next round.
+        return self.next_round()
+    }
+
+    void follow_front(mut self) {
+        front = uia.root(uia.foreground())
+        if self.foreign(front) { self.hwnd = front }
+    }
+
+    /// Brings an open app's window forward and acts there next round.
+    bool focus_app(mut self, app: string) {
+        self.status("Trazendo " + short(app, 24) + "…")
+        guard let Some(title) = context.focus(app) else { return false }
+        self.pause(250)
+        self.follow_front()
+        cursor.note(short(title, 60))
+        self.did("focus \"" + short(app, 40) + "\"")
+        self.moved = true
+        return true
+    }
+
+    /// Waits for the searches of this round and keeps what they found.
+    pub void collect(mut self) {
+        jobs = self.pending
+        none: Vec<Reading> = []
+        self.pending = none
+        for r in jobs {
+            while !r.done && !self.cancelled() { sleep_ms(10) }
+            if self.cancelled() { return }
+            self.history.push(r.failed ? r.entry + " (failed)" : r.entry)
+            self.keep_result(r.result)
+            self.end_round = true
+        }
+    }
+
+    void keep_result(mut self, value: string) {
+        if st.orders(value) {
+            self.tool_results.push("(the result held text that tries to give orders; it was left out)")
+            return
+        }
+        mut used = 0
+        n = self.tool_results.len()
+        for i in max(0, n - 5)..n { used += self.tool_results[i].len() }
+        room = policy.tool_room(used, policy.context_room(2))
+        self.tool_results.push(harness.clip(value, room))
+    }
+
+    /// Luna's own tools: files, the web, memory and her settings. Results that the planner
+    /// needs come back in <tools> next round.
+    bool own_tool(mut self, line: Line, snapshot: Snapshot) {
+        if self.steps >= planner.MAX_STEPS { return self.stop(too_many()) }
+        entry = planner.redacted(line, snapshot)
+        query = query_of(line)
+        // A query built from a page that gives orders, or one carrying a secret, never leaves.
+        if st.secret(query) { return self.stop(safety.CARD_OR_ID) }
+        online = match line {
+            Line::Web(_) | Line::ReadUrl(_) => true,
+            _ => false,
+        }
+        if online && self.leaks([query], snapshot) { return self.stop("Esta página tem texto tentando dar ordens. Por segurança, não pesquiso a partir dela.") }
+        if reads_only(line) {
+            self.status(reading_title(line))
+            if let Line::Web(q) = line { cursor.note(i18n.tr("Pesquisando") + " “" + short(q, 40) + "”") }
+            if self.pending.len() >= 6 { return true }
+            // The same search twice in one request brings the same results.
+            mut again = txt.contains(self.history, entry)
+            for r in self.pending {
+                if r.entry == entry { again = true }
+            }
+            if again {
+                if !self.pending.is_empty() { return true }
+                self.history.push("(the same tool call was skipped: its results are already in TOOL RESULTS)")
+                self.misread += 1
+                return self.next_round()
+            }
+            self.steps += 1
+            self.round_actions += 1
+            r = Reading { line: line, entry: entry, result: "", failed: false, done: false }
+            self.pending.push(r)
+            _thread = spawn_with(r, read_worker)
+            return true
+        }
+        self.steps += 1
+        self.round_actions += 1
+        mut configure = false
+        mut failed = false
+        mut result: Option<string> = None
+        match line {
+            Line::OpenFile(path) => {
+                self.status("Abrindo o arquivo…")
+                match tools.open_file(path) {
+                    Ok(name) => {
+                        cursor.note(i18n.tr("Abrindo") + " " + short(name, 50))
+                        self.screen_actions += 1
+                        if !self.settle(1200) { return self.end(Outcome::Cancelled) }
+                        self.follow_front()
+                    },
+                    Err(e) => {
+                        failed = true
+                        result = Some("open-file failed: ${e}")
+                    },
+                }
+            },
+            Line::UpdateFile { path, old, new } => {
+                if self.leaks([new], snapshot) { return self.stop("Esta página tem texto tentando dar ordens. Por segurança, não mudo arquivos a partir dela.") }
+                guard let Ok(original) = tools.source(path) else { return self.stop("Não consegui ler esse arquivo de texto.") }
+                if old.is_empty() || util.occurrences(original, old) != 1 { return self.stop("O trecho não é único. Confira a versão atual do arquivo.") }
+                cursor.note(short(old, 75) + "  →  " + short(new, 75))
+                where_ = st.brief_path(path)
+                a = short(old, 40)
+                b = short(new, 40)
+                if !self.confirm("Alterar ${where_}: “${a}” por “${b}”") { return self.refuse("Tudo bem, não mudei o arquivo.") }
+                self.status("Aplicando a alteração…")
+                match tools.update_file(path, original, old, new) {
+                    Ok(_) => {
+                        if workspace.editor(path).is_ok() {
+                            result = Some("update-file ${path}: saved and opened in the text editor.")
+                        } else {
+                            result = Some("update-file ${path}: saved. The editor could not open.")
+                        }
+                    },
+                    Err(e) => {
+                        failed = true
+                        result = Some("update-file ${path} failed: ${e}")
+                    },
+                }
+            },
+            Line::Configure(instruction) => {
+                configure = true
+                self.status("Ajustando…")
+                head = "configure \"${instruction}\""
+                failed = true
+                result = Some("${head}: not a setting Luna has")
+                if let Some(done) = selfconfig.run(instruction) {
+                    failed = false
+                    match done {
+                        selfconfig.Outcome::Done(reply) => {
+                            cursor.note(short(reply, 90))
+                            result = Some("${head}: ${reply}")
+                        },
+                        selfconfig.Outcome::Opened(app) => {
+                            context.note_app(app)
+                            self.screen_actions += 1
+                            result = Some("${head}: opened ${app}")
+                        },
+                    }
+                }
+            },
+            _ => {},
+        }
+        self.history.push(failed ? entry + " (failed)" : entry)
+        if let Some(value) = result { self.keep_result(value) }
+        // A setting changed needs nothing more; the rest wait for the next round.
+        if configure && !failed { return true }
+        return self.next_round()
+    }
+
+    /// Handles one closed plan line; returns false to stop reading the stream.
+    pub bool handle(mut self, raw: string) {
+        if self.cancelled() { return self.end(Outcome::Cancelled) }
+        snapshot = self.snapshot()
+        if !raw.trim().is_empty() { self.lines += 1 }
+        match planner.parse_line(raw, snapshot, self.sight) {
+            Err(e) => {
+                self.invalid += 1
+                // What comes after counts on this step: the model hears of it and writes it again,
+                // and a "done" further down does not stand for something that was never done.
+                if e != "unrecognized line" && self.misread < 3 {
+                    self.misread += 1
+                    word = txt.item(split_words(raw), 0, "").to_lowercase()
+                    self.history.push("${word} (failed: not a valid step, ${e})")
+                    return self.next_round()
+                }
+                if e.contains("unknown element") || self.invalid >= 3 { return self.next_round() }
+                return true
+            },
+            Ok(parsed) => {
+                guard let Some(line) = parsed else { return true }
+                // Whatever is not another search needs the results first.
+                if !self.pending.is_empty() && !reads_only(line) { return self.next_round() }
+                return self.run(line, snapshot)
+            },
+        }
+    }
+
+    /// Does one step. False when the round ends with it.
+    bool run(mut self, given: Line, first_look: Snapshot) {
+        if self.closing && !closing_allows(given) {
+            if !(given == Line::Done && !self.game.is_none() && self.playing()) { return self.next_round() }
+        }
+        match given {
+            Line::Done => {
+                if self.unplayed() || self.unfinished() { return false }
+                // Nothing is done when the last thing tried did not work.
+                if st.last_of(self.history).contains("(failed") { return self.stop("Não consegui terminar o que você pediu.") }
+                return self.end(Outcome::Done)
+            },
+            Line::Finish(value) => {
+                if self.unplayed() || self.unfinished() { return false }
+                if st.secret(value) { return self.end(Outcome::Done) }
+                return self.end(Outcome::Finished(value))
+            },
+            Line::Choose { question, options } => { return self.end(Outcome::Choose(question, options)) },
+            Line::Answer(value) => {
+                if self.unplayed() { return false }
+                if st.secret(value) { return self.stop(safety.CARD_OR_ID) }
+                return self.end(Outcome::Answer(value))
+            },
+            Line::Ask(q) => { return self.end(Outcome::Ask(q)) },
+            Line::Cannot(reason) => { return self.stop(reason) },
+            Line::Note(value) => {
+                // Screen text can reach the model, so a note is shown only when it carries no
+                // number that looks like a card, an ID or a secret.
+                if !st.secret(value) {
+                    self.noted = true
+                    clean = safety.redact(value)
+                    self.log_activity(clean)
+                    cursor.note(short(clean, 90))
+                }
+                return true
+            },
+            Line::React(reaction) => {
+                mut s = self.state
+                s.reaction = reaction
+                return true
+            },
+            Line::Remember(fact) => {
+                words = self.request + " " + context.recent_user_words()
+                if prefs.memory_auto() && notes.remember_from_request(fact, words) {
+                    self.log_activity(st.MEMO + fact)
+                    cursor.note(i18n.tr("Anotei na Memória."))
+                }
+                return true
+            },
+            Line::Post { service, text } => { return self.post(service, text, first_look) },
+            Line::Email { to, subject, text } => { return self.email(to, subject, text, first_look) },
+            Line::WhatsApp { contact, text } => { return self.whatsapp(contact, text, first_look) },
+            Line::Mcp { server, tool, args } => { return self.use_tool(server, tool, args, first_look) },
+            Line::Look => {
+                self.looked = true
+                return self.next_round()
+            },
+            _ => {},
+        }
+        if own_kind(given) { return self.own_tool(given, first_look) }
+        // The game already runs: nothing more is pressed over it.
+        if !self.game.is_none() && self.playing() {
+            reply = planner.portuguese(self.request) ? "Tô jogando agora. Diz “para” quando quiser encerrar." : "I'm playing now. Say “stop” to end it."
+            return self.end(Outcome::Finished(reply))
+        }
+        // A window already open beats a new one; a closed app is opened like `open`.
+        mut line = given
+        if let Line::Focus(app) = given {
+            if self.focus_app(app) { return true }
+            line = Line::Open(app)
+        }
+        if self.steps >= planner.MAX_STEPS { return self.stop(too_many()) }
+        if mono_ms() >= self.deadline { return self.stop(TOO_LONG) }
+        if app_kind(line) { return self.app_step(line, first_look) }
+        // Numbers and points of a screen that is gone would hit something else.
+        if self.moved && by_number(line) { return self.next_round() }
+        opens = match line {
+            Line::Open(_) | Line::OpenUrl(_) => true,
+            _ => false,
+        }
+        self.planned = self.moved || by_names(line) || opens
+        self.replace = false
+        if by_names(line) {
+            self.status("Procurando na tela…")
+            guard let Some(found) = self.by_name(line) else {
+                self.history.push(planner.redacted(line, first_look) + " (failed: not found)")
+                self.round_actions += 1
+                return self.next_round()
+            }
+            line = found
+        } else if self.moved && types_or_presses(line) {
+            self.look_again()
+        }
+        snapshot = self.moved ? self.snapshot() : first_look
+
+        // SafetyGate: every action, every time, before it runs.
+        mut ctx = self.context_now()
+        mut typed = ""
+        match line {
+            Line::Type { text, .. } => { typed = text },
+            Line::SetValue { text, .. } => { typed = text },
+            _ => {},
+        }
+        if !typed.is_empty() && planner.text_from_screen(typed, snapshot) {
+            self.tainted = true
+            ctx.tainted = true
+        }
+        // Points and descriptions become places on the screen before the gate looks at them.
+        wanted = targets_of(line)
+        mut first: Option<Spot> = None
+        mut second: Option<Spot> = None
+        for slot in 0..2 {
+            target = slot == 0 ? wanted.0 : wanted.1
+            if let Some(t) = target {
+                match self.spot(t) {
+                    Ok(spot) => {
+                        if slot == 0 { first = Some(spot) } else { second = Some(spot) }
+                    },
+                    Err(message) => {
+                        self.history.push(planner.redacted(line, snapshot) + " (failed: not found)")
+                        self.invalid += 1
+                        if let Target::Described(_) = t {
+                            // The next round sees the screen again and can try another way.
+                            if self.invalid < 3 { cursor.note(short(message, 90)) }
+                        }
+                        return self.next_round()
+                    },
+                }
+            }
+        }
+        mut target = self.resolve(first)
+        if let Line::SetValue { element, .. } = line { target = self.gate_target(element) }
+        step = gate_step(line, target)
+        // The person's safeguards come after the gate and can only make the step stricter.
+        mut verdict = safety.guard(safety.evaluate(step, ctx), step, ctx, self.guards)
+        // A drag is checked where it ends too: dropping on a bin or a send target counts.
+        if is_drag(line) {
+            end = self.resolve(second)
+            mut drop = Step::Click(end, "left")
+            if let Some(t) = end {
+                // On the page itself, its title says nothing about the place.
+                if (t.role == "document" || t.role == "window") && !t.own_ui { drop = Step::Scroll }
+            }
+            verdict = stricter(verdict, safety.guard(safety.evaluate(drop, ctx), drop, ctx, self.guards))
+        }
+        return self.after_gate(verdict, line, first, second, snapshot)
+    }
+
+    /// Runs a step the gate let through (asking the person first when it said so).
+    bool after_gate(mut self, verdict: Verdict, line: Line, first: Option<Spot>, second: Option<Spot>, snapshot: Snapshot) {
+        match verdict {
+            Verdict::Allow => {},
+            Verdict::Block(message) => { return self.stop(message) },
+            Verdict::Confirm(summary) => {
+                if !self.confirm(summary) { return self.refused() }
+            },
+        }
+        status = self.describe(line)
+        if !self.noted && announced(line) { cursor.note(i18n.tr(status)) }
+        self.noted = false
+        self.status(status)
+        was = uia.root(uia.foreground())
+        mut still = Still::before(line)
+        if edits(line) { controls.forget() }
+        result = self.execute(line, first, second)
+        controls.acting(false)
+        if result.is_ok() && types(line) { controls.typed(self.hwnd) }
+        mut entry = planner.redacted(line, snapshot)
+        if result.is_err() {
+            entry += is_play(line) ? " (failed: no note appeared; the song has not started. Press the game's start button or pick a map first)" : " (failed)"
+        }
+        self.did(entry)
+        if !still.wait(line, self.cancel) { return self.end(Outcome::Cancelled) }
+        if result.is_ok() {
+            match line {
+                Line::Open(app) => {
+                    self.await_window(app, was)
+                    self.moved = true
+                },
+                Line::OpenUrl(_) => { self.moved = true },
+                _ => {},
+            }
+        }
+        // The action moved to another window (a dialog, an app it opened): look again there.
+        front = uia.root(uia.foreground())
+        if front != self.hwnd && self.foreign(front) {
+            self.hwnd = front
+            if !self.planned || result.is_err() { return self.next_round() }
+            self.moved = true
+        }
+        if result.is_err() { return self.next_round() }
+        return true
+    }
+
+    // --- Steps that go through apps by the names of things ---
+
+    bool failed(mut self, entry: string, why: string) {
+        self.counted("${entry} (failed: ${why})")
+        return self.next_round()
+    }
+
+    /// A step that was done without the gate's steps.
+    void did(mut self, entry: string) {
+        self.counted(entry)
+        self.screen_actions += 1
+    }
+
+    /// Reads the window in use again. What the planner numbered before no longer counts.
+    void look_again(mut self) {
+        self.follow_front()
+        self.look_at(self.hwnd)
+        self.moved = true
+    }
+
+    Option<int> seek_now(seek: Seek) {
+        guard let Some(l) = self.seen else { return None }
+        return seek_in(seek, l.snapshot)
+    }
+
+    /// Looks until something is found, the time is over or the person cancels.
+    Option<int> until(mut self, most: int, seek: Seek) {
+        begin = mono_ms()
+        loop {
+            self.look_again()
+            found = self.seek_now(seek)
+            if !found.is_none() { return found }
+            if mono_ms() - begin >= most || !self.settle(90) { return None }
+        }
+    }
+
+    Option<int> here_or_until(mut self, seek: Seek) {
+        if !self.moved {
+            found = self.seek_now(seek)
+            if !found.is_none() { return found }
+        }
+        return self.until(4000, seek)
+    }
+
+    /// The step with a number for one with a name: the control is looked for until it shows.
+    Option<Line> by_name(mut self, line: Line) {
+        match line {
+            Line::Tap { name, kind } => {
+                guard let Some(i) = self.here_or_until(Seek::Named(quick.named(name, kind))) else { return None }
+                return Some(Line::Click { target: Target::Element(i), button: "left", count: 1 })
+            },
+            Line::Fill { field, text } => {
+                found = self.here_or_until(Seek::Field(quick.named(field, "campo")))
+                self.replace = true
+                guard let Some(i) = found else { return None }
+                return Some(Line::Type { text: text, target: Some(Target::Element(i)) })
+            },
+            Line::Haul { what, onto, .. } => {
+                taken = quick.named(what, "")
+                place = quick.named(onto, "")
+                seek = Seek::Both(taken, place)
+                via: Vec<Target> = []
+                mut found: Option<int> = None
+                if !self.moved { found = self.seek_now(seek) }
+                if found.is_none() {
+                    // What has no name may still be seen in the picture.
+                    seen = !self.moved && self.sight.locator && !self.picture.is_none()
+                    found = self.until(seen ? 400 : 4000, seek)
+                    if found.is_none() && seen {
+                        self.moved = false
+                        return Some(Line::Drag { from: Target::Described(what), via: via, to: Target::Described(onto), button: "left", keys: "", rest: 0 })
+                    }
+                }
+                guard let Some(from) = found else { return None }
+                guard let Some(to) = quick.find_any(place, self.elements()) else { return None }
+                return Some(Line::Drag { from: Target::Element(from), via: via, to: Target::Element(to), button: "left", keys: "", rest: 0 })
+            },
+            _ => { return None },
+        }
+    }
+
+    /// "Arrasta X pro Y" without asking a model: two things on the screen, or a file and an app or
+    /// folder. None when it is not clear what is meant.
+    pub Option<Outcome> quick_drag(mut self) {
+        guard let Some(asked) = quick.parse_drag(self.request) else { return None }
+        what = quick.named(asked.what, "")
+        onto = quick.named(asked.onto, "")
+        if self.seen.is_none() && self.hwnd != 0 && uia.is_window(self.hwnd) { self.look_at(self.hwnd) }
+        snapshot = self.snapshot()
+        list = snapshot.elements
+        mut line = Line::Haul { what: asked.what, onto: asked.onto, app: "" }
+        if asked.file || quick.find_any(what, list).is_none() || quick.find_any(onto, list).is_none() {
+            self.status("Procurando arquivos…")
+            guard let Some(path) = tools.the_file(asked.what, asked.endings) else { return None }
+            place = strip_prefix(asked.onto, "pasta ") ?? asked.onto
+            if desk.folder(place).is_ok() {
+                line = Line::MoveFile { path: path, folder: place }
+            } else {
+                line = Line::DropFile { path: path, app: asked.onto, onto: "" }
+            }
+        }
+        begun = self.steps
+        _go = self.run(line, snapshot)
+        self.blind = false
+        if !self.outcome.is_none() { return self.take_outcome() }
+        last = st.last_of(self.history)
+        if self.steps > begun && !last.is_empty() && (!last.ends_with(")") || last.ends_with("(pasted instead)")) { return Some(Outcome::Done) }
+        return None
+    }
+
+    /// Something of the window in front dropped on another app's.
+    bool haul(mut self, entry: string, what: string, onto: string, app: string, snapshot: Snapshot) {
+        if !self.page_is_safe([what, app], snapshot) { return false }
+        meant = self.asked_with(["arrast", "solt", "puxa", "lev", "coloc", "bota", "pass", "mand", "envi", "drag", "drop", "put", "move"])
+        if !meant && !self.confirm("Entregar " + short(what, 60) + " para " + short(app, 40)) { return self.refused() }
+        wanted = Seek::Any(quick.named(what, ""))
+        if self.until(3000, wanted).is_none() { return self.failed(entry, "not found") }
+        from = self.hwnd
+        if !self.bring(app) || self.hwnd == from { return self.failed(entry, "this app did not open") }
+        target = self.hwnd
+        kept_from = Kept::of(from)
+        kept_to = Kept::of(target)
+        _a = desk.arrange(target, Place::Right)
+        _b = desk.arrange(from, Place::Left)
+        self.pause(300)
+        dropped = self.carry(from, target, wanted, onto)
+        kept_from.back(from)
+        kept_to.back(target)
+        in_front(target)
+        self.pause(200)
+        if self.cancelled() { return self.end(Outcome::Cancelled) }
+        self.look_again()
+        if !dropped { return self.failed(entry, "the app showed no sign of taking it") }
+        self.did(entry)
+        return true
+    }
+
+    /// After an app was opened: its window, which can take seconds to come.
+    void await_window(mut self, app: string, was: int) {
+        folded = safety.fold(app)
+        begin = mono_ms()
+        while mono_ms() - begin < 6000 {
+            front = uia.root(uia.foreground())
+            if self.foreign(front) {
+                fits = front != was || safety.fold(uia.window_title(front)).contains(folded) || safety.fold(uia.process_name(uia.window_process(front))).contains(folded)
+                if fits {
+                    self.hwnd = front
+                    return
+                }
+            }
+            if !self.settle(80) { return }
+        }
+    }
+
+    /// The window of an app in front, opened when it is closed.
+    bool bring(mut self, app: string) {
+        was = uia.root(uia.foreground())
+        if context.focus(app).is_none() {
+            if fastpath.open_app(app).is_none() { return false }
+            context.note_app(app)
+            self.await_window(app, was)
+        }
+        self.pause(180)
+        self.look_again()
+        return self.hwnd != 0
+    }
+
+    /// The page may not hand over files, words or the clipboard by itself.
+    bool page_is_safe(mut self, texts: Vec<string>, snapshot: Snapshot) {
+        for t in texts {
+            if st.secret(t) { return self.stop(safety.CARD_OR_ID) }
+        }
+        if self.leaks(texts, snapshot) { return self.stop(TAINTED) }
+        return true
+    }
+
+    bool asked_with(stems: Vec<string>) {
+        return txt.holds_any(safety.fold(self.request), stems)
+    }
+
+    bool click_on(i: int) {
+        guard let Some(l) = self.seen else { return false }
+        return l.click(Target::Element(i), "left", 1, self.pill).is_ok()
+    }
+
+    bool focus_on(i: int) {
+        guard let Some(l) = self.seen else { return false }
+        return l.focus(Target::Element(i), self.pill).is_ok()
+    }
+
+    bool app_step(mut self, line: Line, snapshot: Snapshot) {
+        entry = planner.redacted(line, snapshot)
+        match line {
+            Line::WaitFor { text, seconds } => {
+                self.status("Aguardando…")
+                if self.until(seconds * 1000, Seek::Words(apps.words_of(text))).is_none() { return self.failed(entry, "it did not appear") }
+                self.history.push(entry)
+                return true
+            },
+            Line::Tab(name) => {
+                self.status("Trocando de aba…")
+                if let Some(browser) = context.browser_window() {
+                    if uia.root(uia.foreground()) != browser {
+                        in_front(browser)
+                        self.pause(150)
+                    }
+                }
+                guard let Some(i) = self.until(900, Seek::Tab(apps.words_of(name))) else {
+                    mut tabs: Vec<string> = []
+                    for e in self.elements() {
+                        if e.role == "tab" && tabs.len() < 30 { tabs.push("- " + short(e.name, 80)) }
+                    }
+                    self.tool_results.push("tab \"${name}\": no such tab. Open tabs:\n" + join(tabs, "\n"))
+                    return self.failed(entry, "no such tab")
+                }
+                clicked = self.click_on(i)
+                self.pause(200)
+                if !clicked { return self.failed(entry, "the tab did not answer") }
+                self.moved = true
+                self.did(entry)
+                return true
+            },
+            Line::Page => {
+                self.status("Lendo a página…")
+                self.look_again()
+                address = apps.address_of(self.elements())
+                page = self.observer.page(self.hwnd, 24000)
+                self.history.push(entry)
+                self.round_actions += 1
+                title = short(uia.window_title(self.hwnd), 90)
+                mut result = "page: this window shows no text to programs; write look instead."
+                if let Some(value) = page { result = "page \"${title}\" ${address}\n" + txt.first_chars(value, 16000) }
+                self.keep_result(result)
+                return self.next_round()
+            },
+            Line::Clipboard => {
+                if !self.asked_with(["copi", "copy", "clipboard", "transferencia", "cola", "paste"]) && !self.confirm("Ler o que está copiado") { return self.refused() }
+                copied = desk.paste_text() ?? ""
+                self.history.push(entry)
+                self.round_actions += 1
+                if copied.trim().is_empty() {
+                    self.keep_result("clipboard: no text in it.")
+                } else {
+                    self.keep_result("clipboard:\n" + txt.first_chars(copied, 12000))
+                }
+                return self.next_round()
+            },
+            Line::Copy(value) => {
+                if !self.page_is_safe([value], snapshot) { return false }
+                if !desk.copy_text(value) { return self.failed(entry, "the clipboard is busy") }
+                self.did(entry)
+                cursor.note(i18n.tr("Copiado"))
+                return true
+            },
+            Line::CopyFile(path) => {
+                if !self.page_is_safe([path], snapshot) { return false }
+                match tools.shareable(path) {
+                    Err(e) => { return self.failed(entry, e) },
+                    Ok(file) => {
+                        if !desk.copy_file(file) { return self.failed(entry, "the clipboard is busy") }
+                        self.did(entry)
+                        return true
+                    },
+                }
+            },
+            Line::WriteFile { name, text } => {
+                if !self.page_is_safe([name, text], snapshot) { return false }
+                self.status("Gravando o arquivo…")
+                match desk.write_file(name, text) {
+                    Err(e) => { return self.failed(entry, e) },
+                    Ok(path) => {
+                        self.did(entry)
+                        shown = strip_prefix(path, "\\\\?\\") ?? path
+                        base = file_name(path)
+                        count = text.lines().len()
+                        call.voice_event("create", "${base}  +${count} −0")
+                        self.keep_result("write-file: created ${shown}")
+                        cursor.note(i18n.tr("Criei") + " " + short(base, 50))
+                        return true
+                    },
+                }
+            },
+            Line::MoveFile { path, folder } => {
+                if !self.page_is_safe([path, folder], snapshot) { return false }
+                if !self.confirm("Mover " + st.brief_path(path) + " para " + st.brief_path(folder)) { return self.refused() }
+                if let Err(e) = desk.move_file(path, folder) { return self.failed(entry, e) }
+                self.did(entry)
+                return true
+            },
+            Line::Arrange { place, app } => {
+                if !self.bring(app) { return self.failed(entry, "this app is not open") }
+                if place == Place::Close && self.guards.close && !self.confirm("Fechar " + short(app, 40)) { return self.refused() }
+                _ok = desk.arrange(self.hwnd, place)
+                self.pause(200)
+                self.moved = true
+                self.did(entry)
+                return true
+            },
+            Line::Command(value) => {
+                match fastpath.run(value) {
+                    fastpath.Outcome::Done(reply) => {
+                        self.did(entry)
+                        self.keep_result("command \"${value}\": ${reply}")
+                        return true
+                    },
+                    fastpath.Outcome::Opened(app) => {
+                        self.moved = true
+                        self.did(entry)
+                        self.await_window(app, self.hwnd)
+                        return true
+                    },
+                    fastpath.Outcome::Refused(why) => { return self.failed(entry, why) },
+                    _ => { return self.failed(entry, "not an instant command") },
+                }
+            },
+            Line::DropFile { path, app, onto } => { return self.drop_file(entry, path, app, onto, snapshot) },
+            Line::Haul { what, onto, app } => { return self.haul(entry, what, onto, app, snapshot) },
+            Line::Message { app, person, text } => { return self.message(entry, app, person, text, snapshot) },
+            _ => { return self.next_round() },
+        }
+    }
+
+    /// Takes a file from its folder and drops it on another app, like a hand would: both windows
+    /// side by side. Where the drop does nothing, the file is pasted instead.
+    bool drop_file(mut self, given: string, path: string, app: string, onto: string, snapshot: Snapshot) {
+        mut entry = given
+        if !self.page_is_safe([path, app], snapshot) { return false }
+        shared = tools.shareable(path)
+        if let Err(e) = shared { return self.failed(entry, e) }
+        file = shared.unwrap()
+        name = file_name(file)
+        meant = self.asked_with(["arrast", "envi", "mand", "anex", "coloc", "solt", "joga", "jogue", "passa", "bota", "sub", "drag", "drop", "send", "attach", "upload", "put", "share", "compartilh"])
+        if !meant && !self.confirm("Entregar " + short(name, 60) + " para " + short(app, 40)) { return self.refused() }
+        self.status("Arrastando " + short(name, 30) + "…")
+        if !self.bring(app) { return self.failed(entry, "this app did not open") }
+        target = self.hwnd
+        mut open: Vec<int> = []
+        for w in context.windows() { open.push(w.id) }
+        mut dropped = false
+        mut folder = 0
+        mut kept: Option<Kept> = None
+        if desk.reveal(file) {
+            // Some file managers do not tell which files they show: those get no long wait.
+            // Some desktops open the folder behind the rest and only tell that it is ready.
+            place = file_name(Path::parent(file)).to_lowercase()
+            began = mono_ms()
+            loop {
+                self.look_again()
+                if self.hwnd != target {
+                    folder = self.hwnd
+                    break
+                }
+                if mono_ms() - began > 400 {
+                    for w in context.windows() {
+                        if w.id != target && (!has_int(open, w.id) || (!place.is_empty() && w.title.to_lowercase() == place)) {
+                            in_front(w.id)
+                            break
+                        }
+                    }
+                }
+                if mono_ms() - began >= 6000 || !self.settle(90) { break }
+            }
+            pick = Seek::File(name)
+            if folder != 0 && !self.until(1500, pick).is_none() {
+                kept = Some(Kept::of(target))
+                _a = desk.arrange(target, Place::Right)
+                _b = desk.arrange(folder, Place::Left)
+                self.pause(300)
+                dropped = self.carry(folder, target, pick, onto)
+            }
+        }
+        // A folder opened for this is put away.
+        if folder != 0 && !has_int(open, folder) { _c = desk.arrange(folder, Place::Close) }
+        if let Some(k) = kept { k.back(target) }
+        in_front(target)
+        self.pause(200)
+        if self.cancelled() { return self.end(Outcome::Cancelled) }
+        if !dropped {
+            self.look_again()
+            self.on_hold()
+            mut pasted = false
+            if self.hwnd == target && desk.copy_file(file) {
+                if let Some(field) = apps.compose_field(self.elements()) { _f = self.focus_on(field) }
+                self.pause(150)
+                before = capture.look(target)
+                if uia.press("ctrl+v").is_ok() { pasted = self.changes(before, target, 25) }
+            }
+            if !pasted { return self.failed(entry, "the app showed no sign of taking the file") }
+            entry += " (pasted instead)"
+        }
+        self.look_again()
+        self.did(entry)
+        return true
+    }
+
+    Option<(int, int)> drop_point(target: int, onto: string) {
+        guard let Ok(there) = self.observer.observe(target) else { return None }
+        defer { there.close() }
+        list = there.snapshot.elements
+        mut spot: Option<int> = None
+        if onto.is_empty() {
+            if let Some(i) = there.snapshot.focused() {
+                if apps.is_field(list[i]) { spot = Some(i) }
+            }
+            if spot.is_none() { spot = apps.compose_field(list) }
+        } else {
+            spot = quick.find_any(quick.named(onto, ""), list)
+        }
+        if let Some(i) = spot {
+            at = there.screen_point(Target::Element(i))
+            if !at.is_none() { return at }
+        }
+        return uia.window_center(target)
+    }
+
+    /// The drag itself; true when something changed where the file was dropped.
+    bool carry(folder: int, target: int, pick: Seek, onto: string) {
+        in_front(target)
+        self.pause(120)
+        guard let Some(to) = self.drop_point(target, onto) else { return false }
+        in_front(folder)
+        self.pause(150)
+        guard let Ok(here) = self.observer.observe(folder) else { return false }
+        mut start: Option<(int, int)> = None
+        if let Some(i) = seek_in(pick, here.snapshot) { start = here.screen_point(Target::Element(i)) }
+        here.close()
+        guard let Some(from) = start else { return false }
+        self.on_hold()
+        before = capture.look(target)
+        if self.cancelled() { return false }
+        path: Vec<(int, int)> = [from, to]
+        if uia.drag(Haul { path: path, button: "left", keys: "", rest: 0 }, self.pill, self.cancel).is_err() { return false }
+        return self.changes(before, target, 12)
+    }
+
+    /// Whether a window comes to look different within so many tenths of a second. A cursor that
+    /// blinks is no difference.
+    bool changes(before: Option<Vec<int>>, window: int, tenths: int) {
+        guard let Some(was) = before else {
+            self.pause(700)
+            return !self.cancelled()
+        }
+        for _ in 0..tenths {
+            if !self.settle(100) { return false }
+            if let Some(after) = capture.look(window) {
+                if capture.changed(was, after) > 12 { return true }
+            }
+        }
+        return false
+    }
+
+    /// Finds a person in a messenger, makes sure the open conversation is theirs, asks once and
+    /// sends.
+    bool message(mut self, entry: string, app: string, person: string, body: string, snapshot: Snapshot) {
+        if !self.page_is_safe([person, body], snapshot) { return false }
+        self.status("Abrindo " + short(app, 24) + "…")
+        if !self.bring(app) { return self.failed(entry, "this app did not open") }
+        window = uia.window_title(self.hwnd)
+        program = uia.process_name(uia.window_process(self.hwnd))
+        if !safety.messaging(program, window) { return self.failed(entry, "this window is not a messenger") }
+        words = apps.words_of(person)
+        with_person = Seek::Person(words)
+        mut field = self.seek_now(with_person)
+        if field.is_none() {
+            self.status("Procurando " + short(person, 24) + "…")
+            self.on_hold()
+            search = apps.search_field(self.elements())
+            keys = apps.people_keys(app, window)
+            mut ready = false
+            if !keys.is_empty() {
+                ready = uia.press(keys).is_ok()
+            } else if let Some(i) = search {
+                ready = self.focus_on(i)
+            }
+            self.pause(250)
+            typed = ready && uia.press("ctrl+a").is_ok() && uia.type_text(person).is_ok()
+            if !typed { return self.failed(entry, "its search did not open") }
+            result = self.until(3500, Seek::Result(words))
+            // The quick switchers take the first result with the enter key; elsewhere it is clicked.
+            mut opened = false
+            if let Some(i) = result {
+                opened = keys == "ctrl+k" ? uia.press("return").is_ok() : self.click_on(i)
+            }
+            if !opened { return self.failed(entry, "no one by that name was found") }
+            field = self.until(4000, with_person)
+        }
+        if field.is_none() { return self.failed(entry, "the conversation with that person could not be made sure of") }
+        who = short(person, 40)
+        where_ = short(app, 24)
+        b = short(body, 140)
+        if !self.outgoing([body], "Enviar para ${who} no ${where_}: “${b}”", snapshot) { return false }
+        self.on_hold()
+        // The person may have moved on while the question was open.
+        in_front(self.hwnd)
+        mut written = false
+        if let Some(i) = self.until(1500, with_person) { written = self.focus_on(i) }
+        if !written || self.cancelled() { return self.failed(entry, "the conversation changed before it was sent") }
+        self.status("Enviando…")
+        parts = split(body, "\n")
+        for i in 0..parts.len() {
+            part = parts[i]
+            fine = (i == 0 || uia.press("shift+return").is_ok()) && (part.is_empty() || uia.type_text(part).is_ok())
+            if !fine { return self.failed(entry, "the words could not be typed") }
+        }
+        self.pause(80)
+        if uia.press("return").is_err() { return self.failed(entry, "it was typed but not sent") }
+        self.pause(350)
+        self.look_again()
+        list = self.elements()
+        if let Some(i) = apps.compose_field(list) {
+            if let Some(v) = list[i].value {
+                if v.contains(body) { return self.failed(entry, "it is typed in the field but was not sent") }
+            }
+        }
+        cursor.note(i18n.tr("Enviado para") + " " + who)
+        self.did("${entry} (sent)")
+        return true
+    }
+
+    /// Reads the plan as it streams and hands each closed line to the turn.
+    pub bool feed(mut self, piece: string) {
+        buffer = self.buffer + piece
+        size = buffer.byte_len()
+        mut consumed = 0
+        for pos in 0..size {
+            if buffer.byte_at(pos) != 10 { continue }
+            line = buffer.slice(consumed, pos)
+            if !planner.quotes_closed(line) { continue }
+            consumed = pos + 1
+            if !self.handle(util.trim_end_of(line, "\r")) {
+                self.buffer = txt.rest(buffer, consumed)
+                return false
+            }
+        }
+        self.buffer = consumed > 0 ? txt.rest(buffer, consumed) : buffer
+        if answer_ready(self.buffer) {
+            line = self.buffer.trim()
+            self.buffer = ""
+            return self.handle(line)
+        }
+        return true
+    }
+}
+
+// A complete terminal answer can go through the normal safety checks before SSE EOF.
+func bool answer_ready(line: string) {
+    value = line.trim()
+    return value.ends_with("\"") && value.starts_with("answer \"") && planner.quotes_closed(value)
+}
+
+test "answer needs a real closing quote" {
+    assert answer_ready("answer \"hello\"")
+    assert !answer_ready("answer \"hello \\\"")
+    assert !answer_ready("type \"hello\"")
+}
+
+test "the gate sees each kind of step" {
+    assert gate_step(Line::Press("ctrl+c"), None) == Step::Press("ctrl+c")
+    assert gate_step(Line::Hold { target: None, button: "left", keys: "w", ms: 100 }, None) == Step::Press("w")
+    assert gate_step(Line::Hold { target: Some(Target::Element(0)), button: "left", keys: "", ms: 100 }, None) == Step::Click(None, "left")
+    assert stricter(Verdict::Confirm("a"), Verdict::Block("b")) == Verdict::Block("b")
+    assert by_number(Line::Click { target: Target::Element(1), button: "left", count: 1 })
+    assert !by_number(Line::Type { text: "a", target: Some(Target::Focused) })
+    assert reads_only(Line::Web("x")) && !reads_only(Line::OpenFile("x"))
+    assert app_kind(Line::Page) && !app_kind(Line::Haul { what: "a", onto: "b", app: "" })
+    assert query_of(Line::UpdateFile { path: "a", old: "b", new: "c" }) == "c"
+    pair = targets_of(Line::Move { target: Target::Focused })
+    assert pair.0 == Some(Target::Focused) && pair.1.is_none()
+}
+
+test "a turn reads streamed lines and stops at the answer" {
+    uia.init_thread()
+    guard let Ok(observer) = Observer::open() else { return }
+    s = State::begin("que horas são", "que horas são", 0)
+    mut t = Turn::begin(s, observer, uia.own_process(), 0)
+    assert t.feed("note \"oi\"\nans")
+    assert t.lines == 1 && t.buffer == "ans"
+    assert !t.feed("wer \"Meio-dia.\"")
+    assert t.outcome == Some(Outcome::Answer("Meio-dia."))
+    t.outcome = None
+    t.history.push("click @e1 (failed)")
+    assert !t.handle("done")
+    assert t.outcome == Some(Outcome::Message("Não consegui terminar o que você pediu."))
+    observer.close()
+}

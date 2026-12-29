@@ -1,391 +1,311 @@
-// Windows desktop agent host. A request runs as a cancellable background job;
-// the UI thread only transfers signals and publishes the job's status.
-import { Signals } from "./word_signals.mika"
-import turn from "./turn.mika"
-import work from "./work.mika"
-import live from "./live.mika"
-import speech from "./speech.mika"
-import tray from "./tray.mika"
+// The agent turn, as on macOS: read the window in front and take its picture, ask the first
+// ready Texto provider for canonical action lines (the next one takes over if it fails before
+// answering), pass each through the SafetyGate and run it, then look again until the request
+// is done. Runs on its own thread only while a turn is active; an idle app has no thread,
+// timer or polling here.
+import { min } from @cmp
+import { join } from @std
+import { spawn_with } from @sync
+import agent_run from "./agent_run.mika"
+import { MEMO, Outcome, State, short } from "./agent_state.mika"
+import { Spoken } from "./called.mika"
+import context from "./context.mika"
+import controls from "./controls.mika"
+import cursor from "./cursor.mika"
 import fastpath from "./fastpath.mika"
-import tools from "./tools.mika"
-import { split } from @std
-import safety from "./safety.mika"
-import uia from "./uia.mika"
-import { Observer } from "./uia.mika"
-import models from "./models.mika"
-import planner from "./planner.mika"
-import { Line, Snapshot, Sight, Extras, Notes } from "./planner.mika"
-import { Ask, Sink } from "./llm.mika"
 import i18n from "./i18n.mika"
 import journal from "./journal.mika"
-import context from "./context.mika"
-import { spawn_with } from @sync
-import text from "./text.mika"
-import safeguards from "./safeguards.mika"
-import { Verdict, Step } from "./safety.mika"
-import { mono_ms, sleep_ms } from @time
+import { Ending } from "./journal.mika"
+import live from "./live.mika"
+import play from "./play.mika"
+import prefs from "./prefs.mika"
+import speech from "./speech.mika"
+import tray from "./tray.mika"
+import turn from "./turn.mika"
+import txt from "./text.mika"
+import { Signals } from "./word_signals.mika"
+import work from "./work.mika"
 
-const NO_PROVIDER: string = "Para eu agir na tela, ative um provedor em Ajustes › Provedores › Texto: Grok com a chave da xAI, ChatGPT, Claude, Gemini, Anthropic ou OpenAI."
-
-pub enum Outcome { Done, Answer(string), Failed(string), Asked(string), Cancelled }
-
-class Job {
-    id: int
-    request: string
-    shown: string
-    outcome: Option<Outcome>
-    question: string
-    decision: int
-}
-
-func string short(value: string, most: int) {
-    clean = value.trim()
-    if clean.len() <= most { return clean }
-    return clean.slice(0, most - 1) + "…"
-}
-
-func bool screen_requested(request: string) {
-    return safety.any_phrase(safety.fold(request), [
-        "na tela", "minha tela", "essa tela", "nesta tela", "esta janela", "nessa janela",
-        "janela atual", "esta pagina", "essa pagina", "esta aba", "essa aba",
-        "my screen", "on screen", "the screen", "this screen", "this window", "current window",
-        "this page", "this tab", "current tab"
-    ])
-}
-
-func Result<string, string> observation(request: string, id: int) {
-    uia.init_thread()
-    hwnd = context.target_window(request)
-    if hwnd == 0 || !uia.is_window(hwnd) { return Err("Não encontrei a janela.") }
-    pid = uia.window_process(hwnd)
-    if pid == 0 || pid == uia.own_process() { return Err(safety.OWN_UI) }
-    if let Some(reason) = safety.observation_block(uia.process_name(pid), uia.window_title(hwnd)) { return Err(reason) }
-    observer = Observer::open()?
-    defer { observer.close() }
-    view = observer.observe(hwnd)?
-    defer { view.close() }
-    if work.cancelled(id) || view.hwnd != hwnd || uia.window_process(hwnd) != pid { return Err("A janela mudou.") }
-    snapshot = view.snapshot
-    if let Some(reason) = safety.observation_block(snapshot.app, snapshot.window) { return Err(reason) }
-    if safety.injection_score(view.texts) >= 0.5 { return Err(safety.SUSPICIOUS_PAGE) }
-    for e in snapshot.elements { if e.password { return Err("Há um campo protegido nessa janela.") } }
-    return Ok(planner.user_prompt(request, snapshot, [], false, Notes::zero(), None))
-}
-
-func Outcome direct(request: string, id: int) {
-    if work.cancelled(id) { return Outcome::Cancelled }
-    if let Some(query) = tools.web_query(request) {
-        if query.is_empty() || query.len() > 300 { return Outcome::Failed("Informe uma busca de até 300 caracteres.") }
-        match tools.web_search(query) {
-            Ok(value) => return Outcome::Answer(value),
-            Err(problem) => return Outcome::Failed(problem),
-        }
+func string reply_of(outcome: Outcome) {
+    match outcome {
+        Outcome::Done => { return "Pronto." },
+        Outcome::Local(t) => { return t },
+        Outcome::Finished(t) => { return t },
+        Outcome::Answer(t) => { return t },
+        Outcome::Ask(t) => { return t },
+        Outcome::Message(t) => { return t },
+        Outcome::Choose(q, options) => { return "${q} (" + join(options, " / ") + ")" },
+        Outcome::Cancelled => { return "(cancelado)" },
     }
-    if fastpath.instant_request(request) {
-        match fastpath.run(request) {
-            fastpath.Outcome::Done(value) => return Outcome::Answer(value),
-            fastpath.Outcome::Opened(value) => return Outcome::Answer("Abri ${value}."),
-            fastpath.Outcome::Refused(value) => return Outcome::Failed(value),
-            fastpath.Outcome::NotFound(value) => return Outcome::Failed(value),
-            fastpath.Outcome::Unsupported => {},
-        }
-    }
-    chain = roster.text_chain()
-    if chain.is_empty() { return Outcome::Failed(NO_PROVIDER) }
-    mut prompt = planner.blind_prompt(request, "", [], Notes::zero())
-    if screen_requested(request) {
-        match observation(request, id) {
-            Ok(screen) => { prompt = screen },
-            Err(reason) => { return Outcome::Failed(reason) },
-        }
-    }
-    user = planner.conversation_block(context.block()) + prompt
-    system = planner.system_prompt(Extras::zero()) + "\nThis channel can only answer, ask or report inability. Return exactly one quoted answer, ask or cannot line. Use only supplied observations. Never claim to have changed the desktop."
-    mut problem = "Não recebi uma resposta válida."
-    for i in 0..chain.len() {
-        if work.cancelled(id) { return Outcome::Cancelled }
-        item = chain[i]
-        model = models.choice(item.1)
-        sink = Sink::up_to(16384)
-        result = llm.stream(Ask { kind: item.0, model: model.0, effort: model.1, system: system, user: user, picture: None, spare: None, last: i + 1 == chain.len() }, id, sink)
-        received = sink.close()
-        if work.cancelled(id) { return Outcome::Cancelled }
-        if let Err(failure) = result { problem = failure.message; continue }
-        if let Some(reply) = response(received) { return reply }
-    }
-    return Outcome::Failed(problem)
 }
 
-func Option<Outcome> response(received: string) {
-    mut reply: Option<Outcome> = None
-    for raw in split(received, "\n") {
-        if !planner.quotes_closed(raw) { return None }
-        guard let Ok(parsed) = planner.parse_line(raw, Snapshot::zero(), Sight::zero()) else { return None }
-        if let Some(line) = parsed {
-            if reply.is_some() { return None }
-            match line {
-                Line::Answer(value) => { reply = Some(Outcome::Answer(value)) },
-                Line::Ask(value) => { reply = Some(Outcome::Asked(value)) },
-                Line::Cannot(value) => { reply = Some(Outcome::Failed(value)) },
-                _ => { return None },
-            }
-        }
-    }
-    return reply
+func void react(b: Signals, reaction: int) {
+    shown = prefs.reactions() ? reaction : 0
+    if b.get_i32("pillReact") != shown { b.set_i32("pillReact", shown) }
 }
 
-func Option<string> button_name(value: string) {
-    for prefix in ["click button ", "click the button ", "clique no botão ", "aperte o botão "] {
-        if value.to_lowercase().starts_with(prefix) {
-            name = text.rest(value, prefix.byte_len()).trim()
-            if !name.is_empty() && name.byte_len() <= 100 { return Some(name) }
-        }
-    }
-    return None
+func void no_options(b: Signals) {
+    b.set_i32("pillOptCount", 0)
+    b.set_i32("pillExtraH", 0)
 }
 
-func Option<int> unique_button(snapshot: Snapshot, name: string) {
-    mut found: Option<int> = None
-    for i in 0..snapshot.elements.len() {
-        e = snapshot.elements[i]
-        if e.role != "button" || e.name.to_lowercase() != name.to_lowercase() { continue }
-        if found.is_some() || !e.enabled || e.offscreen || e.password || snapshot.truncated { return None }
-        found = Some(i)
-    }
-    return found
+func string continued(asked: Option<(string, string)>, value: string) {
+    guard let Some(a) = asked else { return value }
+    original = a.0
+    question = a.1
+    return "${original}\n(Você perguntou: ${question} — resposta: ${value})"
 }
 
-func Outcome button(job: Job, name: string) {
-    if work.cancelled(job.id) { return Outcome::Cancelled }
-    uia.init_thread()
-    hwnd = tray.previous_window()
-    pid = uia.window_process(hwnd)
-    if hwnd == 0 || pid == 0 || pid == uia.own_process() { return Outcome::Failed(safety.OWN_UI) }
-    if let Some(why) = safety.observation_block(uia.process_name(pid), uia.window_title(hwnd)) { return Outcome::Failed(why) }
-    guard let Ok(observer) = Observer::open() else { return Outcome::Failed("UI Automation indisponível.") }
-    defer { observer.close() }
-    guard let Ok(view) = observer.observe(hwnd) else { return Outcome::Failed("Não consegui ler a janela.") }
-    defer { view.close() }
-    s = view.snapshot
-    if let Some(why) = safety.observation_block(s.app, s.window) { return Outcome::Failed(why) }
-    guard let Some(i) = unique_button(s, name) else { return Outcome::Failed("Não encontrei um botão único e ativo.") }
-    e = s.elements[i]
-    target = safety.Target { role: e.role, name: e.name, is_password: e.password, own_ui: false, offscreen: e.offscreen, resolved: true }
-    step = Step::Click(Some(target), "left")
-    ctx = safety.Context { app: s.app, window_title: s.window, request: job.request, page_marked: safety.injection_score(view.texts) >= 0.5, tainted: false, focused: None }
-    gate = safety.guard(safety.evaluate(step, ctx), step, ctx, safeguards.load())
-    match gate {
-        Verdict::Block(why) => { return Outcome::Failed(why) },
-        Verdict::Confirm(summary) => { job.question = summary },
-        Verdict::Allow => { job.question = "Clicar em “" + safety.redact(e.name) + "” em " + s.app + "?" },
-    }
-    end = mono_ms() + 15000
-    while job.decision == 0 && mono_ms() < end && !work.cancelled(job.id) { sleep_ms(40) }
-    if job.decision != 1 || mono_ms() >= end || work.cancelled(job.id) { return Outcome::Cancelled }
-    guard let Ok(now) = observer.observe(hwnd) else { return Outcome::Cancelled }
-    defer { now.close() }
-    if now.hwnd != hwnd || now.snapshot.window != s.window || now.snapshot.app != s.app || safety.injection_score(now.texts) >= 0.5 { return Outcome::Cancelled }
-    guard let Some(j) = unique_button(now.snapshot, name) else { return Outcome::Cancelled }
-    if now.snapshot.elements[j].rect != e.rect || work.cancelled(job.id) { return Outcome::Cancelled }
-    if view.invoke_button(i, e.name, pid) { return Outcome::Done }
-    return Outcome::Failed("O botão mudou ou não permite ativação direta.")
-}
-
-func void agent_worker(job: Job) {
-    if let Some(name) = button_name(job.request) {
-        job.outcome = Some(button(job, name))
-    } else { job.outcome = Some(direct(job.request, job.id)) }
-    work.finish(job.id, "", false)
-}
+func void run_worker(state: State) { agent_run.worker(state) }
 
 pub class AgentHost {
-    active: Option<Job>
-    correction: Option<string>
+    worker: Option<State>
+    /// What the pill shows; None after the pill was changed elsewhere, so every field is sent.
+    shown: Option<(string, string, int)>
     current: string
-    shown_title: string
-    shown_detail: string
-    shown_phase: int
+    /// The request and the question the agent asked about it, waiting for the person's reply.
+    asked: Option<(string, string)>
+    /// Said aloud while the turn ran: the turn stops and the request runs again with it.
+    correction: Option<string>
 
     AgentHost() {
-        self.active = None
-        self.correction = None
+        self.worker = None
+        self.shown = None
         self.current = ""
-        self.shown_title = ""
-        self.shown_detail = ""
-        self.shown_phase = -1
+        self.asked = None
+        self.correction = None
     }
 
-    func void show(mut self, b: Signals, title: string, detail: string, phase: int) {
-        if self.shown_title != title { b.set("pillTitle", title) }
-        if self.shown_detail != detail { b.set("pillDetail", detail) }
-        if self.shown_phase != phase { b.set_i32("pillAgent", phase) }
-        self.shown_title = title
-        self.shown_detail = detail
-        self.shown_phase = phase
+    void show(mut self, b: Signals, title: string, detail: string, phase: int) {
+        mut fresh = true
+        mut old = ("", "", -1)
+        if let Some(s) = self.shown {
+            fresh = false
+            old = s
+        }
+        if fresh || old.0 != title {
+            b.set("pillTitle", title == "Pensando…" && phase == 1 ? "Luna" : i18n.tr(title))
+        }
+        // Only the safety gate's summary is the app's own text; other details are the
+        // person's request or the model's words and stay as written.
+        if fresh || old.1 != detail { b.set("pillDetail", phase == 2 ? i18n.tr(detail) : detail) }
+        if fresh || old.2 != phase { b.set_i32("pillAgent", phase) }
+        self.shown = Some((title, detail, phase))
     }
 
-    func void start(mut self, b: Signals, request: string, shown: string) {
-        if self.active.is_some() { return }
-        speech.stop()
-        b.set_i32("pillDecision", 0)
-        self.current = request
-        id = work.open()
-        job = Job { id: id, request: request, shown: shown, outcome: None, question: "", decision: 0 }
-        self.active = Some(job)
-        live.set_busy(true)
-        tray.agent_started()
-        b.set("pillText", "")
-        self.shown_title = ""
-        self.show(b, "Pensando…", short(shown, 80), 1)
-        _thread = spawn_with(job, agent_worker)
-        b.animate()
+    bool asking() {
+        if let Some(s) = self.shown { return s.2 == 2 }
+        return false
     }
 
     pub void tick(mut self, b: Signals) {
-        if self.active.is_none() {
-            if let Some(request) = turn.take_request() { self.start(b, request, request) }
+        if turn.take_ready() { agent_run.get_ready() }
+        if let Some(value) = turn.take_request() { self.start(b, value, value) }
+        if self.worker.is_none() {
+            if let Some(report) = play.take_report() { self.show(b, report.0, i18n.tr(report.1), 3) }
         }
-        if turn.take_ready() {
-            _thread = spawn_with(0, ready_worker)
-        }
-        if let Some(job) = self.active {
-            mut current = job
-            if b.get_i32("pillStop") == 1 || !tray.pill_open() {
-                b.set_i32("pillStop", 0)
-                self.correction = None
-                work.cancel(current.id)
-                live.halt()
-                speech.stop()
-            }
-            else if let Some(heard) = turn.take_heard() {
-                speech.stop()
-                match heard {
-                    Spoken::Stop => { self.correction = None; work.cancel(current.id); live.halt() },
-                    Spoken::Correct(value) => { work.cancel(current.id); live.halt(); current.shown = value; self.correction = Some(value) },
-                }
-            }
-            decision = b.get_i32("pillDecision")
-            if decision != 0 {
-                b.set_i32("pillDecision", 0)
-                if self.shown_phase == 2 && current.decision == 0 && !current.question.is_empty() { current.decision = decision }
-            }
-            if work.finished(current.id) {
-                result = work.cancelled(current.id) ? Outcome::Cancelled : (current.outcome ?? Outcome::Cancelled)
-                self.active = None
-                work.close(current.id)
-                live.set_busy(false)
-                tray.agent_finished()
-                match result {
-                    Outcome::Done => {
-                        journal.record(self.current, journal.Ending::Done, "")
-                        self.show(b, "Pronto.", "Pronto.", 3)
-                        speech.speak("Pronto.")
-                    },
-                    Outcome::Answer(value) => {
-                        context.record(self.current, value)
-                        journal.record(self.current, journal.Ending::Answer, value)
-                        self.show(b, "Resposta", short(value, 220), 3)
-                        speech.speak(value)
-                    },
-                    Outcome::Failed(value) => {
-                        journal.record(self.current, journal.Ending::Failed, value)
-                        self.show(b, "Não deu", short(value, 220), 3)
-                        speech.speak(value)
-                    },
-                    Outcome::Asked(value) => {
-                        context.record(self.current, value)
-                        journal.record(self.current, journal.Ending::Asked, value)
-                        self.show(b, "Preciso saber", short(value, 220), 4)
-                        speech.speak(value)
-                    },
-                    Outcome::Cancelled => {
-                        journal.record(self.current, journal.Ending::Cancelled, "")
-                        self.show(b, "Cancelado.", "", 0)
-                        if let Some(next) = self.correction {
-                            self.correction = None
-                            self.start(b, next, next)
-                        }
-                    },
-                }
-            } else if !current.question.is_empty() && current.decision == 0 {
-                self.show(b, "Posso continuar?", current.question, 2)
-                b.animate()
-            } else {
-                self.show(b, "Pensando…", short(current.shown, 80), 1)
-                b.animate()
-            }
-        } else if b.get_i32("pillAgentReset") == 1 {
+        if b.get_i32("pillAgentReset") == 1 {
+            tray.clear_app_icon()
             b.set_i32("pillAgentReset", 0)
+            if b.get_i32("pillAgent") != 4 { self.asked = None }
+            self.shown = None
+            react(b, 0)
+            no_options(b)
             b.set_i32("pillAgent", 0)
-            b.set_i32("pillOptCount", 0)
-            b.set_i32("pillExtraH", 0)
-            self.shown_title = ""
-            self.show(b, "Digite seu pedido", "", 0)
+            b.set("pillTitle", i18n.tr(self.asked.is_none() ? "Digite seu pedido" : "Sua resposta"))
         }
-        if self.active.is_none() {
-            if let Some(heard) = turn.take_heard() {
-                if let Spoken::Correct(value) = heard { b.set("pillText", value); self.start(b, value, value) }
+        pick = b.get_i32("pillOptPick")
+        if pick >= 1 && pick <= 5 {
+            b.set_i32("pillOptPick", 0)
+            chosen = b.get("pillOpt${pick}").trim()
+            no_options(b)
+            if !chosen.is_empty() && self.worker.is_none() {
+                b.set("pillText", chosen)
+                self.start(b, chosen, chosen)
             }
         }
+        guard let Some(job) = self.worker else {
+            // Heard while a reply is still being spoken: a stop silences it, a correction asks again.
+            if let Some(spoken) = turn.take_heard() {
+                speech.stop()
+                if let Spoken::Correct(value) = spoken {
+                    b.set("pillText", value)
+                    self.start(b, value, value)
+                }
+            }
+            return
+        }
+        mut state = job
+        if b.get_i32("pillStop") == 1 {
+            fastpath.stop_scrolling()
+            speech.stop()
+            b.set_i32("pillStop", 0)
+            work.cancel(state.cancel)
+        }
+        if !tray.pill_open() { work.cancel(state.cancel) }
+        if let Some(spoken) = turn.take_heard() {
+            work.cancel(state.cancel)
+            speech.stop()
+            if let Spoken::Correct(value) = spoken {
+                b.set("pillText", value)
+                self.correction = Some(value)
+            }
+        }
+        decision = b.get_i32("pillDecision")
+        if decision != 0 {
+            b.set_i32("pillDecision", 0)
+            state.decision = Some(decision == 1)
+        }
+        title = state.title
+        detail = state.detail
+        phase = state.phase
+        reaction = state.reaction
+        log = txt.copy(state.log)
+        mut lines: Vec<string> = []
+        for l in log {
+            if l != title { lines.push(i18n.tr(l)) }
+        }
+        joined = join(lines, "\n")
+        if b.get("pillLog") != joined {
+            b.set("pillLog", joined)
+            b.set_i32("pillLogLines", lines.len())
+        }
+        if reaction != 0 { react(b, reaction) }
+        if !work.finished(state.cancel) {
+            // The safety gate asking for permission is read aloud once, like a reply.
+            if phase == 2 && !self.asking() { speech.speak(i18n.tr(title) + " " + i18n.tr(detail)) }
+            if let Some(value) = self.correction {
+                self.show(b, "Corrigindo…", short(value, 80), 1)
+            } else if phase == 1 {
+                seen = cursor.recent_note() ?? detail
+                self.show(b, controls.paused() ? "Pausado · solte o mouse para retomar" : title, seen, phase)
+            } else {
+                self.show(b, title, detail, phase)
+            }
+            b.animate()
+            return
+        }
+        outcome = state.outcome ?? Outcome::Message("O agente parou de responder.")
+        self.worker = None
+        work.close(state.cancel)
+        live.set_busy(false)
+        tray.agent_finished()
+        self.shown = None
+        if let Some(value) = self.correction {
+            self.correction = None
+            journal.record(self.current, Ending::Cancelled, "")
+            self.asked = None
+            before = self.current
+            self.start(b, "${before}\n(Correção dita enquanto você agia: ${value})", value)
+            return
+        }
+        self.finish(b, outcome, reaction, log)
+    }
+
+    void finish(mut self, b: Signals, outcome: Outcome, reaction: int, log: Vec<string>) {
+        // Without an emoji from the planner, a finished request gets a check and a failed one a
+        // sheepish face; answers and questions keep the bar plain.
+        if reaction == 0 && prefs.reactions() {
+            match outcome {
+                Outcome::Done | Outcome::Finished(_) => { react(b, 8) },
+                Outcome::Message(_) => { react(b, 11) },
+                _ => {},
+            }
+        }
+        request = self.current
+        if let Outcome::Local(reply) = outcome {
+            context.record_local(request, reply)
+        } else {
+            context.record(request, reply_of(outcome))
+        }
+        no_options(b)
+        match outcome {
+            Outcome::Done => {
+                journal.record(request, Ending::Done, "")
+                done = i18n.tr("Pronto.")
+                self.show(b, done, done, 3)
+                speech.speak(done)
+            },
+            Outcome::Finished(value) => {
+                journal.record(request, Ending::Done, value)
+                self.show(b, i18n.tr("Pronto."), short(value, 220), 3)
+                speech.speak(value)
+            },
+            Outcome::Local(value) => {
+                journal.record(request, Ending::Answer, value)
+                self.show(b, "Resultado", short(value, 220), 3)
+            },
+            Outcome::Answer(value) => {
+                journal.record(request, Ending::Answer, value)
+                self.show(b, "Resposta", short(value, 220), 3)
+                speech.speak(value)
+            },
+            Outcome::Ask(question) => {
+                journal.record(request, Ending::Asked, question)
+                self.show(b, "Preciso saber", short(question, 220), 4)
+                speech.speak(question)
+                self.asked = Some((request, question))
+            },
+            Outcome::Choose(question, options) => {
+                journal.record(request, Ending::Asked, question)
+                count = min(options.len(), 5)
+                for i in 0..5 {
+                    n = i + 1
+                    b.set("pillOpt${n}", txt.item(options, i, ""))
+                }
+                b.set_i32("pillOptCount", count)
+                b.set_i32("pillExtraH", count <= 2 ? 44 : (count + 1) * 36 + 10)
+                self.show(b, "Preciso saber", short(question, 60), 4)
+                speech.speak(question)
+                self.asked = Some((request, question))
+            },
+            Outcome::Message(raw) => {
+                value = i18n.tr(raw)
+                journal.record(request, Ending::Failed, value)
+                self.show(b, "Não deu", short(value, 220), 3)
+                speech.speak(value)
+            },
+            Outcome::Cancelled => {
+                journal.record(request, Ending::Cancelled, "")
+                self.show(b, "Cancelado.", "", 0)
+            },
+        }
+        // What was noted about the person stays visible under the reply.
+        mut noted: Vec<string> = []
+        for l in log {
+            if l.starts_with(MEMO) { noted.push(i18n.tr(l)) }
+        }
+        if !noted.is_empty() && b.get_i32("pillAgent") >= 3 {
+            b.set("pillDetail", b.get("pillDetail") + "\n" + join(noted, "\n"))
+        }
+    }
+
+    /// `shown` is what the pill shows of the request (the correction alone when one restarts it).
+    void start(mut self, b: Signals, value: string, shown: string) {
+        if !self.worker.is_none() { return }
+        speech.stop()
+        // Provider discovery may check local servers. Never block the UI thread on it.
+        // A reply to a question continues the same request.
+        request = continued(self.asked, value)
+        self.asked = None
+        self.current = request
+        live.set_busy(true)
+        tray.agent_started()
+        state = State::begin(request, shown, tray.pill_window())
+        _thread = spawn_with(state, run_worker)
+        // No spoken "certo, já vou" before every request: the pill shows "Pensando…" and the answer is spoken.
+        b.set("pillText", "")
+        self.shown = None
+        react(b, 0)
+        self.show(b, "Pensando…", short(shown, 80), 1)
+        self.worker = Some(state)
+        b.animate()
     }
 }
 
-func void ready_worker(_unused: int) {
-    for item in roster.text_chain() { llm.warm(item.0) }
-}
-
-import roster from "./roster.mika"
-import llm from "./llm.mika"
-import { Spoken } from "./called.mika"
-
-test "text provider accepts only one completed reply" {
-    assert response("answer \"Lua\"") == Some(Outcome::Answer("Lua"))
-    assert response("ask \"Quando?\"") == Some(Outcome::Asked("Quando?"))
-    assert response("cannot \"Sem acesso\"") == Some(Outcome::Failed("Sem acesso"))
-    assert response("answer \"parcial").is_none()
-    assert response("open \"Camera\"\nanswer \"Ok\"").is_none()
-    assert response("answer \"A\"\nanswer \"B\"").is_none()
-}
-
-test "background cancellation reaches the UI before the job is released" {
-    id = work.open()
-    work.cancel(id)
-    job = Job { id: id, request: "test", shown: "test", outcome: None, question: "", decision: 0 }
-    worker = spawn_with(job, agent_worker)
-    for i in 0..500 {
-        if work.finished(id) { break }
-        sleep_ms(2)
-    }
-    assert work.finished(id)
-    assert job.outcome == Some(Outcome::Cancelled)
-    work.close(id)
-}
-
-test "protected windows are excluded before model observation" {
-    assert !screen_requested("explique a órbita da Lua")
-    assert !screen_requested("summarize this discussion")
-    assert screen_requested("o que está na tela?")
-    assert screen_requested("Read this window")
-    assert safety.observation_block("browser", "Internet banking") == Some(safety.BANK)
-    assert safety.observation_block("notepad", "notes").is_none()
-}
-
-test "only explicitly named, unambiguous enabled buttons can be invoked" {
-    assert button_name("clique no botão Ação") == Some("Ação")
-    assert button_name("click here").is_none()
-    mut s = Snapshot::zero()
-    mut e = planner.Element::zero()
-    e.name = "OK"
-    e.role = "button"
-    s.elements.push(e)
-    assert unique_button(s, "ok").is_none()
-    e.enabled = true
-    s.elements = [e]
-    assert unique_button(s, "ok") == Some(0)
-    s.elements.push(e)
-    assert unique_button(s, "ok").is_none()
-}
-
-test "short keeps ordinary text" {
-    assert short("oi", 10) == "oi"
+test "replies continue the request that asked" {
+    assert continued(None, "oi") == "oi"
+    assert continued(Some(("abre", "Qual?")), "o azul") == "abre\n(Você perguntou: Qual? — resposta: o azul)"
+    assert reply_of(Outcome::Choose("Qual?", ["a", "b"])) == "Qual? (a / b)"
+    assert reply_of(Outcome::Cancelled) == "(cancelado)"
 }
