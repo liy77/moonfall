@@ -125,6 +125,7 @@ impl Chrome {
                 3 if state.back => browser.step("back"),
                 4 if state.forward => browser.step("forward"),
                 5 => browser.step("reload"),
+                7 => browser.step("site-info"),
                 6 => { shown_now = state.current().map(|t| shown(&t.url)).unwrap_or_default(); self.write(b, shown_now) }
                 10 if tab != 0 => browser.select(tab),
                 11 if tab != 0 => browser.close(tab),

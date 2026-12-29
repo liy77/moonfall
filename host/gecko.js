@@ -185,6 +185,12 @@
         g.removeTab(t, { animate: false, skipPermitUnload: true });
         focus(); break;
       }
+      case "site-info":
+        // Gecko supplies the certificate and origin data for the selected tab.
+        if (typeof win.BrowserPageInfo === "function") {
+          win.BrowserPageInfo(null, "securityTab");
+        }
+        break;
       case "stop": gone(); break;
     }
     report();
