@@ -46,3 +46,28 @@ $document = (Resolve-Path "$dir/user/MoonFall/app/moonfall.mui").Path
 $start.Arguments = '"' + $document + '"'
 Invoke-HiddenProbe $start 'signals ok'
 'ok  Picture fields and live window signals'
+
+# Confirm the packaged entry point consumes argv[0] and streams multiple packets
+# over redirected handles. No provider, microphone or desktop action is invoked.
+$start.FileName = $exe
+$start.Arguments = "--mcp --hidden --ticks 1"
+$start.RedirectStandardInput = $true
+$child = [Diagnostics.Process]::Start($start)
+try {
+    $output = $child.StandardOutput.ReadToEndAsync()
+    $errors = $child.StandardError.ReadToEndAsync()
+    $child.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize"}')
+    $child.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
+    $child.StandardInput.WriteLine('{"jsonrpc":"2.0","id":2,"method":"tools/list"}')
+    $child.StandardInput.Close()
+    if (!$child.WaitForExit(30000)) { $child.Kill(); throw "MCP timeout" }
+    if ($child.ExitCode -ne 0) { throw "MCP exit $($child.ExitCode) $($errors.Result)" }
+    $lines = @($output.Result -split "`n" | Where-Object { $_.Trim() })
+    if ($lines.Count -ne 2) { throw "Expected two MCP packets, got $($lines.Count) $($errors.Result)" }
+    $first = $lines[0] | ConvertFrom-Json
+    $last = $lines[1] | ConvertFrom-Json
+    if ($first.id -ne 1 -or !$first.result.protocolVersion -or $last.id -ne 2 -or $last.result.tools.Count -ne 7) { throw "Unexpected MCP results" }
+    "ok  MCP initialization, notification and tool list"
+} finally {
+    $child.Dispose()
+}

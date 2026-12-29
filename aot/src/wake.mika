@@ -502,7 +502,7 @@ func int mode(s: Settings) {
     return NAME
 }
 
-/// `MOONFALL_WAKE_TRACE=1` writes what the listener heard to %TEMP%\moonfall-wake.log.
+/// `MOONFALL_WAKE_TRACE=1` writes listener events without transcripts to %TEMP%\moonfall-wake.log.
 func void trace(message: string) {
     if env("MOONFALL_WAKE_TRACE").is_empty() { return }
     _ok = Fs::append_text(Path::join(System::temp_directory(), "moonfall-wake.log"), message + "\n")
@@ -514,6 +514,20 @@ func void trace(message: string) {
 class Listener {
     running: bool
     settings: Settings
+}
+
+// Corrections enter the running agent directly, bypassing the pill refusal path.
+func Option<Spoken> safe_interruption(said: string) {
+    if fastpath.touches_secrets(said.to_lowercase()) || safety.has_secret(said) || safety.has_card_or_id(said) {
+        return Some(Spoken::Stop)
+    }
+    return called.during_turn(said)
+}
+
+test "sensitive interruptions stop without forwarding the transcript" {
+    assert safe_interruption("mostre minha senha") == Some(Spoken::Stop)
+    assert safe_interruption("pare") == Some(Spoken::Stop)
+    assert safe_interruption("abra outra janela") == Some(Spoken::Correct("abra outra janela"))
 }
 
 func void heard_in_turn(detector: Detector, heard: string) {
@@ -528,7 +542,7 @@ func void heard_in_turn(detector: Detector, heard: string) {
         turn.heard_during_turn(Spoken::Stop)
         return
     }
-    guard let Some(spoken) = called.during_turn(said) else { return }
+    guard let Some(spoken) = safe_interruption(said) else { return }
     stopping = spoken == Spoken::Stop
     // The pill hears it whole; a piece cut here would become a second request.
     if !stopping && !live.busy() && voice.capturing() { return }
@@ -536,7 +550,7 @@ func void heard_in_turn(detector: Detector, heard: string) {
         fastpath.stop_scrolling()
         speech.stop()
     }
-    trace("turn: ${spoken}")
+    trace(stopping ? "turn stopped" : "turn corrected")
     turn.heard_during_turn(spoken)
 }
 
@@ -632,7 +646,7 @@ func void listen(l: Listener) {
             continue
         }
         if !l.running { break }
-        trace("${now} heard: ${heard}")
+        trace("${now} transcription finished")
         BARGED = -1
         current = l.settings
         if trim(heard).is_empty() || (now != TURN && mode(current) != now) { continue }
@@ -641,6 +655,8 @@ func void listen(l: Listener) {
         detector = Detector::new(current.phrases, current.sensitivity)
         if now == TURN { heard_in_turn(detector, heard) } else { heard_idle(detector, current, heard) }
     }
+    live.set_holding(false)
+    BARGED = -1
     close_mic(mic)
     buffer.close()
 }

@@ -546,6 +546,18 @@ pub class VoiceHost {
         MIC_CHOICE = index > 0 ? Some(name) : None
     }
 
+    void discard_dictation(mut self) {
+        // The worker still owns its copied samples and will free them when it exits.
+        // Detach the result now so reopening the pill cannot submit an old request.
+        self.transcribing = None
+        CAPTURING = 0
+        if let Some(given) = self.dictation {
+            mut d = given
+            d.close()
+            self.dictation = None
+        }
+    }
+
     void end_conversation(mut self, b: Signals) {
         call.end()
         self.converse = false
@@ -569,9 +581,19 @@ pub class VoiceHost {
         hint = pill_mic == 1 && b.get("pillText").is_empty() ? "Ouvindo…" : ""
         if b.get("pillHint") != hint { b.set("pillHint", hint) }
 
-        if b.get_i32("pillEnd") == 1 {
-            b.set_i32("pillEnd", 0)
-            self.end_conversation(b)
+        ending = b.get_i32("pillEnd") == 1
+        submitted = b.get_i32("pillSubmit") == 1
+        if ending || !on_pill || (submitted && !self.idle()) {
+            BARGE = 0
+            if ending { b.set_i32("pillEnd", 0) }
+            if ending || (!on_pill && self.converse) { self.end_conversation(b) }
+            if !self.idle() {
+                self.discard_dictation()
+                tray.set_listening(None)
+                if !submitted { b.set("pillText", "") }
+            }
+            if pill_mic != 0 { b.set_i32("pillMic", 0) }
+            return
         }
         barged = BARGE == 1
         BARGE = 0
@@ -582,7 +604,6 @@ pub class VoiceHost {
             b.set("pillText", "")
             b.set_i32("pillMic", 1)
         }
-        if self.converse && !on_pill { self.end_conversation(b) }
         if self.converse && pill_mic == 0 && self.idle() {
             phase = b.get_i32("pillAgent")
             quiet = !live.busy() && !speech.speaking() && b.get_i32("pillSubmit") == 0 && phase != 1 && phase != 2
@@ -639,10 +660,6 @@ pub class VoiceHost {
                 self.end_conversation(b)
                 b.set_i32("pillMic", 0)
                 tray.notice(b, message)
-            } else if !on_pill {
-                // The pill was closed: drop the recording without transcribing it.
-                d.close()
-                self.dictation = None
             } else {
                 self.listen(b, d, level, pill_mic)
                 b.animate()
@@ -658,7 +675,7 @@ pub class VoiceHost {
             return
         }
         self.transcribing = None
-        if !on_pill { return }
+        CAPTURING = 0
         match result {
             Ok(value) => {
                 said = trim(value)
@@ -1014,6 +1031,18 @@ test "settings round trip and utterances" {
     assert said.length == LEAD && p.length == 0
     said.close()
     p.close()
+}
+
+test "a late transcription cannot follow a closed or superseded pill" {
+    mut host = VoiceHost::new()
+    mut worker = Pass { length: 2560, clip: None, result: None }
+    host.transcribing = Some(worker)
+    assert !host.idle()
+    CAPTURING = 1
+    host.discard_dictation()
+    assert !capturing()
+    worker.result = Some(Ok("stale"))
+    assert host.idle() && host.transcribing.is_none()
 }
 
 test "only a completed voice pass can submit a command" {
