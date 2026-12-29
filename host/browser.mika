@@ -593,8 +593,8 @@ mod win {
         let result=crate::uia::Observer::new().and_then(|observer|observer.dock_document(handle,link,&|x,y| {
             let mut bounds=Rect::default()
             if unsafe {GetWindowRect(handle,&mut bounds)}!=0 && x>=bounds.l && x<bounds.r && y>=bounds.t && y<bounds.b {
-                let fx=f64::from(x-bounds.l)/f64::from(bounds.r-bounds.l)
-                let fy=f64::from(y-bounds.t)/f64::from(bounds.b-bounds.t)
+                let fx=f64::from(x-bounds.l)/f64::from(bounds.r-bounds.l);
+                let fy=f64::from(y-bounds.t)/f64::from(bounds.b-bounds.t);
                 let _=commands.send(json!({"do":"agent-pointer","x":fx,"y":fy}).to_string()+"\n");
             }
         }))
