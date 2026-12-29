@@ -811,6 +811,7 @@ func (bool, String) jev_test(key: &str) {
         "questions": { "ping": { "type": "noul", "instructions": "Is `text` the word ping? 1 means yes." } },
     })
     reply = about("https://api.typesafe.ai/v1", key, 15).call("systemone", &body.to_string())
+    crate::quota::jev_status(reply.status() as i32)
     said = server_message(reply.raw_json()).map(|m| format!(" O servidor disse: \u{201c}{m}\u{201d}")).unwrap_or_default()
     match reply.status() {
         200 | 201 => (true, "Conectado com sucesso.".into()),
@@ -1075,6 +1076,37 @@ impl ProviderHost {
 
         mut host = b.get("editHost").unwrap_or("").trim().to_owned()
         key_input = b.get("apiKey").unwrap_or("").trim().to_owned()
+        // Speech keys have their own fixed hosts and never enter the text model probe.
+        if matches!(host.as_str(),"api.elevenlabs.io"|"api.cartesia.ai") {
+            if action==1 {
+                voice_id=b.get("studioVoice").unwrap_or("").trim().to_owned()
+                if !voice_id.is_empty() && !crate::speech::valid_voice_id(&voice_id) {
+                    b.set("providerNote","ID de voz inválido. Use letras, números, hífen ou sublinhado.")
+                    return
+                }
+                if key_input.starts_with("sk_car_admin_") || key_input.contains(char::is_whitespace) {
+                    b.set("providerNote","Use uma chave comum de síntese de voz.")
+                    return
+                }
+                if !key_input.is_empty() && !cred_write(&host,&key_input) {
+                    b.set("providerNote","Não foi possível salvar a chave.")
+                    return
+                }
+                b.set("apiKey","")
+                if !cred_exists(&host) {
+                    b.set("providerNote","Cole uma chave para ativar esta voz.")
+                    return
+                }
+                if voice_id.is_empty() { cred_delete(&format!("{host}.speaker")); }
+                else if !cred_write(&format!("{host}.speaker"),&voice_id) {
+                    b.set("providerNote","Não foi possível salvar o ID da voz.")
+                    return
+                }
+                b.set_i32("quotaRefresh",1)
+                b.set("providerNote","Salvo. Selecione a voz em Ajustes › Voz para ouvir um exemplo.")
+            }
+            return
+        }
         // 9 = save the xAI key for the agent and test it.
         if action == 9 {
             if key_input.is_empty() {

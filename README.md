@@ -47,7 +47,7 @@ https://github.com/user-attachments/assets/fa306d90-b0bc-48ad-8379-8b35c5525d70
 <td width="50%" valign="top">
 
 ### 🎙️ Voice first
-Wake word, continuous conversation and interruption: speak over Luna and she stops to listen. Offline transcription with **NVIDIA Parakeet**, or your own cloud key. Replies with **xAI** or offline **Kokoro** voices.
+Wake word, continuous conversation and interruption: speak over Luna and she stops to listen. Offline transcription with **NVIDIA Parakeet**, or your own cloud key. Choose **Kokoro** or **Piper Faber** (Brazilian Portuguese) offline, or use **xAI**, **ElevenLabs** or **Cartesia** for spoken replies.
 
 </td>
 <td width="50%" valign="top">
@@ -102,6 +102,12 @@ Circles, sliders and spinners, or falling lanes: she watches the screen and play
 </td>
 </tr>
 </table>
+
+### Desktop chat and voice
+
+- **Providers → Voice → Add provider** lists compatible services. Download local voices in Voice settings. [Piper Faber](https://huggingface.co/rhasspy/piper-voices/blob/main/pt/pt_BR/faber/medium/MODEL_CARD) uses a verified 63 MB model and MoonFall’s Portuguese pronunciation rules. For ElevenLabs or Cartesia, save your own API key and voice ID. Cloud synthesis sends reply text to the chosen service and may incur charges.
+- **Auto** estimates task complexity locally and favors smaller models for simple requests. It uses available providers and known models without a live price comparison. To override routing, use the two chat selectors or `/provider`, `/model` and `/effort high`. Priority processing is billed separately where supported and leaves reasoning effort unchanged.
+- **Grok Build** shows connected plan usage when available. For the separate xAI API balance, use your team ID and a management key limited to billing reads. A missing usage report does not mean your balance is zero.
 
 ## 🌙 Meet Luna
 

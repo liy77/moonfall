@@ -141,6 +141,7 @@ pub func Result<Found, String> locate(d: &Decider, picture: &Picture, what: &str
         }
     }
     reply = ai.call(path, &build(d, picture, what, candidates).to_string())
+    if d.host == "jev.dev" { crate::quota::jev_status(reply.status() as i32); }
     match reply.status() {
         200 => {}
         401 | 403 => return Err(format!("{} recusou a chave.", d.label)),

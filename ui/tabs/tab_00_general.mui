@@ -1,17 +1,5 @@
       if tab == 0 {
         Stack(freeLayout: true, width: Window.width - 200, height: Window.height + 30, animateIn: "slide", transition: 150) {
-        if quotaOpen == 1 {
-          Button("‹  Provedor", variant: "glass", x: 24, y: 79, width: 132, height: 36, size: 13, onClick: { quotaOpen = 0 })
-          Button("Atualizar", variant: "glassProminent", x: Window.width - 358, y: 79, width: 134, height: 36, size: 13, onClick: { quotaRefresh = 1 })
-          Text("Limites e saldo", x: 24, y: 146, size: 23, weight: bold, color: #ffffff)
-          Rectangle(x: 24, y: 198, width: Window.width - 248, height: 142, radius: 19, background: #ffffff0c, borderColor: #ffffff20, borderWidth: 1)
-          Text("${editName}", x: 48, y: 216, width: Window.width - 300, size: 16, weight: bold, color: #ffffff)
-          Text("${quotaLabel}", x: 48, y: 254, width: Window.width - 300, size: 14, color: #ffffffdf, wrap: word)
-          if quotaPct >= 0 {
-            ProgressBar(value: quotaPct, max: 100, x: 48, y: 304, width: Window.width - 296, height: 9, tint: #89bcff)
-          }
-          Text("A cota de requisições é a da última resposta do modelo. Ela pode mudar a cada janela de uso.", x: 28, y: 362, width: Window.width - 270, size: 12, color: #ffffffad, wrap: word)
-        } else {
         SegmentedControl(material: "liquid-glass", selected: provGroup, x: 24, y: 78, width: 336, height: 38,
                          size: 13, fillColor: #ffffff1c, transition: 320, blur: 5, radius: 19) {
           Segment("Decisão")
@@ -19,53 +7,110 @@
           Segment("Voz")
           Segment("Local")
         }
+        if provGroup != 3 {
         if serviceMenu == 1 {
-          Button("×", variant: "glass", tint: #060b1c, tintOpacity: 0.9, size: 17, x: Window.width - 260, y: 79, width: 36, height: 36, radius: 18,
-                 onClick: { serviceMenu = 0 })
+          Button("", variant: "glass", tint: #34415e, tintOpacity: 0.7, x: Window.width - 260, y: 79, width: 36, height: 36, radius: 18, onClick: { serviceMenu = 0 })
+          Image("assets/ui/win_close.png", x: Window.width - 250, y: 89, width: 16, height: 16, fillMode: fit)
         } else {
-          Button("Adicionar provedor", variant: "glassProminent", tint: #142449, tintOpacity: 0.95, size: 13, x: Window.width - 442, y: 79, width: 218, height: 36, radius: 18,
-                 onClick: { editing = 0; serviceMenu = 1 })
-          Text("+", x: Window.width - 427, y: 84, width: 18, size: 19, weight: bold, color: #ffffff, align: center)
+          Button("", variant: "glassProminent", tint: #345689, tintOpacity: 0.82, x: Window.width - 416, y: 79, width: 192, height: 36, radius: 18, onClick: { editing = 0; serviceMenu = 1 })
+          Image("assets/ui/chat_plus.png", x: Window.width - 396, y: 88, width: 18, height: 18, fillMode: fit)
+          Text("Adicionar provedor", x: Window.width - 372, y: 88, width: 140, size: 14, weight: bold, color: #f4f8ff)
         }
-        if serviceMenu == 1 {
-          if dRemoved == 1 {
-            Button("Restaurar decisão", variant: "glass", x: 440, y: 127, width: 196, height: 32, size: 12, onClick: { restoreProviders = 1 })
+        }
+        if serviceMenu == 1 && provGroup != 3 {
+          if provGroup == 0 {
+            Text("Adicionar provedor  ·  Decisão", x: 24, y: 130, size: 18, weight: bold, color: #ffffff)
+            Button("", variant: "glass", tint: #24304b, tintOpacity: 0.66, x: 24, y: 174, width: 198, height: 62, radius: 15, transition: 130, onClick: { serviceAdd = 102 })
+            Image("assets/providers/jev.png", x: 36, y: 193, width: 24, height: 24, fillMode: fit)
+            Text("TypeSafe Jev", x: 72, y: 196, width: 146, size: 14, weight: bold, color: #f4f7ff, wrap: ellipsis)
+            Button("", variant: "glass", tint: #24304b, tintOpacity: 0.66, x: 230, y: 174, width: 198, height: 62, radius: 15, transition: 130, onClick: { serviceAdd = 103 })
+            Image("assets/providers/gemini.png", x: 242, y: 193, width: 24, height: 24, fillMode: fit)
+            Text("Gemini Decisions", x: 278, y: 196, width: 146, size: 14, weight: bold, color: #f4f7ff, wrap: ellipsis)
+            Button("", variant: "glass", tint: #24304b, tintOpacity: 0.66, x: 436, y: 174, width: 198, height: 62, radius: 15, transition: 130, onClick: { serviceAdd = 104 })
+            Image("assets/providers/opencode.png", x: 448, y: 193, width: 24, height: 24, fillMode: fit)
+            Text("OpenCode", x: 484, y: 196, width: 146, size: 14, weight: bold, color: #f4f7ff, wrap: ellipsis)
+            Button("", variant: "glass", tint: #24304b, tintOpacity: 0.66, x: 642, y: 174, width: 198, height: 62, radius: 15, transition: 130, onClick: { serviceAdd = 105 })
+            Image("assets/providers/quebragalho.png", x: 654, y: 193, width: 24, height: 24, fillMode: fit)
+            Text("QuebraGalho", x: 690, y: 196, width: 146, size: 14, weight: bold, color: #f4f7ff, wrap: ellipsis)
           }
-          if tRemoved == 1 {
-            Button("Restaurar texto", variant: "glass", x: 648, y: 127, width: 196, height: 32, size: 12, onClick: { restoreProviders = 2 })
+          if provGroup == 1 {
+            Text("Adicionar provedor  ·  Texto", x: 24, y: 130, size: 18, weight: bold, color: #ffffff)
+            Button("", variant: "glass", tint: #24304b, tintOpacity: 0.66, x: 24, y: 174, width: 198, height: 62, radius: 15, transition: 130, onClick: { serviceAdd = 201 })
+            Image("assets/providers/grok.png", x: 36, y: 193, width: 24, height: 24, fillMode: fit)
+            Text("Grok Build", x: 72, y: 196, width: 146, size: 14, weight: bold, color: #f4f7ff, wrap: ellipsis)
+            Button("", variant: "glass", tint: #24304b, tintOpacity: 0.66, x: 230, y: 174, width: 198, height: 62, radius: 15, transition: 130, onClick: { serviceAdd = 202 })
+            Image("assets/providers/openai.png", x: 242, y: 193, width: 24, height: 24, fillMode: fit)
+            Text("ChatGPT", x: 278, y: 196, width: 146, size: 14, weight: bold, color: #f4f7ff, wrap: ellipsis)
+            Button("", variant: "glass", tint: #24304b, tintOpacity: 0.66, x: 436, y: 174, width: 198, height: 62, radius: 15, transition: 130, onClick: { serviceAdd = 203 })
+            Image("assets/providers/claude.png", x: 448, y: 193, width: 24, height: 24, fillMode: fit)
+            Text("Claude", x: 484, y: 196, width: 146, size: 14, weight: bold, color: #f4f7ff, wrap: ellipsis)
+            Button("", variant: "glass", tint: #24304b, tintOpacity: 0.66, x: 642, y: 174, width: 198, height: 62, radius: 15, transition: 130, onClick: { serviceAdd = 204 })
+            Image("assets/providers/gemini.png", x: 654, y: 193, width: 24, height: 24, fillMode: fit)
+            Text("Gemini", x: 690, y: 196, width: 146, size: 14, weight: bold, color: #f4f7ff, wrap: ellipsis)
+            Button("", variant: "glass", tint: #24304b, tintOpacity: 0.66, x: 24, y: 245, width: 198, height: 62, radius: 15, transition: 130, onClick: { serviceAdd = 205 })
+            Image("assets/providers/anthropic.png", x: 36, y: 264, width: 24, height: 24, fillMode: fit)
+            Text("Anthropic", x: 72, y: 267, width: 146, size: 14, weight: bold, color: #f4f7ff, wrap: ellipsis)
+            Button("", variant: "glass", tint: #24304b, tintOpacity: 0.66, x: 230, y: 245, width: 198, height: 62, radius: 15, transition: 130, onClick: { serviceAdd = 206 })
+            Image("assets/providers/openai.png", x: 242, y: 264, width: 24, height: 24, fillMode: fit)
+            Text("OpenAI Compatible", x: 278, y: 267, width: 146, size: 14, weight: bold, color: #f4f7ff, wrap: ellipsis)
+            Button("", variant: "glass", tint: #24304b, tintOpacity: 0.66, x: 436, y: 245, width: 198, height: 62, radius: 15, transition: 130, onClick: { serviceAdd = 1 })
+            Image("assets/providers/openrouter.png", x: 448, y: 264, width: 24, height: 24, fillMode: fit)
+            Text("OpenRouter", x: 484, y: 267, width: 146, size: 14, weight: bold, color: #f4f7ff, wrap: ellipsis)
+            Button("", variant: "glass", tint: #24304b, tintOpacity: 0.66, x: 642, y: 245, width: 198, height: 62, radius: 15, transition: 130, onClick: { serviceAdd = 2 })
+            Image("assets/providers/deepseek.png", x: 654, y: 264, width: 24, height: 24, fillMode: fit)
+            Text("DeepSeek", x: 690, y: 267, width: 146, size: 14, weight: bold, color: #f4f7ff, wrap: ellipsis)
+            Button("", variant: "glass", tint: #24304b, tintOpacity: 0.66, x: 24, y: 316, width: 198, height: 62, radius: 15, transition: 130, onClick: { serviceAdd = 3 })
+            Image("assets/providers/groq.png", x: 36, y: 335, width: 24, height: 24, fillMode: fit)
+            Text("Groq", x: 72, y: 338, width: 146, size: 14, weight: bold, color: #f4f7ff, wrap: ellipsis)
+            Button("", variant: "glass", tint: #24304b, tintOpacity: 0.66, x: 230, y: 316, width: 198, height: 62, radius: 15, transition: 130, onClick: { serviceAdd = 4 })
+            Image("assets/providers/moonshot.png", x: 242, y: 335, width: 24, height: 24, fillMode: fit)
+            Text("Moonshot Kimi", x: 278, y: 338, width: 146, size: 14, weight: bold, color: #f4f7ff, wrap: ellipsis)
+            Button("", variant: "glass", tint: #24304b, tintOpacity: 0.66, x: 436, y: 316, width: 198, height: 62, radius: 15, transition: 130, onClick: { serviceAdd = 5 })
+            Image("assets/providers/fireworks.png", x: 448, y: 335, width: 24, height: 24, fillMode: fit)
+            Text("Fireworks", x: 484, y: 338, width: 146, size: 14, weight: bold, color: #f4f7ff, wrap: ellipsis)
+            Button("", variant: "glass", tint: #24304b, tintOpacity: 0.66, x: 642, y: 316, width: 198, height: 62, radius: 15, transition: 130, onClick: { serviceAdd = 6 })
+            Image("assets/providers/ollama.png", x: 654, y: 335, width: 24, height: 24, fillMode: fit)
+            Text("Ollama", x: 690, y: 338, width: 146, size: 14, weight: bold, color: #f4f7ff, wrap: ellipsis)
+            Button("", variant: "glass", tint: #24304b, tintOpacity: 0.66, x: 24, y: 387, width: 198, height: 62, radius: 15, transition: 130, onClick: { serviceAdd = 7 })
+            Image("assets/providers/lmstudio.png", x: 36, y: 406, width: 24, height: 24, fillMode: fit)
+            Text("LM Studio", x: 72, y: 409, width: 146, size: 14, weight: bold, color: #f4f7ff, wrap: ellipsis)
+            Button("", variant: "glass", tint: #24304b, tintOpacity: 0.66, x: 230, y: 387, width: 198, height: 62, radius: 15, transition: 130, onClick: { serviceAdd = 8 })
+            Image("assets/providers/server.png", x: 242, y: 406, width: 24, height: 24, fillMode: fit)
+            Text("Outro endereço", x: 278, y: 409, width: 146, size: 14, weight: bold, color: #f4f7ff, wrap: ellipsis)
           }
-          Text("Adicionar provedor", x: 24, y: 136, size: 18, weight: bold, color: #ffffff)
-          Text("Serviços com a API da OpenAI, na nuvem ou no seu PC. Depois arraste para escolher a ordem.", x: 24, y: 164, width: Window.width - 248, size: 12, color: #c6d1e5, wrap: word)
-          Button("", variant: "glass", x: 24, y: 202, width: 196, height: 92, radius: 16, onClick: { serviceAdd = 1 })
-          Image("assets/providers/openrouter.png", x: 108, y: 220, width: 28, height: 28, fillMode: fit)
-          Text("OpenRouter", x: 24, y: 258, width: 196, size: 13, weight: bold, color: #ffffff, align: center)
-          Button("", variant: "glass", x: 232, y: 202, width: 196, height: 92, radius: 16, onClick: { serviceAdd = 2 })
-          Image("assets/providers/deepseek.png", x: 316, y: 220, width: 28, height: 28, fillMode: fit)
-          Text("DeepSeek", x: 232, y: 258, width: 196, size: 13, weight: bold, color: #ffffff, align: center)
-          Button("", variant: "glass", x: 440, y: 202, width: 196, height: 92, radius: 16, onClick: { serviceAdd = 3 })
-          Image("assets/providers/groq.png", x: 524, y: 220, width: 28, height: 28, fillMode: fit)
-          Text("Groq", x: 440, y: 258, width: 196, size: 13, weight: bold, color: #ffffff, align: center)
-          Button("", variant: "glass", x: 648, y: 202, width: 196, height: 92, radius: 16, onClick: { serviceAdd = 4 })
-          Image("assets/providers/moonshot.png", x: 732, y: 220, width: 28, height: 28, fillMode: fit)
-          Text("Moonshot Kimi", x: 648, y: 258, width: 196, size: 13, weight: bold, color: #ffffff, align: center)
-          Button("", variant: "glass", x: 24, y: 306, width: 196, height: 92, radius: 16, onClick: { serviceAdd = 5 })
-          Image("assets/providers/fireworks.png", x: 108, y: 324, width: 28, height: 28, fillMode: fit)
-          Text("Fireworks", x: 24, y: 362, width: 196, size: 13, weight: bold, color: #ffffff, align: center)
-          Button("", variant: "glass", x: 232, y: 306, width: 196, height: 92, radius: 16, onClick: { serviceAdd = 6 })
-          Image("assets/providers/ollama.png", x: 316, y: 324, width: 28, height: 28, fillMode: fit)
-          Text("Ollama", x: 232, y: 362, width: 196, size: 13, weight: bold, color: #ffffff, align: center)
-          Button("", variant: "glass", x: 440, y: 306, width: 196, height: 92, radius: 16, onClick: { serviceAdd = 7 })
-          Image("assets/providers/lmstudio.png", x: 524, y: 324, width: 28, height: 28, fillMode: fit)
-          Text("LM Studio", x: 440, y: 362, width: 196, size: 13, weight: bold, color: #ffffff, align: center)
-          Button("", variant: "glass", x: 648, y: 306, width: 196, height: 92, radius: 16, onClick: { serviceAdd = 8 })
-          Image("assets/providers/server.png", x: 732, y: 324, width: 28, height: 28, fillMode: fit)
-          Text("Outro endereço", x: 648, y: 362, width: 196, size: 13, weight: bold, color: #ffffff, align: center)
+          if provGroup == 2 {
+            Text("Adicionar provedor  ·  Voz", x: 24, y: 130, size: 18, weight: bold, color: #ffffff)
+            Button("", variant: "glass", tint: #24304b, tintOpacity: 0.66, x: 24, y: 174, width: 258, height: 72, radius: 16, transition: 130, onClick: { serviceAdd = 301 })
+            Image("assets/providers/grok.png", x: 36, y: 198, width: 24, height: 24, fillMode: fit)
+            Text("Grok Build · xAI", x: 68, y: 191, width: 212, size: 14, weight: bold, color: #f4f7ff, wrap: ellipsis)
+            Text("API xAI · chave de voz", x: 68, y: 213, size: 12, color: #b7c7e0)
+            Button("", variant: "glass", tint: #24304b, tintOpacity: 0.66, x: 294, y: 174, width: 258, height: 72, radius: 16, transition: 130, onClick: { serviceAdd = 302 })
+            Image("assets/providers/elevenlabs.png", x: 306, y: 198, width: 24, height: 24, fillMode: fit)
+            Text("ElevenLabs", x: 338, y: 191, width: 212, size: 14, weight: bold, color: #f4f7ff, wrap: ellipsis)
+            Text("API · Multilingual v2", x: 338, y: 213, size: 12, color: #b7c7e0)
+            Button("", variant: "glass", tint: #24304b, tintOpacity: 0.66, x: 564, y: 174, width: 258, height: 72, radius: 16, transition: 130, onClick: { serviceAdd = 303 })
+            Image("assets/providers/cartesia.png", x: 576, y: 198, width: 24, height: 24, fillMode: fit)
+            Text("Cartesia", x: 608, y: 191, width: 212, size: 14, weight: bold, color: #f4f7ff, wrap: ellipsis)
+            Text("API · Sonic 3.6", x: 608, y: 213, size: 12, color: #b7c7e0)
+            Text("No computador", x: 24, y: 260, size: 14, weight: bold, color: #c8d8f4)
+            Button("", variant: "glass", tint: #24304b, tintOpacity: 0.66, x: 24, y: 290, width: 258, height: 72, radius: 16, transition: 130, onClick: { ttsBackend = 1; serviceMenu = 0; tab = 1 })
+            Image("assets/models/kokoro.png", x: 36, y: 314, width: 24, height: 24, fillMode: fit)
+            Text("Kokoro · Local", x: 68, y: 307, width: 212, size: 14, weight: bold, color: #f4f7ff, wrap: ellipsis)
+            Text("Baixar ou escolher · 115 MB", x: 68, y: 329, size: 12, color: #b7c7e0)
+            Button("", variant: "glass", tint: #24304b, tintOpacity: 0.66, x: 294, y: 290, width: 258, height: 72, radius: 16, transition: 130, onClick: { ttsBackend = 2; serviceMenu = 0; tab = 1 })
+            Image("assets/providers/piper.png", x: 306, y: 314, width: 24, height: 24, fillMode: fit)
+            Text("Piper · Local", x: 338, y: 307, width: 212, size: 14, weight: bold, color: #f4f7ff, wrap: ellipsis)
+            Text("Faber · Português BR · 63 MB", x: 338, y: 329, size: 12, color: #b7c7e0)
+          }
         } else {
         if editing == 0 {
           if provGroup == 0 {
             Text("É o que torna o app funcional: entende o pedido, olha a tela e decide o próximo passo.", x: 24, y: 128, width: Window.width - 248, size: 13, color: #c6d1e5, wrap: word)
-            Scroll(x: 24, y: 150, width: Window.width - 248, height: Window.height - 256, fadeEdges: 8) {
-              Stack(freeLayout: true, width: Window.width - 248, height: dCount * 46 + 16) {
+            Scroll(x: 24, y: 150, width: Window.width - 248, height: Window.height - 229, fadeEdges: 8) {
+              Stack(freeLayout: true, width: Window.width - 248, height: dCount * 46 + 58) {
+                if dCount == 0 {
+                  Text("Clique em Adicionar provedor para começar.", x: 8, y: 14, size: 14, color: #aebdd7)
+                }
                 if dCount >= 1 {
                   Stack(freeLayout: true, x: 0, y: dY1, width: Window.width - 248, height: 40) {
                     if dL1 == 1 {
@@ -96,7 +141,8 @@
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
                       Text("${dS1}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
                     }
-                    Button("›", variant: "row", hoverBackground: #ffffff16, size: 17, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 101 })
+                    Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 101 })
+                    Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
                     MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: dDy1, dropSignal: rowDrop)
                   }
                 }
@@ -130,7 +176,8 @@
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
                       Text("${dS2}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
                     }
-                    Button("›", variant: "row", hoverBackground: #ffffff16, size: 17, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 102 })
+                    Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 102 })
+                    Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
                     MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: dDy2, dropSignal: rowDrop)
                   }
                 }
@@ -164,7 +211,8 @@
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
                       Text("${dS3}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
                     }
-                    Button("›", variant: "row", hoverBackground: #ffffff16, size: 17, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 103 })
+                    Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 103 })
+                    Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
                     MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: dDy3, dropSignal: rowDrop)
                   }
                 }
@@ -198,7 +246,8 @@
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
                       Text("${dS4}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
                     }
-                    Button("›", variant: "row", hoverBackground: #ffffff16, size: 17, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 104 })
+                    Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 104 })
+                    Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
                     MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: dDy4, dropSignal: rowDrop)
                   }
                 }
@@ -232,7 +281,8 @@
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
                       Text("${dS5}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
                     }
-                    Button("›", variant: "row", hoverBackground: #ffffff16, size: 17, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 105 })
+                    Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 105 })
+                    Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
                     MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: dDy5, dropSignal: rowDrop)
                   }
                 }
@@ -246,7 +296,10 @@
           if provGroup == 1 {
             Text("Gera texto em pedidos de vários passos, como escrever e responder.", x: 24, y: 128, width: Window.width - 248, size: 13, color: #c6d1e5, wrap: word)
             Scroll(x: 24, y: 150, width: Window.width - 248, height: Window.height - 215, fadeEdges: 6) {
-              Stack(freeLayout: true, width: Window.width - 248, height: tCount * 46 + 16) {
+              Stack(freeLayout: true, width: Window.width - 248, height: tCount * 46 + 58) {
+                if tCount == 0 {
+                  Text("Clique em Adicionar provedor para começar.", x: 8, y: 14, size: 14, color: #aebdd7)
+                }
                 if tCount >= 1 {
                   Stack(freeLayout: true, x: 0, y: tY1, width: Window.width - 248, height: 40) {
                     if tL1 == 1 {
@@ -277,7 +330,8 @@
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
                       Text("${tS1}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
                     }
-                    Button("›", variant: "row", hoverBackground: #ffffff16, size: 17, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 201 })
+                    Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 201 })
+                    Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
                     MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy1, dropSignal: rowDrop)
                   }
                 }
@@ -311,7 +365,8 @@
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
                       Text("${tS2}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
                     }
-                    Button("›", variant: "row", hoverBackground: #ffffff16, size: 17, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 202 })
+                    Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 202 })
+                    Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
                     MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy2, dropSignal: rowDrop)
                   }
                 }
@@ -345,7 +400,8 @@
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
                       Text("${tS3}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
                     }
-                    Button("›", variant: "row", hoverBackground: #ffffff16, size: 17, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 203 })
+                    Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 203 })
+                    Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
                     MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy3, dropSignal: rowDrop)
                   }
                 }
@@ -379,7 +435,8 @@
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
                       Text("${tS4}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
                     }
-                    Button("›", variant: "row", hoverBackground: #ffffff16, size: 17, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 204 })
+                    Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 204 })
+                    Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
                     MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy4, dropSignal: rowDrop)
                   }
                 }
@@ -413,7 +470,8 @@
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
                       Text("${tS5}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
                     }
-                    Button("›", variant: "row", hoverBackground: #ffffff16, size: 17, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 205 })
+                    Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 205 })
+                    Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
                     MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy5, dropSignal: rowDrop)
                   }
                 }
@@ -447,7 +505,8 @@
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
                       Text("${tS6}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
                     }
-                    Button("›", variant: "row", hoverBackground: #ffffff16, size: 17, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 206 })
+                    Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 206 })
+                    Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
                     MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy6, dropSignal: rowDrop)
                   }
                 }
@@ -481,7 +540,8 @@
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
                       Text("${tS7}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
                     }
-                    Button("›", variant: "row", hoverBackground: #ffffff16, size: 17, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 207 })
+                    Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 207 })
+                    Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
                     MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy7, dropSignal: rowDrop)
                   }
                 }
@@ -515,7 +575,8 @@
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
                       Text("${tS8}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
                     }
-                    Button("›", variant: "row", hoverBackground: #ffffff16, size: 17, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 208 })
+                    Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 208 })
+                    Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
                     MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy8, dropSignal: rowDrop)
                   }
                 }
@@ -549,7 +610,8 @@
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
                       Text("${tS9}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
                     }
-                    Button("›", variant: "row", hoverBackground: #ffffff16, size: 17, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 209 })
+                    Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 209 })
+                    Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
                     MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy9, dropSignal: rowDrop)
                   }
                 }
@@ -583,7 +645,8 @@
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
                       Text("${tS10}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
                     }
-                    Button("›", variant: "row", hoverBackground: #ffffff16, size: 17, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 210 })
+                    Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 210 })
+                    Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
                     MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy10, dropSignal: rowDrop)
                   }
                 }
@@ -617,7 +680,8 @@
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
                       Text("${tS11}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
                     }
-                    Button("›", variant: "row", hoverBackground: #ffffff16, size: 17, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 211 })
+                    Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 211 })
+                    Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
                     MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy11, dropSignal: rowDrop)
                   }
                 }
@@ -651,7 +715,8 @@
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
                       Text("${tS12}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
                     }
-                    Button("›", variant: "row", hoverBackground: #ffffff16, size: 17, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 212 })
+                    Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 212 })
+                    Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
                     MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy12, dropSignal: rowDrop)
                   }
                 }
@@ -685,7 +750,8 @@
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
                       Text("${tS13}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
                     }
-                    Button("›", variant: "row", hoverBackground: #ffffff16, size: 17, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 213 })
+                    Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 213 })
+                    Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
                     MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy13, dropSignal: rowDrop)
                   }
                 }
@@ -719,7 +785,8 @@
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
                       Text("${tS14}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
                     }
-                    Button("›", variant: "row", hoverBackground: #ffffff16, size: 17, x: Window.width - 284, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 214 })
+                    Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 214 })
+                    Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
                     MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy14, dropSignal: rowDrop)
                   }
                 }
@@ -728,21 +795,33 @@
             Text("Arraste as linhas para mudar a ordem. O primeiro pronto faz o trabalho; os outros entram se ele falhar.", x: 24, y: Window.height - 57, width: Window.width - 248, size: 11, color: #c6d1e5, wrap: word)
           }
           if provGroup == 2 {
-            Text("Transforma fala em texto e texto em fala.", x: 24, y: 128, width: Window.width - 248, size: 13, color: #c6d1e5, wrap: word)
-            Text("⠿", x: 26, y: 169, size: 15, color: #ffffff59)
-            Image("assets/providers/grok.png", x: 50, y: 171, width: 16, height: 16, fillMode: fit)
-            Text("Grok Build", x: 74, y: 169, size: 14, weight: bold, color: #ffffff)
-            Text("${stGrok}", x: 650, y: 171, size: 12, weight: bold, color: #c8d6ff)
-            Button("›", variant: "glass", size: 16, x: Window.width - 256, y: 164, width: 30, height: 30, radius: 15,
-                   onClick: { editing = 1; editChatGPT = 0; editGrok = 1; editName = "Grok Build"; editHost = "api.cursor.sh"; providerNote = "" })
-            Rectangle(x: 24, y: 201, width: Window.width - 248, height: 1, background: #ffffff1a)
-            Text("⠿", x: 26, y: 213, size: 15, color: #ffffff59)
-            Image("assets/providers/openai.png", x: 50, y: 215, width: 16, height: 16, fillMode: fit)
-            Text("OpenAI Speech", x: 74, y: 213, size: 14, weight: bold, color: #ffffff)
-            Text("Falta a chave", x: 650, y: 215, size: 12, weight: bold, color: #ffbd7a)
-            Button("›", variant: "glass", size: 16, x: Window.width - 256, y: 208, width: 30, height: 30, radius: 15,
-                   onClick: { editing = 1; editChatGPT = 0; editGrok = 0; editName = "OpenAI Speech"; editHost = "api.openai.com"; providerNote = "" })
-            Rectangle(x: 24, y: 245, width: Window.width - 248, height: 1, background: #ffffff1a)
+            Text("Vozes na nuvem · escolha o serviço para configurar a chave.", x: 24, y: 128, size: 13, color: #c6d1e5)
+            if vCount == 0 {
+              Text("Adicione um provedor para usar voz na nuvem.", x: 24, y: 174, size: 14, color: #adbeda)
+            } else {
+              Button("", variant: "row", x: 24, y: 162, width: Window.width - 248, height: 48, radius: 14, hoverBackground: #a9c7ff22, onClick: { rowOpen = 301 })
+              Image("${vI1}", x: 36, y: 175, width: 22, height: 22, fillMode: fit)
+              Text("${vN1}", x: 70, y: 176, size: 14, weight: bold, color: #f1f5ff)
+              Text("${vS1}", x: 604, y: 177, size: 13, color: #c2d3f6)
+              Button("", variant: "glass", x: 802, y: 171, width: 30, height: 30, radius: 15, onClick: { rowOpen = 301 })
+              Image("assets/ui/chevron_down.png", x: 810, y: 179, width: 14, height: 14, rotation: 270, fillMode: fit)
+              if vCount >= 2 {
+              Button("", variant: "row", x: 24, y: 216, width: Window.width - 248, height: 48, radius: 14, hoverBackground: #a9c7ff22, onClick: { rowOpen = 302 })
+              Image("${vI2}", x: 36, y: 229, width: 22, height: 22, fillMode: fit)
+              Text("${vN2}", x: 70, y: 230, size: 14, weight: bold, color: #f1f5ff)
+              Text("${vS2}", x: 604, y: 231, size: 13, color: #c2d3f6)
+              Button("", variant: "glass", x: 802, y: 225, width: 30, height: 30, radius: 15, onClick: { rowOpen = 302 })
+              Image("assets/ui/chevron_down.png", x: 810, y: 233, width: 14, height: 14, rotation: 270, fillMode: fit)
+              }
+              if vCount >= 3 {
+              Button("", variant: "row", x: 24, y: 270, width: Window.width - 248, height: 48, radius: 14, hoverBackground: #a9c7ff22, onClick: { rowOpen = 303 })
+              Image("${vI3}", x: 36, y: 283, width: 22, height: 22, fillMode: fit)
+              Text("${vN3}", x: 70, y: 284, size: 14, weight: bold, color: #f1f5ff)
+              Text("${vS3}", x: 604, y: 285, size: 13, color: #c2d3f6)
+              Button("", variant: "glass", x: 802, y: 279, width: 30, height: 30, radius: 15, onClick: { rowOpen = 303 })
+              Image("assets/ui/chevron_down.png", x: 810, y: 287, width: 14, height: 14, rotation: 270, fillMode: fit)
+              }
+            }
           }
           if provGroup == 3 {
             Text("Modelos locais para rodar no seu PC sem depender de API externa.", x: 24, y: 128, width: Window.width - 248, size: 13, color: #c6d1e5, wrap: word)
@@ -812,21 +891,30 @@
             }
           }
         } else {
-          Button("←  Lista", variant: "glass", size: 13, x: 24, y: 130, width: 96, height: 32, onClick: { editing = 0 })
-          Button("Limites e saldo", variant: "glass", size: 13, x: 135, y: 130, width: 158, height: 32, onClick: { quotaRefresh = 1; quotaOpen = 1 })
-          if provGroup < 2 {
-            Button("Remover da lista", variant: "glassProminent", tint: #5a1a1a, tintOpacity: 0.55, size: 13, x: 526, y: 130, width: 190, height: 32, onClick: { serviceRemove = 1 })
-          }
+          Button("", variant: "glass", x: 24, y: 130, width: 96, height: 32, radius: 16, onClick: { editing = 0 })
+          Image("assets/ui/chat_back.png", x: 42, y: 138, width: 16, height: 16, fillMode: fit)
+          Text("Lista", x: 67, y: 137, size: 13, color: #f4f8ff)
+          Button("", variant: "glass", tint: #742e43, tintOpacity: 0.65, x: 544, y: 130, width: 172, height: 32, radius: 16, onClick: { confirmRemove = 1 })
+          Image("assets/ui/chat_trash.png", x: 561, y: 138, width: 16, height: 16, fillMode: fit)
+          Text("Remover da lista", x: 586, y: 137, size: 13, color: #fff2f3)
           Switch(value: editActive, material: "liquid-glass", x: 740, y: 135, width: 38, height: 23)
           Text("Ativo", x: 787, y: 137, size: 13, color: #ffffff)
-          Text("${editTitle}", x: 24, y: 178, size: 22, weight: bold, color: #ffffff)
+          Text("${editName}", x: 24, y: 178, size: 22, weight: bold, color: #ffffff)
+          if studioId > 0 {
+            Text("Chave de API", x: 24, y: 206, size: 12, color: #bfd1ed)
+            TextField(value: apiKey, onChange: { |v| apiKey = v }, placeholder: "Deixe vazio para manter a chave atual", password: true, x: 24, y: 226, width: 816, height: 36, radius: 12)
+            Text("ID da voz · deixe vazio para usar o padrão", x: 24, y: 272, size: 12, color: #bfd1ed)
+            TextField(value: studioVoice, onChange: { |v| studioVoice = v }, placeholder: "ID da voz", x: 24, y: 292, width: 692, height: 36, radius: 12)
+            Button("Salvar", variant: "glassProminent", tint: #295caf, tintOpacity: 0.88, x: 728, y: 292, width: 112, height: 36, radius: 18, size: 13, onClick: { providerAction = 1 })
+            Text("Ao usar esta voz, o texto será enviado a ${editHost}.", x: 24, y: 339, width: 816, size: 12, color: #bbcae4)
+          } else {
           if editGrok == 1 {
             if grokConnected == 1 {
               Rectangle(x: 24, y: 212, width: Window.width - 248, height: 92, radius: 14, background: #a3bff30e, borderColor: #b5cdff1a, borderWidth: 1)
               Image("assets/providers/grok.png", x: 42, y: 232, width: 24, height: 24, fillMode: fit)
               Rectangle(x: 60, y: 250, width: 12, height: 12, radius: 6, background: #30d158, borderColor: #121c21, borderWidth: 2)
               Text("Conta conectada", x: 84, y: 226, size: 15, weight: bold, color: #ffffff)
-              Text("O MoonFall usa sua conta do Grok Build para decidir, escrever e falar. O acesso fica no cofre de senhas do sistema.",
+              Text("O login identifica sua conta. Para conversar e usar voz, salve a chave da API xAI abaixo.",
                    x: 84, y: 250, width: 738, size: 12, color: #c6d1e5, wrap: word)
               Button("Testar conexão", variant: "glass", size: 13, x: 24, y: 322, width: 132, height: 32,
                      onClick: { providerAction = 2 })
@@ -915,7 +1003,31 @@
               }
             }
           }
+          }
           Text("${providerNote}", x: 24, y: 368, width: Window.width - 248, size: 12, color: #c8d6ff, wrap: word)
+          Rectangle(x: 24, y: 474, width: Window.width - 248, height: 80, radius: 16, background: #a4bffd0f, borderColor: #b8cdff1f, borderWidth: 1)
+          Text("Limites e saldo", x: 42, y: 484, size: 14, weight: bold, color: #f3f6ff)
+          if editGrok == 1 {
+            Button("Conectar saldo xAI", variant: "row", hoverBackground: #a9c7ff20, transition: 130, x: Window.width - 445, y: 478, width: 162, height: 28, radius: 12, size: 12, onClick: { billingOpen = 1 })
+          }
+          Text("${quotaLabel}", x: 42, y: 507, width: Window.width - 342, size: 13, color: #c3d2e9, wrap: word)
+          if quotaPct >= 0 {
+            ProgressBar(value: quotaPct, max: 100, x: 42, y: 536, width: Window.width - 342, height: 6, tint: #74b7ff)
+          }
+          Button("", variant: "glass", x: Window.width - 274, y: 496, width: 34, height: 34, radius: 17, onClick: { quotaRefresh = 1 })
+          Image("assets/ui/chat_sync.png", x: Window.width - 265, y: 505, width: 16, height: 16, fillMode: fit)
+          if provGroup == 2 {
+            if studioId == 0 {
+              Button("Escolher esta voz e ouvir exemplos", variant: "glass", x: 24, y: 410, width: 286, height: 36, radius: 18, size: 13, onClick: { ttsBackend = 0; tab = 1 })
+            }
+            if studioId == 3 {
+              Button("Escolher esta voz e ouvir exemplos", variant: "glass", x: 24, y: 410, width: 286, height: 36, radius: 18, size: 13, onClick: { ttsBackend = 3; tab = 1 })
+            }
+            if studioId == 4 {
+              Button("Escolher esta voz e ouvir exemplos", variant: "glass", x: 24, y: 410, width: 286, height: 36, radius: 18, size: 13, onClick: { ttsBackend = 4; tab = 1 })
+            }
+          }
+          if provGroup != 2 {
           Text("Modelo", x: 24, y: 400, size: 12, color: #c6d1e5)
           if comboOpen == 1 {
             Button("${modelName}", variant: "glassProminent", tint: #1f6feb, tintOpacity: 0.6, size: 13, x: 24, y: 418, width: 392, height: 34, radius: 17, onClick: { comboTap = 1 })
@@ -929,35 +1041,70 @@
           if effortMax > 0 {
             if fastAvailable == 1 {
               Text("${effortName}", x: 600, y: 399, width: 196, size: 13, weight: bold, color: #ffffff, align: right)
-              Slider(value: effortIdx, min: 0, max: effortMax, material: "liquid-glass", x: 432, y: 418, width: 364, height: 34)
+              Slider(variant: "stepped", fillColor: #118aff, trackColor: #414961, knobColor: #b2d9ff, transition: 235, value: effortIdx, min: 0, max: effortMax, material: "liquid-glass", x: 432, y: 418, width: 364, height: 34)
             } else {
               Text("${effortName}", x: 640, y: 399, width: 200, size: 13, weight: bold, color: #ffffff, align: right)
-              Slider(value: effortIdx, min: 0, max: effortMax, material: "liquid-glass", x: 432, y: 418, width: 408, height: 34)
+              Slider(variant: "stepped", fillColor: #118aff, trackColor: #414961, knobColor: #b2d9ff, transition: 235, value: effortIdx, min: 0, max: effortMax, material: "liquid-glass", x: 432, y: 418, width: 408, height: 34)
             }
           } else {
             Text("${effortNote}", x: 432, y: 427, width: 364, size: 12, color: #ffffff80)
           }
           if fastAvailable == 1 {
             if fastMode == 1 {
-              Button("⚡", variant: "glassProminent", tint: #f59e0b, tintOpacity: 0.85, size: 15, x: 804, y: 418, width: 36, height: 34, radius: 17,
-                     onClick: { fastToggle = 1 })
+              Button("", variant: "glass", tint: #23477c, tintOpacity: 0.75, x: 804, y: 418, width: 36, height: 34, radius: 12, onClick: { fastToggle = 1 })
+              Image("assets/ui/bolt-active.png", x: 813, y: 426, width: 18, height: 18, fillMode: fit)
             } else {
-              Button("⚡", variant: "glass", tint: #ffffff, tintOpacity: 0.08, size: 15, x: 804, y: 418, width: 36, height: 34, radius: 17,
-                     onClick: { fastToggle = 1 })
+              Button("", variant: "glass", tint: #34415e, tintOpacity: 0.52, x: 804, y: 418, width: 36, height: 34, radius: 12, onClick: { fastToggle = 1 })
+              Image("assets/ui/bolt.png", x: 813, y: 426, width: 18, height: 18, fillMode: fit)
+            }
+          }
+          }
+          if billingOpen == 1 && editGrok == 1 {
+            Rectangle(x: -200, y: 0, width: Window.width, height: Window.height + 36, background: #04081770)
+            Button("", variant: "row", modal: true, x: -200, y: 0, width: Window.width, height: Window.height + 36, onClick: { billingAction = 3 }, onEscape: { billingAction = 3 })
+            Stack(freeLayout: true, x: Window.width / 2 - 437, y: Window.height / 2 - 124, width: 474, height: 320, animateIn: "menu", transition: 150) {
+            Glass(x: 0, y: 0, width: 474, height: 320, radius: 20, effect: "liquid-glass", glassStyle: "regular", glassAppearance: "dark", blur: 18, tint: #202a43, tintOpacity: 0.83, refraction: 0.4, bevel: 8, shadow: "0 10 24 #00000062")
+            Rectangle(x: 0, y: 0, width: 474, height: 320, radius: 20, background: #17203870, borderColor: #99bafa4a, borderWidth: 1)
+            Button("", variant: "row", x: 0, y: 0, width: 474, height: 320, onClick: { billingOpen = 1 })
+              Text("Saldo da API xAI", x: 24, y: 20, size: 19, weight: bold, color: #ffffff)
+              Text("Use uma Management Key com permissão apenas para ler o saldo. A chave fica neste dispositivo, separada do login e da chave usada para conversar.", x: 24, y: 57, width: 426, size: 14, color: #d5e3ff, wrap: word)
+              TextField(value: billingTeam, onChange: { |v| billingTeam = v }, placeholder: "ID da equipe xAI", x: 24, y: 132, width: 426, height: 38, radius: 14)
+              TextField(value: billingKey, onChange: { |v| billingKey = v }, password: true, placeholder: "Management Key", x: 24, y: 180, width: 426, height: 38, radius: 14, onSubmit: { billingAction = 1 })
+              Text("${billingNote}", x: 24, y: 226, width: 426, size: 13, color: #ffbec5)
+              Button("Desvincular", variant: "row", x: 24, y: 258, width: 133, height: 40, radius: 16, hoverBackground: #f8979820, size: 13, onClick: { billingAction = 2 })
+              Button("Cancelar", variant: "glass", x: 172, y: 258, width: 132, height: 40, radius: 20, size: 14, onClick: { billingAction = 3 })
+              Button("Conectar", variant: "glassProminent", tint: #295caf, tintOpacity: 0.9, x: 316, y: 258, width: 134, height: 40, radius: 20, size: 14, onClick: { billingAction = 1 })
+            }
+          }
+          if confirmRemove == 1 {
+            Rectangle(x: -200, y: 0, width: Window.width, height: Window.height + 36, background: #04081770)
+            Button("", variant: "row", modal: true, x: -200, y: 0, width: Window.width, height: Window.height + 36, onClick: { confirmRemove = 0 }, onEscape: { confirmRemove = 0 })
+            Stack(freeLayout: true, x: Window.width / 2 - 402, y: Window.height / 2 - 57, width: 404, height: 186, animateIn: "menu", transition: 145) {
+            Glass(x: 0, y: 0, width: 404, height: 186, radius: 20, effect: "liquid-glass", glassStyle: "regular", glassAppearance: "dark", blur: 18, tint: #202a43, tintOpacity: 0.83, refraction: 0.4, bevel: 8, shadow: "0 10 24 #00000062")
+            Rectangle(x: 0, y: 0, width: 404, height: 186, radius: 20, background: #17203870, borderColor: #99bafa4a, borderWidth: 1)
+            Button("", variant: "row", x: 0, y: 0, width: 404, height: 186, onClick: { confirmRemove = 1 })
+              Image("assets/ui/chat_trash.png", x: 22, y: 24, width: 22, height: 22, fillMode: fit)
+              Text("Remover da lista?", x: 56, y: 21, size: 19, weight: bold, color: #ffffff)
+              Text("${editName} sairá apenas desta categoria. As credenciais serão mantidas.", x: 24, y: 60, width: 356, size: 14, color: #cfdef8, wrap: word)
+              Button("Cancelar", variant: "glass", x: 22, y: 124, width: 174, height: 40, radius: 20, size: 14, onClick: { confirmRemove = 0 })
+              Button("Remover", variant: "glassProminent", tint: #9c3048, tintOpacity: 0.9, x: 208, y: 124, width: 174, height: 40, radius: 20, size: 14, onClick: { confirmRemove = 0; serviceRemove = 1 })
             }
           }
           if comboOpen == 1 {
-            // Menu da caixa, como no iOS: desenhado por último para ficar por cima do texto e receber o ponteiro.
-            Button("", variant: "row", x: 0, y: 0, width: Window.width - 200, height: 470, onClick: { comboTap = 1 })
-            Glass(x: 12, y: optMenuY, width: 416, height: optMenuH, radius: 22, blur: 12, tint: #ffffff, tintOpacity: 0.13, refraction: 0.6,
-                  shadow: "0 18 44 #00000080", occlude: true, animateIn: "menu", animateOrigin: "bottom")
+            Button("", variant: "row", modal: true, x: -200, y: 0, width: Window.width, height: Window.height + 36, onClick: { comboTap = 1 }, onEscape: { comboTap = 1 })
+            Glass(x: 12, y: optMenuY, width: 416, height: optMenuH, radius: 20, effect: "liquid-glass", glassStyle: "regular", glassAppearance: "dark", blur: 18, tint: #202a43, tintOpacity: 0.83, refraction: 0.4, bevel: 8, animateIn: "menu", animateOrigin: "bottom", shadow: "0 10 24 #00000062")
+            Rectangle(x: 12, y: optMenuY, width: 416, height: optMenuH, radius: 20, background: #17203870, borderColor: #99bafa4a, borderWidth: 1)
+            Rectangle(x: 68, y: 396, width: 14, height: 14, radius: 3, rotation: 45, background: #222c44)
+            Button("", variant: "row", x: 12, y: optMenuY, width: 416, height: optMenuH + 10, onClick: { comboTap = 0 })
             VStack(x: 24, y: optRowsY, width: 392, spacing: 0, animateIn: "menu", animateOrigin: "bottom") {
               Stack(freeLayout: true, width: 392, height: 30) {
                 Text("${optTitle}", x: 12, y: 7, size: 12, weight: bold, color: #ffffff8c)
                 if optPages > 1 {
-                  Button("‹", variant: "row", size: 15, x: 296, y: 2, width: 28, height: 26, radius: 13, onClick: { optPage = 2 })
+                  Button("", variant: "row", size: 15, x: 296, y: 2, width: 28, height: 26, radius: 13, onClick: { optPage = 2 })
+                  Image("assets/ui/chevron_down.png", x: 303, y: 8, width: 14, height: 14, rotation: 90, fillMode: fit)
                   Text("${optPageText}", x: 324, y: 8, width: 40, size: 11, color: #ffffffb3, align: center)
-                  Button("›", variant: "row", size: 15, x: 364, y: 2, width: 28, height: 26, radius: 13, onClick: { optPage = 1 })
+                  Button("", variant: "row", size: 15, x: 364, y: 2, width: 28, height: 26, radius: 13, onClick: { optPage = 1 })
+                  Image("assets/ui/chevron_down.png", x: 371, y: 8, width: 14, height: 14, rotation: 270, fillMode: fit)
                 }
               }
               Rectangle(width: 392, height: 1, background: #ffffff1a)
@@ -1049,6 +1196,5 @@
         }
         }
         Text("Provedores de decisão e geração podem receber seu comando, textos e imagens da tela.", x: 24, y: Window.height - 9, width: 656, size: 13, color: #c6d1e5, wrap: word)
-        }
         }
       }

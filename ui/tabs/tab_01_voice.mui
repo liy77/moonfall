@@ -29,12 +29,12 @@
             Text("Reconhecimento local", x: 94, y: 137, size: 14, weight: bold, color: #ffffff)
             if nemotronReady == 1 {
               if localAsr == 0 {
-                Button("Parakeet v3", variant: "glassProminent", size: 12, x: 476, y: 130, width: 134, height: 30, onClick: { voice = 0 })
-                Button("Nemotron 3.5 · 160 ms", variant: "glass", size: 12, x: 618, y: 130, width: 210, height: 30, onClick: { localAsr = 1; voice = 0 })
+                Button("Parakeet v3", variant: "glassProminent", textColor: #f3f6ff, size: 12, x: 476, y: 130, width: 134, height: 30, onClick: { voice = 0 })
+                Button("Nemotron 3.5 · 160 ms", variant: "glass", textColor: #f3f6ff, size: 12, x: 618, y: 130, width: 210, height: 30, onClick: { localAsr = 1; voice = 0 })
                 Text("Parakeet v3 · Padrão para pedidos por voz. O áudio fica neste PC.", x: 68, y: 165, size: 13, color: #c6d1e5)
               } else {
-                Button("Parakeet v3", variant: "glass", size: 12, x: 476, y: 130, width: 134, height: 30, onClick: { localAsr = 0; voice = 0 })
-                Button("Nemotron 3.5 · 160 ms", variant: "glassProminent", size: 12, x: 618, y: 130, width: 210, height: 30, onClick: { voice = 0 })
+                Button("Parakeet v3", variant: "glass", textColor: #f3f6ff, size: 12, x: 476, y: 130, width: 134, height: 30, onClick: { localAsr = 0; voice = 0 })
+                Button("Nemotron 3.5 · 160 ms", variant: "glassProminent", textColor: #f3f6ff, size: 12, x: 618, y: 130, width: 210, height: 30, onClick: { voice = 0 })
                 Text("Nemotron transcreve enquanto você fala. O comando “pare” continua com o Parakeet.", x: 68, y: 165, size: 13, color: #c6d1e5)
               }
             } else {
@@ -43,16 +43,16 @@
             if parakeetDownloading == 1 {
               ProgressBar(value: parakeetProgress, max: 100, x: 68, y: 202, width: 620, height: 6, tint: #c8d6ff)
               Text("${parakeetStatus}", x: 68, y: 212, width: 620, size: 11, color: #c6d1e5)
-              Button("Cancelar", variant: "glass", size: 13, x: 736, y: 196, width: 92, height: 32,
+              Button("Cancelar", variant: "glass", textColor: #f3f6ff, size: 13, x: 736, y: 196, width: 92, height: 32,
                      onClick: { parakeetAction = 2 })
             } else {
               if parakeetReady == 1 {
                 Text("Parakeet v3 instalado · 640 MB", x: 68, y: 204, size: 12, color: #c6d1e5)
-                Button("Remover", variant: "glass", size: 13, x: 736, y: 196, width: 92, height: 32,
+                Button("Remover", variant: "glass", textColor: #f3f6ff, size: 13, x: 736, y: 196, width: 92, height: 32,
                        onClick: { parakeetAction = 3 })
               } else {
                 Text("Requer download único do modelo. ${parakeetStatus}", x: 68, y: 204, width: 600, size: 12, color: #c6d1e5)
-                Button("Baixar · 640 MB", variant: "glassProminent", tint: #142449, tintOpacity: 0.95, size: 13, x: 690, y: 196, width: 138, height: 32,
+                Button("Baixar · 640 MB", variant: "glassProminent", textColor: #f3f6ff, tint: #142449, tintOpacity: 0.95, size: 13, x: 690, y: 196, width: 138, height: 32,
                        onClick: { parakeetAction = 1 })
               }
             }
@@ -72,12 +72,18 @@
             Text("Responder com voz", x: 80, y: 330, size: 13, weight: bold, color: #ffffff)
             Text("A Luna lê respostas e confirmações com a voz que você escolher.",
                  x: 80, y: 350, width: Window.width - 366, size: 11, color: #abb9d1, wrap: word)
-            SegmentedControl(material: "liquid-glass", selected: ttsBackend, x: 80, y: 373, width: 336, height: 34, size: 13, radius: 17, fillColor: #92bafa56) {
-              Segment("    xAI · Nuvem")
-              Segment("    Kokoro · Local")
+            SegmentedControl(material: "liquid-glass", textColor: #f3f6ff, selected: ttsBackend, x: 80, y: 373, width: 550, height: 34, size: 12, radius: 17, fillColor: #92bafa56) {
+              Segment("    xAI")
+              Segment("    Kokoro")
+              Segment("    Piper")
+              Segment("    ElevenLabs")
+              Segment("    Cartesia")
             }
-            Image("assets/ui/xai-moon.png", x: 103, y: 381, width: 18, height: 18, fillMode: fit)
-            Image("assets/models/kokoro.png", x: 264, y: 380, width: 20, height: 20, fillMode: fit)
+            Image("assets/ui/xai-moon.png", x: 103, y: 382, width: 16, height: 16, fillMode: fit)
+            Image("assets/models/kokoro.png", x: 203, y: 381, width: 18, height: 18, fillMode: fit)
+            Image("assets/providers/piper.png", x: 317, y: 382, width: 16, height: 16, fillMode: fit)
+            Image("assets/providers/elevenlabs.png", x: 419, y: 382, width: 16, height: 16, fillMode: fit)
+            Image("assets/providers/cartesia.png", x: 531, y: 382, width: 16, height: 16, fillMode: fit)
             if ttsBackend == 0 {
               if ttsVoiceCount >= 1 {
                 if ttsVoiceIdx == 0 {
@@ -159,32 +165,58 @@
                 Button("", variant: "row", hoverBackground: #abcaff22, transition: 105, x: 632, y: 450, width: 174, height: 30, radius: 11, onClick: { ttsChoose = 8 })
                 Text("${ttsVoice7}", x: 647, y: 456, width: 124, size: 13, color: #ffffff)
               }
-              Button("", variant: "row", hoverBackground: #abcaff20, transition: 110, x: 430, y: 375, width: 160, height: 30, radius: 15, onClick: { ttsTest = 1 })
-              Image("assets/icons/sound.png", x: 447, y: 382, width: 16, height: 16, fillMode: fit)
-              Text("Ouvir exemplo", x: 471, y: 382, size: 13, color: #ffffff)
-              Text("${ttsNote}", x: 598, y: 382, width: Window.width - 830, size: 11, color: #ffbd7a)
-            } else {
+              Button("Ouvir exemplo", variant: "glass", textColor: #f3f6ff, x: 650, y: 373, width: 174, height: 34, radius: 17, size: 13, onClick: { ttsTest = 1 })
+              Text("${ttsNote}", x: 80, y: 497, width: 740, size: 11, color: #ffbd7a)
+            }
+            if ttsBackend == 2 {
+              Text("Piper · Faber", x: 80, y: 422, size: 14, weight: bold, color: #ffffff)
+              Text("Português do Brasil · síntese local sem chave de API.", x: 80, y: 444, size: 12, color: #c6d1e5)
+              if piperBusy == 1 {
+                ProgressBar(value: piperProgress, max: 100, x: 80, y: 470, width: 500, height: 7, tint: #84bafa)
+                Button("Cancelar", variant: "glass", x: 650, y: 430, width: 174, height: 34, radius: 17, size: 13, onClick: { piperAction = 2 })
+              } else {
+                if piperReady == 1 {
+                  Button("Ouvir exemplo", variant: "glass", x: 650, y: 430, width: 174, height: 34, radius: 17, size: 13, onClick: { ttsTest = 1 })
+                } else {
+                  Button("Baixar · 63 MB", variant: "glassProminent", tint: #285bbb, tintOpacity: 0.88, x: 650, y: 430, width: 174, height: 34, radius: 17, size: 13, onClick: { piperAction = 1 })
+                }
+              }
+              Text("${piperStatus}", x: 80, y: 481, width: 500, size: 11, color: #c6d1e5)
+              Text("${ttsNote}", x: 80, y: 497, width: 740, size: 11, color: #ffbd7a)
+            }
+            if ttsBackend >= 3 {
+              if ttsBackend == 3 {
+                Text("ElevenLabs · Multilingual v2", x: 80, y: 426, size: 14, weight: bold, color: #ffffff)
+              } else {
+                Text("Cartesia · Sonic 3.6", x: 80, y: 426, size: 14, weight: bold, color: #ffffff)
+              }
+              Text("A síntese usa a chave do provedor e pode consumir créditos.", x: 80, y: 450, size: 12, color: #c6d1e5)
+              Button("Configurar API", variant: "glass", x: 650, y: 373, width: 174, height: 34, radius: 17, size: 13, onClick: { editing = 0; provGroup = 2; serviceMenu = 1; tab = 0 })
+              Button("Ouvir exemplo", variant: "glass", x: 650, y: 430, width: 174, height: 34, radius: 17, size: 13, onClick: { ttsTest = 1 })
+              Text("${ttsNote}", x: 80, y: 481, width: 740, size: 12, color: #ffbd7a)
+            }
+            if ttsBackend == 1 {
               Rectangle(x: 80, y: 417, width: Window.width - 344, height: 1, background: #ffffff16)
               Text("Kokoro (ONNX · 115 MB)", x: 80, y: 427, size: 13, weight: bold, color: #ffffff)
               Text("Voz local no seu PC, sem enviar texto para API externa.", x: 80, y: 445, width: 680, size: 11, color: #c6d1e5)
               if kokoroDownloading == 1 {
                 ProgressBar(value: kokoroProgress, max: 100, x: 87, y: 468, width: 540, height: 6, tint: #c8d6ff)
                 Text("${kokoroStatus}", x: 87, y: 477, width: 540, size: 11, color: #c6d1e5)
-                Button("Cancelar", variant: "glass", size: 13, x: 734, y: 448, width: 92, height: 32, onClick: { kokoroAction = 2 })
+                Button("Cancelar", variant: "glass", textColor: #f3f6ff, size: 13, x: 734, y: 448, width: 92, height: 32, onClick: { kokoroAction = 2 })
               } else {
-                SegmentedControl(material: "liquid-glass", selected: kokoroVoice, x: 80, y: 462, width: 370, height: 32, size: 13, fillColor: #c8d6ff42, radius: 15) {
+                SegmentedControl(material: "liquid-glass", textColor: #f3f6ff, selected: kokoroVoice, x: 80, y: 462, width: 370, height: 32, size: 13, fillColor: #c8d6ff42, radius: 15) {
                   Segment("Dora")
                   Segment("Alex")
                   Segment("Santa")
                   Segment("Luna")
                 }
-                Button("Ouvir exemplo", variant: "glassProminent", tint: #142449, tintOpacity: 0.95, size: 13, x: 464, y: 462, width: 152, height: 32, onClick: { ttsTest = 1 })
-                Text("${ttsNote}", x: 428, y: 381, width: 406, size: 11, color: #ffbd7a)
+                Button("Ouvir exemplo", variant: "glassProminent", textColor: #f3f6ff, tint: #142449, tintOpacity: 0.95, size: 13, x: 464, y: 462, width: 152, height: 32, onClick: { ttsTest = 1 })
+                Text("${ttsNote}", x: 642, y: 381, width: 184, size: 11, color: #ffbd7a)
                 if kokoroReady == 1 {
-                  Button("Remover", variant: "glass", size: 13, x: Window.width - 354, y: 462, width: 104, height: 32, onClick: { kokoroAction = 3 })
+                  Button("Remover", variant: "glass", textColor: #f3f6ff, size: 13, x: Window.width - 354, y: 462, width: 104, height: 32, onClick: { kokoroAction = 3 })
                 } else {
                   Text("${kokoroStatus}", x: 87, y: 496, width: 540, size: 11, color: #ffbd7a)
-                  Button("Baixar · 115 MB", variant: "glassProminent", tint: #142449, tintOpacity: 0.95, size: 13, x: 688, y: 462, width: 138, height: 32, onClick: { kokoroAction = 1 })
+                  Button("Baixar · 115 MB", variant: "glassProminent", textColor: #f3f6ff, tint: #142449, tintOpacity: 0.95, size: 13, x: 688, y: 462, width: 138, height: 32, onClick: { kokoroAction = 1 })
                 }
               }
             }
@@ -224,73 +256,73 @@
             Text("Nomes de apps, sites e pessoas que a transcrição erra. Onde o Parakeet ficar em dúvida e o som combinar, entra a sua palavra. Ficam só neste PC.", x: 24, y: 1006, width: Window.width - 248, size: 11, color: #c6d1e5, wrap: word)
             TextField(value: wordNew, onChange: { |v| wordNew = v }, placeholder: "Ex.: Notion, Jira, Kauã", material: "liquid-glass",
                       x: 24, y: 1042, width: 600, height: 36, radius: 12, onSubmit: { wordAdd = 1 })
-            Button("Adicionar", variant: "glassProminent", tint: #142449, tintOpacity: 0.95, size: 13, x: 634, y: 1044, width: 206, height: 32, onClick: { wordAdd = 1 })
+            Button("Adicionar", variant: "glassProminent", textColor: #f3f6ff, tint: #142449, tintOpacity: 0.95, size: 13, x: 634, y: 1044, width: 206, height: 32, onClick: { wordAdd = 1 })
             Text("${wordNote}", x: 24, y: 1084, width: 600, size: 11, color: #ffbd7a)
             Text("${wordsCount} de 100", x: 700, y: 1084, width: 140, size: 11, color: #abb9d1, align: right)
             if word0 != "" {
               Rectangle(x: 24, y: 1104, width: 264, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
               Text("${word0}", x: 38, y: 1112, width: 210, size: 13, color: #ffffff)
-              Button("×", variant: "glass", size: 14, x: 258, y: 1107, width: 26, height: 26, radius: 13, onClick: { wordDel = 1 })
+              Button("×", variant: "glass", textColor: #f3f6ff, size: 14, x: 258, y: 1107, width: 26, height: 26, radius: 13, onClick: { wordDel = 1 })
             }
             if word1 != "" {
               Rectangle(x: 300, y: 1104, width: 264, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
               Text("${word1}", x: 314, y: 1112, width: 210, size: 13, color: #ffffff)
-              Button("×", variant: "glass", size: 14, x: 534, y: 1107, width: 26, height: 26, radius: 13, onClick: { wordDel = 2 })
+              Button("×", variant: "glass", textColor: #f3f6ff, size: 14, x: 534, y: 1107, width: 26, height: 26, radius: 13, onClick: { wordDel = 2 })
             }
             if word2 != "" {
               Rectangle(x: 576, y: 1104, width: 264, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
               Text("${word2}", x: 590, y: 1112, width: 210, size: 13, color: #ffffff)
-              Button("×", variant: "glass", size: 14, x: 810, y: 1107, width: 26, height: 26, radius: 13, onClick: { wordDel = 3 })
+              Button("×", variant: "glass", textColor: #f3f6ff, size: 14, x: 810, y: 1107, width: 26, height: 26, radius: 13, onClick: { wordDel = 3 })
             }
             if word3 != "" {
               Rectangle(x: 24, y: 1144, width: 264, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
               Text("${word3}", x: 38, y: 1152, width: 210, size: 13, color: #ffffff)
-              Button("×", variant: "glass", size: 14, x: 258, y: 1147, width: 26, height: 26, radius: 13, onClick: { wordDel = 4 })
+              Button("×", variant: "glass", textColor: #f3f6ff, size: 14, x: 258, y: 1147, width: 26, height: 26, radius: 13, onClick: { wordDel = 4 })
             }
             if word4 != "" {
               Rectangle(x: 300, y: 1144, width: 264, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
               Text("${word4}", x: 314, y: 1152, width: 210, size: 13, color: #ffffff)
-              Button("×", variant: "glass", size: 14, x: 534, y: 1147, width: 26, height: 26, radius: 13, onClick: { wordDel = 5 })
+              Button("×", variant: "glass", textColor: #f3f6ff, size: 14, x: 534, y: 1147, width: 26, height: 26, radius: 13, onClick: { wordDel = 5 })
             }
             if word5 != "" {
               Rectangle(x: 576, y: 1144, width: 264, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
               Text("${word5}", x: 590, y: 1152, width: 210, size: 13, color: #ffffff)
-              Button("×", variant: "glass", size: 14, x: 810, y: 1147, width: 26, height: 26, radius: 13, onClick: { wordDel = 6 })
+              Button("×", variant: "glass", textColor: #f3f6ff, size: 14, x: 810, y: 1147, width: 26, height: 26, radius: 13, onClick: { wordDel = 6 })
             }
             if word6 != "" {
               Rectangle(x: 24, y: 1184, width: 264, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
               Text("${word6}", x: 38, y: 1192, width: 210, size: 13, color: #ffffff)
-              Button("×", variant: "glass", size: 14, x: 258, y: 1187, width: 26, height: 26, radius: 13, onClick: { wordDel = 7 })
+              Button("×", variant: "glass", textColor: #f3f6ff, size: 14, x: 258, y: 1187, width: 26, height: 26, radius: 13, onClick: { wordDel = 7 })
             }
             if word7 != "" {
               Rectangle(x: 300, y: 1184, width: 264, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
               Text("${word7}", x: 314, y: 1192, width: 210, size: 13, color: #ffffff)
-              Button("×", variant: "glass", size: 14, x: 534, y: 1187, width: 26, height: 26, radius: 13, onClick: { wordDel = 8 })
+              Button("×", variant: "glass", textColor: #f3f6ff, size: 14, x: 534, y: 1187, width: 26, height: 26, radius: 13, onClick: { wordDel = 8 })
             }
             if word8 != "" {
               Rectangle(x: 576, y: 1184, width: 264, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
               Text("${word8}", x: 590, y: 1192, width: 210, size: 13, color: #ffffff)
-              Button("×", variant: "glass", size: 14, x: 810, y: 1187, width: 26, height: 26, radius: 13, onClick: { wordDel = 9 })
+              Button("×", variant: "glass", textColor: #f3f6ff, size: 14, x: 810, y: 1187, width: 26, height: 26, radius: 13, onClick: { wordDel = 9 })
             }
             if word9 != "" {
               Rectangle(x: 24, y: 1224, width: 264, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
               Text("${word9}", x: 38, y: 1232, width: 210, size: 13, color: #ffffff)
-              Button("×", variant: "glass", size: 14, x: 258, y: 1227, width: 26, height: 26, radius: 13, onClick: { wordDel = 10 })
+              Button("×", variant: "glass", textColor: #f3f6ff, size: 14, x: 258, y: 1227, width: 26, height: 26, radius: 13, onClick: { wordDel = 10 })
             }
             if word10 != "" {
               Rectangle(x: 300, y: 1224, width: 264, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
               Text("${word10}", x: 314, y: 1232, width: 210, size: 13, color: #ffffff)
-              Button("×", variant: "glass", size: 14, x: 534, y: 1227, width: 26, height: 26, radius: 13, onClick: { wordDel = 11 })
+              Button("×", variant: "glass", textColor: #f3f6ff, size: 14, x: 534, y: 1227, width: 26, height: 26, radius: 13, onClick: { wordDel = 11 })
             }
             if word11 != "" {
               Rectangle(x: 576, y: 1224, width: 264, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
               Text("${word11}", x: 590, y: 1232, width: 210, size: 13, color: #ffffff)
-              Button("×", variant: "glass", size: 14, x: 810, y: 1227, width: 26, height: 26, radius: 13, onClick: { wordDel = 12 })
+              Button("×", variant: "glass", textColor: #f3f6ff, size: 14, x: 810, y: 1227, width: 26, height: 26, radius: 13, onClick: { wordDel = 12 })
             }
             if wordsPages > 1 {
-              Button("‹", variant: "glass", size: 16, x: 24, y: 1268, width: 26, height: 26, radius: 13, onClick: { wordsStep = 2 })
+              Button("‹", variant: "glass", textColor: #f3f6ff, size: 16, x: 24, y: 1268, width: 26, height: 26, radius: 13, onClick: { wordsStep = 2 })
               Text("Página ${wordsPageShown} de ${wordsPages}", x: 60, y: 1273, size: 12, color: #c6d1e5)
-              Button("›", variant: "glass", size: 16, x: 190, y: 1268, width: 26, height: 26, radius: 13, onClick: { wordsStep = 1 })
+              Button("›", variant: "glass", textColor: #f3f6ff, size: 16, x: 190, y: 1268, width: 26, height: 26, radius: 13, onClick: { wordsStep = 1 })
             }
             Stack(freeLayout: true, x: 0, y: wakeY, width: Window.width - 200, height: 470) {
               Rectangle(x: 24, y: 0, width: Window.width - 248, height: 62, radius: 12, background: #ffffff0a)
@@ -304,46 +336,46 @@
                 if wakeP0 != "" {
                   Rectangle(x: 24, y: 120, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
                   Text("${wakeP0}", x: 38, y: 128, width: 146, size: 13, color: #ffffff)
-                  Button("×", variant: "glass", size: 14, x: 192, y: 123, width: 26, height: 26, radius: 13, onClick: { wakeDel = 1 })
+                  Button("×", variant: "glass", textColor: #f3f6ff, size: 14, x: 192, y: 123, width: 26, height: 26, radius: 13, onClick: { wakeDel = 1 })
                 }
                 if wakeP1 != "" {
                   Rectangle(x: 230, y: 120, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
                   Text("${wakeP1}", x: 244, y: 128, width: 146, size: 13, color: #ffffff)
-                  Button("×", variant: "glass", size: 14, x: 398, y: 123, width: 26, height: 26, radius: 13, onClick: { wakeDel = 2 })
+                  Button("×", variant: "glass", textColor: #f3f6ff, size: 14, x: 398, y: 123, width: 26, height: 26, radius: 13, onClick: { wakeDel = 2 })
                 }
                 if wakeP2 != "" {
                   Rectangle(x: 436, y: 120, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
                   Text("${wakeP2}", x: 450, y: 128, width: 146, size: 13, color: #ffffff)
-                  Button("×", variant: "glass", size: 14, x: 604, y: 123, width: 26, height: 26, radius: 13, onClick: { wakeDel = 3 })
+                  Button("×", variant: "glass", textColor: #f3f6ff, size: 14, x: 604, y: 123, width: 26, height: 26, radius: 13, onClick: { wakeDel = 3 })
                 }
                 if wakeP3 != "" {
                   Rectangle(x: 642, y: 120, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
                   Text("${wakeP3}", x: 656, y: 128, width: 146, size: 13, color: #ffffff)
-                  Button("×", variant: "glass", size: 14, x: 810, y: 123, width: 26, height: 26, radius: 13, onClick: { wakeDel = 4 })
+                  Button("×", variant: "glass", textColor: #f3f6ff, size: 14, x: 810, y: 123, width: 26, height: 26, radius: 13, onClick: { wakeDel = 4 })
                 }
                 if wakeP4 != "" {
                   Rectangle(x: 24, y: 160, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
                   Text("${wakeP4}", x: 38, y: 168, width: 146, size: 13, color: #ffffff)
-                  Button("×", variant: "glass", size: 14, x: 192, y: 163, width: 26, height: 26, radius: 13, onClick: { wakeDel = 5 })
+                  Button("×", variant: "glass", textColor: #f3f6ff, size: 14, x: 192, y: 163, width: 26, height: 26, radius: 13, onClick: { wakeDel = 5 })
                 }
                 if wakeP5 != "" {
                   Rectangle(x: 230, y: 160, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
                   Text("${wakeP5}", x: 244, y: 168, width: 146, size: 13, color: #ffffff)
-                  Button("×", variant: "glass", size: 14, x: 398, y: 163, width: 26, height: 26, radius: 13, onClick: { wakeDel = 6 })
+                  Button("×", variant: "glass", textColor: #f3f6ff, size: 14, x: 398, y: 163, width: 26, height: 26, radius: 13, onClick: { wakeDel = 6 })
                 }
                 if wakeP6 != "" {
                   Rectangle(x: 436, y: 160, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
                   Text("${wakeP6}", x: 450, y: 168, width: 146, size: 13, color: #ffffff)
-                  Button("×", variant: "glass", size: 14, x: 604, y: 163, width: 26, height: 26, radius: 13, onClick: { wakeDel = 7 })
+                  Button("×", variant: "glass", textColor: #f3f6ff, size: 14, x: 604, y: 163, width: 26, height: 26, radius: 13, onClick: { wakeDel = 7 })
                 }
                 if wakeP7 != "" {
                   Rectangle(x: 642, y: 160, width: 198, height: 32, radius: 16, background: #ffffff0e, borderColor: #ffffff17, borderWidth: 1)
                   Text("${wakeP7}", x: 656, y: 168, width: 146, size: 13, color: #ffffff)
-                  Button("×", variant: "glass", size: 14, x: 810, y: 163, width: 26, height: 26, radius: 13, onClick: { wakeDel = 8 })
+                  Button("×", variant: "glass", textColor: #f3f6ff, size: 14, x: 810, y: 163, width: 26, height: 26, radius: 13, onClick: { wakeDel = 8 })
                 }
                 TextField(value: wakeNew, onChange: { |v| wakeNew = v }, placeholder: "Nova frase (ex.: Oi Luna)", material: "liquid-glass",
                           x: 24, y: 204, width: 600, height: 36, radius: 12, onSubmit: { wakeAdd = 1 })
-                Button("Adicionar frase", variant: "glassProminent", tint: #142449, tintOpacity: 0.95, size: 13, x: 634, y: 206, width: 206, height: 32, onClick: { wakeAdd = 1 })
+                Button("Adicionar frase", variant: "glassProminent", textColor: #f3f6ff, tint: #142449, tintOpacity: 0.95, size: 13, x: 634, y: 206, width: 206, height: 32, onClick: { wakeAdd = 1 })
                 Text("${wakeNote}", x: 24, y: 246, width: Window.width - 248, size: 11, color: #ffbd7a)
                 Text("Sensibilidade", x: 24, y: 270, size: 13, weight: bold, color: #ffffff)
                 Radio("Exata", selected: wakeSens == 0, group: "wakeSens", material: "liquid-glass", onClick: { wakeSens = 0 }, x: 24, y: 294, width: 120, height: 26)

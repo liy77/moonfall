@@ -53,6 +53,7 @@ const PROVIDERS: &[Provider] = &[
 ]
 
 pub func String icon_path(name: &str) {
+    if name == "qwen" { return "assets/models/qwen.png".to_owned() }
     return format!("assets/providers/{name}.png")
 }
 
@@ -69,7 +70,8 @@ func HashMap<String, (String, String)> load() {
     let Ok(serde_json::Value::Object(map)) = serde_json::from_str(&text) else { return HashMap::new() }
     return map.into_iter()
         .filter_map(|(name, v)| {
-            model = v.get("model")?.as_str()?.to_owned()
+            id = v.get("model")?.as_str()?
+            model = if name == "Grok Build" && id.starts_with("grok-4.") { id.strip_suffix("-fast").unwrap_or(id) } else { id }.to_owned()
             effort = v.get("effort").and_then(|e| e.as_str()).unwrap_or("").to_owned()
             Some((name, (model, effort)))
         })
@@ -85,6 +87,47 @@ func void save(choices: &HashMap<String, (String, String)>) {
         let _ = std::fs::create_dir_all(crate::tray::data_dir())
         let _ = std::fs::write(path(), text + "\n")
     }
+}
+
+// Priority is a request property on xAI, not a different model ID.
+// Keep it off until explicitly confirmed, independently of reasoning effort.
+pub func bool grok_priority() {
+    return crate::tray::data_dir().join("grok-priority.enabled").is_file()
+}
+
+pub func void priority(enable: bool) {
+    flag = crate::tray::data_dir().join("grok-priority.enabled")
+    if enable {
+        let _ = std::fs::create_dir_all(crate::tray::data_dir())
+        let _ = std::fs::write(flag, "priority\n")
+    } else {
+        let _ = std::fs::remove_file(flag)
+    }
+}
+
+pub func Option<&'static str> level(value:&str) {
+    return match value.to_lowercase().as_str() {
+        "auto"|"default"|"padrão"|"padrao" => Some(""),
+        "minimal"|"mínimo"|"minimo" => Some("minimal"),
+        "none"|"nenhum" => Some("none"),
+        "low"|"baixo" => Some("low"),
+        "medium"|"médio"|"medio" => Some("medium"),
+        "high"|"alto" => Some("high"),
+        "xhigh"|"máximo"|"maximo" => Some("xhigh"),
+        _ => None,
+    }
+}
+
+pub func bool allows(name:&str, model:&str, value:&str) {
+    if value.is_empty() { return true }
+    if model.contains("non-reasoning") {return false}
+    if !provider(name).is_some_and(|p|p.efforts.iter().any(|(v,_)| *v==value)) { return false }
+    return accepted(name,model).is_none_or(|levels|levels.iter().any(|v| v==value))
+}
+
+pub func &'static str level_label(name:&str,value:&str) {
+    if value.is_empty() { return "" }
+    return provider(name).and_then(|p| p.efforts.iter().find(|(v,_)| *v==value)).map_or("", |(_,label)| *label)
 }
 
 /// The model and effort chosen for a provider, or its defaults. Effort "" means send none, and
@@ -178,7 +221,7 @@ func u64 now_secs() {
         .unwrap_or(0)
 }
 
-func HashMap<String, Vec<String>> load_models_cache() {
+pub func HashMap<String, Vec<String>> load_models_cache() {
     mut out = HashMap::new()
     let Ok(text) = std::fs::read_to_string(models_cache_path()) else { return out }
     let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else { return out }
@@ -299,6 +342,7 @@ impl ModelHost {
         }
         match accepted(&self.name, &model) {
             Some(list) => all.iter().filter(|(v, _)| v.is_empty() || list.iter().any(|a| a == v)).copied().collect(),
+            None if self.name == "Grok Build" && model.starts_with("grok-4.7") => all.to_vec(),
             None => all[..1].to_vec(),
         }
     }
@@ -330,6 +374,10 @@ impl ModelHost {
         b.set_i32("effortMax", max)
         b.set_i32("effortIdx", self.effort_idx)
         match Self::fast_pair(&model) {
+            _ if self.name == "Grok Build" => {
+                b.set_i32("fastAvailable", 1)
+                b.set_i32("fastMode", i32::from(grok_priority()))
+            }
             Some((_, fast)) => {
                 b.set_i32("fastAvailable", 1)
                 b.set_i32("fastMode", if model == fast { 1 } else { 0 });
@@ -342,7 +390,7 @@ impl ModelHost {
     }
 
     /// Returns `(normal, fast)` when a model has a fast variant:
-    /// Grok (`grok-*` -> `*-fast`), Composer (`composer-*` -> `*-fast`),
+    /// Composer (`composer-*` -> `*-fast`),
     /// Gemini Flash (`gemini-*-flash` -> `*-flash-lite`), or any `*-fast` model.
     func Option<(String, String)> fast_pair(model: &str) {
         let m = model.trim()
@@ -352,7 +400,7 @@ impl ModelHost {
             let base = m[..m.len() - 5].to_owned()
             return Some((base, m.to_owned()))
         }
-        if lower.contains("grok") || lower.starts_with("composer-") {
+        if lower.starts_with("composer-") {
             return Some((m.to_owned(), format!("{m}-fast")))
         }
         if lower.starts_with("gemini-") && lower.ends_with("-flash-lite") {
@@ -366,11 +414,13 @@ impl ModelHost {
     }
 
     /// The logo of a model, or of its provider, by its name in `assets/providers`.
-func &'static str icon_for(provider: &str, model: &str) {
+pub func &'static str icon_for(provider: &str, model: &str) {
     m = model.to_ascii_lowercase()
+    if m.contains("composer") || m.contains("cursor") { return "grok" }
+    if m.contains("qwen") { return "qwen" }
     if m.contains("grok") { return "grok_model" }
     if m.contains("gemini") { return "gemini" }
-    if m.contains("claude") { return "claude" }
+    if m.contains("claude") || m.contains("sonnet") || m.contains("opus") || m.contains("haiku") { return "claude" }
     if m.contains("gpt") || m.contains("chatgpt") || m.contains("codex")
         || m.starts_with("o1") || m.starts_with("o3") || m.starts_with("o4") { return "openai" }
     if m.contains("deepseek") { return "deepseek" }
@@ -386,14 +436,14 @@ func &'static str icon_for(provider: &str, model: &str) {
     else if p.contains("chatgpt") || p.contains("openai") { "openai" }
     else if p.contains("claude") { "claude" }
     else if p.contains("anthropic") { "anthropic" }
-    else { "grok_model" }
+    else { "server" }
 }
 
 /// Starts finding out the current model's efforts when nobody has yet.
     func void ask_efforts(&mut self) {
         let (model, _) = self.current()
         key = cache_key(&self.name, &model)
-        if model.is_empty() || check(&self.name) == Check::None || self.probe.is_some() || self.unknown.contains(&key) || accepted(&self.name, &model).is_some() {
+        if model.is_empty() || model.starts_with("grok-4.7") || check(&self.name) == Check::None || self.probe.is_some() || self.unknown.contains(&key) || accepted(&self.name, &model).is_some() {
             return
         }
         levels: Vec<&'static str> = provider(&self.name).map(|p| p.efforts.iter().map(|(v, _)| *v).filter(|v| !v.is_empty()).collect()).unwrap_or_default()
@@ -437,7 +487,7 @@ func &'static str icon_for(provider: &str, model: &str) {
         // The menu opens just above its combo, as tall as its rows.
         rows = options.len().saturating_sub(start).min(SLOTS) as i32
         height = 8 + 31 + rows * 32 + if self.note.is_empty() { 0 } else { 22 } + 8
-        top = self.combo_top - 8 - height
+        top = self.combo_top - 14 - height
         b.set_i32("optMenuH", height)
         b.set_i32("optMenuY", top)
         b.set_i32("optRowsY", top + 8);
@@ -451,7 +501,7 @@ func &'static str icon_for(provider: &str, model: &str) {
     pub func void tick(&mut self, b: &mut SignalBridge<'_>) {
         in_settings = b.get_i32("screen") == 1 && b.get_i32("tab") == 0
         in_setup = b.get_i32("screen") == 0 && b.get_i32("page") == 3
-        if (!in_settings && !in_setup) || b.get_i32("editing") != 1 {
+        if (!in_settings && !in_setup) || b.get_i32("editing") != 1 || b.get_i32("studioId") > 0 {
             if self.open != 0 {
                 self.close(b);
             }
@@ -467,6 +517,13 @@ func &'static str icon_for(provider: &str, model: &str) {
             self.show_labels(b);
         }
 
+        if b.get_i32("confirmPriority") == 2 {
+            b.set_i32("confirmPriority", 0)
+            if self.name == "Grok Build" {
+                priority(true)
+                self.show_labels(b)
+            }
+        }
         slider = b.get_i32("effortIdx")
         if slider != self.effort_idx {
             efforts = self.efforts()
@@ -483,7 +540,11 @@ func &'static str icon_for(provider: &str, model: &str) {
         if b.get_i32("fastToggle") == 1 {
             b.set_i32("fastToggle", 0)
             let (model, effort) = self.current()
-            if let Some((normal, fast)) = Self::fast_pair(&model) {
+            if self.name == "Grok Build" {
+                if grok_priority() { priority(false); }
+                else { b.set_i32("confirmPriority", 1); }
+                self.show_labels(b)
+            } else if let Some((normal, fast)) = Self::fast_pair(&model) {
                 let next = if model == fast { normal } else { fast }
                 let choices = self.choices.get_or_insert_with(load)
                 choices.insert(self.name.clone(), (next, effort))

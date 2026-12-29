@@ -216,6 +216,10 @@ pub func void warm(kind: Kind) {
     }
 }
 
+func void enable_priority(ai:&mut AiClient) {
+    ai.extra(r#"{"service_tier":"priority"}"#);
+}
+
 func AiClient client(kind: Kind, key: &str, model: &str, effort: &str) {
     service = if let Kind::Service(id) = kind { services::by_id(id) } else { None }
     base = match (kind, service) {
@@ -358,6 +362,9 @@ func Result<Kind, Failure> http(ask: &Ask<'_>, effort: &str, tokens: Option<i64>
         return Err(Failure::plain(format!("Escolha um modelo de {} em Ajustes › Provedores.", kind.label())))
     }
     mut ai = client(kind, &key, &model, effort)
+    if kind == Kind::Grok && tokens.is_none() && crate::models::grok_priority() {
+        enable_priority(&mut ai)
+    }
     if ask.last {
         ai.retries(2);
     }
@@ -721,6 +728,16 @@ mod tests {
         ai = client(kind, key, model, effort)
         assert!(ai.valid(), "{kind:?}")
         return serde_json::from_str(&question(&ai, "S", "U", picture).body_json(true)).unwrap()
+    }
+
+    #[test]
+    func void priority_keeps_original_model_and_custom_reasoning() {
+        mut ai = client(Kind::Grok, "test", "grok-4.7", "high")
+        enable_priority(&mut ai)
+        payload: serde_json::Value = serde_json::from_str(&question(&ai,"S","U",None).body_json(true)).unwrap()
+        assert_eq!(payload["model"], "grok-4.7")
+        assert_eq!(payload["reasoning_effort"], "high")
+        assert_eq!(payload["service_tier"], "priority")
     }
 
     #[test]

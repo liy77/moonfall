@@ -52,7 +52,7 @@ pub func String summary() {
         host = service(kind)
         model = crate::models::choice(name).0
         label = if model.is_empty() {"padrão"} else {model.as_str()}
-        status = if matches!(host,"api.deepseek.com"|"openrouter.ai") {
+        status = if matches!(host,"api.deepseek.com"|"openrouter.ai"|"api.moonshot.ai"|"api.cursor.sh") {
             format!("Conta compartilhada · {}",fetch(host).label)
         } else if host.starts_with("local.") {
             "Servidor local".into()
@@ -67,9 +67,95 @@ pub func String summary() {
     return lines.join("\n\n")
 }
 
+// A response from the user's normal Jev traffic can establish that credit ran
+// out. A successful call alone cannot establish an amount or percentage.
+static JEV_STATUS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0)
+pub func void jev_status(status:i32) {
+    JEV_STATUS.store(status,std::sync::atomic::Ordering::Relaxed);
+}
+
+func Option<f64> amount(v:&Value) {
+    return v.as_f64().or_else(|| v.as_str()?.parse::<f64>().ok()).filter(|n| n.is_finite())
+}
+
+func Reading plan(v:&Value) {
+    if let (Some(left), Some(total)) = (amount(&v["remaining"]), amount(&v["limit"])) {
+        if total>0.0 && left>=0.0 && left<=total {
+            pct = (100.0*left/total).round() as i32
+            return Reading { percent:pct, label:format!("Plano Cursor · {pct}% disponíveis · US$ {:.2} de US$ {:.2} · separado da API xAI",left/100.0,total/100.0) }
+        }
+    }
+    if let Some(used) = amount(&v["totalPercentUsed"]).filter(|p|(0.0..=100.0).contains(p)) {
+        let pct = (100.0-used).round() as i32
+        return Reading {percent:pct,label:format!("Plano Cursor · {pct}% disponíveis · separado da API xAI")}
+    }
+    return note("O plano Cursor não informou uma cota. Consulte os créditos da API no console xAI.")
+}
+
+func Option<Reading> cursor_usage() {
+    // Existing MoonFall account login only. Never send an inference key to Cursor.
+    token = crate::providers::cred_read("api.cursor.sh")?
+    if token.is_empty() || token.starts_with("xai-") { return None }
+    mut request = crate::web::post_json("https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
+        &[format!("Authorization: Bearer {token}"),"Connect-Protocol-Version: 1".to_owned()], "{}".into(), 6)
+    request.redirects(0)
+    reply = request.send()
+    if reply.status()!=200 {return None}
+    json:Value = serde_json::from_str(&reply.text()).ok()?
+    return Some(plan(&json["planUsage"]))
+}
+
+// The xAI management key authenticates only the fixed, read-only billing
+// call. It must never be used as the API key for generation or Cursor.
+const BILLING: &str = "management-api.x.ai.moonfall-billing"
+
+func bool team_id(id:&str) {
+    return !id.is_empty() && id.len()<=80 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c==b'-' || c==b'_')
+}
+
+func Option<Reading> prepaid() {
+    saved = crate::providers::cred_read(BILLING)?
+    let (team, key) = saved.split_once('\n')?
+    if !team_id(team) || key.is_empty() || key.contains(char::is_whitespace) {return None}
+    url = format!("https://management-api.x.ai/v1/billing/teams/{team}/prepaid/balance")
+    mut request = crate::web::get(&url,&[format!("Authorization: Bearer {key}")],6)
+    request.redirects(0)
+    reply = request.send()
+    if reply.status() != 200 {return Some(note("Não consegui ler os créditos xAI. Confira a equipe e a permissão de leitura de saldo."))}
+    json:Value = serde_json::from_str(&reply.text()).ok()?
+    return Some(parse(BILLING,&json))
+}
+
 func Reading parse(host: &str, json: &Value) {
+    if host=="api.elevenlabs.io" {
+        if let (Some(used),Some(limit)) = (amount(&json["character_count"]),amount(&json["character_limit"])) {
+            return ratio((limit-used).max(0.0),limit,"caracteres")
+        }
+    }
+    if host == BILLING {
+        // The billing ledger records purchases as negative USD cents.
+        if let Some(cents) = amount(&json["total"]["val"]) {
+            credit = (-cents / 100.0).max(0.0)
+            return note(&format!("Saldo pré-pago da API xAI · US$ {credit:.2}"))
+        }
+    }
+    if host == "api.moonshot.ai" {
+        if let Some(credit) = amount(&json["data"]["available_balance"]) {
+            return note(&format!("Saldo disponível · US$ {credit:.2}"))
+        }
+    }
+    if host == "api.quebragalho.dev" {
+        d = json.get("data").unwrap_or(json)
+        record = d.get("balance").filter(|v|v.is_object()).unwrap_or(d)
+        if let (Some(base),Some(bonus)) = (amount(&record["default"]),amount(&record["bonus"])) {
+            return note(&format!("Saldo recarregado · {base:.2}     Bônus · {bonus:.2}"))
+        }
+        if let Some(credit) = amount(&d["balance"]).or_else(||amount(&record["available"])) {
+            return note(&format!("Saldo disponível · {credit:.2}"))
+        }
+    }
     if host == "openrouter.ai" {
-        d = &json["data"]
+        let d = &json["data"]
         if let (Some(left), Some(total)) = (d["limit_remaining"].as_f64(), d["limit"].as_f64()) {
             return ratio(left, total, "créditos da chave")
         }
@@ -95,7 +181,14 @@ func Reading parse(host: &str, json: &Value) {
 }
 
 func Reading fetch(host: &str) {
+    if host == "api.cursor.sh" {
+        if let Some(credit) = prepaid() {return credit}
+        if let Some(snapshot) = cursor_usage() {return snapshot}
+    }
     url = match host {
+        "api.elevenlabs.io" => "https://api.elevenlabs.io/v1/user/subscription",
+        "api.moonshot.ai" => "https://api.moonshot.ai/v1/users/me/balance",
+        "api.quebragalho.dev" => "https://api.quebragalho.dev/v1/balance",
         "openrouter.ai" => "https://openrouter.ai/api/v1/key",
         "api.deepseek.com" => "https://api.deepseek.com/user/balance",
         _ => "",
@@ -104,7 +197,8 @@ func Reading fetch(host: &str) {
         let Some(key) = crate::providers::cred_read(host).filter(|s| !s.trim().is_empty()) else {
             return note("Salve a chave deste provedor para consultar.")
         }
-        mut request = crate::web::get(url, &[format!("Authorization: Bearer {}", key.trim())], 8)
+        header = if host=="api.elevenlabs.io" {format!("xi-api-key: {}",key.trim())} else {format!("Authorization: Bearer {}", key.trim())}
+        mut request = crate::web::get(url, &[header], 8)
         request.redirects(0);
         reply = request.send()
         if reply.status() != 200 { return note("Não foi possível consultar. Confira a conexão e a chave.") }
@@ -114,12 +208,23 @@ func Reading fetch(host: &str) {
         return note("Resposta do provedor indisponível.")
     }
     if let Ok(rates) = RATES.lock() {
-        if let Some((_, _, left, total, time)) = rates.iter().rev().find(|r| r.0 == host) {
+        if let Some((_, _, left, total, time)) = rates.iter().rev().find(|r| r.0 == host && r.4.elapsed().as_secs() < 3600) {
             age = time.elapsed().as_secs()
             return ratio(*left as f64, *total as f64, &format!("requisições  ·  há {age} s"))
         }
     }
     return match host {
+        "api.cursor.sh" => note("Plano Cursor indisponível. Os créditos da API xAI ficam em console.x.ai › Billing."),
+        "jev.dev" => match JEV_STATUS.load(std::sync::atomic::Ordering::Relaxed) {
+            402 => note("Jev · última chamada recusada por falta de créditos. Confira o saldo na TypeSafe."),
+            200 => note("Jev · última chamada aceita. Consulte o saldo em TypeSafe › Billing."),
+            _ => note("Jev · a chave comum não informa o saldo. Consulte TypeSafe › Billing."),
+        },
+        "generativelanguage.googleapis.com" => note("Veja os limites deste projeto no Google AI Studio."),
+        "opencode.ai" => note("Consulte os créditos do workspace no painel OpenCode."),
+        "chatgpt.com" | "claude.ai" => note("Consulte o uso da assinatura nas configurações da sua conta."),
+        "api.cartesia.ai" => note("Veja os créditos no painel Cartesia. A rota de saldo exige uma chave de administrador."),
+        "api.fireworks.ai" => note("Consulte o consumo no painel Usage da Fireworks."),
         "local.ollama" | "local.lmstudio" => note("Servidor local  ·  sem cota de API do MoonFall."),
         "api.openai.com" | "api.anthropic.com" | "api.groq.com" => note("Aguardando uma resposta com os limites de requisições."),
         _ => note("Cota não informada. Consulte o painel do provedor."),
@@ -128,25 +233,54 @@ func Reading fetch(host: &str) {
 
 #[derive(Default)]
 pub struct Panel {
+    current: String,
     pending: Option<Arc<Mutex<Option<Reading>>>>,
 }
 
 impl Panel {
     pub func void tick(&mut self, b: &mut SignalBridge<'_>) {
-        if b.get_i32("quotaOpen") == 0 || b.get_i32("editing") == 0 || b.get_i32("tab") != 0 {
+        if b.get_i32("screen") != 1 || b.get_i32("editing") == 0 || b.get_i32("tab") != 0 {
             self.pending = None
-            if b.get_i32("quotaOpen") != 0 { b.set_i32("quotaOpen", 0); }
+            self.current.clear()
+            if b.get_i32("quotaRefresh") != 0 { b.set_i32("quotaRefresh", 0); }
             return
         }
-        if b.get_i32("quotaRefresh") == 1 && self.pending.is_none() {
+        action = b.get_i32("billingAction")
+        if action != 0 {
+            b.set_i32("billingAction",0)
+            if b.get("editHost")==Some("api.cursor.sh") && b.get_i32("billingOpen")==1 {
+                if action == 1 {
+                    team = b.get("billingTeam").unwrap_or("").trim()
+                    key = b.get("billingKey").unwrap_or("").trim()
+                    if !team_id(team) || key.is_empty() || key.contains(char::is_whitespace) {
+                        b.set("billingNote","Informe o ID da equipe e a chave de gerenciamento.")
+                        return
+                    }
+                    if !crate::providers::cred_write(BILLING,&format!("{team}\n{key}")) {
+                        b.set("billingNote","Não foi possível salvar a chave.")
+                        return
+                    }
+                } else if action==2 { crate::providers::cred_delete(BILLING); }
+                self.pending = None
+                b.set_i32("quotaRefresh",1)
+            }
+            b.set_i32("billingOpen",0)
+            b.set("billingKey","")
+            b.set("billingTeam","")
+            b.set("billingNote","")
+        }
+        host = b.get("editHost").unwrap_or("").trim()
+        if host != self.current || (b.get_i32("quotaRefresh") == 1 && self.pending.is_none()) {
+            // Replacing the slot prevents a slow previous provider from updating this one.
+            self.current = host.to_owned()
+            target_host = self.current.clone()
             b.set_i32("quotaRefresh", 0)
             b.set_i32("quotaPct", -1)
             b.set("quotaLabel", "Consultando…")
-            host = b.get("editHost").unwrap_or("").trim().to_owned()
             slot = Arc::new(Mutex::new(None))
             self.pending = Some(slot.clone())
             std::thread::spawn(move || {
-                result = fetch(&host)
+                result = fetch(&target_host)
                 if let Ok(mut target) = slot.lock() { *target = Some(result) }
             });
         }
@@ -165,6 +299,30 @@ impl Panel {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    func void quota_snapshots_are_not_interchangeable() {
+        assert!(!super::team_id("../team"))
+        assert!(super::team_id("team_3-u"))
+        assert!(super::parse(super::BILLING,&serde_json::json!({"total":{"val":"-1234"}})).label.contains("12.34"))
+        plan = super::plan(&serde_json::json!({"remaining":2500,"limit":10000}))
+        assert_eq!(plan.percent,25)
+        assert!(plan.label.contains("25.00"))
+        assert_eq!(super::plan(&serde_json::json!({"totalPercentUsed":32})).percent,68)
+        assert_eq!(super::plan(&serde_json::json!({})).percent,-1)
+        assert!(super::parse("api.moonshot.ai",&serde_json::json!({"data":{"available_balance":"1.25"}})).label.contains("1.25"))
+        assert!(super::parse("api.quebragalho.dev",&serde_json::json!({"default":5,"bonus":7})).label.contains("7.00"))
+    }
+
+    #[test]
+    #[ignore]
+    func void connected_plan_read_only() {
+        assert_eq!(std::env::var("MOONFALL_TEST_CATALOG").as_deref(),Ok("yes"))
+        match super::cursor_usage() {
+            Some(reading) => println!("Cursor answered, percentage available: {}",reading.percent >= 0),
+            None => println!("No active Cursor usage response"),
+        }
+    }
+
     #[test]
     func void remaining_uses_only_valid_denominators() {
         assert_eq!(super::ratio(0.0, 20.0, "").percent, 0)

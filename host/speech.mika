@@ -1,6 +1,5 @@
 // Spoken replies (Ajustes › Voz › Responder com voz, off by default): the agent's answers,
-// questions and refusals are read aloud right away, by Kokoro on this PC when it is chosen and
-// downloaded, otherwise by a natural xAI voice (POST /v1/tts, the person's own xAI key). Never
+// spoken by the selected local engine or one explicitly selected online provider. Never
 // the Windows voice. Audio is played from memory and never written to disk; the text is never
 // logged. A new reply, a dictation or a new request cuts it short.
 
@@ -10,6 +9,11 @@ import { Command, Stdio } from @process
 import { AtomicBool, AtomicU32, AtomicU64, Ordering } from @atomic
 import { Arc, Mutex } from @sync
 const CREATE_NO_WINDOW: u32 = 0x0800_0000
+func Option<String> voice_key() {
+    if !crate::roster::voice_enabled("grok") { return None }
+    return crate::providers::xai_key()
+}
+
 const TTS_URL: &str = "https://api.x.ai/v1/tts"
 const VOICES_URL: &str = "https://api.x.ai/v1/tts/voices"
 /// Built-in voices, used until the live list arrives.
@@ -80,7 +84,8 @@ static ENABLED: AtomicBool = AtomicBool::new(false)
 static VOICE: Mutex<String> = Mutex::new(String::new())
 /// Each utterance gets a number; a newer one (or stop) makes an older one stay quiet.
 static GENERATION: AtomicU64 = AtomicU64::new(0)
-static LOCAL_KOKORO: AtomicBool = AtomicBool::new(false)
+static ENGINE: AtomicU32 = AtomicU32::new(0)
+const ENGINES:&[&str] = &["xai","kokoro","piper","elevenlabs","cartesia"]
 /// Replies being made or played: whoever listens waits for them to end.
 static SPEAKING: AtomicU32 = AtomicU32::new(0)
 
@@ -114,17 +119,17 @@ func std::path::PathBuf path() {
     return crate::tray::data_dir().join("speech.json")
 }
 
-func (bool, String, bool) load() {
+func (bool, String, i32) load() {
     json: serde_json::Value = std::fs::read_to_string(path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
     voice = json["voice"].as_str().filter(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
     speaker = json["kokoro_voice"].as_str().unwrap_or("pf_dora")
     crate::kokoro::choose(crate::kokoro::VOICES.iter().position(|v| *v == speaker).unwrap_or(0))
-    local = json["backend"].as_str() == Some("kokoro")
+    local = ENGINES.iter().position(|id| Some(*id)==json["backend"].as_str()).unwrap_or(0) as i32
     return (json["speak"].as_bool().unwrap_or(false), voice.unwrap_or("eve").to_owned(), local)
 }
 
-func void save(speak: bool, voice: &str, local: bool) {
-    backend = if local { "kokoro" } else { "xai" }
+func void save(speak: bool, voice: &str, engine: i32) {
+    backend = ENGINES[engine as usize]
     text = serde_json::json!({ "speak": speak, "voice": voice, "backend": backend, "kokoro_voice": crate::kokoro::voice_id() }).to_string()
     let _ = std::fs::create_dir_all(crate::tray::data_dir())
     let _ = std::fs::write(path(), text + "\n")
@@ -178,6 +183,57 @@ pub func void stop() {
     stop_audio();
 }
 
+pub func bool valid_voice_id(id:&str) {
+    return !id.is_empty() && id.len()<=96 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c==b'_' || c==b'-')
+}
+
+pub func String studio_voice(host:&str) {
+    default = match host {
+        "api.elevenlabs.io"=>"JBFqnCBsd6RMkjVDRZzb",
+        "api.cartesia.ai"=>"db6b0ed5-d5d3-463d-ae85-518a07d3c2b4",
+        _=>return String::new(),
+    }
+    return crate::providers::cred_read(&format!("{host}.speaker")).filter(|s|valid_voice_id(s)).unwrap_or_else(||default.into())
+}
+
+func Result<Vec<u8>,String> studio(engine:u32,text:&str) {
+    if engine==2 {return crate::piper::synthesize(text)}
+    let (host,id) = match engine {
+        3=>("api.elevenlabs.io","elevenlabs"),
+        4=>("api.cartesia.ai","cartesia"),
+        _=>return Err("Escolha uma voz disponível.".into()),
+    }
+    if !crate::roster::voice_enabled(id) {return Err("Adicione e ative esta voz em Provedores › Voz.".into())}
+    key = crate::providers::cred_read(host).ok_or("Salve a chave em Provedores › Voz.")?
+    voice = studio_voice(host)
+    mut request = if engine==3 {
+        url = format!("https://api.elevenlabs.io/v1/text-to-speech/{voice}?output_format=pcm_24000")
+        body = serde_json::json!({"text":text,"model_id":"eleven_multilingual_v2"})
+        crate::web::post_json(&url,&[format!("xi-api-key: {key}")],body.to_string(),25)
+    } else {
+        lang = crate::i18n::LANGS.get(crate::i18n::current()).map(|l|l.3).unwrap_or("pt-BR").split('-').next().unwrap_or("pt")
+        payload = serde_json::json!({"model_id":"sonic-3.6","transcript":text,"voice":voice,"language":lang,"output_format":{"container":"wav","encoding":"pcm_s16le","sample_rate":24000}})
+        crate::web::post_json("https://api.cartesia.ai/tts/bytes",&[format!("Authorization: Bearer {key}"),"Cartesia-Version: 2026-08-14".to_owned()],payload.to_string(),25)
+    }
+    request.redirects(0)
+    reply = request.send()
+    status = reply.status()
+    if status!=200 {return Err(format!("Voz indisponível (HTTP {status}). Confira chave, voz e plano."))}
+    mut data = reply.into_bytes()
+    if engine==4 && fix_wav(&mut data) {return Ok(data)}
+    if engine==3 && data.len()>256 && data.len()%2==0 && data.len()<12000000 && !data.starts_with(b"{") {
+        pcm: Vec<f32> = data.chunks_exact(2).map(|v| i16::from_le_bytes([v[0],v[1]]) as f32 / 32768.0).collect()
+        return Ok(crate::kokoro::wav(&pcm))
+    }
+    return Err("Áudio inválido.".into())
+}
+
+func Result<Vec<u8>,String> selected_voice(engine:u32,voice:&str,text:&str) {
+    if engine!=0 {return studio(engine,text)}
+    key = voice_key().ok_or("Ative a xAI em Provedores › Voz e salve a chave.")?
+    return synthesize(&key,voice,text)
+}
+
 func void say(text: &str, voice: String, on_error: Option<Arc<Mutex<Option<String>>>>) {
     text: String = text.split_whitespace().collect::<Vec<_>>().join(" ")
     if text.is_empty() {
@@ -190,6 +246,7 @@ func void say(text: &str, voice: String, on_error: Option<Arc<Mutex<Option<Strin
     }
     generation = GENERATION.load(Ordering::SeqCst)
     SPEAKING.fetch_add(1, Ordering::SeqCst)
+    engine = ENGINE.load(Ordering::SeqCst)
     spawned = std::thread::Builder::new().name("moonfall-speech".into()).spawn(move || {
         struct Done;
         impl Drop for Done {
@@ -198,13 +255,7 @@ func void say(text: &str, voice: String, on_error: Option<Arc<Mutex<Option<Strin
             }
         }
         _done = Done
-        let Some(key) = crate::providers::xai_key() else {
-            if let Some(slot) = on_error {
-                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some("Para ouvir as respostas, salve sua chave da xAI em Provedores.".into())
-            }
-            return
-        }
-        match synthesize(&key, &voice, &text) {
+        match selected_voice(engine,&voice,&text) {
             Ok(audio) => {
                 if GENERATION.load(Ordering::SeqCst) == generation {
                     play_wav(&audio);
@@ -224,7 +275,7 @@ func void say(text: &str, voice: String, on_error: Option<Arc<Mutex<Option<Strin
 
 /// Whether the local voice reads this reply: chosen, downloaded, and in a language it reads.
 func bool local_ready() {
-    return LOCAL_KOKORO.load(Ordering::SeqCst) && crate::local_ai::is_kokoro_ready() && crate::kokoro::speaks_language()
+    return ENGINE.load(Ordering::SeqCst)==1 && crate::local_ai::is_kokoro_ready() && crate::kokoro::speaks_language()
 }
 
 /// Kokoro on this PC: each sentence plays as soon as it is made while the next one is made.
@@ -277,7 +328,7 @@ func void say_local(text: &str, on_error: Option<Arc<Mutex<Option<String>>>>, al
                 Err(message) => {
                     if !spoke {
                         drop(tx)
-                        if allow_cloud && on_error.is_none() && crate::providers::xai_key().is_some() {
+                        if allow_cloud && on_error.is_none() && voice_key().is_some() {
                             voice = VOICE.lock().map(|v| v.clone()).unwrap_or_default()
                             say(&text, voice, on_error);
                         } else if let Some(slot) = on_error {
@@ -304,6 +355,7 @@ func void warm_local() {
 
 /// App launches do not send app names to a cloud voice or use a cloud fallback.
 pub func void speak_launch(text: &str) {
+    if ENABLED.load(Ordering::SeqCst) && ENGINE.load(Ordering::SeqCst)==2 { say(text,String::new(),None); return }
     if ENABLED.load(Ordering::SeqCst) && local_ready() {
         say_local(text, None, false)
     }
@@ -314,7 +366,7 @@ pub func void speak(text: &str) {
     let said = text.trim_start_matches(['✎', '↗', '↓', '↑', '■', ' '])
     if ENABLED.load(Ordering::SeqCst) {
         if local_ready() {
-            say_local(said, None, true)
+            say_local(said, None, false)
             return
         }
         voice = VOICE.lock().map(|v| v.clone()).unwrap_or_default()
@@ -331,7 +383,8 @@ pub func void acknowledge(text: &str) {
     }
     local = local_ready()
     voice = VOICE.lock().map(|v| v.clone()).unwrap_or_default()
-    key = format!("{local}|{voice}|{}|{text}", crate::kokoro::voice_id())
+    engine = ENGINE.load(Ordering::SeqCst)
+    key = format!("{engine}|{local}|{voice}|{}|{text}", crate::kokoro::voice_id())
     stop()
     generation = GENERATION.load(Ordering::SeqCst)
     cached = CACHE.lock().ok().and_then(|c| c.as_ref().filter(|(k, _)| *k == key).map(|(_, a)| a.clone()))
@@ -353,7 +406,7 @@ pub func void acknowledge(text: &str) {
                         crate::kokoro::chunks(&text).iter().map(|ids| crate::kokoro::synthesize(ids).ok()).collect::<Option<Vec<_>>>().map(|v| v.concat())
                     samples.map(|s| crate::kokoro::wav(&s))
                 } else {
-                    crate::providers::xai_key().and_then(|k| synthesize(&k, &voice, &text).ok())
+                    selected_voice(engine,&voice,&text).ok()
                 }
                 let Some(made) = made else { return }
                 let made = Arc::new(made)
@@ -379,6 +432,7 @@ func String label(voice: &str) {
 
 #[derive(Default)]
 pub struct SpeechHost {
+    piper: crate::piper::Panel,
     initialized: bool,
     speak: i32,
     backend: i32,
@@ -403,14 +457,15 @@ impl SpeechHost {
     }
 
     pub func void tick(&mut self, b: &mut SignalBridge<'_>) {
+        self.piper.tick(b)
         if !self.initialized {
             self.initialized = true
             let (speak, voice, local) = load()
             ENABLED.store(speak, Ordering::SeqCst)
-            LOCAL_KOKORO.store(local, Ordering::SeqCst)
+            ENGINE.store(local as u32, Ordering::SeqCst)
             *VOICE.lock().unwrap_or_else(|e| e.into_inner()) = voice.clone()
             self.speak = i32::from(speak)
-            self.backend = i32::from(local)
+            self.backend = local
             self.voices = DEFAULT_VOICES.iter().map(|v| (*v).to_owned()).collect()
             if !self.voices.contains(&voice) {
                 self.voices.insert(0, voice.clone());
@@ -421,7 +476,7 @@ impl SpeechHost {
             b.set_i32("kokoroVoice", crate::kokoro::selected() as i32)
             b.set("ttsVoice", label(&self.voice))
             self.publish(b)
-            if speak && local {
+            if speak && local==1 {
                 warm_local();
             }
         }
@@ -435,20 +490,20 @@ impl SpeechHost {
             } else if self.backend == 1 {
                 warm_local();
             }
-            save(speak == 1, &self.voice, self.backend == 1);
+            save(speak == 1, &self.voice, self.backend);
         }
 
-        backend = b.get_i32("ttsBackend")
+        backend = b.get_i32("ttsBackend").clamp(0,4)
         if backend != self.backend {
             self.error = None
             b.set("ttsNote", "")
             self.backend = backend
-            LOCAL_KOKORO.store(backend == 1, Ordering::SeqCst)
+            ENGINE.store(backend as u32, Ordering::SeqCst)
             stop()
             if backend == 1 && self.speak == 1 {
                 warm_local();
             }
-            save(self.speak == 1, &self.voice, backend == 1);
+            save(self.speak == 1, &self.voice, backend);
         }
 
         speaker = b.get_i32("kokoroVoice")
@@ -457,7 +512,7 @@ impl SpeechHost {
             self.error = None
             b.set("ttsNote", "")
             crate::kokoro::choose(speaker as usize)
-            save(self.speak == 1, &self.voice, self.backend == 1);
+            save(self.speak == 1, &self.voice, self.backend);
         }
 
         // The live voice list, once per run, when the voice settings are on screen.
@@ -466,7 +521,7 @@ impl SpeechHost {
             slot = Arc::new(Mutex::new(None))
             out = slot.clone()
             let _ = std::thread::Builder::new().name("moonfall-voices".into()).spawn(move || {
-                let Some(key) = crate::providers::xai_key() else { return }
+                let Some(key) = voice_key() else { return }
                 reply = crate::web::get(VOICES_URL, &[format!("Authorization: Bearer {key}")], 12).send()
                 voices = reply.ok().then(|| reply.bytes()).and_then(|body| {
                     json: serde_json::Value = serde_json::from_slice(body).ok()?
@@ -508,7 +563,7 @@ impl SpeechHost {
                 self.voice = v
                 *VOICE.lock().unwrap_or_else(|e| e.into_inner()) = self.voice.clone()
                 b.set("ttsVoice", label(&self.voice))
-                save(self.speak == 1, &self.voice, self.backend == 1)
+                save(self.speak == 1, &self.voice, self.backend)
                 self.publish(b);
             }
         }
@@ -523,7 +578,7 @@ impl SpeechHost {
                 self.voice = v.clone()
                 *VOICE.lock().unwrap_or_else(|e| e.into_inner()) = self.voice.clone()
                 b.set("ttsVoice", label(&self.voice))
-                save(self.speak == 1, &self.voice, self.backend == 1);
+                save(self.speak == 1, &self.voice, self.backend);
             }
         }
 
@@ -544,6 +599,10 @@ impl SpeechHost {
                 }
                 return
             }
+            if self.backend>=2 {
+                say("Oi! Eu sou a Luna. Como posso ajudar você hoje?",String::new(),Some(slot))
+                return
+            }
             sample = crate::i18n::tr(format!("Oi! Eu sou a voz {} do MoonFall. É assim que vou te responder.", label(&self.voice)))
             say(&sample, self.voice.clone(), Some(slot));
         }
@@ -558,6 +617,13 @@ impl SpeechHost {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    func void voice_ids_cannot_change_the_request_path() {
+        assert!(super::valid_voice_id("db6b0ed5-d5d3-463d-ae85-518a07d3c2b4"))
+        assert!(!super::valid_voice_id("../v1?test"))
+        assert!(!super::valid_voice_id(""))
+    }
+
     #[test]
     func void labels_and_config_escaping() {
         assert_eq!(super::label("eve"), "Eve")

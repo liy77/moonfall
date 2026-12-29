@@ -1,0 +1,166 @@
+// Brazilian Portuguese Piper voice. Use MoonFall's PT-BR pronunciation
+// rules and ONNX runtime, without running a downloaded program.
+import {Session} from ort::session
+import {Tensor} from ort::value
+import {Mutex, OnceLock, Arc} from @sync
+import {AtomicBool, AtomicU64, Ordering} from @atomic
+import {SignalBridge} from @uikit
+import {Path, PathBuf} from @path
+
+const BASE:&str = "https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx"
+const NET:&str = "75e913eb463db0b6ac7ddf68d3e4c9ac19ace36dc3b710a81039b448352b8ffc"
+const CONFIG:&str = "6b6801319e5a70aa4d75c63343515f55d1cd671ecd1ac511586bc16216812261"
+
+func PathBuf directory() {return crate::tray::data_dir().join("piper-faber")}
+
+func bool installed() {
+    p = directory()
+    return p.join("faber.onnx").is_file() && p.join("faber.onnx.json").is_file()
+}
+
+func bool verified(p:&Path,expected:&str) {
+    let Ok(data) = std::fs::read(p) else {return false}
+    let Some(hash) = crate::providers::sha256(&data) else {return false}
+    hex:String = hash.iter().map(|n|format!("{n:02x}")).collect()
+    return hex==expected
+}
+
+func Result<(),String> download(cancel:&AtomicBool,progress:&AtomicU64) {
+    p = directory()
+    std::fs::create_dir_all(&p).map_err(|_|"Não foi possível criar a pasta do Piper.")?
+    for (suffix,expected) in [(".json",CONFIG),("",NET)] {
+        target = p.join(format!("faber.onnx{suffix}"))
+        if verified(&target,expected) {continue}
+        tmp = p.join("faber.part")
+        ok = crate::web::download(&format!("{BASE}{suffix}"),&tmp,cancel,|n|progress.store(n,Ordering::Relaxed))
+        if !ok || cancel.load(Ordering::Relaxed) || !verified(&tmp,expected) {
+            let _ = std::fs::remove_file(&tmp)
+            return Err("Download interrompido ou dados inválidos.".into())
+        }
+        std::fs::rename(&tmp,&target).map_err(|_|"Não foi possível instalar a voz.")?
+    }
+    return Ok(())
+}
+
+struct Faber {
+    network: Session,
+    alphabet: serde_json::Value,
+}
+static MODEL:OnceLock<Mutex<Option<Faber>>> = OnceLock::new()
+
+func Result<Faber,String> load(p:&Path) {
+    config = p.join("faber.onnx.json")
+    file = p.join("faber.onnx")
+    if !verified(&config,CONFIG) || !verified(&file,NET) {return Err("Baixe a voz do Piper em Ajustes › Voz.".into())}
+    text = std::fs::read_to_string(config).map_err(|_|"Configuração do Piper ausente.")?
+    cfg:serde_json::Value = serde_json::from_str(&text).map_err(|_|"Configuração do Piper inválida.")?
+    network = crate::asr::session_for(&file,3)?
+    return Ok(Faber { network,alphabet:cfg["phoneme_id_map"].clone() })
+}
+
+func Vec<i64> symbols(ipa:&str,map:&serde_json::Value) {
+    mut out = vec![1i64]
+    for c in ipa.chars() {
+        if let Some(row) = map.get(c.to_string()).and_then(|v|v.as_array()) {
+            out.extend(row.iter().filter_map(|v|v.as_i64()))
+            out.push(0)
+        }
+    }
+    out.push(2)
+    return out
+}
+
+func Result<Vec<u8>,String> render(m:&mut Faber,text:&str) {
+    err = |e:ort::Error|e.to_string()
+    mut samples = Vec::new()
+    ipa = crate::kokoro::phonemize(text)
+    for phrase in ipa.split_inclusive(['.','!','?',':',';']) {
+        ids = symbols(phrase.trim(),&m.alphabet)
+        if ids.len()<4 {continue}
+        n = ids.len()
+        tokens = Tensor::from_array(([1usize,n],ids)).map_err(err)?
+        sizes = Tensor::from_array(([1usize],vec![n as i64])).map_err(err)?
+        scales = Tensor::from_array(([3usize],vec![0.5f32,1.0,0.333])).map_err(err)?
+        output = m.network.run(ort::inputs!["input"=>tokens,"input_lengths"=>sizes,"scales"=>scales]).map_err(err)?
+        let (_,pcm) = output[0].try_extract_tensor::<f32>().map_err(err)?
+        samples.extend_from_slice(pcm)
+        if samples.len()>2_646_000 {break}
+    }
+    if samples.is_empty() {return Err("O Piper não reconheceu este texto.".into())}
+    mut bytes = crate::kokoro::wav(&samples)
+    bytes[24..28].copy_from_slice(&22050u32.to_le_bytes())
+    bytes[28..32].copy_from_slice(&44100u32.to_le_bytes())
+    return Ok(bytes)
+}
+
+pub func Result<Vec<u8>,String> synthesize(text:&str) {
+    mut slot = MODEL.get_or_init(||Mutex::new(None)).lock().map_err(|_|"Piper indisponível.")?
+    if slot.is_none() { *slot=Some(load(&directory())?); }
+    return render(slot.as_mut().ok_or("Piper indisponível.")?,text)
+}
+
+#[derive(Default)]
+pub struct Panel {
+    loaded:bool,
+    receiver:Option<std::sync::mpsc::Receiver<Result<(),String>>>,
+    cancel:Arc<AtomicBool>,
+    progress:Arc<AtomicU64>,
+}
+
+impl Panel {
+    pub func void tick(&mut self,b:&mut SignalBridge<'_>) {
+        if !self.loaded {
+            self.loaded=true
+            b.set_i32("piperReady",i32::from(installed()))
+        }
+        action=b.get_i32("piperAction")
+        if action!=0 {
+            b.set_i32("piperAction",0)
+            if action==1 && self.receiver.is_none() {
+                let (tx,rx)=std::sync::mpsc::channel()
+                self.receiver=Some(rx)
+                self.cancel.store(false,Ordering::Relaxed)
+                self.progress.store(0,Ordering::Relaxed)
+                cancel=self.cancel.clone()
+                progress=self.progress.clone()
+                b.set_i32("piperBusy",1)
+                b.set("piperStatus","Baixando e verificando a voz…")
+                std::thread::spawn(move || {let _ = tx.send(download(&cancel,&progress));});
+            } else if action==2 {
+                self.cancel.store(true,Ordering::Relaxed)
+            }
+        }
+        if let Some(rx)=&self.receiver {
+            match rx.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    b.set_i32("piperProgress",(self.progress.load(Ordering::Relaxed)/632220).min(99) as i32)
+                    b.keep_animating()
+                }
+                result => {
+                    self.receiver=None
+                    b.set_i32("piperBusy",0)
+                    b.set_i32("piperReady",i32::from(installed()))
+                    b.set("piperStatus",match result { Ok(Ok(()))=>"Voz instalada.".to_owned(),Ok(Err(e))=>e,_=>"Download interrompido.".to_owned() })
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    func void padding_only_for_mapped_sounds() {
+        map = serde_json::json!({"a":[10],"b":[11]})
+        assert_eq!(super::symbols("a?b",&map),vec![1,10,0,11,0,2])
+    }
+    #[test]
+    #[ignore]
+    func void portuguese_sample() {
+        p=std::path::PathBuf::from(std::env::var("MOONFALL_TEST_PIPER").unwrap())
+        mut m=super::load(&p).unwrap()
+        wav=super::render(&mut m,"Olá! Eu sou a Luna. Como posso ajudar você hoje?").unwrap()
+        assert!(wav.len()>24000 && wav.starts_with(b"RIFF"))
+        std::fs::write(p.join("Piper-Faber.wav"),wav).unwrap()
+    }
+}
