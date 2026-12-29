@@ -20,7 +20,7 @@ UI = Path(__file__).resolve().parents[1] / "ui"
 TITLE = f"MoonFall scroll test {os.getpid()}"
 
 
-VIEWS = {"voice": (1, 5), "providers": (4, 2), "models": (5, 4), "chat": (15, 8),
+VIEWS = {"text": (0, 2), "voice": (1, 5), "providers": (4, 2), "models": (5, 4), "chat": (15, 8),
          "compact": (15, 8), "picker": (15, 2)}
 
 
@@ -36,6 +36,18 @@ def view(tab, name="chat"):
         if source.count(before) != 1:
             raise RuntimeError(f"Unexpected screen declaration {before}")
         source = source.replace(before, after)
+    if tab == 0 and name == "text":
+        values = {"provGroup": 1, "tCount": 14}
+        for i in range(1, 15):
+            values.update({f"tY{i}": 8 + (i-1)*46, f"tN{i}": f"Provedor {i}",
+                           f"tI{i}": "assets/providers/openai.png", f"tK{i}": i % 2,
+                           f"tR{i}": "Principal" if i == 1 else "", f"tP{i}": int(i == 1),
+                           f"tS{i}": "Pronto" if i % 2 else "Falta a chave"})
+        for key, value in values.items():
+            source, n = re.subn(rf"(?m)^  mut {key} = signal\(.*\)$",
+                                f"  mut {key} = signal({json.dumps(value)})", source)
+            if n != 1:
+                raise RuntimeError(f"Missing provider signal {key}")
     if tab == 15:
         # Use all available turns with fixed geometry. No live conversation
         # or provider is needed to exercise the bottom-anchored scroll area.

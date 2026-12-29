@@ -1188,6 +1188,17 @@ int main(void) {
         luna_chats_load();
         voice = [[Voice alloc] init];
         presenter = [[Presenter alloc] init];
+        // Suspend only the avatar timer. Voice, replies and the island still receive events.
+        for (NSNotificationName name in @[UIApplicationWillResignActiveNotification,
+                                          UIApplicationDidBecomeActiveNotification,
+                                          UIAccessibilityReduceMotionStatusDidChangeNotification]) {
+            [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
+                                                        usingBlock:^(NSNotification *note) {
+                BOOL visible = ![note.name isEqualToString:UIApplicationWillResignActiveNotification] &&
+                               UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+                post(LUNA_FACE_MOTION, !visible ? @"background" : UIAccessibilityIsReduceMotionEnabled() ? @"off" : @"on");
+            }];
+        }
         UNUserNotificationCenter.currentNotificationCenter.delegate = presenter;
         /* From a shortcut, the Action button or a tap on the back of the phone. */
         [NSNotificationCenter.defaultCenter addObserverForName:@"MocidaOpenURL" object:nil queue:nil

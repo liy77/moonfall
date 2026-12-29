@@ -1,0 +1,182 @@
+// Firefox owns content, JavaScript, navigation, downloads and site isolation.
+// Only host a Mozilla window created by our launcher, never an existing session.
+#[cfg(windows)]
+mod win {
+    import {PathBuf} from @path
+    import {Instant} from @time
+    #[repr(C)]
+    #[derive(Default)]
+    struct Rect { l: i32, t: i32, r: i32, b: i32 }
+    #[repr(C)]
+    struct Process {
+        size: u32, usage: u32, id: u32, heap: usize, module: u32,
+        threads: u32, parent: u32, priority: i32, flags: u32, exe: [u16; 260],
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> isize;
+        fn Process32FirstW(h: isize, p: *mut Process) -> i32;
+        fn Process32NextW(h: isize, p: *mut Process) -> i32;
+        fn CloseHandle(h: isize) -> i32;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(cb: unsafe extern "system" fn(isize, isize) -> i32, arg: isize) -> i32;
+        fn GetClassNameW(w: isize, buf: *mut u16, len: i32) -> i32;
+        fn GetWindowThreadProcessId(w: isize, pid: *mut u32) -> u32;
+        fn GetWindowLongW(w: isize, index: i32) -> i32;
+        fn SetWindowLongW(w: isize, index: i32, value: i32) -> i32;
+        fn GetParent(w: isize) -> isize;
+        fn SetParent(w: isize, parent: isize) -> isize;
+        fn GetClientRect(w: isize, bounds: *mut Rect) -> i32;
+        fn GetDpiForWindow(w: isize) -> u32;
+        fn SetWindowPos(w: isize, after: isize, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32;
+        fn PostMessageW(w: isize, message: u32, wp: usize, lp: isize) -> i32;
+    }
+
+    struct Find { ids: Vec<u32>, window: isize, owner: u32 }
+    extern "system" fn visit(hwnd: isize, arg: isize) -> i32 {
+        unsafe {
+            let lookup = &mut *(arg as *mut Find);
+            let mut id = 0;
+            GetWindowThreadProcessId(hwnd, &mut id);
+            if !lookup.ids.contains(&id) { return 1 }
+            let mut name = [0u16;64];
+            let len = GetClassNameW(hwnd, name.as_mut_ptr(),64);
+            if len > 0 && String::from_utf16_lossy(&name[..len as usize]) == "MozillaWindowClass" && GetWindowLongW(hwnd,-16) & 0x10000000 != 0 {
+                lookup.window = hwnd;
+                lookup.owner = id;
+                return 0
+            }
+        }
+        return 1
+    }
+
+    func Find find(launcher: u32) {
+        mut lookup = Find { ids: vec![launcher], window: 0, owner: 0 }
+        unsafe {
+            handle = CreateToolhelp32Snapshot(2,0)
+            if handle != -1 {
+                mut entry: Process = std::mem::zeroed()
+                entry.size = std::mem::size_of::<Process>() as u32
+                mut more = Process32FirstW(handle,&mut entry)
+                while more != 0 {
+                    if entry.parent == launcher { lookup.ids.push(entry.id); }
+                    more = Process32NextW(handle,&mut entry)
+                }
+                CloseHandle(handle);
+            }
+            EnumWindows(visit, &mut lookup as *mut Find as isize);
+        }
+        return lookup
+    }
+
+    pub struct Browser {
+        launcher: u32,
+        started: Instant,
+        check: Option<Instant>,
+        owner: u32,
+        window: isize,
+        rect: (i32,i32,i32,i32),
+    }
+
+    func Option<PathBuf> firefox() {
+        mut paths = Vec::new()
+        for root in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+            if let Some(folder) = std::env::var_os(root) {
+                paths.push(PathBuf::from(folder).join("Mozilla Firefox/firefox.exe"))
+            }
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() { paths.push(dir.join("gecko/core/firefox.exe")); }
+        }
+        return paths.into_iter().find(|p| p.is_file())
+    }
+
+    impl Browser {
+        pub func Result<Self,String> start(url: &str) {
+            path = firefox().ok_or("Instale o Firefox ou use o Leitor para páginas simples.")?
+            profile = crate::platform::data_dir().join("web-profile")
+            std::fs::create_dir_all(&profile).map_err(|_| "Não consegui preparar o perfil da Luna.")?
+            settings = profile.join("user.js")
+            if !settings.exists() {
+                std::fs::write(settings, "user_pref(\"browser.shell.checkDefaultBrowser\", false);\nuser_pref(\"browser.aboutwelcome.enabled\", false);\nuser_pref(\"browser.startup.homepage_override.mstone\", \"ignore\");\nuser_pref(\"browser.startup.page\", 0);\n").map_err(|_| "Erro ao preparar o Firefox.")?
+            }
+            child = std::process::Command::new(path).args(["-no-remote","-new-instance","-profile"]).arg(profile).arg("-new-window").arg(url).spawn().map_err(|_| "Falha ao iniciar o Firefox.")?
+            return Ok(Self { launcher: child.id(), started: Instant::now(), check: None, owner: 0, window: 0, rect: (0,0,0,0) })
+        }
+
+        func bool ours(&self) {
+            mut id = 0
+            unsafe { GetWindowThreadProcessId(self.window,&mut id); }
+            return self.window != 0 && id == self.owner && id != 0
+        }
+
+        pub func Result<bool,String> tick(&mut self, shift: i32) {
+            parent = crate::tray::main_window()
+            if parent == 0 { return Err("Janela principal indisponível.".into()) }
+            if self.window == 0 {
+                if self.started.elapsed().as_secs() >= 22 { return Err("O Firefox não abriu a tempo. Tente novamente.".into()) }
+                if self.check.is_some_and(|at| at.elapsed().as_millis() < 120) { return Ok(false) }
+                self.check = Some(Instant::now())
+                found = find(self.launcher)
+                if found.window == 0 { return Ok(false) }
+                self.window = found.window
+                self.owner = found.owner
+                unsafe {
+                    style = GetWindowLongW(self.window,-16)
+                    SetWindowLongW(self.window,-16,(style & !(0x80cf0000u32 as i32)) | 0x40000000);
+                    SetParent(self.window,parent);
+                    if GetParent(self.window) != parent {
+                        SetWindowLongW(self.window,-16,style);
+                        return Err("O Windows recusou a integração da janela.".into())
+                    }
+                }
+            }
+            if !self.ours() { return Err("Navegador fechado.".into()) }
+            unsafe {
+                mut r = Rect::default()
+                GetClientRect(parent,&mut r);
+                dpi = GetDpiForWindow(parent).max(96) as i32
+                left = (242 - 2*shift)*dpi/96
+                top = 100*dpi/96
+                rect = (left,top,(r.r-left-4).max(1),(r.b-top-4).max(1))
+                if self.rect != rect {
+                    SetWindowPos(self.window,0,left,top,rect.2,rect.3,0x0060);
+                    self.rect = rect
+                }
+            }
+            return Ok(true)
+        }
+    }
+
+    impl Drop for Browser {
+        func void drop(&mut self) {
+            if self.ours() { unsafe { PostMessageW(self.window,0x10,0,0); } }
+            else if self.window == 0 {
+                launcher = self.launcher
+                started = self.started
+                std::thread::spawn(move || {
+                    while started.elapsed().as_secs() < 24 {
+                        found = find(launcher)
+                        if found.window != 0 { unsafe { PostMessageW(found.window,0x10,0,0); } break }
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                    }
+                });
+            }
+        }
+    }
+}
+#[cfg(windows)]
+pub use win::Browser;
+
+#[cfg(not(windows))]
+pub struct Browser;
+#[cfg(not(windows))]
+impl Browser {
+    pub func Result<Self,String> start(url: &str) {
+        if crate::platform::open_default(url) { return Err("Página aberta no navegador do sistema.".into()) }
+        return Err("Não consegui abrir a página.".into())
+    }
+    pub func Result<bool,String> tick(&mut self, _shift:i32) { return Ok(false) }
+}

@@ -70,6 +70,7 @@ const TAG_SKILL_OFF: int = 85
 const TAG_COMPACT: int = 86
 const TAG_SELECT: int = 87
 const TAG_SEND_PHOTOS: int = 88
+const TAG_PLAN: int = 89
 const TAG_OPTION: int = 90 // up to 98
 const TAG_LINE: int = 100 // the lines of luna_line
 const TAG_CHAT: int = 1000
@@ -447,6 +448,22 @@ func int draw_offer(list: int, top: int, x: int, w: int) {
 }
 
 // The list is as tall as the screen: above and under are what the bars cover of it.
+func str suggested_plan() {
+    // A pending question already has a flow for completing the event.
+    if luna_held(CARRY) != "" || WAITING || STAGE != NO_STAGE { return "" }
+    count = luna_turns()
+    if count < 2 || luna_turn_role(count - 1) != 1 || luna_turn_role(count - 2) != 0 { return "" }
+    if luna_turn_steps(count - 1) != 0 || luna_held(TYPED) != "" { return "" }
+    text = luna_turn_text(count - 2)
+    if text.byte_len() > 400 { return "" }
+    cleaned = tidy(&text)
+    simple = plain(&cleaned)
+    if has(&simple, "agende|agendar|marque|marca|schedule|cancelar|cancelei|nao|not|dont") { return "" }
+    if !has(&simple, "jantar|almoco|reuniao|restaurante|consulta|aniversario|dentista|encontro|meeting|lunch|dinner|appointment") { return "" }
+    if has(&simple, "hoje|amanha|dia|segunda|terca|quarta|quinta|sexta|sabado|domingo|today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday") { return text }
+    return ""
+}
+
 func void draw_messages(list: int, h: int, above: int, under: int, x: int, w: int) {
     count = luna_turns()
     asking = busy()
@@ -493,6 +510,10 @@ func void draw_messages(list: int, h: int, above: int, under: int, x: int, w: in
         icon_button(list, "square.and.arrow.up", t("Compartilhar", "Share"), muted(), TAG_SHARE, x + 76, y - 4)
         if configured() { icon_button(list, "arrow.clockwise", t("Responder de novo", "Answer again"), muted(), TAG_RETRY, x + 120, y - 4) }
         y += 44
+        if suggested_plan() != "" {
+            y = paragraph(list, t("Quer anotar na agenda?", "Add this to your calendar?"), 15, 1, ink(), WRAP, x, y, w)
+            y = text_button(list, t("Revisar evento", "Review event"), "calendar.badge.plus", TAG_PLAN, x, y + 8)
+        }
     }
     y += 12 + under
     UINativeApp_Document(list, if y > h { y } else { h })
@@ -547,7 +568,12 @@ func void draw_chat() {
     COMPOSER_WIDTH = column + 2
     skill = skill_now()
     chip = if skill >= 0 && h >= 300 { 40 } else { 0 }
-    room = h - head - 132 - chip
+    goal = luna_chat_text("goal")
+    space = if goal != "" && h >= 260 { 46 } else { 0 }
+    mut matches = 0
+    while matches < 4 && suggestion(luna_held(TYPED), matches) >= 0 && h - head - 140 > matches * 44 { matches += 1 }
+    options = if matches > 0 { matches * 44 + 12 } else { space }
+    room = h - head - 132 - chip - options
     most = if room > 150 { 150 } else if room > 44 { room } else { 44 }
     under = UINativeApp_Add(RECTANGLE, WINDOW, "")
     card = glass(28, 0, 0, 1, 1)
@@ -579,11 +605,30 @@ func void draw_chat() {
         UINativeApp_Place(back, ox + left + 4, top + 10, long + 64, 32)
         area(WINDOW, t("Desligar a habilidade ", "Turn off the skill ") + skill_label(skill), TAG_SKILL_OFF, 16, ox + left + 4, top + 4, long + 64, 40)
     }
+    GOAL_CLOCK = 0 - 1
+    if matches > 0 {
+        command_menu(ox + left, top - options, column, matches)
+    } else if space > 0 {
+        y = top - 46
+        fill(WINDOW, paper(), 18, ox + left, y, column, 38)
+        fill(WINDOW, veil(), 18, ox + left, y, column, 38)
+        icon(WINDOW, "target", ink(), ox + left + 9, y + 9, 20)
+        icon(WINDOW, "arrow.down.left", ink(), ox + left + 17, y + 5, 15)
+        line(WINDOW, &goal, 14, 1, ink(), 0, ox + left + 36, y + 9, column - 242)
+        GOAL_SECOND = luna_seconds()
+        right_edge = ox + left + column
+        clock = line(WINDOW, goal_elapsed(GOAL_SECOND), 12, 0, muted(), 0, right_edge - 201, y + 11, 72)
+        paused = luna_chat_text("paused") != ""
+        if !paused { GOAL_CLOCK = clock }
+        icon_button(WINDOW, "trash", t("Excluir meta", "Delete goal"), muted(), TAG_GOAL_REMOVE, right_edge - 132, y - 3)
+        icon_button(WINDOW, if paused { "play.circle" } else { "pause.circle" }, if paused { t("Retomar", "Resume") } else { t("Pausar", "Pause") }, ink(), TAG_GOAL_TOGGLE, right_edge - 88, y - 3)
+        icon_button(WINDOW, "pencil", t("Editar meta", "Edit goal"), muted(), TAG_GOAL, right_edge - 44, y - 3)
+    }
     draw_composer(ox + left, row, column)
     // The part of the conversation that still shows closes the list.
     area(WINDOW, t("Fechar", "Close"), TAG_CLOSE_SIDE, 0, if SIDE { ox } else { 4000 }, 0, w, h)
 
-    draw_messages(list, h, head, h - top, left, column)
+    draw_messages(list, h, head, h - top + options, left, column)
     if beside { draw_chats(chats, wide) }
     draw_sheet(w, h)
     end_view(CHAT)
@@ -794,4 +839,103 @@ func void draw_photos() {
     tall = (count + across - 1) / across * (cell + 4) + 80
     UINativeApp_Document(list, if tall > h { tall } else { h })
     end_view(GRID)
+}
+
+// Each thread has its own goal. Editing the wording keeps the original start.
+const TAG_GOAL_REMOVE: int = 45
+const TAG_GOAL_TOGGLE: int = 46
+const TAG_GOAL: int = 40
+const TAG_SLASH: int = 41
+static mut GOAL_CLOCK: int = 0 - 1
+static mut GOAL_SECOND: int = 0 - 1
+
+func void set_goal(value: &str) {
+    if luna_chat_text("goal") == "" { luna_chat_set_text("goalStart", decimal(luna_seconds())) }
+    luna_chat_set_text("goal", value)
+    if value == "" {
+        luna_chat_set_text("goalStart", "")
+        luna_chat_set_text("paused", "")
+    }
+}
+
+func str goal_elapsed(now: int) {
+    start = read_number(luna_chat_text("goalStart"), now)
+    stop = read_number(luna_chat_text("paused"), now)
+    elapsed = if start > stop { 0 } else { stop - start }
+    return decimal(elapsed / 60) + "min " + two_digits(elapsed % 60) + "s"
+}
+
+func void update_clock() {
+    if GOAL_CLOCK < 0 || SCREEN != CHAT { return }
+    now = luna_seconds()
+    if now == GOAL_SECOND { return }
+    GOAL_SECOND = now
+    UINativeApp_Text(GOAL_CLOCK, goal_elapsed(now))
+}
+
+func str command_name(index: int) {
+    if index == 0 { return "/goal" }
+    if index == 1 { return "/usage" }
+    mut name = "/"
+    words = plain(tidy(skill_label(index - 2)))
+    for j in 0..word_count(&words) {
+        if j > 0 { name = name + "-" }
+        name = name + word(&words, j)
+    }
+    return name
+}
+
+func int suggestion(text: &str, rank: int) {
+    n = text.byte_len()
+    if n == 0 || text.byte_at(0) != 47 || n > 80 { return 0 - 1 }
+    mut count = 0
+    for i in 0..(skill_count() + 2) {
+        cmd = command_name(i)
+        if cmd.byte_len() < n || part(&cmd, 0, n) != text { continue }
+        if count == rank { return i }
+        count += 1
+    }
+    return 0 - 1
+}
+
+func void command_menu(at: int, y: int, w: int, count: int) {
+    fill(WINDOW, paper(), 18, at, y, w, count * 44 + 4)
+    fill(WINDOW, veil(), 18, at, y, w, count * 44 + 4)
+    for j in 0..count {
+        index = suggestion(luna_held(TYPED), j)
+        title = command_name(index)
+        top = y + 2 + j * 44
+        symbol = if index == 0 { "target" } else if index == 1 { "chart.bar" } else { skill_symbol(index - 2) }
+        icon(WINDOW, &symbol, accent(), at + 12, top + 13, 18)
+        note = if index == 0 { t("Meta da conversa", "Chat goal") } else if index == 1 { t("Limites de uso", "Usage limits") } else { skill_label(index - 2) }
+        line(WINDOW, &title, 15, 1, ink(), 0, at + 40, top + 11, w / 2 - 26)
+        line(WINDOW, &note, 13, 0, muted(), 0, at + w / 2 + 18, top + 13, w / 2 - 30)
+        area(WINDOW, &title, TAG_SLASH + j, 14, at, top, w, 44)
+    }
+}
+
+func void run_command(index: int, args: &str) {
+    luna_hold(TYPED, "")
+    UINativeApp_Text(COMPOSER, "")
+    if index == 0 && args != "" {
+        set_goal(if args == "off" || args == "encerrar" { "" } else { args })
+    } else if index == 0 || index == 1 {
+        FROM_CHAT = true
+        open_page(if index == 0 { PAGE_GOAL } else { PAGE_USAGE })
+        return
+    } else {
+        luna_chat_set_text("skill", skill_key(index - 2))
+        if args != "" { submit(args) }
+    }
+    draw()
+}
+
+func bool slash_submit(text: &str) {
+    if text.byte_len() == 0 || text.byte_at(0) != 47 { return false }
+    cmd = word(text, 0)
+    index = suggestion(&cmd, 0)
+    if index < 0 { return false }
+    args = tidy(part(text, cmd.byte_len(), text.byte_len()))
+    run_command(index, &args)
+    return true
 }

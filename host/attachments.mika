@@ -1,0 +1,102 @@
+// Only user-selected files enter the vision request. Never archive image bytes.
+import {Picture} from crate::capture
+import {Path, PathBuf} from std::path
+import {Read} from std::io
+
+pub struct Photo {
+    pub picture: Picture,
+    pub name: String,
+    pub preview: PathBuf,
+}
+impl Drop for Photo {
+    func void drop(&mut self) {
+        let _ = std::fs::remove_file(&self.preview)
+    }
+}
+
+func Result<image::DynamicImage,String> decode(bytes:&[u8], max:u32) {
+    mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|_|"Imagem desconhecida.")?
+    mut limits = image::Limits::default()
+    limits.max_image_height = Some(max)
+    limits.max_image_width = Some(max)
+    limits.max_alloc = Some(96*1024*1024)
+    reader.limits(limits);
+    mut decoder = reader.into_decoder().map_err(|_|"Use PNG, JPG, WebP ou BMP até 8192 px.")?
+    orientation = image::ImageDecoder::orientation(&mut decoder).unwrap_or(image::metadata::Orientation::NoTransforms)
+    mut img = image::DynamicImage::from_decoder(decoder).map_err(|_|"Imagem inválida ou grande demais.")?
+    img.apply_orientation(orientation);
+    return Ok(img)
+}
+
+pub func Result<Photo,String> load(paths:&str) {
+    if paths.lines().count()!=1 { return Err("Anexe uma imagem por mensagem.".into()) }
+    path = Path::new(paths.trim())
+    if !path.is_file() { return Err("Escolha um arquivo de imagem.".into()) }
+    file = std::fs::File::open(path).map_err(|_|"Não consegui abrir a imagem.")?
+    mut bytes = Vec::new()
+    file.take(16*1024*1024+1).read_to_end(&mut bytes).map_err(|_|"Erro ao ler a imagem.")?
+    if bytes.len()>16*1024*1024 { return Err("Use uma imagem de até 16 MB.".into()) }
+    mut img = decode(&bytes,8192)?
+    if img.width().max(img.height())>1280 { img = img.resize(1280,1280,image::imageops::FilterType::Triangle); }
+    mut data = Vec::new()
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data,84).encode_image(&img.to_rgb8()).map_err(|_|"Erro ao preparar a imagem.")?;
+    picture = Picture {base64:crate::capture::base64(&data),width:img.width(),height:img.height(),origin:(0,0),scale:1.0}
+    stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
+    preview = std::env::temp_dir().join(format!("luna-{}-{stamp}.png",std::process::id()))
+    name = path.file_name().unwrap_or_default().to_string_lossy().chars().take(80).collect()
+    photo = Photo {picture,name,preview}
+    mut thumb = std::fs::File::create_new(&photo.preview).map_err(|_|"Erro na prévia.")?
+    img.thumbnail(120,120).write_to(&mut thumb,image::ImageFormat::Png).map_err(|_|"Erro na prévia.")?;
+    return Ok(photo)
+}
+
+pub func String domain(url:&str) {
+    host = url.split('/').nth(2).unwrap_or("")
+    return host.strip_prefix("www.").unwrap_or(host).to_ascii_lowercase()
+}
+
+pub func String label(url:&str) {
+    host = domain(url)
+    mut labels = host.split('.').rev()
+    labels.next();
+    mut name = labels.next().unwrap_or("site")
+    if matches!(name,"com"|"org"|"co"|"gov"|"net") { name = labels.next().unwrap_or(name); }
+    return match name {
+        "github"=>"GitHub".into(), "openai"=>"OpenAI".into(), "youtube"=>"YouTube".into(),
+        "wikipedia"=>"Wikipédia".into(), "bbc"=>"BBC".into(), "g1"=>"G1".into(),
+        _=>name.chars().take(1).collect::<String>().to_uppercase()+&name.chars().skip(1).take(13).collect::<String>(),
+    }
+}
+
+// Only search-result hostnames, never a chat URL, path or query.
+pub func Option<String> favicon(url:&str) {
+    if !crate::workspace::public_link(url) { return None }
+    host = domain(url)
+    if host.len()>120 { return None }
+    folder = crate::platform::data_dir().join("site-icons")
+    std::fs::create_dir_all(&folder).ok()?;
+    path = folder.join(format!("site-{host}.png"))
+    if !path.exists() {
+        mut req = crate::web::get(&format!("https://icons.duckduckgo.com/ip3/{host}.ico"),&[],5)
+        req.redirects(0);
+        req.limit(131072);
+        response = req.send()
+        if !response.ok() { return None }
+        icon = decode(response.bytes(),512).ok()?
+        icon.thumbnail(32,32).save(&path).ok()?;
+    }
+    return Some(path.to_string_lossy().replace('\\',"/"))
+}
+
+#[test]
+func void handles_image_bounds_and_site_names() {
+    assert_eq!(label("https://www.github.com/abc"),"GitHub")
+    assert_eq!(label("https://pt.wikipedia.org/"),"Wikipédia")
+    assert_eq!(label("https://www.folha.com.br/"),"Folha")
+    assert!(load("a\nb").is_err())
+    assert!(decode(b"not a jpeg",500).is_err())
+    mut buf = std::io::Cursor::new(Vec::new())
+    image::DynamicImage::new_rgba8(48,24).write_to(&mut buf,image::ImageFormat::Bmp).unwrap();
+    assert!(decode(buf.get_ref(),32).is_err())
+    assert_eq!(decode(buf.get_ref(),64).unwrap().height(),24)
+}

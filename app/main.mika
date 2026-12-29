@@ -57,6 +57,16 @@ mod ui
 mod fastpath
 #[path = "../host/history.mika"]
 mod history
+#[path = "../host/attachments.mika"]
+mod attachments
+#[path = "../host/commands.mika"]
+mod commands
+#[path = "../host/workspace.mika"]
+mod workspace
+#[path = "../host/browser.mika"]
+mod browser
+#[path = "../host/peers.mika"]
+mod peers
 #[path = "../host/chat.mika"]
 mod chat
 #[path = "../host/i18n.mika"]
@@ -254,13 +264,15 @@ func Result<(), String> run() {
             });
         }
     }
+    // Service the native file picker and elapsed time even when the UI is idle.
+    mut poll = || false
     options = Options {
         base_dir: Some(Path::new(&dir)),
         seed: None,
         hidden: background,
         probe: false,
         on_ready: Some(&mut ready),
-        on_poll: None,
+        on_poll: Some(&mut poll),
         on_tick: Some(&mut tick),
     }
     // SAFETY: run() is invoked once, synchronously, from main().

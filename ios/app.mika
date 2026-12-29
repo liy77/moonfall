@@ -2,7 +2,7 @@
 // chose and does things on the phone. Compiled ahead of time to an arm64 object; the views
 // are Mocida's and the phone is behind host.mika. The files below are one program.
 import("host.mika")
-import { tidy, plain, word, word_count, one_of, title, decimal, two_digits, number_at } from "./words.mika"
+import { tidy, plain, has, word, word_count, one_of, title, decimal, two_digits, number_at } from "./words.mika"
 import { day_number, calendar_date, find_when, say_day, say_time, say_length, weekday, weekday_name } from "./when.mika"
 import { kind, sure, person, message, subject, object, all_day, photo_words, photo_labels, photo_month, photo_year, sum_part, by_whatsapp, is_number, choice, consent } from "./commands.mika"
 import { UNKNOWN, CALL, MESSAGE, EVENT, AGENDA, REMINDER, TIMER, PHOTOS, CAMERA, TORCH_ON, TORCH_OFF, ROUTE, OPEN, SEARCH, PLAY, TIME, DATE, BATTERY, BRIGHTNESS, SUM, STOP, HELP, GREETING, SHARE_PHOTOS } from "./commands.mika"
@@ -10,7 +10,7 @@ import { app_link } from "./links.mika"
 import { block_start, block_end, block_kind, block_text, block_language, spoken_end, speakable, name_for, part, line_count, line_at, PROSE } from "./blocks.mika"
 import { PROVIDERS, CUSTOM, provider_id, provider_at, provider_name, provider_icon, provider_base, provider_keys, provider_model, has_address, needs_key, example_address, CHATGPT, efforts, effort_id, provider_effort, wire, known_model, model_strength, model_window } from "./models.mika"
 import { tool_name, tool_at, tool_care, tool_about, tool_schema, tool_icon, tool_label, read_date, read_time, read_number, TOOLS, CHANGES, REACHES } from "./tools.mika"
-import { FIND_CONTACT, PLACE_CALL, SEND_MESSAGE, READ_CALENDAR, ADD_EVENT, READ_REMINDERS, ADD_REMINDER, SET_TIMER, SET_ALARM, FIND_PHOTOS, SEND_PHOTOS, OPEN_APP, DIRECTIONS, PLAY_MUSIC, OPEN_PAGE, READ_PAGE, FLASHLIGHT, SET_BRIGHTNESS, READ_BATTERY, COPY_TEXT, REMEMBER, CHOOSE } from "./tools.mika"
+import { FIND_CONTACT, PLACE_CALL, SEND_MESSAGE, READ_CALENDAR, ADD_EVENT, READ_REMINDERS, ADD_REMINDER, SET_TIMER, SET_ALARM, FIND_PHOTOS, SEND_PHOTOS, OPEN_APP, DIRECTIONS, PLAY_MUSIC, OPEN_PAGE, READ_PAGE, SEARCH_PUBLIC, FLASHLIGHT, SET_BRIGHTNESS, READ_BATTERY, COPY_TEXT, REMEMBER, CHOOSE } from "./tools.mika"
 import { SKILLS, skill_name, skill_about, skill_icon, skill_steps } from "./skills.mika"
 import { PRESETS, preset_name, preset_url, preset_about } from "./servers.mika"
 import("look.mika")
@@ -50,6 +50,9 @@ const SERVER_TOLD: int = 30
 const COMPACTED: int = 31
 const PICKED: int = 32
 const QUOTA_READY: int = 33
+const FACE_MOTION: int = 34
+static mut FACE_MOVES: bool = true
+static mut APP_VISIBLE: bool = true
 
 static mut TALKING: bool = false // hands free: listen again after each answer
 static mut SAID_TO: int = 0      // how much of the answer that arrives was spoken
@@ -269,6 +272,7 @@ func void send() {
         hear()
     } else {
         text = luna_held(TYPED)
+        if !busy() && slash_submit(&text) { return }
         luna_hold(TYPED, "")
         TALKING = false
         luna_tap()
@@ -282,10 +286,12 @@ func void send() {
 }
 
 func void typed(text: &str) {
+    before = luna_held(TYPED)
+    slash = (before.byte_len() > 0 && before.byte_at(0) == 47) || (text.byte_len() > 0 && text.byte_at(0) == 47)
     luna_hold(TYPED, text)
     if DICTATING { quiet() }
     tall = UINativeApp_TextHeight(COMPOSER, COMPOSER_WIDTH)
-    if tall != COMPOSER_HEIGHT || (text == "") != COMPOSER_EMPTY { draw() }
+    if slash || tall != COMPOSER_HEIGHT || (text == "") != COMPOSER_EMPTY { draw() }
 }
 
 func void dictate() {
@@ -366,6 +372,45 @@ func void copy_code(code: int) {
 func void touch_chat(tag: int, value: int, text: str) {
     if tag == TAG_COMPOSER {
         if value == 0 { typed(&text) }
+        return
+    }
+    if tag == TAG_GOAL_REMOVE {
+        set_goal("")
+        draw()
+        return
+    }
+    if tag == TAG_GOAL_TOGGLE {
+        now = luna_seconds()
+        paused = read_number(luna_chat_text("paused"), 0)
+        if paused > 0 {
+            start = read_number(luna_chat_text("goalStart"), paused)
+            luna_chat_set_text("goalStart", decimal(start + now - paused))
+            luna_chat_set_text("paused", "")
+        } else {
+            luna_chat_set_text("paused", decimal(now))
+        }
+        draw()
+        return
+    }
+    if tag == TAG_GOAL {
+        FROM_CHAT = true
+        open_page(PAGE_GOAL)
+        return
+    }
+    if tag >= TAG_SLASH && tag < TAG_SLASH + 4 {
+        which = suggestion(luna_held(TYPED), tag - TAG_SLASH)
+        if which >= 0 && !busy() { run_command(which, "") }
+        return
+    }
+    if tag == TAG_PLAN {
+        plan = suggested_plan()
+        if plan != "" && !busy() && luna_held(TYPED) == "" {
+            draft = t("Agende ", "Schedule ") + plan
+            luna_hold(TYPED, draft)
+            UINativeApp_Text(COMPOSER, draft)
+            luna_tap()
+            draw()
+        }
         return
     }
     if tag == TAG_SEND {
@@ -553,6 +598,12 @@ func str agenda_lines() {
 }
 
 func void posted(code: int, text: str) {
+    if code == FACE_MOTION {
+        APP_VISIBLE = text != "background"
+        FACE_MOVES = text == "on"
+        if APP_VISIBLE { update_clock() }
+        return
+    }
     if code == STEP {
         CONSULTING = text == "jev"
         luna_hold(STATUS, if text == "jev" { t("Consultando o Jev…", "Consulting Jev…") } else if text == "" { "" } else { "" + text })
@@ -642,7 +693,7 @@ func void posted(code: int, text: str) {
             if SCREEN == VOICE { luna_hold(REPLY, failure_text()) }
         }
     } else if code == QUOTA_READY {
-        if SCREEN != SETTINGS || PAGE != PAGE_PROVIDER { return }
+        if SCREEN != SETTINGS || (PAGE != PAGE_PROVIDER && PAGE != PAGE_USAGE) { return }
     } else if code == MODELS {
         LISTED = 1
         if SCREEN != SETTINGS || PAGE != PAGE_MODELS { return }
@@ -743,6 +794,7 @@ func void animate() {
         draw()
         return
     }
+    if !FACE_MOVES { return }
     TICK = (TICK + 1) % 96
     if FACE >= 0 && (SCREEN == CHAT || SCREEN == VOICE) { UINativeApp_Asset(FACE, luna_asset(luna_frame(FACE_MOOD, SPEAKING && SCREEN == VOICE, TICK)), CONTAIN) }
 }
@@ -750,7 +802,9 @@ func void animate() {
 func int patience() {
     if CLOSING { return 280 }
     if STAGE == OPENING { return 90 }
-    if FACE >= 0 && !SIDE && SHEET == 0 && (SCREEN == CHAT || SCREEN == VOICE) { return 90 }
+    if !APP_VISIBLE { return 0 - 1 }
+    if SCREEN == CHAT && GOAL_CLOCK >= 0 && (!FACE_MOVES || FACE < 0 || SIDE || SHEET != 0) { return 1000 }
+    if FACE_MOVES && FACE >= 0 && !SIDE && SHEET == 0 && (SCREEN == CHAT || SCREEN == VOICE) { return 90 }
     return 0 - 1
 }
 
@@ -760,6 +814,7 @@ func main() {
     while true {
         event = UINativeApp_Next(patience())
         if event == CLOSED { break }
+        if APP_VISIBLE { update_clock() }
         if event == TIMEOUT { animate() }
         else if event == LAYOUT { draw() }
         else if event == POSTED {

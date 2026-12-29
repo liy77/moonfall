@@ -39,6 +39,13 @@ cmake --build "$out/mocida" --target mocida_native --parallel
 cc=(xcrun --sdk "$sdk" clang -target "$triple" -O2 -Wall -Wextra -Werror=objc-method-access
     -Werror=incompatible-pointer-types -I "$mocida/src/headers")
 "${cc[@]}" -c "$runtime" -o "$out/obj/runtime.o"
+# Link the same opt-in QUIC peer transport as the desktop host.
+peer_target=aarch64-apple-ios
+if [[ "$sdk" == iphonesimulator ]]; then peer_target=aarch64-apple-ios-sim; fi
+rustup target add "$peer_target"
+IPHONEOS_DEPLOYMENT_TARGET=16.0 cargo build --locked --release --target "$peer_target" \
+  --manifest-path "$projects/mikasa/crates/mikasa-quic/Cargo.toml" --target-dir "$root/dist/ios/peers"
+peer_lib="$root/dist/ios/peers/$peer_target/release/libmikasa_quic.a"
 bridge=()
 for name in luna chat chatgpt mcp jev; do
   "${cc[@]}" -fobjc-arc -c "$root/ios/bridge/$name.m" -o "$out/obj/$name.o"
@@ -48,7 +55,7 @@ done
 swift() { xcrun --sdk "$sdk" swiftc -target "$1" -O -wmo -parse-as-library -swift-version 5 "${@:2}"; }
 swift "$triple" -import-objc-header "$root/ios/bridge/luna.h" -module-name LunaBridge \
   -emit-object "$root/ios/island/activity.swift" "$root/ios/bridge/island.swift" -o "$out/obj/island.o"
-bridge+=("$out/obj/island.o")
+bridge+=("$out/obj/island.o" "$peer_lib")
 island="$app/PlugIns/LunaIsland.appex"
 mkdir -p "$island"
 swift "${triple/ios16.0/ios16.2}" -application-extension -module-name LunaIsland \
@@ -57,7 +64,7 @@ swift "${triple/ios16.0/ios16.2}" -application-extension -module-name LunaIsland
 xcrun strip -x "$island/LunaIsland"
 cp "$root/ios/island/Info.plist" "$island/Info.plist"
 frameworks=()
-for name in AVFoundation Contacts CoreGraphics CoreText EventKit Foundation ImageIO MessageUI Photos \
+for name in AVFoundation Contacts CoreGraphics CoreText EventKit Foundation SystemConfiguration Network ImageIO MessageUI Photos \
             QuartzCore SafariServices Security Speech UIKit UserNotifications Vision; do
   frameworks+=(-framework "$name")
 done

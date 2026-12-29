@@ -36,7 +36,8 @@ enum {
     LUNA_TOOLS,         /* lines: name, what it does; or why the server failed, as in LUNA_ASK_FAILED */
     LUNA_COMPACTED,     /* the conversation has a summary now */
     LUNA_PICKED,        /* the number of the option that Jev picked, or "-" and why it did not */
-    LUNA_QUOTA          /* quota lookup finished */
+    LUNA_QUOTA,         /* quota lookup finished */
+    LUNA_FACE_MOTION    /* "on", "off" (Reduce Motion), or "background" */
 };
 
 /* Who speaks in a turn. A note is for the person only: no model reads it. */

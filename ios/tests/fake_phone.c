@@ -310,6 +310,7 @@ static void model_uses(char *name);
 static void step(const char *name);
 static void in_front_is(int front);
 static int used, waits, compacting;
+static int32_t test_seconds = 94521600;
 
 int UINativeApp_Next(int ms) {
     static int idle, wait;
@@ -333,6 +334,27 @@ int UINativeApp_Next(int ms) {
     else rest = line + strlen(line);
     if (strcmp(line, "shot")) printf("> %s %s\n", line, rest);
     for (char *s = rest; (s = strstr(s, "\\n")); ) *s = '\n', memmove(s + 1, s + 2, strlen(s + 2) + 1);
+    if (!strcmp(line, "advance-seconds")) {
+        test_seconds += atoi(rest);
+        return event(-1, 0, "");
+    }
+    if (!strcmp(line, "expect-label")) {
+        const View *v = &views[0];
+        for (int i = 0; i < v->controls; ++i) {
+            const UINativeControl *c = &v->tree[i];
+            if (c->kind == UI_NATIVE_TEXT && c->text && !strcmp(c->text, rest))
+                return event(-1, 0, "");
+        }
+        fprintf(stderr, "missing label %s\n", rest);
+        exit(1);
+    }
+    if (!strcmp(line, "expect-timeout")) {
+        if (ms != atoi(rest)) {
+            fprintf(stderr, "expected timeout %s, got %d\n", rest, ms);
+            exit(1);
+        }
+        return event(-1, 0, "");
+    }
     if (!strcmp(line, "heard")) {
         if (!listening) printf("NOT LISTENING\n");
         listening = 0;
@@ -773,3 +795,6 @@ void luna_copy(const char *text) { printf("  COPY %s\n", text); }
 void luna_share(const char *text) { printf("  SHARE %s\n", text); }
 void luna_permissions(void) { printf("  PERMISSIONS\n"); }
 void luna_tap(void) {}
+
+int32_t luna_seconds(void) { return test_seconds; }
+void luna_pair(int32_t english) { (void)english; printf("  SYNC\n"); }

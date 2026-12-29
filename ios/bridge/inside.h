@@ -31,6 +31,7 @@ typedef void (^LunaTold)(NSString *text, BOOL failed);
 void luna_tools_gather(NSArray<NSString *> *names, void (^done)(NSArray<NSDictionary *> *tools)); /* names that are taken */
 void luna_tool_run(NSDictionary *tool, NSDictionary *arguments, LunaTold done);
 void luna_page(NSString *address, LunaTold done);
+void luna_search(NSString *terms, LunaTold done);
 /* In jev.m. The choice is nil when there is none, and then the kind says why. */
 typedef void (^LunaDecided)(NSString *choice, double sure, NSString *kind, NSString *text);
 void luna_jev(NSString *question, id state, NSDictionary<NSString *, NSString *> *options, LunaDecided done);

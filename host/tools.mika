@@ -220,14 +220,32 @@ pub func Result<String, String> read_file(path: &str) {
     return Ok(safety::redact(&text.chars().take(6_000).collect::<String>()))
 }
 
-/// Replaces the one place where `old` appears. The caller has asked the person first.
-pub func Result<(), String> update_file(path: &str, old: &str, new: &str) {
+pub func Result<String, String> source(path: &str) {
+    file = own_file(path)?
+    return std::fs::read_to_string(file).map_err(|_| "não é um arquivo de texto".to_owned())
+}
+
+/// Approval applies only to the reviewed revision. Never run a source file.
+pub func Result<(), String> update_file(path: &str, original: &str, old: &str, new: &str) {
     file = own_file(path)?
     text = std::fs::read_to_string(&file).map_err(|_| "não é um arquivo de texto".to_owned())?
+    if text != original { return Err("O arquivo mudou desde a leitura. Revise a nova versão.".into()) }
     if old.is_empty() || text.matches(old).count() != 1 {
         return Err("o trecho antigo precisa aparecer exatamente uma vez".into())
     }
-    return std::fs::write(&file, text.replacen(old, new, 1)).map_err(|_| "não consegui gravar o arquivo".to_owned())
+    import {Write} from std::io
+    temp = file.with_file_name(format!(".moonfall-{}-edit.tmp", std::process::id()))
+    mut out = std::fs::OpenOptions::new().create_new(true).write(true).open(&temp).map_err(|_| "Não consegui preparar a edição.")?
+    result = (|| -> std::io::Result<()> {
+        out.set_permissions(std::fs::metadata(&file)?.permissions())?
+        out.write_all(text.replacen(old, new, 1).as_bytes())?
+        out.sync_all()?
+        drop(out)
+        if std::fs::read_to_string(&file)? != original { return Err(std::io::Error::other("arquivo alterado durante a edição")) }
+        return std::fs::rename(&temp, &file)
+    })()
+    if result.is_err() { let _ = std::fs::remove_file(&temp); }
+    return result.map_err(|e| format!("Não consegui gravar o arquivo: {e}"))
 }
 
 /// Opens a file or folder with its default app; only inside the person's folders.
@@ -316,7 +334,7 @@ func String strip_html(html: &str) {
 pub func Option<String> web_query(text: &str) {
     if text.contains('\n') { return None }
     query = text.trim().to_lowercase()
-    for prefix in [ "pesquise na web ", "pesquisa na web ", "pesquisar na web ", "pesquise na internet ", "pesquisa na internet ", "search the web for ", "web search for ", "busca en internet ", "web "] {
+    for prefix in [ "pesquise sobre ", "pesquisa sobre ", "busque na web ", "procure na internet ", "pesquise na web ", "pesquisa na web ", "pesquisar na web ", "pesquise na internet ", "pesquisa na internet ", "search the web for ", "web search for ", "busca en internet ", "web "] {
         if let Some(q) = query.strip_prefix(prefix) {
             return Some(q.trim().trim_start_matches("por ").to_owned())
         }

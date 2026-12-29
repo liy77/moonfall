@@ -1,0 +1,153 @@
+// One transfer per click. No listener on startup or after leaving the panel.
+import {QuicPeer, PeerEvent} from @quic
+import {SignalBridge} from mui_runtime::native
+
+#[cfg(windows)]
+mod vault {
+    #[repr(C)]
+    struct Blob { len: u32, data: *mut u8 }
+    #[link(name = "crypt32")]
+    extern "system" {
+        fn CryptProtectData(input:*mut Blob,desc:usize,extra:usize,reserved:usize,prompt:usize,flags:u32,output:*mut Blob) -> i32;
+        fn CryptUnprotectData(input:*mut Blob,desc:usize,extra:usize,reserved:usize,prompt:usize,flags:u32,output:*mut Blob) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" { fn LocalFree(p: isize) -> isize; }
+    pub func Option<Vec<u8>> convert(bytes:&[u8], seal:bool) {
+        if bytes.is_empty() || bytes.len()>8192 {return None}
+        mut input = Blob { len:bytes.len() as u32, data:bytes.as_ptr() as *mut u8 }
+        mut out = Blob { len:0, data:std::ptr::null_mut() }
+        unsafe {
+            ok = if seal { CryptProtectData(&mut input,0,0,0,0,1,&mut out) } else { CryptUnprotectData(&mut input,0,0,0,0,1,&mut out) }
+            if ok == 0 || out.data.is_null() {return None}
+            copy = std::slice::from_raw_parts(out.data,out.len as usize).to_vec()
+            std::ptr::write_bytes(out.data,0,out.len as usize);
+            LocalFree(out.data as isize);
+            return Some(copy)
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod vault {
+    pub func Option<Vec<u8>> convert(_bytes:&[u8],_seal:bool) {return None}
+}
+
+func std::path::PathBuf path() {return crate::platform::data_dir().join("peer.dpapi")}
+
+#[derive(Default)]
+pub struct Link {
+    listener: Option<QuicPeer>,
+    key: String,
+    pin: String,
+    pending: String,
+    invite: String,
+}
+
+impl Link {
+    pub func void close(&mut self,b:&mut SignalBridge<'_>) {
+        self.listener = None
+        self.pending.clear()
+        self.invite.clear()
+        self.key.clear()
+        self.pin.clear()
+        b.set("peerCode","")
+        b.set_i32("peerStep",0)
+    }
+
+    pub func void show(&mut self,b:&mut SignalBridge<'_>) {
+        self.close(b)
+        b.set_i32("chatPanel",6)
+        if !cfg!(windows) { b.set("workStatus","O pareamento requer o cofre do Windows."); return }
+        if let Ok(blob) = std::fs::read(path()) {
+            if let Some(saved) = vault::convert(&blob,false).and_then(|s|String::from_utf8(s).ok()) {
+                if let Some((secret,id)) = saved.split_once(':') {
+                    self.key = secret.to_owned()
+                    self.pin = id.to_owned()
+                }
+            }
+        }
+        if self.pin.is_empty() {
+            b.set("workStatus","Primeira conexão · use a mesma rede Wi-Fi")
+        } else {
+            b.set("workStatus","iPhone pareado · conexão direta ou retransmissão criptografada")
+        }
+        b.set_i32("peerStep",1)
+    }
+
+    pub func void start(&mut self,b:&mut SignalBridge<'_>,data:Vec<u8>) {
+        if !cfg!(windows) || self.listener.is_some() {return}
+        if self.pin.is_empty() { self.key = QuicPeer::secret() }
+        match QuicPeer::listen(&self.key,&self.pin,data) {
+            Ok(listener) => {
+                self.listener = Some(listener)
+                b.set_i32("peerStep",2)
+                b.set("workStatus","Preparando conexão QUIC…")
+                b.keep_animating()
+            }
+            Err(_) => b.set("workStatus","Não foi possível compartilhar. O limite é 2 MB por troca."),
+        }
+    }
+
+    pub func void approve(&mut self) {
+        if !self.pending.is_empty() {
+            if let Some(listener) = self.listener.as_mut() { listener.approve(&self.pending); }
+        }
+    }
+
+    pub func void copy(&self) {
+        if !self.invite.is_empty() {crate::desk::copy_text(&self.invite);}
+    }
+
+    pub func void forget(&mut self,b:&mut SignalBridge<'_>) {
+        self.close(b)
+        if path().exists() && std::fs::remove_file(path()).is_err() {
+            b.set("workStatus","Não consegui remover o pareamento.")
+        } else {
+            b.set("workStatus","Pareamento removido deste PC.")
+        }
+        b.set_i32("peerStep",1)
+    }
+
+    pub func Option<Vec<u8>> poll(&mut self,b:&mut SignalBridge<'_>) {
+        let Some(session) = &self.listener else {return None}
+        b.keep_animating()
+        match session.poll()? {
+            PeerEvent::Invite(code) => {
+                self.invite = code
+                b.set("peerCode", self.invite.as_str())
+                b.set_i32("peerStep",3)
+                b.set("workStatus","No iPhone, abra Ajustes › Sincronizar conversas e cole o convite.")
+            }
+            PeerEvent::Confirm(id) => {
+                self.pending = id
+                b.set("peerCode",self.pending.as_str())
+                b.set_i32("peerStep",4)
+                b.set("workStatus","Compare a identidade completa do iPhone antes de autorizar.")
+            }
+            PeerEvent::Waiting => b.set("workStatus","Aguardando o iPhone pareado. Toque em Sincronizar no iPhone."),
+            PeerEvent::Failed(_) => {
+                self.show(b)
+                b.set("workStatus","Sem conexão. Confira a rede e tente de novo nos dois aparelhos.")
+            }
+            PeerEvent::Received(id,data) => {
+                self.listener = None
+                b.set("peerCode","")
+                b.set_i32("peerStep",1)
+                if self.pin.is_empty() {
+                    if self.pending != id {return None}
+                    self.pin = id
+                    payload = format!("{}:{}",self.key,self.pin)
+                    stored = vault::convert(payload.as_bytes(),true).is_some_and(|blob|std::fs::write(path(),blob).is_ok())
+                    if !stored {
+                        self.pin.clear()
+                        b.set("workStatus","Não consegui guardar a chave no Windows. Refaça o pareamento.")
+                        return None
+                    }
+                }
+                return Some(data)
+            }
+        }
+        return None
+    }
+}

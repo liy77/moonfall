@@ -23,11 +23,19 @@ func Reading ratio(left: f64, total: f64, unit: &str) {
     return Reading { label: format!("{percent}% disponíveis  ·  {left} de {total} {unit}"), percent }
 }
 
-static RATES: Mutex<Vec<(&'static str, u64, u64, Instant)>> = Mutex::new(Vec::new())
+static RATES: Mutex<Vec<(&'static str, String, u64, u64, Instant)>> = Mutex::new(Vec::new())
 
-pub func void record(who: Kind, quota: Option<(u64, u64)>) {
+pub func void record(who: Kind, model:&str, quota: Option<(u64, u64)>) {
     let Some((left, total)) = quota else { return }
-    host = match who {
+    host = service(who)
+    if let Ok(mut rates) = RATES.lock() {
+        rates.retain(|r| (r.0 != host || r.1 != model) && r.4.elapsed().as_secs()<3600)
+        rates.push((host, model.into(), left, total, Instant::now()));
+    }
+}
+
+func &'static str service(who:Kind) {
+    return match who {
         Kind::Anthropic => "api.anthropic.com",
         Kind::OpenAI => "api.openai.com",
         Kind::Grok => "api.cursor.sh",
@@ -36,10 +44,27 @@ pub func void record(who: Kind, quota: Option<(u64, u64)>) {
         Kind::Claude => "claude.ai",
         Kind::Service(id) => crate::services::by_id(id).map_or("", |s| s.host),
     }
-    if let Ok(mut rates) = RATES.lock() {
-        rates.retain(|r| r.0 != host)
-        rates.push((host, left, total, Instant::now()));
+}
+
+pub func String summary() {
+    mut lines = Vec::new()
+    for (kind,name) in crate::roster::text_chain() {
+        host = service(kind)
+        model = crate::models::choice(name).0
+        label = if model.is_empty() {"padrão"} else {model.as_str()}
+        status = if matches!(host,"api.deepseek.com"|"openrouter.ai") {
+            format!("Conta compartilhada · {}",fetch(host).label)
+        } else if host.starts_with("local.") {
+            "Servidor local".into()
+        } else {
+            RATES.lock().ok().and_then(|rates|rates.iter().rev().find(|r|r.0==host && r.1==model).map(|r|{
+                format!("{} de {} requisições restantes · há {} s",r.2,r.3,r.4.elapsed().as_secs())
+            })).unwrap_or_else(|| "Limites não informados pelo provedor".into())
+        }
+        lines.push(format!("{name}  ·  {label}\n{status}"));
     }
+    if lines.is_empty() { return "Nenhum modelo ativo em Provedores › Texto.".into() }
+    return lines.join("\n\n")
 }
 
 func Reading parse(host: &str, json: &Value) {
@@ -89,7 +114,7 @@ func Reading fetch(host: &str) {
         return note("Resposta do provedor indisponível.")
     }
     if let Ok(rates) = RATES.lock() {
-        if let Some((_, left, total, time)) = rates.iter().find(|r| r.0 == host) {
+        if let Some((_, _, left, total, time)) = rates.iter().rev().find(|r| r.0 == host) {
             age = time.elapsed().as_secs()
             return ratio(*left as f64, *total as f64, &format!("requisições  ·  há {age} s"))
         }

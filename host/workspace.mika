@@ -1,0 +1,227 @@
+// The UI owns the path, URL and approval. Model output is data, never a command.
+import {tools} from crate
+
+pub struct Edit {
+    pub path: String,
+    pub before: String,
+    pub after: String,
+    pub original: String,
+}
+
+pub func Result<Edit, String> proposal(path: String, original: String, response: &str) {
+    raw = response.trim().trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim()
+    value: serde_json::Value = serde_json::from_str(raw).map_err(|_| "A resposta não trouxe uma alteração válida.")?
+    before = value["old"].as_str().ok_or("Faltou o trecho anterior.")?
+    after = value["new"].as_str().ok_or("Faltou o novo trecho.")?
+    if before.is_empty() || before == after || before.len() + after.len() > 12000 || original.matches(before).count() != 1 {
+        return Err("O trecho a alterar precisa ser único e diferente do novo.".into())
+    }
+    return Ok(Edit { path, before: before.into(), after: after.into(), original })
+}
+
+pub func bool appointment(text: &str) {
+    t = text.to_lowercase()
+    if t.contains("cancel") || t.contains("não vou") || t.contains("não quero") || t.contains("não agend") || t.contains("don't") { return false }
+    return ["restaurante", "jantar", "almoço", "reunião", "consulta", "encontro", "dentista", "aniversário", "meeting", "dinner", "lunch", "appointment"].iter().any(|s| t.contains(s))
+        && (["hoje", "amanhã", "amanha", "dia ", "às ", "segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo", "today", "tomorrow", "next ", "friday", "saturday", "sunday"].iter().any(|s| t.contains(s))
+        || t.split_whitespace().any(|word| word.starts_with(|ch: char| ch.is_ascii_digit()) && word.contains(['/',':','h'])))
+}
+
+pub func Option<String> query(text: &str, explicit: bool) {
+    if text.contains('\n') || text.chars().count() > 300 || text.trim().is_empty() { return None }
+    if let Some(q) = tools::web_query(text) { return Some(q) }
+    for prefix in ["pesquise ", "pesquisar ", "busque ", "procure na web ", "search for "] {
+        if let Some(q) = text.to_lowercase().strip_prefix(prefix) {
+            if !q.is_empty() { return Some(q.to_owned()) }
+        }
+    }
+    if explicit { return Some(text.trim().to_owned()) }
+    return None
+}
+
+pub func bool public_link(url: &str) {
+    let Some(tail) = url.strip_prefix("https://") else { return false }
+    host = tail.split(['/', '?', '#']).next().unwrap_or("")
+    if !host.contains('.') || host.len() > 253 || url.len() > 2048 || url.contains(['\\','\r','\n',' ']) { return false }
+    if !host.split('.').all(|label| !label.is_empty() && label.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')) { return false }
+    suffix = host.rsplit('.').next().unwrap_or("").to_ascii_lowercase()
+    return suffix.bytes().all(|c| c.is_ascii_alphabetic()) && !matches!(suffix.as_str(), "local" | "internal" | "localhost" | "lan" | "home")
+}
+
+pub func Vec<String> sources(cards: &str) {
+    return cards.lines().filter(|s| s.starts_with("  https://")).map(str::trim).filter(|s| public_link(s)).take(3).map(str::to_owned).collect()
+}
+
+pub func String compact_results(cards: &str) {
+    return cards.lines().collect::<Vec<_>>().chunks_exact(3).take(3).enumerate().map(|(n,row)| {
+        format!("[{}] {} ({}) {}", n+1, row[0].chars().take(130).collect::<String>(), row[1].split('/').nth(2).unwrap_or(""), row[2].chars().take(300).collect::<String>())
+    }).collect::<Vec<_>>().join("\n")
+}
+
+pub func Result<(), String> editor(path: &str) {
+    p = tools::shareable(path)?
+    #[cfg(windows)]
+    result = std::process::Command::new("notepad.exe").arg(&p).spawn()
+    #[cfg(target_os="macos")]
+    let result = std::process::Command::new("open").arg("-e").arg(&p).spawn()
+    #[cfg(all(not(windows), not(target_os="macos")))]
+    let result = std::process::Command::new("gedit").arg(&p).spawn().or_else(|_| std::process::Command::new("kate").arg(&p).spawn())
+    return result.map(|_| ()).map_err(|_| "Não foi possível abrir o editor de texto.".into())
+}
+
+pub struct Event {
+    pub title: String,
+    pub date: String,
+    pub day: String,
+    pub month: String,
+    pub detail: String,
+}
+
+pub func Event event_draft(question: &str) {
+    return plan_on(question, chrono::Local::now().date_naive())
+}
+
+func Event plan_on(question:&str, today:chrono::NaiveDate) {
+    use chrono::{Datelike, NaiveDate, Days};
+    t = question.to_lowercase()
+    days = ["segunda","terça","quarta","quinta","sexta","sábado","domingo","monday","tuesday","wednesday","thursday","friday","saturday","sunday"]
+    mut date = None
+    if let Some(m) = regex::Regex::new(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{4}|\d{2}))?\b").unwrap().captures(&t) {
+        year = m.get(3).map(|y| y.as_str().parse::<i32>().unwrap_or(0) + if y.len()==2 {2000} else {0})
+        let d = m[1].parse().unwrap_or(0)
+        month = m[2].parse().unwrap_or(0)
+        date = NaiveDate::from_ymd_opt(year.unwrap_or(today.year()),month,d)
+        if year.is_none() && date.is_some_and(|v| v < today) { date = NaiveDate::from_ymd_opt(today.year()+1,month,d); }
+    } else if let Some(m) = regex::Regex::new(r"\bdia\s+(\d{1,2})\b").unwrap().captures(&t) {
+        let d = m[1].parse().unwrap_or(0)
+        base = if d < today.day() { today.with_day(1).unwrap() + chrono::Months::new(1) } else { today }
+        date = base.with_day(d)
+    } else if t.contains("amanhã") || t.contains("amanha") || t.contains("tomorrow") {
+        date = Some(today + Days::new(if t.contains("depois de") {2} else {1}))
+    } else if t.contains("hoje") || t.contains("today") {
+        date = Some(today)
+    } else if let Some(i) = days.iter().position(|day| t.contains(day)) {
+        offset = (i % 7 + 7 - today.weekday().num_days_from_monday() as usize) % 7
+        date = Some(today + Days::new(if offset == 0 {7} else {offset as u64}))
+    }
+    mut time = String::new()
+    if let Some(m) = regex::Regex::new(r"\b(?:(?:às|as|at)\s+(\d{1,2})(?:h|:(\d{2}))?|(\d{1,2})(?:h(\d{2})?|:(\d{2})))\b(?:\s*(am|pm)\b)?").unwrap().captures(&t) {
+        mut h = m.get(1).or(m.get(3)).unwrap().as_str().parse::<u32>().unwrap_or(24)
+        min = m.get(2).or(m.get(4)).or(m.get(5)).map_or(0, |v| v.as_str().parse::<u32>().unwrap_or(60))
+        if let Some(marker) = m.get(6) { h = h%12 + if marker.as_str()=="pm" {12} else {0}; }
+        if h < 24 && min < 60 { time = format!("{h:02}:{min:02}"); }
+    }
+    title = regex::Regex::new(r"(?i)\b(restaurante|jantar|almoço|reunião|consulta|encontro|dentista|aniversário|meeting|dinner|lunch|appointment)\b").unwrap().find(question).map_or(question,|m| &question[m.start()..])
+    cut = regex::Regex::new(r"(?i)\s+(?:(?:no|na|para|de|nesta|nessa)\s+)?(?:dia|hoje|depois de amanhã|amanhã|amanha|às|as \d|segunda|terça|quarta|quinta|sexta|sábado|domingo|tomorrow|today|at|\d)").unwrap()
+    let title = cut.split(title).next().unwrap_or(title).trim_end_matches([',','.','?','!',' '])
+    mut chars = title.chars()
+    mut title = chars.next().map_or(String::new(),|ch|ch.to_uppercase().collect::<String>())
+    title.extend(chars.take(78));
+    mut event = Event {title, date:String::new(),day:"–".into(),month:"DATA".into(),detail:"Escolher data".into()}
+    if let Some(d) = date {
+        event.day = d.day().to_string()
+        event.month = ["JAN","FEV","MAR","ABR","MAI","JUN","JUL","AGO","SET","OUT","NOV","DEZ"][d.month0() as usize].into()
+        weekday = ["Segunda","Terça","Quarta","Quinta","Sexta","Sábado","Domingo"][d.weekday().num_days_from_monday() as usize]
+        event.detail = format!("{weekday}, {}",d.format("%d/%m/%Y"))
+        event.date = format!("{} {time}",d.format("%d/%m/%Y"))
+    }
+    event.detail.push_str("   ·   ");
+    event.detail.push_str(if time.is_empty() {"Definir horário"} else {&time});
+    return event
+}
+
+#[test]
+func void preview_preserves_missing_time() {
+    base = chrono::NaiveDate::from_ymd_opt(2026,12,31).unwrap()
+    plan = plan_on("Vou jantar no Porto amanhã às 19h30",base)
+    assert_eq!(plan.title,"Jantar no Porto")
+    assert_eq!(plan.date,"01/01/2027 19:30")
+    assert_eq!(plan_on("Consulta dia 4",base).date,"04/01/2027 ")
+    assert_eq!(plan_on("Reunião 31/02/2027",base).date,"")
+}
+
+// Format a floating local time. The calendar app owns the final save and timezone.
+func Option<String> event_start(input: &str) {
+    if input.len() != 16 || !input.is_ascii() || &input[2..3] != "/" || &input[5..6] != "/" || &input[10..11] != " " || &input[13..14] != ":" { return None }
+    parts = input.split(['/', ' ', ':']).map(|v| v.parse::<u32>().ok()).collect::<Option<Vec<_>>>()?
+    let [d,m,y,h,min] = parts.as_slice() else { return None }
+    leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+    days = [31, if leap { 29 } else { 28 },31,30,31,30,31,31,30,31,30,31]
+    if !(1900..=9999).contains(y) || !(1..=12).contains(m) || *d < 1 || *d > days[*m as usize - 1] || *h > 23 || *min > 59 { return None }
+    return Some(format!("{y:04}{m:02}{d:02}T{h:02}{min:02}00"))
+}
+
+pub func Result<(), String> calendar(title: &str, date: &str) {
+    start = event_start(date.trim()).ok_or("Use DD/MM/AAAA HH:MM, com uma data válida.")?
+    name = title.split_whitespace().collect::<Vec<_>>().join(" ").replace('\\',"\\\\").replace(',',"\\,").replace(';',"\\;")
+    if name.is_empty() { return Err("Dê um título ao compromisso.".into()) }
+    stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
+    path = crate::platform::data_dir().join(format!("agenda-{stamp}.ics"))
+    created = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string()
+    data = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//MoonFall//Luna//PT\r\nBEGIN:VEVENT\r\nUID:{stamp}@moonfall\r\nDTSTAMP:{created}\r\nDTSTART:{start}\r\nDURATION:PT1H\r\nSUMMARY:{name}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+    std::fs::write(&path, data).map_err(|_| "Não consegui preparar o convite.")?
+    if !crate::platform::open_default(&path.to_string_lossy()) { return Err(format!("Abra o convite em {}", path.display())) }
+    return Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    import {*} from super
+    #[test]
+    func void calendar_requires_real_dates_and_plans() {
+        assert!(appointment("Vou jantar no restaurante sexta às 19h"))
+        assert!(!appointment("Não vou ao restaurante sexta"))
+        assert!(!appointment("Quais são os melhores restaurantes?"))
+        assert_eq!(event_start("29/02/2028 18:45").as_deref(), Some("20280229T184500"))
+        assert!(event_start("29/02/2027 18:45").is_none())
+        assert!(event_start("01/13/2027 00:02").is_none())
+    }
+    #[test]
+    func void web_and_edits_are_separate() {
+        assert!(query("vamos jantar hoje?",false).is_none())
+        assert!(public_link("https://example.com/a?b=c"))
+        for url in ["file:///c:/a", "https://127.0.0.1/", "https://site.com@host.com/", "https://x.local/", "https://[::1]/"] { assert!(!public_link(url)) }
+        patch = r#"{"old":"a","new":"b","path":"evil"}"#
+        assert_eq!(proposal("kept".into(),"a".into(),patch).unwrap().path,"kept")
+        assert!(proposal("kept".into(),"aa".into(),patch).is_err())
+    }
+}
+
+pub struct Page {
+    pub text: String,
+    pub links: Vec<String>,
+}
+
+func Result<Page, String> render(address: &str, bytes: &[u8]) {
+    base = url::Url::parse(address).map_err(|_| "Endereço inválido.")?
+    rendered = html2text::config::plain().no_link_wrapping().link_footnotes(true).string_from_read(bytes, 74).map_err(|_| "Não consegui ler o HTML.")?
+    mut links = Vec::new()
+    for line in rendered.lines() {
+        if let Some((number, href)) = line.strip_prefix('[').and_then(|l| l.split_once("]: ")) {
+            if number.parse::<usize>().is_err() { continue }
+            if let Ok(link) = base.join(href.trim()) {
+                if public_link(link.as_str()) && links.len() < 128 { links.push(link.to_string()); }
+            }
+        }
+    }
+    text: String = rendered.chars().take(18000).collect()
+    if text.trim().is_empty() { return Err("Página vazia ou dependente de JavaScript.".into()) }
+    return Ok(Page { text, links })
+}
+
+pub func Result<Page, String> browse(address: &str) {
+    if !public_link(address) { return Err("Use um endereço HTTPS público.".into()) }
+    mut req = crate::web::get(address, &["Accept: text/html, text/plain".into()], 10)
+    req.redirects(0);
+    req.limit(2_000_000);
+    page = req.send()
+    if !page.ok() { return Err(format!("Não consegui abrir a página (HTTP {}). Verifique o endereço final.", page.status())) }
+    return render(address, page.bytes())
+}
+
+#[test]
+func void reader_keeps_text_and_resolves_relative_links() {
+    page = render("https://example.org/a/", b"<p>Hello</p><script>bad()</script><a href='../read'>Next</a>").unwrap()
+    assert!(page.text.contains("Hello") && !page.text.contains("bad()"))
+    assert_eq!(page.links, vec!["https://example.org/read"])
+}

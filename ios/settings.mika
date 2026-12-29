@@ -17,6 +17,9 @@ const PAGE_SKILL: int = 13   // one that the person wrote
 const PAGE_SERVERS: int = 14
 const PAGE_SERVER: int = 15
 const PAGE_MEMORY: int = 16
+const PAGE_GOAL: int = 17
+const PAGE_USAGE: int = 18
+const SET_END_GOAL: int = 83
 
 const SET_OPEN: int = 40      // + the page
 const SET_SPEAK: int = 60
@@ -42,6 +45,7 @@ const SET_ON: int = 78
 const SET_ALWAYS: int = 79
 const SET_WAKE: int = 80
 const SET_QUOTA: int = 81
+const SET_PAIR: int = 82
 const SET_EDIT: int = 2000    // + a row that the person wrote
 
 static mut PAGE: int = 0
@@ -232,6 +236,8 @@ func str page_title() {
     if PAGE == PAGE_VOICES { return t("Voz", "Voice") }
     if PAGE == PAGE_LANGUAGE { return t("Idioma", "Language") }
     if PAGE == PAGE_THEME { return t("Aparência", "Appearance") }
+    if PAGE == PAGE_GOAL { return t("Meta da conversa", "Chat goal") }
+    if PAGE == PAGE_USAGE { return t("Limites de uso", "Usage limits") }
     if PAGE == PAGE_RENAME { return t("Renomear", "Rename") }
     if PAGE == PAGE_AUTO { return t("Modo Auto", "Auto mode") }
     if PAGE == PAGE_CONTEXT { return t("Contexto", "Context") }
@@ -272,7 +278,38 @@ func void draw_settings() {
     else if PAGE == PAGE_SERVERS { page_servers() }
     else if PAGE == PAGE_SERVER { page_server() }
     else if PAGE == PAGE_MEMORY { page_memory() }
-    else { page_rename() }
+    else if PAGE == PAGE_GOAL {
+        open_card(t("OBJETIVO", "OBJECTIVE"))
+        field_row(FIELD, t("O que você quer alcançar?", "What would you like to achieve?"), false, SET_FIELD)
+        close_card(t("A Luna considera a meta a cada mensagem. Editar o objetivo mantém o tempo decorrido.", "Luna uses this goal on each turn. Editing keeps elapsed time."))
+        big_button(t("Salvar", "Save"), SET_SAVE)
+        if luna_chat_text("goal") != "" {
+            open_card("")
+            action_row("stop.circle", RED, t("Encerrar meta", "End goal"), SET_END_GOAL)
+            close_card("")
+        }
+    } else if PAGE == PAGE_USAGE {
+        mut total = 0
+        for i in 0..PROVIDERS {
+            if !ready(i) { continue }
+            id = provider_id(i)
+            model = model_of(i)
+            last = luna_text("quotaModel." + id)
+            shared = id == "openrouter" || id == "deepseek"
+            info = luna_text("quota." + id)
+            open_card(provider_name(i) + "  ·  " + model)
+            next_row(0)
+            valid = info != "" && (shared || (last == model && model != ""))
+            line(PAGE_LIST, if valid { info } else { t("Limite não informado", "Limit unavailable") }, 14, 0, ink(), 0, ROW_X + 16, ROW_Y + 10, ROW_WIDTH - 32)
+            ROW_Y += 42
+            close_card(if shared { t("Saldo da conta", "Account balance") } else { t("Última resposta do modelo", "Last model response") })
+            total += 1
+        }
+        if total == 0 {
+            open_card(t("PROVEDORES", "PROVIDERS"))
+            close_card(t("Nenhum modelo configurado.", "No configured models."))
+        }
+    } else { page_rename() }
     UINativeApp_Document(PAGE_LIST, if ROW_Y > h { ROW_Y } else { h })
     draw_sheet(w, h)
     end_view(SETTINGS + PAGE)
@@ -327,8 +364,9 @@ func void page_main() {
     close_card(t("Microfone, contatos, calendário, lembretes e fotos, nos Ajustes do iPhone.", "Microphone, contacts, calendar, reminders and photos, in the iPhone settings."))
 
     open_card(t("CONVERSAS", "CHATS"))
+    action_row("arrow.triangle.2.circlepath", GREEN, t("Sincronizar conversas", "Sync chats"), SET_PAIR)
     action_row("trash.fill", RED, t("Apagar todas as conversas", "Delete all chats"), SET_DELETE_ALL)
-    close_card(t("As conversas ficam só neste iPhone, e as chaves, no Keychain dele.", "Chats stay on this iPhone only, and keys in its Keychain."))
+    close_card(t("As conversas ficam aqui até você sincronizar. As chaves ficam no Keychain.", "Chats stay here until you sync. Keys stay in Keychain."))
     line(PAGE_LIST, "MoonFall 0.1.0", 13, 0, muted(), CENTER, ROW_X, ROW_Y - 6, ROW_WIDTH)
     ROW_Y += 34
 }
@@ -750,7 +788,14 @@ func void open_page(page: int) {
     PAGE = page
     SCREEN = SETTINGS
     EXTRA = NOTHING
-    if page == PAGE_PROVIDER {
+    if page == PAGE_GOAL {
+        luna_hold(FIELD, luna_chat_text("goal"))
+    } else if page == PAGE_USAGE {
+        for i in 0..PROVIDERS {
+            id = provider_id(i)
+            if (id == "openrouter" || id == "deepseek") && ready(i) { luna_refresh_quota(id) }
+        }
+    } else if page == PAGE_PROVIDER {
         luna_hold(FIELD, base_of(provider()))
         luna_hold(SECOND_FIELD, "")
     } else if page == PAGE_AUTO {
@@ -801,7 +846,7 @@ func void settings_back() {
         PAGE = PAGE_SKILLS
     } else if PAGE == PAGE_SERVER {
         PAGE = PAGE_SERVERS
-    } else if PAGE == PAGE_MAIN || PAGE == PAGE_RENAME || (FROM_CHAT && (PAGE == PAGE_SKILLS || PAGE == PAGE_CONTEXT)) {
+    } else if PAGE == PAGE_MAIN || PAGE == PAGE_RENAME || (FROM_CHAT && (PAGE == PAGE_SKILLS || PAGE == PAGE_CONTEXT || PAGE == PAGE_GOAL || PAGE == PAGE_USAGE)) {
         FROM_CHAT = false
         SCREEN = CHAT
         PAGE = PAGE_MAIN
@@ -866,6 +911,11 @@ func void save_server() {
 }
 
 func void save_page() {
+    if PAGE == PAGE_GOAL {
+        value = tidy(luna_held(FIELD))
+        if value != "" { set_goal(&value); settings_back() }
+        return
+    }
     if PAGE == PAGE_SKILL {
         save_skill()
         return
@@ -975,6 +1025,11 @@ func void remove_row() {
 }
 
 func void touch_settings(tag: int, value: int, text: str) {
+    if tag == SET_END_GOAL && PAGE == PAGE_GOAL {
+        set_goal("")
+        settings_back()
+        return
+    }
     if tag == SET_QUOTA {
         if PAGE == PAGE_PROVIDER { luna_refresh_quota(provider_id(provider())) }
         return
@@ -1023,6 +1078,7 @@ func void touch_settings(tag: int, value: int, text: str) {
     else if tag == SET_SPEAK { luna_set_number("speak", value) }
     else if tag == SET_SPEED { luna_set_number("speed", value) }
     else if tag == SET_PERMISSIONS { luna_permissions() }
+    else if tag == SET_PAIR { luna_pair(if ENGLISH { 1 } else { 0 }) }
     else if tag == SET_DELETE_ALL {
         SHEET = DELETE_ALL_SHEET
         show_sheet()

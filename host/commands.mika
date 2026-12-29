@@ -1,0 +1,148 @@
+// Slash commands are local UI actions. Skill files supply text only.
+import {SignalBridge} from mui_runtime::native
+import {PathBuf} from std::path
+
+struct Item {
+    name: String,
+    hint: String,
+    steps: String,
+    file: Option<PathBuf>,
+}
+
+#[derive(Default)]
+pub struct Menu {
+    catalog: Vec<Item>,
+    filtered: Vec<usize>,
+    last: String,
+    selected: usize,
+    key: i32,
+}
+
+func String slug(s:&str) {
+    return s.to_lowercase().split(|c:char| !c.is_alphanumeric() && c != '_').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("-")
+}
+
+func Vec<Item> catalog() {
+    mut items: Vec<Item> = [("goal","Definir ou editar a meta da conversa"),("usage","Consultar limites dos modelos ativos"),("web","Pesquisar na web"),("code","Propor alterações em um arquivo"),("browser","Abrir o navegador")].iter().map(|(n,h)| Item{name:n.to_string(),hint:h.to_string(),steps:String::new(),file:None}).collect()
+    for skill in crate::notes::skills().into_iter().filter(|s| s.on) {
+        let name = slug(&skill.name)
+        if name.is_empty() || items.iter().any(|i|i.name==name) { continue }
+        items.push(Item{name,hint:skill.steps.split_whitespace().collect::<Vec<_>>().join(" "),steps:skill.steps,file:None});
+    }
+    home = std::env::var_os(if cfg!(windows) {"USERPROFILE"} else {"HOME"}).map(PathBuf::from)
+    mut roots = vec![crate::platform::data_dir().join("skills")]
+    if let Some(root) = home {
+        for dir in [".agents/skills",".codex/skills",".claude/skills"] { roots.push(root.join(dir)); }
+    }
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root) else { continue }
+        for entry in entries.flatten().take(512) {
+            raw = entry.file_name().to_string_lossy().to_string()
+            if raw.starts_with('.') { continue }
+            let name = slug(&raw)
+            if name.is_empty() || items.iter().any(|i|i.name==name) { continue }
+            let file = entry.path().join("SKILL.md")
+            if file.is_file() {
+                items.push(Item{name,hint:"Skill instalada · usar as instruções nesta mensagem".into(),steps:String::new(),file:Some(file)});
+            }
+        }
+    }
+    items[5..].sort_by(|a,b|a.name.cmp(&b.name));
+    return items
+}
+
+#[cfg(windows)]
+func i32 navigation() {
+    #[link(name="user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> isize;
+        fn GetAsyncKeyState(vk:i32) -> i16;
+    }
+    unsafe {
+        if GetForegroundWindow() == crate::tray::main_window() {
+            for key in [38,40,9,27] { if GetAsyncKeyState(key)<0 {return key} }
+        }
+    }
+    return 0
+}
+#[cfg(not(windows))]
+func i32 navigation() { return 0 }
+
+impl Menu {
+    pub func Result<String,String> steps(&mut self, name:&str) {
+        if self.catalog.is_empty() { self.catalog = catalog(); }
+        item = self.catalog.iter().find(|s|s.name==name).ok_or("Comando desconhecido. Digite / para ver as opções.")?
+        if let Some(path) = &item.file {
+            if !path.metadata().is_ok_and(|m| m.len()<=131072) {return Err("Verifique o arquivo SKILL.md (até 128 KB).".into())}
+            data = std::fs::read_to_string(path).map_err(|_|"Não consegui ler essa skill.")?
+            if data.trim().is_empty() || crate::safety::redact(&data)!=data {return Err("Skill vazia ou com dados sensíveis.".into())}
+            return Ok(data.chars().take(6000).collect())
+        }
+        return Ok(item.steps.clone())
+    }
+
+    pub func void skills(&mut self,b:&mut SignalBridge<'_>) {
+        self.catalog = catalog()
+        self.last = "/".into()
+        self.filtered = (5..self.catalog.len()).collect()
+        self.selected = 0
+        b.set_i32("slashCount",self.filtered.len().min(5) as i32)
+        if self.filtered.is_empty() {
+            b.set("chatDraft","")
+            b.set_i32("tab",9)
+        } else { self.tick(b,0); }
+    }
+
+    pub func void hide(&mut self,b:&mut SignalBridge<'_>) {
+        self.filtered.clear();
+        self.last.clear();
+        self.key = 0
+        b.set_i32("slashCount",0)
+    }
+
+    pub func i32 tick(&mut self,b:&mut SignalBridge<'_>,action:i32) {
+        text = b.get("chatDraft").unwrap_or("")
+        if !text.starts_with('/') || text.contains(char::is_whitespace) || b.get_i32("chatPanel")!=0 || b.get_i32("goalEdit")!=0 {
+            if !self.last.is_empty() { self.hide(b); }
+            return action
+        }
+        if self.last != text {
+            refresh = self.last.is_empty()
+            self.last = text.to_owned()
+            if refresh { self.catalog = catalog(); }
+            prefix = self.last[1..].to_lowercase()
+            self.filtered = self.catalog.iter().enumerate().filter(|(_,i)| i.name.starts_with(&prefix)).map(|(i,_)|i).collect()
+            self.selected = 0
+            b.set_i32("slashCount",self.filtered.len().min(5) as i32)
+        }
+        if self.filtered.is_empty() { return action }
+        key = navigation()
+        changed = self.key!=key
+        self.key = key
+        if changed && key==27 { self.hide(b); self.last=b.get("chatDraft").unwrap_or("").to_owned(); return 0 }
+        if changed && key==40 { self.selected = (self.selected+1)%self.filtered.len(); }
+        if changed && key==38 { self.selected = (self.selected+self.filtered.len()-1)%self.filtered.len(); }
+        start = self.selected.saturating_sub(4)
+        if action==1 || (100..=104).contains(&action) || (changed && key==9) {
+            row = if action>=100 {start+(action-100) as usize} else {self.selected}
+            let Some(&index) = self.filtered.get(row) else {return 0}
+            name = self.catalog[index].name.clone()
+            self.hide(b)
+            b.set("chatDraft",format!("/{name} "))
+            return if matches!(name.as_str(),"goal"|"usage"|"code"|"browser") {1} else {0}
+        }
+        for (n,&index) in self.filtered.iter().skip(start).take(5).enumerate() {
+            item = &self.catalog[index]
+            b.set(&format!("slashName{n}"),format!("/{}",item.name))
+            b.set(&format!("slashHint{n}"),item.hint.as_str())
+        }
+        b.set_i32("slashIndex",(self.selected-start) as i32)
+        return action
+    }
+}
+
+#[test]
+func void skill_names_are_commands() {
+    assert_eq!(slug("Revisar texto!"),"revisar-texto")
+    assert_eq!(slug(" /../ "),"")
+}

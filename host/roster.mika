@@ -390,10 +390,9 @@ impl RosterHost {
     /// Puts every row in its slot, or, while one is dragged, that row under the pointer and the
     /// others where they would land if it were dropped now.
     func void place(&self, b: &mut SignalBridge<'_>) {
-        s = load()
         for g in [Group::Decision, Group::Text] {
             p = g.prefix()
-            n = s.list(g).len()
+            n = b.get_i32(&format!("{p}Count")).clamp(0,ROWS as i32) as usize
             dragged = self.drag.filter(|d| d.group == g)
             for k in 0..n {
                 let (y, lifted) = match dragged {
@@ -423,7 +422,8 @@ impl RosterHost {
     func bool drag_rows(&mut self, b: &mut SignalBridge<'_>) {
         let Some(group) = Self::group_of(b) else { return false }
         p = group.prefix()
-        n = load().list(group).len()
+        // fill publishes the visible rows. A wheel event needs no file I/O.
+        n = b.get_i32(&format!("{p}Count")).clamp(0,ROWS as i32) as usize
         mut moved = false
         for k in 0..n {
             name = format!("{p}Dy{}", k + 1)
@@ -448,6 +448,7 @@ impl RosterHost {
                 } else if d.from != d.to {
                     mut s = load()
                     list = s.list_mut(d.group)
+                    if d.from >= list.len() || d.to >= list.len() {return true}
                     id = list.remove(d.from)
                     list.insert(d.to, id)
                     save(&s);

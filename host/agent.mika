@@ -1294,12 +1294,25 @@ impl Turn<'_> {
                     self.outcome = Some(Outcome::Message("Esta página tem texto tentando dar ordens. Por segurança, não mudo arquivos a partir dela.".into()))
                     return false
                 }
+                let Ok(original) = crate::tools::source(&path) else {
+                    self.outcome = Some(Outcome::Message("Não consegui ler esse arquivo de texto.".into()))
+                    return false
+                }
+                if old.is_empty() || original.matches(&old).count() != 1 {
+                    self.outcome = Some(Outcome::Message("O trecho não é único. Confira a versão atual do arquivo.".into()))
+                    return false
+                }
+                cursor::note(&format!("{}  →  {}", short(&old, 75), short(&new, 75)))
                 if !self.confirm(&format!("Alterar {}: “{}” por “{}”", brief_path(&path), short(&old, 40), short(&new, 40))) {
                     self.outcome = Some(if self.cancel.load(Ordering::SeqCst) { Outcome::Cancelled } else { Outcome::Message("Tudo bem, não mudei o arquivo.".into()) })
                     return false
                 }
-                Some(match crate::tools::update_file(&path, &old, &new) {
-                    Ok(()) => format!("update-file {path}: done."),
+                set_status(self.state, "Aplicando a alteração…")
+                Some(match crate::tools::update_file(&path, &original, &old, &new) {
+                    Ok(()) => match crate::workspace::editor(&path) {
+                        Ok(()) => format!("update-file {path}: saved and opened in the text editor."),
+                        Err(_) => format!("update-file {path}: saved. The editor could not open."),
+                    },
                     Err(e) => {
                         failed = true
                         format!("update-file {path} failed: {e}")

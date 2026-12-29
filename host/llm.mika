@@ -380,7 +380,8 @@ func Result<Kind, Failure> http(ask: &Ask<'_>, effort: &str, tokens: Option<i64>
         return !stopped
     })
     who = if answer.winner() == 0 { kind } else { ask.spare.as_ref().map_or(kind, |s| s.0) }
-    crate::quota::record(who, answer.request_quota())
+    actual = if who == kind {model.as_str()} else {ask.spare.as_ref().map_or("",|s|s.1.as_str())}
+    crate::quota::record(who, actual, answer.request_quota())
     spoke = !answer.text().is_empty()
     // A cut stream after some text: what arrived was already acted on.
     if answer.ok() || spoke || cancel.load(Ordering::SeqCst) {

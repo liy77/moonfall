@@ -21,6 +21,30 @@ fi
   "$here/fake_phone.c" "$mocida/src/native/native.c" "$mocida/src/native/material_region.c" "$object" -lm -o "$work/app"
 export LUNA_ASSETS="$(cd "$here/../../ui/assets" && pwd)"
 play() { "${run[@]}" "$work/app" < "$here/$1.txt" > "$work/$1" || { tail -40 "$work/$1"; return 1; }; }
+# Pausing decorative animation must stop periodic wakeups and resume on return.
+printf 'expect-timeout 90\npost 34 off\nexpect-timeout -1\npost 34 on\nexpect-timeout 90\n' | "${run[@]}" "$work/app" > "$work/motion"
+# A visible goal clock survives Reduce Motion, but sleeps while the app is hidden.
+"${run[@]}" "$work/app" > "$work/goal-clock" <<'END'
+size 320 640
+write /goal Test
+tap Enviar
+post 34 off
+expect-timeout 1000
+advance-seconds 65
+expect-label 1min 05s
+tap Pausar
+expect-timeout -1
+advance-seconds 120
+expect-label 1min 05s
+tap Retomar
+expect-timeout 1000
+post 34 background
+expect-timeout -1
+advance-seconds 7
+post 34 off
+expect-timeout 1000
+expect-label 1min 12s
+END
 names=(conversation conversation.en harness)
 jobs=()
 for name in "${names[@]}"; do

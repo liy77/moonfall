@@ -5,6 +5,7 @@
 #import <Security/Security.h>
 #include <arpa/inet.h>
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <math.h>
 #include "inside.h"
 
@@ -50,6 +51,9 @@ NSString *luna_secret(NSString *provider) {
     return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
 }
 
+/* Seconds since 2024, within the nine digits accepted by read_number. */
+int32_t luna_seconds(void) { return (int32_t)(NSDate.date.timeIntervalSince1970 - 1704067200); }
+
 int32_t luna_has_key(const char *provider) {
     @autoreleasepool { return luna_secret(luna_string(provider)).length > 0; }
 }
@@ -62,7 +66,7 @@ static void saveQuota(NSString *provider, NSString *text, int percent) {
     [prefs setInteger:percent forKey:setting([@"quotaPct." stringByAppendingString:provider])];
 }
 
-static void rememberRate(NSString *provider, NSHTTPURLResponse *response) {
+static void rememberRate(NSString *provider, NSString *model, NSHTTPURLResponse *response) {
     if (!provider.length || ![response isKindOfClass:NSHTTPURLResponse.class]) return;
     if ([@[@"openrouter", @"deepseek", @"ollama", @"lmstudio"] containsObject:provider]) return;
     for (NSArray *names in @[@[@"x-ratelimit-remaining-requests", @"x-ratelimit-limit-requests"],
@@ -73,6 +77,7 @@ static void rememberRate(NSString *provider, NSHTTPURLResponse *response) {
         if (!a.length || !b.length || [a rangeOfCharacterFromSet:invalid].length || [b rangeOfCharacterFromSet:invalid].length) continue;
         double left = a.doubleValue, total = b.doubleValue;
         if (!(total > 0 && left >= 0 && left <= total && isfinite(total))) continue;
+        if (model.length) [NSUserDefaults.standardUserDefaults setObject:model forKey:setting([@"quotaModel." stringByAppendingString:provider])];
         saveQuota(provider, [NSString stringWithFormat:@"%.0f / %.0f · %@", left, total, [NSDateFormatter localizedStringFromDate:NSDate.date dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterShortStyle]], (int)lround(100 * (left / total)));
         return;
     }
@@ -814,7 +819,7 @@ static Answer *answering; /* guard */
      completionHandler:(void (^)(NSURLSessionResponseDisposition))completion {
     (void)session, (void)task;
     _status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
-    if (_status == 200 || _status == 429) rememberRate(self.provider, (NSHTTPURLResponse *)response);
+    if (_status == 200 || _status == 429) rememberRate(self.provider, self.model, (NSHTTPURLResponse *)response);
     completion(NSURLSessionResponseAllow);
 }
 
@@ -1104,9 +1109,11 @@ static NSString *text_in(id value) { return [value isKindOfClass:NSString.class]
         [self log:[@"phone/" stringByAppendingString:tool[@"name"]]];
         [self turn][@"outside"] = @YES;
     }
-    luna_page(address, ^(NSString *text, BOOL failed) {
+    LunaTold finished = ^(NSString *text, BOOL failed) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self result:text failed:failed]; });
-    });
+    };
+    if ([tool[@"name"] isEqualToString:@"search_public_web"]) luna_search(address, finished);
+    else luna_page(address, finished);
 }
 
 - (void)run:(NSDictionary *)tool with:(NSDictionary *)arguments {
@@ -1462,3 +1469,5 @@ int32_t luna_dark(void) {
     });
     return dark;
 }
+
+#include "peer.inc"

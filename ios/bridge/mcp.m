@@ -409,3 +409,64 @@ void luna_page(NSString *address, LunaTold done) {
     }] resume];
     [session finishTasksAndInvalidate];
 }
+
+// Public, approved queries only. Ephemeral requests send no provider or MCP credentials.
+@interface LunaResults : NSObject <NSXMLParserDelegate>
+@property(nonatomic, strong) NSMutableArray *cards;
+@property(nonatomic, strong) NSMutableDictionary *item;
+@property(nonatomic, strong) NSMutableString *field;
+@end
+
+@implementation LunaResults
+- (void)parser:(NSXMLParser *)p didStartElement:(NSString *)name namespaceURI:(NSString *)ns
+ qualifiedName:(NSString *)q attributes:(NSDictionary *)attrs {
+    if ([name isEqual:@"item"]) self.item = [NSMutableDictionary dictionary];
+    self.field = [NSMutableString string];
+}
+- (void)parser:(NSXMLParser *)p foundCharacters:(NSString *)s {
+    if (self.field.length < 2048) [self.field appendString:s];
+}
+- (void)parser:(NSXMLParser *)p foundCDATA:(NSData *)data {
+    [self parser:p foundCharacters:[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @""];
+}
+- (void)parser:(NSXMLParser *)p didEndElement:(NSString *)name namespaceURI:(NSString *)ns qualifiedName:(NSString *)q {
+    if (!self.item) return;
+    if ([name isEqual:@"item"]) {
+        NSString *link = self.item[@"link"];
+        if ([link hasPrefix:@"https://"] && link.length < 700 && luna_safe_url(link) && [self.item[@"title"] length]) {
+            [self.cards addObject:self.item];
+        }
+        self.item = nil;
+        if (self.cards.count == 4) [p abortParsing];
+    } else if ([@[@"title",@"link",@"description"] containsObject:name]) {
+        NSString *value = text_of(self.field);
+        NSUInteger limit = [name isEqual:@"description"] ? 320 : [name isEqual:@"title"] ? 130 : value.length;
+        self.item[name] = value.length > limit ? [value substringWithRange:[value rangeOfComposedCharacterSequencesForRange:NSMakeRange(0,limit)]] : value;
+    }
+}
+@end
+
+void luna_search(NSString *terms, LunaTold done) {
+    if (!terms.length || terms.length > 300) { done(@"Invalid search query.", YES); return; }
+    NSURLComponents *where = [NSURLComponents componentsWithString:@"https://www.bing.com/search"];
+    where.queryItems = @[[NSURLQueryItem queryItemWithName:@"format" value:@"rss"],
+                         [NSURLQueryItem queryItemWithName:@"q" value:terms]];
+    NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    config.timeoutIntervalForResource = 12;
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:config];
+    [[session dataTaskWithURL:where.URL completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
+        if (e || ![r isKindOfClass:NSHTTPURLResponse.class] || [(NSHTTPURLResponse *)r statusCode] != 200 || data.length > 1000000) {
+            done(@"Search unavailable. Do not claim to have verified this.", YES); return;
+        }
+        NSXMLParser *parser = [[NSXMLParser alloc] initWithData:data];
+        parser.shouldResolveExternalEntities = NO;
+        LunaResults *results = [LunaResults new];
+        results.cards = [NSMutableArray array];
+        parser.delegate = results;
+        [parser parse];
+        NSData *json = [NSJSONSerialization dataWithJSONObject:results.cards options:0 error:nil];
+        if (!results.cards.count || !json) { done(@"No web results. Do not invent citations.", YES); return; }
+        done([[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding], NO);
+    }] resume];
+    [session finishTasksAndInvalidate];
+}
