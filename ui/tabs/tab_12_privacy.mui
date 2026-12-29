@@ -1,16 +1,16 @@
       if tab == 12 {
         Stack(freeLayout: true, width: Window.width - 200, height: Window.height + 30, animateIn: "slide", transition: 150) {
         if mcpEditing == 0 {
-          Text("Servidores MCP", x: 24, y: 76, size: 15, weight: bold, color: #ffffff)
+          Text("Servidores MCP", x: 24, y: 76, size: 17, weight: bold, color: #f4f7ff)
           Button("Importar do Claude e do Cursor", variant: "glass", size: 12, x: 180, y: 70, width: 228, height: 32, radius: 16, onClick: { mcpImport = 1 })
           Button("+", variant: "glass", tint: #060b1c, tintOpacity: 0.9, size: 17, x: Window.width - 266, y: 68, width: 36, height: 36, radius: 18, onClick: { mcpOpen = 9 })
           Text("Servidores MCP dão ferramentas novas ao MoonFall: arquivos, GitHub, agenda, bancos de dados e o que mais você conectar. Ele pede sua confirmação antes de qualquer ferramenta que possa mudar algo.",
-               x: 24, y: 106, width: Window.width - 248, size: 12, color: #ffffffcc, wrap: word)
+               x: 24, y: 106, width: Window.width - 248, size: 12, color: #c6d1e5, wrap: word)
           if mcpCount == 0 {
             Rectangle(x: 24, y: 150, width: Window.width - 248, height: 96, radius: 14, background: #ffffff08, borderColor: #ffffff1f, borderWidth: 1)
             Image("assets/sidebar/mcp.png", x: 44, y: 180, width: 36, height: 36, fillMode: fit)
             Text("Nenhum servidor ainda", x: 98, y: 176, size: 14, weight: bold, color: #ffffff)
-            Text("Clique em + para adicionar um, ou importe os que você já usa no Claude Desktop e no Cursor.", x: 98, y: 198, width: 720, size: 12, color: #ffffffa6)
+            Text("Clique em + para adicionar um, ou importe os que você já usa no Claude Desktop e no Cursor.", x: 98, y: 198, width: 720, size: 12, color: #abb9d1)
           }
           if mcpCount >= 1 {
             Stack(freeLayout: true, x: 24, y: 150, width: Window.width - 248, height: 44) {
@@ -146,31 +146,31 @@
           }
           Text("${mcpSummary}", x: 24, y: 456, width: Window.width - 248, size: 12, weight: bold, color: #c8d6ff)
           Text("${mcpListNote}", x: 24, y: 476, width: Window.width - 248, size: 11, color: #ffbd7a)
-          Text("Servidores locais só rodam enquanto são usados. Tokens e variáveis ficam no cofre de senhas do sistema.", x: 24, y: 496, width: Window.width - 248, size: 11, color: #ffffffa6)
+          Text("Servidores locais só rodam enquanto são usados. Tokens e variáveis ficam no cofre de senhas do sistema.", x: 24, y: 496, width: Window.width - 248, size: 11, color: #abb9d1)
         } else {
           Button("‹ Voltar", variant: "glass", size: 13, x: 24, y: 70, width: 92, height: 32, radius: 16, onClick: { mcpAction = 4 })
           Text("Servidor MCP", x: 130, y: 76, size: 15, weight: bold, color: #ffffff)
-          Text("Nome", x: 24, y: 118, size: 12, color: #ffffffcc)
+          Text("Nome", x: 24, y: 118, size: 12, color: #c6d1e5)
           TextField(value: mcpName, onChange: { |v| mcpName = v }, placeholder: "GitHub, Arquivos, Agenda…", material: "liquid-glass",
                     x: 24, y: 136, width: 400, height: 36, radius: 12)
-          Text("Tipo", x: 440, y: 118, size: 12, color: #ffffffcc)
+          Text("Tipo", x: 440, y: 118, size: 12, color: #c6d1e5)
           SegmentedControl(material: "liquid-glass", selected: mcpKind, x: 440, y: 136, width: 400, height: 36,
                            size: 13, fillColor: #ffffff1c, transition: 320, blur: 5, radius: 18) {
             Segment("Comando local")
             Segment("Remoto (URL)")
           }
           if mcpKind == 0 {
-            Text("Comando que inicia o servidor", x: 24, y: 186, size: 12, color: #ffffffcc)
+            Text("Comando que inicia o servidor", x: 24, y: 186, size: 12, color: #c6d1e5)
             TextField(value: mcpCommand, onChange: { |v| mcpCommand = v }, placeholder: "npx -y @modelcontextprotocol/server-filesystem C:/Users/voce/Documentos", material: "liquid-glass",
                       x: 24, y: 204, width: Window.width - 248, height: 36, radius: 12, onSubmit: { mcpAction = 2 })
-            Text("Variáveis de ambiente (opcional): CHAVE=valor, separadas por ponto e vírgula", x: 24, y: 252, size: 12, color: #ffffffcc)
+            Text("Variáveis de ambiente (opcional): CHAVE=valor, separadas por ponto e vírgula", x: 24, y: 252, size: 12, color: #c6d1e5)
             TextField(value: mcpEnv, onChange: { |v| mcpEnv = v }, placeholder: "GITHUB_TOKEN=…; OUTRA=…", password: true, material: "liquid-glass",
                       x: 24, y: 270, width: Window.width - 248, height: 36, radius: 12)
           } else {
-            Text("Endereço do servidor", x: 24, y: 186, size: 12, color: #ffffffcc)
+            Text("Endereço do servidor", x: 24, y: 186, size: 12, color: #c6d1e5)
             TextField(value: mcpUrl, onChange: { |v| mcpUrl = v }, placeholder: "https://exemplo.com/mcp", material: "liquid-glass",
                       x: 24, y: 204, width: Window.width - 248, height: 36, radius: 12, onSubmit: { mcpAction = 2 })
-            Text("Token de acesso (opcional)", x: 24, y: 252, size: 12, color: #ffffffcc)
+            Text("Token de acesso (opcional)", x: 24, y: 252, size: 12, color: #c6d1e5)
             TextField(value: mcpToken, onChange: { |v| mcpToken = v }, placeholder: "Cole o token, se o servidor pedir", password: true, material: "liquid-glass",
                       x: 24, y: 270, width: Window.width - 248, height: 36, radius: 12)
           }
@@ -179,14 +179,14 @@
           }
           Switch(value: mcpConfirm, material: "liquid-glass", x: 24, y: 338, width: 38, height: 23)
           Text("Pedir confirmação antes de qualquer ferramenta", x: 71, y: 340, size: 13, color: #ffffff)
-          Text("Desligado, as ferramentas que só leem rodam direto; as que podem mudar algo sempre pedem.", x: 71, y: 360, width: 760, size: 11, color: #ffffffa6)
+          Text("Desligado, as ferramentas que só leem rodam direto; as que podem mudar algo sempre pedem.", x: 71, y: 360, width: 760, size: 11, color: #abb9d1)
           Button("Testar", variant: "glassProminent", tint: #142449, tintOpacity: 0.95, size: 13, x: 24, y: 392, width: 110, height: 32, radius: 16, onClick: { mcpAction = 2 })
           Button("Salvar", variant: "glass", size: 13, x: 142, y: 392, width: 100, height: 32, radius: 16, onClick: { mcpAction = 1 })
           if mcpExisting == 1 {
             Button("Remover", variant: "glassProminent", tint: #5a1a1a, tintOpacity: 0.7, size: 13, x: 730, y: 392, width: 110, height: 32, radius: 16, onClick: { mcpAction = 3 })
           }
           Text("${mcpNote}", x: 24, y: 436, width: Window.width - 248, size: 12, weight: bold, color: #c8d6ff)
-          Text("${mcpTools}", x: 24, y: 458, width: Window.width - 248, size: 11, color: #ffffffa6, wrap: word)
+          Text("${mcpTools}", x: 24, y: 458, width: Window.width - 248, size: 11, color: #abb9d1, wrap: word)
         }
         }
       }

@@ -31,6 +31,7 @@ enum Update {
 struct Pending {
     cancel: Arc<AtomicBool>,
     updates: mpsc::Receiver<Update>,
+    status: &'static str,
 }
 
 impl Drop for Pending {
@@ -52,14 +53,14 @@ func String context(turns: &[Pair], next: &str) {
     return format!("Conversation history (JSON): {}\n\nCurrent message:\n{next}", serde_json::Value::Array(previous))
 }
 
-func Pending send(mut prompt: String, choice: Option<&'static str>, query: Option<String>, file: Option<String>, photo:Option<Arc<attachments::Photo>>) {
+func Pending send(mut prompt: String, choice: Option<&'static str>, selected:String, query: Option<String>, file: Option<String>, photo:Option<Arc<attachments::Photo>>) {
+    status = if query.is_some() {"Pesquisando na web"} else if file.is_some() {"Preparando alteração"} else if photo.is_some() {"Analisando imagem"} else {"Pensando"}
     let (tx, updates) = mpsc::channel()
     cancel = Arc::new(AtomicBool::new(false))
     stop = cancel.clone()
     std::thread::spawn(move || {
         mut evidence = String::new()
         if let Some(q) = query {
-            let _ = tx.send(Update::Provider("Pesquisando na web…".into()))
             match tools::web_search(&q) {
                 Ok(cards) => {
                     let _ = tx.send(Update::Search(workspace::sources(&cards)))
@@ -93,7 +94,7 @@ func Pending send(mut prompt: String, choice: Option<&'static str>, query: Optio
         for (kind, name) in chain {
             if choice.is_some_and(|chosen| chosen != name) { continue }
             if stop.load(Ordering::Relaxed) || tx.send(Update::Provider(name.to_owned())).is_err() { return }
-            let (model, effort) = models::choice(name)
+            let (model, effort) = models::for_chat(name, if choice.is_some() {&selected} else {""})
             if photo.is_some() && !llm::sees_images(kind,&model) {
                 problem = format!("{name} não aceita imagens nesse modelo. Escolha outro modelo.")
                 continue
@@ -134,7 +135,7 @@ func Pending send(mut prompt: String, choice: Option<&'static str>, query: Optio
         let _ = tx.send(Update::Delta(problem))
         let _ = tx.send(Update::Done(false))
     });
-    return Pending { cancel, updates }
+    return Pending { cancel, updates, status }
 }
 
 // Each conversation keeps its own provider and unsent draft. Only the user can
@@ -151,6 +152,7 @@ struct Conversation {
     paused_at: i64,
     photo: Option<Arc<attachments::Photo>>,
     choice: Option<&'static str>,
+    model: String,
 }
 
 impl Conversation {
@@ -194,7 +196,7 @@ func serde_json::Value archive(all: &[Conversation]) {
             serde_json::json!([p.question, p.answer, p.who])
         }).collect()
         if messages.is_empty() { return None }
-        return Some(serde_json::json!({"messages":messages, "provider":thread.choice, "goal":thread.goal, "started":thread.started, "paused":thread.paused_at}))
+        return Some(serde_json::json!({"messages":messages, "provider":thread.choice, "model":thread.model, "goal":thread.goal, "started":thread.started, "paused":thread.paused_at}))
     }).collect())
 }
 
@@ -206,6 +208,9 @@ func Vec<Conversation> restore(data: &serde_json::Value) {
         thread.started = row["started"].as_i64().unwrap_or(0).clamp(0,chrono::Utc::now().timestamp())
         thread.paused_at = row["paused"].as_i64().unwrap_or(0).clamp(0,chrono::Utc::now().timestamp())
         thread.choice = row["provider"].as_str().and_then(crate::roster::chat_name)
+        if thread.choice.is_some() {
+            thread.model = row["model"].as_str().filter(|id| models::model_id(id)).unwrap_or("").to_owned()
+        }
         for turn in row["messages"].as_array().into_iter().flatten().take(HISTORY) {
             let Some(question) = turn.get(0).and_then(|s| s.as_str()) else { continue }
             let Some(answer) = turn.get(1).and_then(|s| s.as_str()) else { continue }
@@ -250,6 +255,8 @@ pub struct Chat {
     shown: Vec<usize>,
     providers: Vec<(&'static str, bool)>,
     loading: Option<mpsc::Receiver<Vec<(&'static str, bool)>>>,
+    model_menu: ModelMenu,
+    model_refresh: bool,
     last_count: usize,
     greeting: String,
     menu_slash: crate::commands::Menu,
@@ -263,6 +270,106 @@ pub struct Chat {
     reader: Option<mpsc::Receiver<Result<workspace::Page, String>>>,
     pages: Vec<String>,
     links: Vec<String>,
+}
+
+// Page indices refer to the rendered result, never directly to a network reply.
+#[derive(Default)]
+struct ModelMenu {
+    waiting: Option<mpsc::Receiver<(&'static str,String,Result<Vec<String>,String>)>>,
+    provider: Option<&'static str>,
+    list: Vec<String>,
+    filtered: Vec<String>,
+    search: String,
+    page: usize,
+    note: String,
+}
+
+impl ModelMenu {
+    func void open(&mut self,b:&mut SignalBridge<'_>,provider:Option<&'static str>,refresh:bool) {
+        if refresh && self.waiting.is_some() {return}
+        *self = Self::default()
+        self.provider = provider
+        b.set_i32("chatPicker",4)
+        b.set("modelQuery","")
+        b.set("modelOwner",provider.unwrap_or("Auto"))
+        b.set_i32("modelPage",1)
+        b.set_i32("modelRows",0)
+        b.set_i32("modelPages",0)
+        b.set("modelNote","Buscando modelos…")
+        if provider.is_some() {
+            if let Some(id) = b.get("chatModelId").filter(|id| *id!="Padrão" && models::model_id(id)) {
+                self.list.push(id.to_owned())
+            }
+        }
+        let (tx,rx) = mpsc::channel()
+        self.waiting = Some(rx)
+        std::thread::spawn(move || {
+            owner = provider.or_else(|| roster::text_chain().first().map(|(_,name)| *name))
+            let Some(name) = owner else {return}
+            standard = models::choice(name).0
+            result = models::chat_catalog(name,refresh)
+            let _ = tx.send((name,standard,result))
+        });
+        b.keep_animating()
+    }
+
+    func void rows(&mut self,b:&mut SignalBridge<'_>) {
+        pages = self.filtered.len().div_ceil(5)
+        self.page = self.page.min(pages.saturating_sub(1))
+        let rows = &self.filtered[self.page*5..]
+        for (i,id) in rows.iter().take(5).enumerate() {
+            b.set(&format!("modelItem{i}"),id.as_str())
+        }
+        b.set_i32("modelRows",rows.len().min(5) as i32)
+        b.set_i32("modelPages",pages as i32)
+        b.set_i32("modelPage",self.page as i32+1)
+        if !self.search.is_empty() && rows.is_empty() {
+            b.set("modelNote","Sem resultados. Use o ID exato do modelo.")
+        } else if pages>1 {
+            b.set("modelNote",format!("{} modelos   ·   {} / {pages}",self.filtered.len(),self.page+1))
+        } else { b.set("modelNote",self.note.as_str()) }
+    }
+
+    func void tick(&mut self,b:&mut SignalBridge<'_>,action:i32) {
+        if b.get_i32("chatPicker")!=4 { self.waiting = None; return }
+        mut changed = false
+        if let Some(rx) = &self.waiting {
+            match rx.try_recv() {
+                Ok((name,standard,result)) => {
+                    self.waiting = None
+                    self.provider = Some(name)
+                    b.set("modelOwner",name)
+                    if models::model_id(&standard) && !self.list.contains(&standard) { self.list.push(standard); }
+                    match result {
+                        Ok(ids) => {
+                            mut unique = self.list.iter().cloned().collect::<std::collections::HashSet<_>>()
+                            self.list.extend(ids.into_iter().filter(|id| models::model_id(id) && unique.insert(id.clone())))
+                            self.note = "Somente nesta conversa".into()
+                        }
+                        Err(_) => { self.note = "Lista indisponível. Digite o ID do modelo.".into(); }
+                    }
+                    changed = true
+                }
+                Err(mpsc::TryRecvError::Empty) => { b.keep_animating(); return }
+                Err(_) => {
+                    self.waiting = None
+                    b.set("modelNote","Configure um provedor de texto primeiro.")
+                    return
+                }
+            }
+        }
+        query = b.get("modelQuery").unwrap_or("").trim()
+        if changed || query != self.search {
+            self.search = query.to_owned()
+            lower = query.to_lowercase()
+            self.filtered = self.list.iter().filter(|id|id.to_lowercase().contains(&lower)).cloned().collect()
+            self.page = 0
+            self.rows(b)
+        } else if action==112 || action==113 {
+            self.page = if action==112 {self.page.saturating_sub(1)} else {self.page+1}
+            self.rows(b)
+        }
+    }
 }
 
 func String greeting() {
@@ -339,6 +446,18 @@ impl Chat {
             name = thread.choice.unwrap_or("Auto")
             b.set("chatModel", name)
             b.set("chatModelIcon", icon(name))
+            if thread.choice.is_none() {
+                b.set("chatModelId","Por provedor")
+            } else if thread.model.is_empty() {
+                if self.model_refresh {
+                    standard = models::choice(name).0
+                    b.set("chatModelId",if standard.is_empty() {"Padrão"} else {standard.as_str()})
+                }
+            } else {
+                b.set("chatModelId",thread.model.as_str())
+            }
+            self.model_refresh = false
+
             b.set("chatTitle", thread.title())
             b.set("chatGreeting", self.greeting.as_str());
         }
@@ -364,7 +483,12 @@ impl Chat {
             b.set(&format!("turnReply{n}"), "");
         }
         self.last_count = thread.turns.len()
-        b.set_i32("chatEnd", top);
+        b.set_i32("chatEnd", top)
+        waiting = self.pending.as_ref().filter(|_| thread.turns.last().is_some_and(|p|p.answer.is_empty()))
+        b.set("chatThinking",waiting.map_or("",|job| job.status))
+        if waiting.is_some() {
+            b.set_i32("thinkingY",top-b.get_i32(&format!("turnAH{}",thread.turns.len()-1))-13)
+        }
         if full {
             last = thread.turns.last()
             plan = self.pending.is_none() && last.is_some_and(|p| workspace::appointment(&p.question))
@@ -561,6 +685,7 @@ impl Chat {
         b.set_i32("chatPicker", 0)
         b.set_i32("deleteChat", 0)
         b.set("chatSearch", "")
+        self.model_refresh = true
         self.search.clear()
         focus = b.get_i32("chatFocus").wrapping_add(1)
         b.set_i32("chatFocus", focus);
@@ -605,7 +730,7 @@ impl Chat {
         }
         mut dirty = active && !self.visible
         self.visible = active
-        if dirty { self.greeting = greeting() }
+        if dirty { self.greeting = greeting(); self.model_refresh = true; }
         if !active && self.pending.is_none() && self.loading.is_none() && self.reader.is_none() { return }
         mut partial = false
         requested = b.get_i32("chatAction")
@@ -616,6 +741,7 @@ impl Chat {
         }
         if active {
             self.utilities(b,action)
+            self.model_menu.tick(b,action)
             search = b.get("chatSearch").unwrap_or("").trim().to_lowercase()
             if search != self.search {
                 self.search = search
@@ -722,7 +848,7 @@ impl Chat {
                         }
                         photo = if file.is_none() {thread.photo.take()} else {None}
                         if let Some(image) = &photo { text = format!("[Imagem · {}]\n{text}",image.name); }
-                        self.pending = Some(send(prompt, thread.choice, query, file, photo))
+                        self.pending = Some(send(prompt, thread.choice, thread.model.clone(), query, file, photo))
                         if thread.turns.len() == HISTORY { thread.turns.remove(0); }
                         thread.turns.push(Pair { question: text, who: "Luna".into(), ..Pair::default() })
                         self.threads.insert(0, thread)
@@ -742,6 +868,8 @@ impl Chat {
                 4 => self.menu(b),
                 5 => {
                     self.threads[self.active].choice = None
+                    self.threads[self.active].model.clear()
+                    self.save()
                     b.set_i32("chatPicker", 0);
                 }
                 6 => {
@@ -758,12 +886,42 @@ impl Chat {
                 }
                 30..=43 => {
                     if let Some(&(name, ready)) = self.providers.get((action - 30) as usize) {
-                        if ready { self.threads[self.active].choice = Some(name) } else {
+                        if ready {
+                            let thread = &mut self.threads[self.active]
+                            if thread.choice != Some(name) { thread.model.clear(); }
+                            thread.choice = Some(name)
+                            self.model_refresh = true
+                            self.save()
+                        } else {
                             b.set_i32("provGroup", 1)
                             b.set_i32("tab", 0);
                         }
                         b.set_i32("chatPicker", 0);
                     }
+                }
+                110 | 111 => self.model_menu.open(b,self.threads[self.active].choice,action==111),
+                114..=119 => {
+                    if b.get_i32("chatPicker")==4 {
+                        menu = &self.model_menu
+                        selected = if action==114 {b.get("modelQuery").map(str::trim)} else {
+                            menu.filtered.get(menu.page*5+(action-115) as usize).map(String::as_str)
+                        }
+                        if let (Some(name),Some(id)) = (menu.provider,selected.filter(|id|models::model_id(id))) {
+                            let thread = &mut self.threads[self.active]
+                            thread.choice = Some(name)
+                            thread.model = id.to_owned()
+                            b.set_i32("chatPicker",0)
+                            self.save()
+                        } else if menu.waiting.is_none() {
+                            b.set("modelNote","Informe um ID válido, sem espaços.")
+                        }
+                    }
+                }
+                120 => {
+                    self.threads[self.active].model.clear()
+                    self.model_refresh = true
+                    b.set_i32("chatPicker",0)
+                    self.save()
                 }
                 72..=89 => self.work(b, action),
                 50..=65 => {
@@ -801,7 +959,7 @@ impl Chat {
                 Err(_) => { self.reader = None; b.set("workStatus", "Leitura interrompida."); }
             }
         }
-        if let Some(job) = &self.pending {
+        if let Some(job) = &mut self.pending {
             mut finished = false
             if let Some(turn) = self.threads[self.active].turns.last_mut() {
                 loop {
@@ -815,6 +973,7 @@ impl Chat {
                                     if let Some(path) = attachments::favicon(&url) { let _ = out.send((url,path)); }
                                 });
                             }
+                            job.status = "Analisando fontes"
                             turn.sources = urls
                             turn.researched = true
                             dirty = true
@@ -857,7 +1016,7 @@ mod tests {
     #[ignore]
     func void answer_via_auto() {
         assert_eq!(std::env::var("MOONFALL_TEST_CHAT").as_deref(), Ok("yes"))
-        pending = super::send("Quanto é 18 + 24? Responda apenas com o número.".into(), None, None, None, None)
+        pending = super::send("Quanto é 18 + 24? Responda apenas com o número.".into(), None, String::new(), None, None, None)
         mut full = String::new()
         loop {
             match pending.updates.recv_timeout(std::time::Duration::from_secs(90)).unwrap() {
@@ -870,6 +1029,26 @@ mod tests {
                 super::Update::Provider(name) => println!("provider={name}"),
             }
         }
+    }
+
+    #[test]
+    #[ignore]
+    func void available_grok_chat_models() {
+        assert_eq!(std::env::var("MOONFALL_TEST_CATALOG").as_deref(),Ok("yes"))
+        ids = super::models::chat_catalog("Grok Build",true).unwrap()
+        assert!(ids.iter().any(|id|super::models::model_id(id)))
+        println!("Available models: {}",ids.len())
+    }
+
+    #[test]
+    func void selected_model_is_scoped_and_restores_with_the_provider() {
+        data = serde_json::json!([{"messages":[["a","b"]],"provider":"Grok Build","model":"custom/model-2"},{"messages":[["a","b"]],"model":"stray"}])
+        restored = super::restore(&data)
+        assert_eq!(restored[0].model,"custom/model-2")
+        assert!(restored[1].model.is_empty())
+        assert_eq!(super::archive(&restored)[0]["model"],"custom/model-2")
+        assert_eq!(super::models::for_chat("Test","custom/model-2"),("custom/model-2".to_owned(),String::new()))
+        assert!(!super::models::model_id("bad id"))
     }
 
     #[test]

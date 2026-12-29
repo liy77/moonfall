@@ -100,6 +100,30 @@ pub func (String, String) choice(name: &str) {
     return (model, effort)
 }
 
+/// Per-conversation overrides never change the voice agent or the provider editor.
+/// Effort settings can be model-specific, so do not copy them across models.
+pub func (String,String) for_chat(name:&str, selected:&str) {
+    let (model,effort) = choice(name)
+    if selected.is_empty() || selected == model { return (model,effort) }
+    return (selected.to_owned(),String::new())
+}
+
+pub func bool model_id(id:&str) {
+    return !id.is_empty() && id.len()<=256 && !id.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+/// Called on a worker. Use the same one-day cache and authenticated model
+/// endpoint as the settings editor, with an explicit refresh for local servers.
+pub func Result<Vec<String>,String> chat_catalog(name:&str,refresh:bool) {
+    p = provider(name).ok_or("Provedor indisponível.")?
+    if !refresh {
+        if let Some(list) = load_models_cache().remove(name) { return Ok(list) }
+    }
+    let list = providers::list_models(p.host)?
+    save_models_cache(name,&list)
+    return Ok(list)
+}
+
 /// How a provider says which efforts a model takes.
 #[derive(Clone, Copy, PartialEq)]
 enum Check {
