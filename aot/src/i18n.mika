@@ -1,0 +1,253 @@
+// Catalogs are immutable. Only the selected language is parsed on first use.
+import fs from @fs
+import os from @os
+import process from @process
+import ffi from @ffi
+import js from @json
+import storage from "./storage.mika"
+import { SignalBridge } from @ui
+
+pub const LANGS: Vec<(str, str, str, str)> = [
+    ("pt-BR", "Português (Brasil)", "assets/flags/br.png", "pt-BR"),
+    ("pt-PT", "Português (Portugal)", "assets/flags/pt.png", "pt-PT"),
+    ("en", "English", "assets/flags/gb.png", "en"),
+    ("de", "Deutsch", "assets/flags/de.png", "de"),
+    ("ru", "Русский", "assets/flags/ru.png", "ru"),
+    ("fr", "Français", "assets/flags/fr.png", "fr"),
+    ("ja", "日本語", "assets/flags/jp.png", "ja"),
+    ("zh-CN", "简体中文", "assets/flags/cn.png", "zh"),
+]
+const TABLES: Vec<str> = [
+    "",
+    include_str!("../../ui/i18n/pt-PT.json"),
+    include_str!("../../ui/i18n/en.json"),
+    include_str!("../../ui/i18n/de.json"),
+    include_str!("../../ui/i18n/ru.json"),
+    include_str!("../../ui/i18n/fr.json"),
+    include_str!("../../ui/i18n/ja.json"),
+    include_str!("../../ui/i18n/zh-CN.json"),
+]
+const DISPLAY: Vec<str> = [
+    "peerStatus","deskHint","deskName","workStatus","modelNote","quotaLabel","marketStatus","billingNote","chatThinking","chatGreeting","chatEffort","mcpK1","mcpK2","mcpK3","mcpK4","mcpK5","mcpK6","mcpS1","mcpS2","mcpS3","mcpS4","mcpS5","mcpS6",
+    "pillTitle", "demoNote", "modelName", "effortName", "effortNote", "optTitle", "optNote", "opt1", "opt2", "opt3", "opt4",
+    "opt5", "opt6", "opt7", "opt8", "guardNote", "micName", "micStatus", "parakeetStatus", "providerNote",
+    "shortcutNote", "ttsNote", "stChatGPT", "stGemini", "stGrok", "stJev", "stOpenCode", "stQuebraGalho", "stXai",
+    "skillNote", "memNote", "slackStatus", "slackNote", "discordStatus", "discordNote", "jResult1", "jResult2",
+    "jResult3", "jResult4", "jResult5", "jResult6", "qwenStatus", "showuiStatus", "kokoroStatus",
+    "teamsStatus", "teamsNote", "emailStatus", "emailNote", "waStatus", "waApp", "waNote",
+]
+
+class Table {
+    exact: Map<str, str>
+    templates: Vec<(Vec<str>, str)>
+}
+
+static mut CURRENT: int = -1
+static mut CACHE: Option<Table> = None
+
+func int detect() {
+    if os::platform() == "windows" {
+        id = ffi::call("kernel32.dll", "GetUserDefaultUILanguage") & 65535
+        primary = id & 1023
+        if primary == 22 { return id >> 10 == 2 ? 1 : 0 }
+        return match primary { 7 => 3, 25 => 4, 12 => 5, 17 => 6, 4 => 7, _ => 2 }
+    }
+    locale = os::env("LC_ALL").or_else(|| os::env("LANG")).unwrap_or("").to_ascii_lowercase().replace("_", "-")
+    if locale.starts_with("pt-br") { return 0 }
+    if locale.starts_with("pt") { return 1 }
+    for i in 2..8 {
+        if locale.starts_with(LANGS[i].3) { return i }
+    }
+    return 2
+}
+
+func str path() { return fs::join(storage::data_dir(), "language.txt") }
+
+pub func int current() {
+    if CURRENT < 0 {
+        saved = fs::read(path()).unwrap_or("").trim()
+        CURRENT = LANGS.position(|language| language.0 == saved).unwrap_or_else(|| detect())
+    }
+    return CURRENT
+}
+
+pub func void save(index: int) {
+    if index >= 0 && index < LANGS.len() {
+        fs::mkdir(storage::data_dir())
+        fs::write(path(), LANGS[index].0)
+    }
+}
+
+func Table parse(text: str) {
+    exact: Map<str, str> = Map::new()
+    templates: Vec<(Vec<str>, str)> = []
+    data = js::parse(text)
+    sections = js::keys_of(data)
+    sections.sort()
+    for section in sections {
+        entries = data[section]
+        keys = js::keys_of(entries)
+        keys.sort()
+        for key in keys {
+            value = entries[key].str_or("")
+            if key.contains("{}") {
+                templates.push((key.split("{}"), value))
+            } else {
+                exact.insert(key, value)
+            }
+        }
+    }
+    templates.sort_by_key(|t| 0 - t.0.map(|piece| piece.len()).sum())
+    return Table { exact: exact, templates: templates }
+}
+
+func Table table() {
+    if CACHE.is_none() { CACHE = Some(parse(TABLES[current()])) }
+    return CACHE.unwrap()
+}
+
+func Option<Vec<str>> captures(parts: Vec<str>, text: str) {
+    mut tail = text.strip_prefix(parts[0])?;
+    found: Vec<str> = []
+    for i in 1..parts.len() {
+        piece = parts[i]
+        mut boundary = 0
+        if (i + 1) == parts.len() {
+            if !tail.ends_with(piece) { return None }
+            boundary = tail.len() - piece.len()
+        } else {
+            if piece.is_empty() { return None }
+            boundary = tail.find(piece)?;
+        }
+        if boundary == 0 { return None }
+        found.push(tail.slice(0, boundary))
+        tail = tail.slice(boundary + piece.len(), tail.len())
+    }
+    return Some(found)
+}
+
+func str translate(t: Table, text: str, depth: int) {
+    if let Some(value) = t.exact.get(text) { return value }
+    if depth > 3 || text.len() > 400 { return text }
+    for pair in t.templates {
+        if let Some(values) = captures(pair.0, text) {
+            pieces = pair.1.split("{}")
+            if pieces.len() != values.len() + 1 { continue }
+            mut out = pieces[0]
+            for i in 0..values.len() {
+                out += translate(t, values[i], depth + 1) + pieces[i + 1]
+            }
+            return out
+        }
+    }
+    return text
+}
+
+pub func str tr(text: str) {
+    if current() == 0 { return text }
+    return translate(table(), text, 0)
+}
+
+func bool kept(before: str) {
+    mut left = before.trim_end()
+    if left.ends_with("==") || left.ends_with("!=") { return true }
+    left = left.strip_suffix("signal(").unwrap_or(left).trim_end()
+    if !left.ends_with("=") { return false }
+    left = left.slice(0, left.len() - 1).trim_end()
+    for key in ["editName", "editHost", "shortcutA", "shortcutB"] {
+        if left.ends_with(key) { return true }
+    }
+    return false
+}
+
+func str localize_with(source: str, t: Table) {
+    // Copy ranges in one join. Only slice boundary ASCII delimiters.
+    chunks: Vec<str> = []
+    mut copied = 0
+    mut i = 0
+    mut line = 0
+    while i < source.len() {
+        byte = source.byte_at(i)
+        if byte == 10 { line = i + 1 }
+        if byte == 47 && i + 1 < source.len() && source.byte_at(i+1) == 47 {
+            while i < source.len() && source.byte_at(i) != 10 { i += 1 }
+            continue
+        }
+        if byte != 34 { i += 1; continue }
+        start = i + 1
+        mut end = start
+        while end < source.len() && source.byte_at(end) != 10 && source.byte_at(end) != 34 {
+            end += source.byte_at(end) == 92 ? 2 : 1
+        }
+        if end >= source.len() || source.byte_at(end) != 34 { i = end; continue }
+        if let Some(value) = t.exact.get(source.slice(start, end)) {
+            if !kept(source.slice(line, i)) {
+                chunks.push(source.slice(copied, start))
+                chunks.push(value)
+                copied = end
+            }
+        }
+        i = end + 1
+    }
+    chunks.push(source.slice(copied, source.len()))
+    return chunks.join("")
+}
+
+pub func str localize_mui(source: str) {
+    if current() == 0 { return source }
+    return localize_with(source, table())
+}
+
+pub class LanguageHost {
+    initialized: bool
+    seen: Map<str, str>
+
+    pub void translate_display(mut self, b: SignalBridge) {
+        if current() == 0 { return }
+        for name in DISPLAY {
+            value = b.get(name).unwrap_or("")
+            if self.seen.get(name) == Some(value) { continue }
+            shown = tr(value)
+            if shown != value { b.set(name, shown) }
+            self.seen.insert(name, shown)
+        }
+    }
+
+    pub void tick(mut self, b: SignalBridge) {
+        if !self.initialized {
+            self.initialized = true
+            widths = [136, 136, 108, 100, 142, 118, 108, 86]
+            b.set_i32("langIndex", current())
+            b.set_i32("devicesWidth", widths[current()])
+        }
+        pick = b.get_i32("langPick")
+        if pick == 0 { return }
+        b.set_i32("langPick", 0)
+        index = pick - 1
+        if index < 0 || index >= LANGS.len() || index == current() { return }
+        save(index)
+        if fs::read(path()).unwrap_or("").trim() != LANGS[index].0 { return }
+        args = ["--after", os::pid().to_string(), "--tab", "7"]
+        if process::spawn(os::exe(), args, js::object()).is_ok() {
+            b.set_i32("langIndex", index)
+            os::exit(0)
+        }
+    }
+}
+
+test "nested templates" {
+    t = parse("{\"test\":{\"Enviar\":\"Send\",\"{}: {} em {}\":\"{}: {} in {}\"}}")
+    assert_eq(translate(t, "Enviar: “Ok” em Chrome", 0), "Send: “Ok” in Chrome")
+}
+
+test "comments and keyboard shortcuts stay intact" {
+    t = parse("{\"test\":{\"Fechar\":\"Close\",\"Espaço\":\"Space\"}}")
+    s = "// \"Fechar\"\nButton(\"Fechar\")\nshortcutB = signal(\"Espaço\")"
+    assert_eq(localize_with(s, t), "// \"Fechar\"\nButton(\"Close\")\nshortcutB = signal(\"Espaço\")")
+}
+
+test "English speech settings" {
+    t = parse(TABLES[2])
+    assert_eq(translate(t, "Reconhecimento local", 0), "On-device recognition")
+    assert_eq(translate(t, "Reconhecimento de fala", 0), "Speech recognition")
+}

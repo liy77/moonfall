@@ -1,17 +1,24 @@
 // Syntax check for aot/src modules until the managed compiler is built.
 const fs = require('fs'), path = require('path'), os = require('os'), cp = require('child_process');
 const files = process.argv.slice(2);
-const parser = process.env.MOONFALL_PARSER || path.join(__dirname, 'parse.exe');
+let parser = process.env.MOONFALL_PARSER;
 const mikasa = process.env.MIKASA_ROOT || path.resolve(__dirname, '../../../Projects/mikasa');
-function parseSource(source) {
+function parseSource(source, managed) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'moonfall-parse-'));
   try {
     const file = path.join(directory, 'module.mika');
     fs.writeFileSync(file, source);
     const options = { encoding: 'utf8', maxBuffer: 1 << 28 };
-    if (fs.existsSync(parser)) return cp.execFileSync(parser, [file, '1'], options);
-    return cp.execFileSync('cargo', ['run', '--quiet', '--locked', '-p', 'mikasa-syntax',
-      '--example', 'parse_source', '--', file], { ...options, cwd: mikasa });
+    const args = [file, managed ? '--managed' : '--native'];
+    if (!parser) {
+      const log = cp.execFileSync('cargo', ['build', '--quiet', '--locked', '-p', 'mikasa-syntax',
+        '--example', 'parse_source', '--message-format=json-render-diagnostics'], { ...options, cwd: mikasa });
+      const artifact = log.trim().split('\n').map(line => JSON.parse(line))
+        .find(item => item.target?.name === 'parse_source' && item.executable);
+      if (!artifact) throw Error('Missing parse_source executable');
+      parser = artifact.executable;
+    }
+    return cp.execFileSync(parser, args, options);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -71,7 +78,7 @@ for (const f of files) {
     .replace(/^(\s*)static\s+(?=\S+\s+\w+\()/gm, '$1')
     .replace(/\bjson\b(?=\s+\w+\s*\()/g, 'JsonValue')
     .replace(/<json>/g, '<JsonValue>');
-  const r = parseSource(s);
+  const r = parseSource(s, path.basename(f) !== 'word_signals.mika');
   for (const l of r.split('\n')) if (l.startsWith('ERR')) problems.push(l);
   const raws = [...r.matchAll(/Raw\(\s*"([^"]*)"/g)].map(m => m[1]);
   for (const x of raws) problems.push('unparsed: ' + x);

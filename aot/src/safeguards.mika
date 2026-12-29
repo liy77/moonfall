@@ -1,0 +1,158 @@
+// Preserve the desktop safeguards.json format. No rule can loosen a SafetyGate decision.
+import fs from @fs
+import js from @json
+import storage from "./storage.mika"
+import { Guards, fold } from "./safety.mika"
+import { SignalBridge } from @ui
+
+const MAX_RULES: int = 6
+
+func Vec<(str, str, bool)> switches() {
+    return [
+        ("askSend", "send", false),
+        ("askPay", "pay", false),
+        ("askDeleteForever", "deleteForever", true),
+        ("askTrash", "trash", false),
+        ("askClose", "close", false),
+        ("askCopy", "copy", false),
+        ("askTerminal", "terminal", false),
+        ("askInstallers", "installers", true)
+    ]
+}
+
+class Saved {
+    flags: Vec<bool>
+    rules: Vec<(str, bool)>
+}
+
+func str path() {
+    return fs::join(storage::data_dir(), "safeguards.json")
+}
+
+func Saved decode(text: str) {
+    data = js::parse(text)
+    flags: Vec<bool> = []
+    rules: Vec<(str, bool)> = []
+    for item in switches() {
+        flags.push(data["ask"][item.1].bool_or(item.2))
+    }
+    if let Some(rows) = data["rules"].as_array() {
+        for row in rows {
+            term = row["term"].str_or("").trim()
+            if term.is_empty() { continue }
+            rules.push((term, row["block"].bool_or(false)))
+            if rules.len() == MAX_RULES { break }
+        }
+    }
+    return Saved { flags: flags, rules: rules }
+}
+
+func str encode(saved: Saved) {
+    ask = js::object()
+    for (i, item) in switches().enumerate() {
+        ask[item.1] = saved.flags[i]
+    }
+    rows = js::array()
+    for rule in saved.rules {
+        rows.push(json { "term": rule.0, "block": rule.1 })
+    }
+    return js::stringify_pretty(json { "ask": ask, "rules": rows }) + "\n"
+}
+
+func Saved read() {
+    return decode(fs::read(path()).unwrap_or(""))
+}
+
+pub func Guards load() {
+    saved = read()
+    f = saved.flags
+    return Guards {
+        send: f[0], pay: f[1], delete_forever: f[2], trash: f[3],
+        close: f[4], copy: f[5], terminal: f[6], installers: f[7],
+        rules: saved.rules
+    }
+}
+
+func void show_rules(saved: Saved, b: SignalBridge) {
+    for i in 0..MAX_RULES {
+        rule = saved.rules.get(i).unwrap_or(("", false))
+        suffix = (i + 1).to_string()
+        b.set("guard" + suffix, rule.0)
+        b.set_i32("guardKind" + suffix, rule.1 ? 1 : 0)
+    }
+    b.set_i32("guardCount", saved.rules.len())
+}
+
+pub class SafeguardHost {
+    saved: Option<Saved>
+    dirty: bool
+
+    pub void tick(mut self, b: SignalBridge) {
+        if self.saved.is_none() {
+            initial = read()
+            for (i, item) in switches().enumerate() {
+                b.set_i32(item.0, initial.flags[i] ? 1 : 0)
+            }
+            show_rules(initial, b)
+            self.saved = Some(initial)
+        }
+        saved = self.saved.unwrap()
+        for (i, item) in switches().enumerate() {
+            enabled = b.get_i32(item.0) != 0
+            if saved.flags[i] != enabled {
+                saved.flags[i] = enabled
+                self.dirty = true
+            }
+        }
+        add = b.get_i32("guardAdd")
+        if add != 0 {
+            b.set_i32("guardAdd", 0)
+            term = b.get("guardInput").unwrap_or("").split_whitespace().join(" ").take_chars(40)
+            folded = fold(term)
+            if term.char_count() < 2 {
+                b.set("guardNote", "Digite uma palavra, um app ou um site.")
+            } else if saved.rules.any(|r| fold(r.0) == folded) {
+                b.set("guardNote", "Essa regra já existe.")
+            } else if saved.rules.len() >= MAX_RULES {
+                b.set("guardNote", "Cabem até 6 regras. Remova uma para incluir outra.")
+            } else {
+                saved.rules.push((term, add == 2))
+                b.set("guardInput", "")
+                b.set("guardNote", "")
+                show_rules(saved, b)
+                self.dirty = true
+            }
+        }
+        remove = b.get_i32("guardRemove")
+        if remove != 0 {
+            b.set_i32("guardRemove", 0)
+            if remove > 0 && remove <= saved.rules.len() {
+                saved.rules.remove(remove - 1)
+                show_rules(saved, b)
+                self.dirty = true
+            }
+        }
+        if self.dirty {
+            self.dirty = false
+            fs::mkdir(storage::data_dir())
+            if fs::write(path(), encode(saved)).is_err() {
+                b.set("guardNote", "Não foi possível salvar as regras.")
+            }
+        }
+    }
+}
+
+test "safeguards preserve confirmation defaults" {
+    saved = decode("")
+    assert_eq(saved.flags, [false, false, true, false, false, false, false, true])
+    assert(saved.rules.is_empty())
+}
+
+test "safeguards round trip and cap valid rules" {
+    saved = decode("{\"ask\":{\"send\":true},\"rules\":[{\"term\":\"   \"},{\"term\":\" banco \",\"block\":true}]}")
+    assert(saved.flags[0])
+    assert_eq(saved.rules, [("banco", true)])
+    assert_eq(decode(encode(saved)), saved)
+    for i in 0..10 { saved.rules.push((i.to_string(), false)) }
+    assert_eq(decode(encode(saved)).rules.len(), MAX_RULES)
+}

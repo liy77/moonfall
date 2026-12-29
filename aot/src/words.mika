@@ -5,8 +5,8 @@
 
 import fs from @fs
 import js from @json
-import { SignalBridge } from "./word_signals.mika"
-import tray from "./tray.mika"
+import { SignalBridge } from @ui
+import storage from "./storage.mika"
 import safety from "./safety.mika"
 import i18n from "./i18n.mika"
 
@@ -17,7 +17,7 @@ pub const MAXIMUM_LENGTH: int = 60
 static mut LIST: Option<Vec<str>> = None
 
 func str path() {
-    return fs::join(tray::data_dir(), "personal_words.json")
+    return fs::join(storage::data_dir(), "personal_words.json")
 }
 
 pub func str cleaned(entry: str) {
