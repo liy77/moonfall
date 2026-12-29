@@ -292,7 +292,11 @@ func void speech_bench(cloud: bool) {
         source.close()
         tts = mono_ms() - start
         mut heard = ""
-        if let Ok(value) = voice.transcribe_now(samples) { heard = value }
+        // Stop is heard by the active turn listener, with alternate hypotheses.
+        // Ordinary dictation must never get the interruption bias.
+        interruption = phrase == "Pare." || phrase == "Luna, pare."
+        result = interruption ? voice.transcribe_turn(samples) : voice.transcribe_now(samples)
+        if let Ok(value) = result { heard = value }
         samples.close()
         println("${phrase} | ${heard} | tts_ms=${tts} asr_ms=${mono_ms() - start - tts}")
     }

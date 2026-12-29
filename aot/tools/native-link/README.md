@@ -10,14 +10,12 @@ From MoonFall, run the following after building the renderer with aot/tools/buil
 ./aot/tools/native-link/build.ps1 -Debug -Probe
 ```
 
-The probe compiles and runs the module suites, checks failure exits for contracts, checks a standalone executable without source, then opens the real UI hidden under a separate application data directory for five ticks and checks its live signals. Keep the compiler, runtime archive and Windows import library together when building. The application still needs mui_host.dll, gecko.js and the ui folder.
+The probe compiles and runs the module suites, checks failure exits for contracts, checks a standalone executable without source, then opens the real UI hidden under a separate application data directory for five ticks and checks its live signals. Keep the compiler, runtime archive and Windows import library together when building. The application also needs mui_host.dll, moonfall_native.dll, gecko.js, moonfall.ico and the ui folder. The probe checks the MCP handshake and tool list via redirected standard input and output.
 
 To package a release using the same linker with the existing packaging script, run the following in a fresh PowerShell session.
 
 ```powershell
-./aot/tools/native-link/build.ps1
-$env:MIKASA_MANAGED = (Resolve-Path dist/managed-check/target/release/moonfall-link.exe).Path
-./aot/tools/build.ps1
+./aot/tools/build.ps1 -NativeLink
 ```
 
-The default packaging path remains available while the full application is being ported. The renderer is a separate native DLL. Building a GUI executable does not establish feature parity with the desktop host.
+Each linked package goes into a fresh directory under dist/aot-native. Pass -Debug for a debug runtime, and -SkipRenderer only when both release DLLs already exist under dist/rust/target/release. The default packaging path remains available while the full application is being ported. The renderer is a separate native DLL. Building a GUI executable does not establish feature parity with the desktop host.

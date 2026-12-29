@@ -1,6 +1,6 @@
 # Packages the AOT native MoonFall in dist\aot-app: the x64 executable compiled by
 # mikasa-managed, the in-process MocidaUI renderer and the interface files.
-param([switch]$Debug, [switch]$SkipRenderer, [switch]$Console)
+param([switch]$Debug, [switch]$SkipRenderer, [switch]$Console, [switch]$NativeLink)
 $ErrorActionPreference = "Stop"
 $aot = Split-Path $PSScriptRoot -Parent
 $root = Split-Path $aot -Parent
@@ -9,7 +9,12 @@ $mikasa = if ($env:MIKASA_MANAGED_ROOT) { $env:MIKASA_MANAGED_ROOT } else { Join
 $profileName = if ($Debug) { "debug" } else { "release" }
 $compiler = if ($env:MIKASA_MANAGED) { $env:MIKASA_MANAGED } else { Join-Path $mikasa "target\$profileName\mikasa-managed.exe" }
 
-if (-not $env:MIKASA_MANAGED) {
+if ($NativeLink) {
+    $out = Join-Path $root ("dist/aot-native/" + [guid]::NewGuid().ToString("N"))
+    $compiler = Join-Path $root "dist/managed-check/target/$profileName/moonfall-link.exe"
+    & "$PSScriptRoot/native-link/build.ps1" -Debug:$Debug
+    if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) { throw "Native linker is missing" }
+} elseif (-not $env:MIKASA_MANAGED) {
     Push-Location $mikasa
     try {
         if ($Debug) { cargo build -p mikasa-managed } else { cargo build --release -p mikasa-managed }

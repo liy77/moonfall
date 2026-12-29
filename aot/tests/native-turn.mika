@@ -1,0 +1,50 @@
+// Exercise the same stream and prompt state as a live worker without provider calls.
+import { State, Outcome } from "../src/agent_state.mika"
+import { Turn } from "../src/agent_turn.mika"
+import { Observer } from "../src/uia.mika"
+import uia from "../src/uia.mika"
+import work from "../src/work.mika"
+import approval from "../src/approval.mika"
+import { spawn_with } from @sync
+import sync from @sync
+import { sleep_ms } from @time
+
+func void confirm(given: State) {
+    mut s = given
+    approved = s.confirm("Test only")
+    s.outcome = Some(approved ? Outcome::Done : Outcome::Cancelled)
+}
+
+test "confirmation discards a stale acceptance and respects denial and cancellation" {
+    approval.set_spoken(false)
+    for choice in 0..3 {
+        mut s = State::begin("test", "test", 0)
+        s.decision = Some(true)
+        worker = spawn_with(s, confirm)
+        for i in 0..500 {
+            if s.phase == 2 { break }
+            sleep_ms(2)
+        }
+        assert s.phase == 2 && s.decision.is_none()
+        if choice == 2 { work.cancel(s.cancel) } else { s.decision = Some(choice == 1) }
+        _joined = sync.join(worker)
+        assert s.outcome == Some(choice == 1 ? Outcome::Done : Outcome::Cancelled)
+        assert s.phase == 1 && s.decision.is_none() && s.detail.is_empty()
+        work.close(s.cancel)
+    }
+}
+
+test "only the complete quoted response finishes a streaming turn" {
+    uia.init_thread()
+    observer = Observer::open().unwrap()
+    defer { observer.close() }
+    s = State::begin("Lua", "Lua", 0)
+    defer { work.close(s.cancel) }
+    mut t = Turn::begin(s, observer, uia.own_process(), 0)
+    assert t.feed("ans")
+    assert t.feed("wer \"A Lua é")
+    assert t.take_outcome().is_none()
+    assert !t.feed(" um satélite.\"")
+    assert t.take_outcome() == Some(Outcome::Answer("A Lua é um satélite."))
+    assert t.take_outcome().is_none()
+}

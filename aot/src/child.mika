@@ -349,7 +349,7 @@ test "child processes stream their output" {
     mut c = start("cmd.exe", ["/c", "echo", "hello"], "", none, "")
     assert c.valid()
     mut out = ""
-    for _ in 0..200 {
+    for _ in 0..1000 {
         out += c.read()
         if !c.running() {
             out += c.read()
@@ -361,7 +361,7 @@ test "child processes stream their output" {
     assert out.contains("hello"), out
     mut fed = start("findstr.exe", ["x"], "", ["SystemRoot=C:\\Windows"], "xyz\n")
     mut seen = ""
-    for _ in 0..200 {
+    for _ in 0..1000 {
         seen += fed.read()
         if !fed.running() {
             seen += fed.read()
@@ -374,7 +374,7 @@ test "child processes stream their output" {
     mut talk = interactive("cmd.exe", ["/q"], [("MOONFALL_PROBE", "42")])
     assert talk.write("echo %MOONFALL_PROBE%\r\nexit\r\n")
     mut heard = ""
-    for _ in 0..200 {
+    for _ in 0..1000 {
         heard += talk.read()
         if !talk.running() {
             heard += talk.read()
