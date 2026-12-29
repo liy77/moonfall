@@ -295,10 +295,12 @@ html.dart-on .moon-dart { visibility: visible }
 .actions .win-download,.platforms,.get em,.source-tools {
   display:inline-flex; align-items:center; justify-content:center; gap:10px;
 }
-.actions .win-download { min-height:54px; font-size:20px; padding:6px 15px }
+.actions .win-download { width:348px; max-width:100%; min-height:54px; font-size:20px; padding:6px 15px }
 .win-download svg { width:23px; height:23px }
-.alt-badge { display:block; width:169px; max-width:100%; border-radius:12px }
-.alt-badge img { width:100%; height:auto; display:block }
+.stores { display:flex; align-items:center; gap:10px; width:348px; max-width:100% }
+.stores a { display:block; flex:1; min-width:0; border-radius:9px }
+.actions .stores { flex-shrink:0 }
+.stores img { width:100%; height:auto; display:block }
 .alt-badge .badge-day,[data-theme="light"] .badge-night { display:none }
 [data-theme="light"] .badge-day { display:block }
 .platforms { flex-basis:100%; justify-content:flex-start; font-size:18px; color:var(--accent); gap:6px }
@@ -324,7 +326,7 @@ html.dart-on .moon-dart { visibility: visible }
 .iphone { margin-top:18px; grid-template-columns:74px 1fr auto; gap:12px 18px; scroll-margin-top:24px }
 .iphone:target { border-color:var(--underline) }
 .app-icon { border-radius:20%; width:100%; height:auto }
-.ios-wait { color:var(--accent); margin-top:6px }
+.iphone .stores { width:clamp(300px,35vw,348px) }
 .ios-source { grid-column:2/-1; font-size:18px }
 .ios-source summary { cursor:pointer; text-decoration:underline; text-underline-offset:4px }
 .ios-source p { margin:8px 0 }
@@ -333,15 +335,15 @@ html.dart-on .moon-dart { visibility: visible }
 .source-tools button { min-height:44px }
 #copy-status { display:block; color:var(--accent) }
 .take .fine { margin-top:20px; text-align:center }
-.ink,.get,.alt-badge { transition:transform .16s ease, box-shadow .16s ease }
+.ink,.get,.stores a { transition:transform .16s ease, box-shadow .16s ease }
 @media (hover:hover) {
-  .get:hover,.alt-badge:hover,.actions .win-download:hover { transform:translateY(-3px); box-shadow:4px 6px 0 var(--shadow) }
+  .get:hover,.stores a:hover,.actions .win-download:hover { transform:translateY(-3px); box-shadow:4px 6px 0 var(--shadow) }
   .get:hover { border-color:var(--accent) }
 }
-.get:active,.alt-badge:active,.actions .win-download:active { transform:translateY(2px); box-shadow:none }
+.get:active,.stores a:active,.actions .win-download:active { transform:translateY(2px); box-shadow:none }
 @media (max-width:850px) {
   .actions .win-download { font-size:18px; padding-inline:10px; min-height:48px }
-  .actions .alt-badge { width:150px }
+  .actions .stores,.actions .win-download { width:310px }
   .get,.iphone { padding:14px; gap:6px 12px }
 }
 @media (max-width:650px) {
@@ -350,19 +352,23 @@ html.dart-on .moon-dart { visibility: visible }
   .get,.iphone { grid-template-columns:38px minmax(0,1fr); gap:8px 10px; text-align:left }
   .get .os-mark { grid-area:1/1 }
   .os-mark svg { width:26px; height:26px }
-  .get > span:not(.os-mark),.get em,.iphone .alt-badge,.ios-source { grid-area:auto; grid-column:1/-1 }
+  .get > span:not(.os-mark),.get em,.iphone .stores,.ios-source { grid-area:auto; grid-column:1/-1 }
   .get em { min-width:0; min-height:46px; padding:8px }
-  .iphone .alt-badge { margin:6px auto }
+  .iphone .stores { width:348px; margin:6px auto }
+  .hero .actions .stores,.hero .actions .win-download { width:348px }
   .iphone h3,.get strong { font-size:26px }
   .ios-copy p,.get > span:not(.os-mark) { font-size:17px }
 }
 @media (max-width:430px) {
-  .hero .actions .ink { width:auto }
   .hero .actions { flex-direction:column; gap:12px }
-  .actions .alt-badge,.hero .actions .win-download { width:214px; max-width:100% }
   .hero .actions .win-download { min-height:56px }
   .platforms { flex-basis:auto }
 }
+@media (max-width:360px) {
+  .hero .actions .stores,.iphone .stores { width:184px; flex-direction:column }
+  .stores a { width:100%; flex:auto }
+  .hero .actions .win-download { max-width:214px }
+}
 @media (prefers-reduced-motion:reduce) {
-  .ink,.get,.alt-badge { transition:none }
+  .ink,.get,.stores a { transition:none }
 }
