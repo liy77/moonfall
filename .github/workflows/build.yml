@@ -3,7 +3,7 @@ name: Build
 # Every push builds the real program for Windows and Linux. A tag vX.Y.Z also publishes it.
 on:
   push:
-    branches: [main, master]
+    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -24,9 +24,9 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 120
     steps:
-      # properties.kson finds Mocida and Mikasa at ../Projects, as on the dev machine.
+      # Keep MoonFall, Mocida and Mikasa side by side.
       - uses: actions/checkout@v4
-        with: { path: moonfall }
+        with: { path: Projects/moonfall }
       - uses: actions/checkout@v4
         with: { repository: liy77/mocida, ref: main, path: Projects/mocida }
       - uses: actions/checkout@v4
@@ -47,7 +47,7 @@ jobs:
           $env:MOCIDA_WEBVIEW2_NUGET_DIR = $sdk
           python build.py all
       - name: Verify the direct AOT package
-        working-directory: moonfall
+        working-directory: Projects/moonfall
         run: |
           ./tools/build-preview.ps1
           python tests/test_native_package.py
@@ -56,11 +56,11 @@ jobs:
           $env:MOCIDA_WINDOW_HIDDEN = "1"
           ./tests/test_astra_moonfall_host.ps1 -Mikasa "$env:GITHUB_WORKSPACE/Projects/mikasa/target/release/mikasa.exe" -SignalHost "$env:GITHUB_WORKSPACE/Projects/mocida/build/desktop/Release-3d-webview/sdk/bin/mui-signal-host.exe"
       - name: Build MoonFall
-        working-directory: moonfall
+        working-directory: Projects/moonfall
         run: ./tools/build-app.ps1 -SkipIcon -Mikasa "$env:GITHUB_WORKSPACE/Projects/mikasa/target/release/mikasa.exe"
 
       - name: Pack
-        working-directory: moonfall
+        working-directory: Projects/moonfall
         run: |
           $version = (Select-String -Path properties.kson -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           $name = "MoonFall-$version-windows-x64"
@@ -69,7 +69,7 @@ jobs:
           Compress-Archive $name "out/$name.zip"
           Copy-Item dist/MoonFall.exe "out/$name.exe"
       - name: Open it and see that it stays open
-        working-directory: moonfall
+        working-directory: Projects/moonfall
         run: |
           $app = Start-Process dist/MoonFall.exe -PassThru
           Start-Sleep 12
@@ -84,7 +84,7 @@ jobs:
         if: always()
         with: { name: picture-windows, path: open.png }
       - uses: actions/upload-artifact@v4
-        with: { name: windows, path: moonfall/out/*, if-no-files-found: error }
+        with: { name: windows, path: Projects/moonfall/out/*, if-no-files-found: error }
 
   linux:
     name: Linux
@@ -92,7 +92,7 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-        with: { path: moonfall }
+        with: { path: Projects/moonfall }
       - uses: actions/checkout@v4
         with: { repository: liy77/mocida, ref: main, path: Projects/mocida }
       - uses: actions/checkout@v4
@@ -104,13 +104,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build pkg-config glslc \
             libvulkan-dev libwayland-dev wayland-protocols libx11-dev libgtk-3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libssl-dev dpkg-dev
       - name: Build MoonFall
-        working-directory: moonfall
+        working-directory: Projects/moonfall
         run: tools/build-linux.sh
       - name: Pack
-        working-directory: moonfall
+        working-directory: Projects/moonfall
         run: tools/package-linux.sh "$(sed -n 's/^version = "\(.*\)"/\1/p' properties.kson)" out
       - name: Install the package and see that nothing is missing
-        working-directory: moonfall
+        working-directory: Projects/moonfall
         run: |
           sudo apt-get install -y --no-install-recommends ./out/moonfall_*_amd64.deb
           ! ldd /usr/bin/moonfall | grep "not found"
@@ -129,7 +129,7 @@ jobs:
         if: always()
         with: { name: picture-linux, path: open.png }
       - uses: actions/upload-artifact@v4
-        with: { name: linux, path: moonfall/out/*, if-no-files-found: error }
+        with: { name: linux, path: Projects/moonfall/out/*, if-no-files-found: error }
 
   release:
     name: Release

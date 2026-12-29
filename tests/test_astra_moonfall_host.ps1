@@ -9,11 +9,11 @@ $root = Split-Path $PSScriptRoot -Parent
 # Prefer the matching project toolchain. An older PATH installation may
 # predate SignalText in the native UI kit.
 if (!$Astra -and !$Mikasa) {
-    $local = Join-Path $root "..\Projects\mikasa\target\release\mikasa.exe"
+    $local = Join-Path $root "..\mikasa\target\release\mikasa.exe"
     $Mikasa = if (Test-Path -LiteralPath $local) { $local } else { "mikasa" }
 }
 if (!$SignalHost) {
-    $local = Join-Path $root "..\Projects\mocida\build\desktop\Release-3d-webview\sdk\bin\mui-signal-host.exe"
+    $local = Join-Path $root "..\mocida\build\desktop\Release-3d-webview\sdk\bin\mui-signal-host.exe"
     if (Test-Path -LiteralPath $local) { $SignalHost = $local }
 }
 $oldSignalHost = $env:MUI_SIGNAL_HOST_BIN

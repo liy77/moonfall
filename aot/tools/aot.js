@@ -2,7 +2,7 @@
 const fs = require('fs'), path = require('path'), cp = require('child_process');
 const root = path.resolve(__dirname, '../..');
 const src = path.join(root, 'aot/src');
-const mikasa = process.env.MIKASA_MANAGED_ROOT || path.resolve(root, '../Projects/mikasa-aot');
+const mikasa = process.env.MIKASA_MANAGED_ROOT || path.resolve(root, '../mikasa');
 const compiler = process.env.MIKASA_MANAGED || ['release', 'debug']
   .map(p => path.join(mikasa, 'target', p, 'mikasa-managed.exe'))
   .filter(f => fs.existsSync(f))

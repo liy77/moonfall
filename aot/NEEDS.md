@@ -1,17 +1,19 @@
 # AOT needs
 
-## Managed runtime dependencies
+The modules in `aot/src` use documented Mikasa and its bundled libraries. `node aot/tools/check.js` runs their named tests on the Astra VM.
 
-The local managed compiler draft already uses the managed parser and exposes OS architecture. Until that crate is published, `tools/managed-runtime.patch` records those two edits for a fresh copy of the same draft. It requires Mikasa with `parse_managed_program` and scoped imports. Do not apply twice.
-The draft bridge stores values in memory. Connect it to live window signals before enabling the managed settings panels.
+## Native build
 
-- `word_signals` uses named signals from `@uikit`. Provide the live window when constructing its bridge.
-- `report` requires `os::arch() -> str` for the target architecture alongside `os::platform()`.
+- The modules still need a native build. They use classes, enums with payloads, `Option`, `Result`, `json` and `Vec<string>` together, and the host services of `@fs`, `@system`, `@path`, `@http`, `@buffer`, `@uikit` and `@c`.
+- `tools/check-managed.js`, `tools/test-managed.ps1` and the `tools/managed-*.patch` files belong to the earlier managed compiler draft. That draft is being moved to the documented standard library; use `tools/check.js` until it is ready.
 
-## Windows x64 generator
+## Live window
 
-The local compiler draft includes the changes recorded in `tools/managed-entry.patch`. Apply it only to a matching clean draft after `managed-runtime.patch`. The patch depends on the unpublished managed crate. It is not a standalone compiler distribution.
+- `Signals` in `word_signals.mika` wraps a live `@uikit` `Window`. The host must create that window and pass `Signals::new(window)` to `WordsHost`, `SafeguardHost` and `LanguageHost`.
 
-Build from the Mikasa checkout with `cargo build -p mikasa-managed --features scalar`. Run `./aot/tools/test-managed.ps1 -Compiler <path-to-mikasa-managed.exe>` from MoonFall. This compiles each suite to a separate executable and checks the test count, process return value, preconditions and postconditions.
+## Library gaps covered in MoonFall
 
-The scalar generator handles free functions. The default generator still needs class bodies, global initialization and closure lowering. Both profiles share `cc/entry.rs` for main and tests. Keep entry emission before the function loop since tests register additional functions.
+- No string-keyed map: `i18n.mika` keeps sorted parallel vectors.
+- No Unicode letter predicate: `text.is_letter` covers the common scripts.
+- No type query on a `json` value: `json_read.mika` inspects its encoding.
+- `Buffer.to_string()` stops at 64 KiB: `updates.mika` decodes larger bodies in pieces.

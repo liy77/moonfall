@@ -2,7 +2,7 @@
 
 This tool calls Mikasa's managed compiler, writes its x64 functions to a COFF text section and puts the metadata in read-only data. MSVC links them with the runtime archive. The app enters the linked functions through the runtime context. It does not reopen its own executable to extract code.
 
-Use PowerShell 7, Rust with the x64 MSVC target, Visual Studio C++ tools and the Windows SDK. The development checkout expects MoonFall and Projects/mikasa-aot under the same parent directory. The latter must include the managed crate, its standard libraries and the run_linked runtime entry. The local checkout already includes that entry. runtime.patch records the change for a matching checkout missing it.
+Use PowerShell 7, Rust with the x64 MSVC target, Visual Studio C++ tools and the Windows SDK. The development checkout expects MoonFall and Mikasa under the same parent directory. The latter must include the managed crate, its standard libraries and the run_linked runtime entry. The local checkout already includes that entry. runtime.patch records the change for a matching checkout missing it.
 
 From MoonFall, run the following after building the renderer with aot/tools/build.ps1.
 

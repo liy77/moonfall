@@ -1,129 +1,97 @@
-# MoonFall AOT native conventions
+# MoonFall AOT conventions
 
 The original app in `../host` and `../app` stays untouched. The AOT version lives in `aot/src/<module>.mika`, one file per original module, with the same module names and the same public function, class, method and field names.
 
-The compiler is the managed AOT profile of Mikasa. The entry file `aot/src/main.mika` starts with the line `// aot: managed`.
+Write documented Mikasa. The reference is the Mikasa documentation (`docs/en` in the Mikasa checkout, `stdlib-reference.md` for library signatures). Do not invent library functions or Rust-style methods. When a capability is missing, write it in Mikasa on top of documented APIs, or record it in `aot/NEEDS.md`.
 
 ## Language
 
-- Functions: `pub func int name(a: int, b: str) { return a }`. No return type means void.
-- Bindings: `x = 1`, `mut y = 2`, `z: Vec<str> = []`.
-- Types: `int`, `float`, `bool`, `str`, `json`, `Vec<T>`, `Option<T>`, `Result<T, E>`, `Map<K, V>`, `Set<T>`, `(A, B)`, `Closure`, `Bytes`, class and enum names.
-- No references (`&`, `&mut`, `*`), no lifetimes, no `usize`/`u8`/`i32`, no `String`. Use `int`, `str`, `float`.
-- Classes, lists, maps and sets are shared references. Mutating a parameter mutates the caller's object. Use `.clone()` for a shallow copy.
-- Strings are immutable values. `s += "x"` and `s.push_str("x")` rebind the local or field.
-- Characters are one-character strings. Write `"a"`. `'a'` is also accepted and means `"a"`.
-- Interpolation: `"hello ${name}"`. `format!("a {} {name}", x)` is accepted.
-- Closures: `|a, b| expr` or `|a| { ... return x }`. No parameter types. Captured locals are shared.
-- Control flow: `if`, `else if`, `if let`, `while`, `while let`, `loop`, `for x in xs`, `for (a, b) in xs`, `for i in 0..n`, `match`, `guard c else { return }`, `defer { }`, `c ? a : b`, `a ?? b`, `a?.b`, `expr?`.
-- `match` supports literals, ranges `1..=5`, `a | b`, guards, tuples, `Some(x)`, `None`, `Ok(x)`, `Err(e)`, `Enum::Variant(x)`.
-- Do not use `matches!`; use `match` or comparisons.
-- Do not destructure with `(a, b) = t`. Bind `t = ...` and read `t.0`, `t.1`.
-- Slices: `s[a..b]` or `s.slice(a, b)`. Do not write `s[a..]` or `s[..b]`.
-- No `[0; n]`. Use `Vec::filled(n, 0)`.
-- No raw strings `r"..."`.
-- Contracts `requires`, `ensures`, `ghost` on free functions are kept and checked at runtime. `#[needs(...)]` is allowed.
-- Constants: `const NAME: int = 3`. Module state: `static mut STATE: Map<str, int> = Map::new()`.
-- Tests: `test "name" { assert_eq(a, b) }` with `assert`, `assert_eq`, `assert_ne`.
-- Casts: `x as float`, `x as int`.
+- Functions: `pub func int name(a: int, b: string) { return a }`. `func void name()` returns nothing.
+- Bindings: `x = 1`, `mut y = 2`, `z: Vec<string> = []`, `mut total: int = 0`.
+- Types: `int`, `float`, `bool`, `string`, `json`, `Vec<T>`, `Option<T>` or `T?`, `Result<T, E>`, `(A, B)`, class and enum names.
+- Interpolation: `"hello ${name}"`. `$name` also interpolates, so keep a literal `$` away from a following identifier.
+- Control flow: `if`, `else if`, `if let Some(x) = value`, `while`, `loop`, `for x in xs`, `for i in 0..n`, `repeat n { }`, `match`, `guard c else { return }`, `guard let Some(x) = value else { return }`, `defer { }`, `c ? a : b`, `a ?? b`, `a?.b`.
+- `match` supports literals, ranges, `a | b`, guards, tuples, `Some(x)`, `None`, `Ok(x)`, `Err(e)`, `Enum::Variant(x)`.
+- Read tuple fields with `t.0`, `t.1`.
+- Casts: `x as f64`, `x as int`.
+- Contracts `requires`, `ensures`, `ghost` on functions; `#[needs(...)]` for effects.
+- Constants: `const NAME: int = 3`. Numeric module state: `static mut COUNT: int = 0`. Other module state: a top-level `mut CACHE: Option<T> = None`.
+- Tests: `test "name" { assert a == b }`, optionally `assert condition, "message"`.
 
 ## Classes and enums
 
 ```mika
 pub class Progress {
     round: int
-    feedback: str
+    feedback: string
 
     Progress(round: int) {
         self.round = round
+        self.feedback = ""
     }
 
-    json archive() {
+    pub json archive() {
         return json { "round": self.round, "feedback": self.feedback }
     }
 
-    static Progress restore(data: json) {
-        return Progress { round: data["round"].int_or(0), feedback: data["feedback"].str_or("") }
+    pub static Progress zero() {
+        return Progress { round: 0, feedback: "" }
     }
 
-    void bump(mut self) {
+    pub void bump(mut self) {
         self.round += 1
     }
 }
 ```
 
-- Unassigned fields start at the zero value of their type: 0, 0.0, false, "", [], empty map, None, null.
-- `Progress::new(...)` calls the constructor. `Progress { round: 1 }` is a literal; omitted fields take zero values. `Progress::default()` gives an all-zero instance.
-- `==` compares classes, lists, maps, tuples and enums structurally.
-- Enums: `pub enum Next { Again, Achieved(str), Hold(str, int) }`. Construct `Next::Again`, `Next::Achieved("x")`.
-- Enum methods are not allowed. Use free functions or a class.
-- No `struct`, no `impl`, no traits. Replace trait objects with a class or a `Closure`.
+- `Progress::new(...)` calls the constructor. A constructor initializes every field, and a literal `Progress { ... }` lists every field.
+- A method that changes `self` takes `mut self`, and the caller's binding is `mut`.
+- Static methods are called as `Progress::zero()`.
+- Classes are values. Write a changed copy back to where it is stored.
+- Enums: `pub enum Next { Again, Achieved(string), Hold(string, int) }`. Construct `Next::Again`, `Next::Achieved("x")`.
 
 ## Modules
 
-- `import safety from "./safety.mika"` then `safety::fold(x)`, `safety::Thing::new()`, `safety::Thing { a: 1 }`, `safety::Kind::A`, `safety::LIMIT`.
-- `import {fold, Thing} from "./safety.mika"` brings names in directly.
-- Cyclic imports are allowed.
-- Runtime libraries: `import json from @json` is invalid because `json` is a keyword. Use `import js from @json` or `import {parse, stringify} from @json`. Other libraries: `import fs from @fs`.
+- `import safety from "./safety.mika"` then `safety.fold(x)`.
+- `import { fold, Guards } from "./safety.mika"` brings names in directly.
+- Libraries use `@`: `import { read_text_bounded } from @fs` or `import fs from @fs` then `fs.exists(path)`.
+- `json` is a keyword, so alias that library as `import js from @json`.
+- Module members use `.`. `::` is for class statics (`Path::join`) and enum variants (`Risk::High`).
 
 ## JSON
 
 - `json { "key": value, "list": [1, 2], "nested": { "a": 1 } }`.
-- Read `v["key"]`, `v[0]`. Missing keys give null.
-- Write `v["key"] = x`.
-- Library `@json`: `parse(text)` (null on failure), `try_parse(text) -> Result<json, str>`, `stringify(v)`, `stringify_pretty(v)`, `object()`, `array()`, `null()`, `is_valid(text)`, `at(v, "a.b.0")`, `at_str`, `at_int`, `at_float`, `at_bool`, `has_path`, `len_at`, `keys_of`, `is_object`, `is_array`, `is_null`.
-- Methods on json values: `as_str()`, `as_int()`, `as_float()`, `as_bool()`, `as_array()` return `Option`; `str_or(d)`, `int_or(d)`, `float_or(d)`, `bool_or(d)`; `is_null()`, `is_object()`, `is_array()`, `is_str()`, `is_int()`, `is_number()`, `is_bool()`; `get(k)`, `has(k)`, `keys()`, `len()`, `remove(k)`, `push(x)`.
-- Any value converts with `to_json()`. `json` objects are maps and arrays are lists.
-- No `serde_json`.
+- Read `doc["key"]` and `doc["list"][0]`, or `js.at(doc, "a.b.0")`.
+- A `Vec<json>` becomes a JSON array inside a literal: `doc = json { "items": rows }`, then `doc["items"]`.
+- `@json`: `parse` (null on failure), `stringify`, `stringify_pretty`, `object`, `array`, `null`, `from_int`, `from_float`, `from_bool`, `from_str`, `at`, `at_str`, `at_int`, `at_float`, `at_bool`, `has_path`, `len_at`, `keys_of`, `is_object`, `is_array`, `is_null`, `is_valid`.
+- `at_str` and the other readers coerce. Use `json_read.mika` when the type matters, or the checked `decode`, `lookup`, `kind`, `as_string`, `as_int` API.
 
-## Built-in methods
+## Text and collections
 
-str: `len` (bytes), `char_count`, `is_empty`, `trim`, `trim_start`, `trim_end`, `trim_matches`, `trim_start_matches`, `trim_end_matches`, `find`, `rfind`, `contains`, `starts_with`, `ends_with`, `strip_prefix`, `strip_suffix`, `replace`, `replacen`, `split`, `splitn`, `rsplit`, `split_once`, `rsplit_once`, `split_whitespace`, `split_where(|c| ...)`, `lines`, `chars` (Vec<str>), `char_indices`, `bytes`, `byte_at`, `slice(a, b)`, `take_chars(n)`, `skip_chars(n)`, `to_lowercase`, `to_uppercase`, `to_ascii_lowercase`, `to_ascii_uppercase`, `eq_ignore_ascii_case`, `repeat`, `parse::<int>()`, `parse::<float>()` (Result), `is_alphanumeric`, `is_alphabetic`, `is_numeric`, `is_whitespace`, `is_uppercase`, `is_lowercase`, `is_ascii`, `is_ascii_digit`, `is_ascii_alphanumeric`, `is_ascii_alphabetic`, `is_ascii_whitespace`, `is_ascii_punctuation`, `code` (int of first char), `str::from_code(n)`, `push_str`, `push`, `insert_str`, `truncate`, `clear`, `pop`.
+- `@std`: `trim`, `split`, `join`, `split_once`, `split_words`, `strip_prefix`, `strip_suffix`, `to_int`, `to_float`.
+- Text methods: `len` (characters), `byte_len`, `byte_at`, `is_empty`, `find` (byte offset or -1), `slice(a, b)` (byte offsets), `chars`, `lines`, `contains`, `starts_with`, `ends_with`, `replace`, `to_lowercase`, `trim_end`.
+- Characters are one-character strings. `@ascii` and `@char` classify their scalar value; `@text_data` converts UTF-8. Shared helpers are in `text.mika`.
+- `Vec`: `push`, `pop`, `len`, `is_empty`, indexing, `map`, `filter`, `sorted`. Use a `for` loop for other searches.
+- `@cmp`: `min`, `max`, `clamp`. `@iter`: `all_equal`, `any_equal`. `@array`: `array_repeat_bool`.
+- There is no string-keyed map in the documented collections. Keep parallel sorted vectors and search them with `compare_bytes` from `@str`, as `i18n.mika` does.
+- Consume `Option` and `Result` with `match`, `if let`, `guard let`, `??` or `.unwrap()`. `.is_none()` tests an `Option`. Use `guard let` instead of the postfix `?`.
 
-Vec: `len`, `is_empty`, `push`, `pop`, `insert`, `remove`, `swap_remove`, `clear`, `truncate`, `extend`, `first`, `last`, `get`, `contains`, `index_of`, `reverse`, `sort`, `sort_by(|a, b| int)`, `sort_by_key(|a| key)`, `dedup`, `retain`, `join`, `concat`, `slice`, `windows`, `chunks`, `iter` (itself), `enumerate`, `zip`, `rev`, `map`, `filter`, `filter_map`, `flat_map`, `find`, `find_map`, `position`, `any`, `all`, `fold`, `for_each`, `take`, `skip`, `take_while`, `skip_while`, `sum`, `min`, `max`, `min_by_key`, `max_by_key`, `count`, `collect` (itself), `to_vec`, `clone`, `drain(a, b)`, `split_off`, `partition`.
-`Vec::new()`, `Vec::filled(n, v)`, `Vec::from(xs)`.
+## Libraries
 
-Map: `Map::new()`, `insert`, `get`, `get_or`, `contains_key`, `remove`, `keys`, `values`, `entries` (Vec<(k, v)>), `len`, `is_empty`, `clear`, `retain`, `extend`, `clone`, `m[k]`, `m[k] = v`. `for (k, v) in m`.
-Set: `Set::new()`, `Set::from(xs)`, `insert`, `contains`, `remove`, `len`, `is_empty`, `clear`, `to_vec`, `extend`.
+- `@fs`: `read_text_bounded(path, max_bytes)`, `write_text_atomic(path, text)`, `list_sorted(path, max_entries)`, `join_path(base, relative, style)` return `Result`. `Fs::stat(path).is_file()`, `Fs::exists`, `Fs::mkdir(path, recursive)`, `Fs::remove_file`, `Fs::rename`, `Fs::copy` return status codes.
+- `@path`: `Path::join`, `parent`, `file_name`, `stem`, `extension`, `normalize`, `is_absolute`.
+- `@system`: `System::current_directory()`, `temp_directory()`, `executable_path()`, `platform()`, `architecture()`, `process_id()`, `is_windows()`, `wall_millis()`, `monotonic_millis()`.
+- `@std`: `env(name)` ("" when missing), `args()`, `exit(code)`, `proc_spawn(program, args, cwd)`.
+- `@process`: `Command::new(program).arg(value).output(timeout_ms)` for bounded child processes.
+- `@time`: `now_ms()`, `mono_ms()`, `sleep_ms(ms)`, `iso8601(secs)`.
+- `@http`: `HttpRequest::get(url)` with `header`, `timeout`, `limit`, `send`; read the body into a `@buffer` `Buffer` with `reply.read_into(buffer)`. `Buffer.to_string()` decodes at most 64 KiB of valid UTF-8.
+- `@c`: declare operating-system functions with `#[link(name = "kernel32")] extern "system" { func u16 GetUserDefaultUILanguage(); }`. For a library file, use `CLibrary::open_trusted(path).bind(symbol, "i32(ptr)")`.
+- `@uikit`: `UiHost::open(path, hidden)` renders a `.mui` document inside the process through `mui_host.dll`. `next()` waits for the next tick. `word_signals.mika` wraps its signals in `Signals` (`get_i32`, `get`, `set_i32`, `set`, `animate`).
+- `@sync`: `spawn_with(value, function)` and `join(handle)`. Prefer `work.later(kind, args)` for UI background jobs and handle the kind in `dispatch.mika`.
+- `obj.mika` reads JSON fields (`obj.fields`, `obj.parsed`) and builds encoded objects (`obj.pair`, `obj.wrap_object`, `obj.quote`).
+- `util.mika`, `text.mika`, `web.mika`, `win32.mika`, `storage.mika`, `live.mika` and `work.mika` hold shared helpers.
+- `@crypto`: `sha256`, `base64_encode`, `hex_encode`. `@url`: `encode`, `decode`.
 
-Option: `is_some`, `is_none`, `unwrap`, `expect`, `unwrap_or`, `unwrap_or_else`, `unwrap_or_default`, `map`, `and_then`, `filter`, `or`, `or_else`, `ok_or`, `ok_or_else`, `is_some_and`, `take`.
-Result: `is_ok`, `is_err`, `ok`, `err`, `unwrap`, `expect`, `unwrap_or`, `unwrap_or_else`, `map`, `map_err`, `and_then`, `or_else`.
-`Option` and `Result` are unboxed: `Some(x)` and `Ok(x)` are `x` itself. Do not nest `Option<Option<T>>` or `Result<Option<T>, E>` when the inner value may be None and the distinction matters.
+## Running
 
-int/float: `abs`, `min`, `max`, `clamp`, `pow`, `sqrt`, `floor`, `ceil`, `round`, `signum`, `abs_diff`, `saturating_sub`, `saturating_add`, `checked_div`, `rem_euclid`, `sin`, `cos`, `tan`, `atan2`, `exp`, `ln`, `log10`, `is_finite`, `is_nan`, `to_string`.
-Constants: `int::MAX`, `int::MIN`, `float::INFINITY`, `float::NAN`, `float::PI`.
-Any: `to_string`, `clone`, `to_json`.
-
-Bytes: `Bytes::new()`, `Bytes::zeroed(n)`, `Bytes::from_str(s)`, `Bytes::from_vec(xs)`, `len`, `get`, `set`, `push`, `extend`, `slice`, `to_str`, `to_vec`, `hex`, `base64`, `Bytes::from_base64`, `read_i32(off)`, `read_u32`, `read_i64`, `read_u16`, `read_f32`, `read_f64`, `write_i32(off, v)` and the matching writes, `ptr()`.
-
-## Runtime libraries
-
-- `@fs`: `read(path) -> Result<str, str>`, `read_bytes(path) -> Result<Bytes, str>`, `write(path, text)`, `write_bytes(path, b)`, `append(path, text)`, `exists`, `is_file`, `is_dir`, `list(dir) -> Result<Vec<str>, str>` (full paths), `mkdir`, `remove`, `remove_dir`, `rename`, `copy`, `size`, `modified` (unix ms), `join(a, b)`, `parent`, `name`, `stem`, `ext`, `absolute`.
-- `@os`: `env(name) -> Option<str>`, `set_env`, `args`, `cwd`, `exe`, `home`, `data_dir` (LOCALAPPDATA), `temp_dir`, `pid`, `exit(code)`, `hostname`, `user`, `cpus`, `platform` ("windows").
-- `@time`: `now()` unix ms, `mono()` monotonic ms, `sleep(ms)`, `format(ms, "%Y-%m-%d %H:%M")` local time, `format_utc`, `parse(text, fmt) -> Option<int>`, `parts(ms) -> json` {year, month, day, hour, minute, second, weekday}, `from_parts(y, m, d, h, mi, s)`. Durations are plain int milliseconds.
-- `@thread`: `spawn(|...| ...) -> Thread`, `t.join()`, `t.is_done()`. Managed code runs one thread at a time; blocking runtime calls release it. `Lock::new()` with `lock()`/`unlock()`; `Flag::new(bool)` with `get`, `set`, `swap`; `Counter::new(int)` with `get`, `set`, `add`, `swap`; `Channel::new()` with `send`, `recv`, `try_recv`, `recv_timeout(ms)`, `close`. Replace `Arc<Mutex<T>>` with the shared object itself, and `AtomicBool` with `Flag`.
-- `@process`: `run(cmd, args, input, timeout_ms) -> Result<json, str>` {status, stdout, stderr}; `spawn(cmd, args, opts: json) -> Result<Process, str>` opts {cwd, env, hide, pipe}; `p.pid()`, `p.write(s)`, `p.read_line() -> Option<str>`, `p.read_all()`, `p.wait() -> int`, `p.try_wait() -> Option<int>`, `p.kill()`, `p.close_input()`; `open(target)`.
-- `@http`: `HttpRequest::get(url)`, `HttpRequest::post(url)`, `HttpRequest::new(method, url)`; `header(k, v)`, `body(s)`, `body_bytes(b)`, `timeout(ms)`, `redirects(n)`, `limit(bytes)`, `send() -> HttpResponse`; response `status()`, `ok()`, `text()`, `bytes()`, `header(k) -> Option<str>`, `error() -> Option<str>`.
-- `@regex`: `Regex::new(pattern) -> Result<Regex, str>`; `is_match`, `find -> Option<str>`, `find_all -> Vec<str>`, `captures -> Option<Vec<str>>`, `replace`, `replace_all`, `split`.
-- `@crypto`: `sha256(s) -> hex`, `sha256_bytes`, `random_hex(n)`, `random_int(lo, hi)`, `uuid()`, `protect(s) -> Result<str, str>`, `unprotect(s)` (DPAPI, base64).
-- `@url`: `encode(s)`, `decode(s)`, `parse(s) -> Option<json>` {scheme, host, port, path, query, fragment}, `join(base, rel)`.
-- `@html`: `to_text(html, width)`.
-- `@ffi`: `call(dll, symbol, args...) -> int`; `callf(dll, symbol, args...) -> float`; arguments are int, bool, str (UTF-16 pointer), Bytes (pointer), or null. `utf8(s)` wraps a str as UTF-8. `wide(ptr) -> str`, `cstr(ptr) -> str`, `read(ptr, n) -> Bytes`, `write(ptr, bytes)`, `alloc(n)`, `free(ptr)`, `callback(|a, b, c, d| int) -> int` (window procedure style, up to 4 int args), `com(obj, index, args...) -> int`.
-- `@ui`: `SignalBridge` with `set(name, text)`, `get(name)`, `set_i32(name, n)`, `get_i32(name)`, `keep_animating()`, `leaving()`, `leave()`.
-- `@ai`: handled by the compiler owner in `llm.mika`. Other modules call `llm::...`.
-
-## Mapping Rust APIs
-
-- `fs::read_to_string` → `fs::read`; `fs::read` → `fs::read_bytes`; `fs::read_dir` → `fs::list`; `create_dir_all` → `fs::mkdir` (recursive); `remove_file` → `fs::remove`; `remove_dir_all` → `fs::remove_dir` (recursive); `canonicalize` → `fs::absolute`; `metadata().len()` → `fs::size`; `PathBuf`/`Path` → `str` with `fs::join`, `fs::parent`, `fs::name`, `fs::stem`, `fs::ext`.
-- `Mutex<T>`, `RwLock<T>`, `RefCell<T>`, `Arc<T>`, `OnceLock<T>`, `LazyLock<T>` → the value itself, usually in a `static mut`. `lock().unwrap()` is just the value.
-- `AtomicBool` → `Flag`; `AtomicU64`/`AtomicUsize` → `Counter`.
-- `mpsc::channel` → `Channel`.
-- `Duration` → int milliseconds; `Instant::now()` → `time::mono()`; `t.elapsed()` → `time::mono() - t`.
-- `Command::new(c).args(a).output()` → `process::run(c, a, "", 0)`.
-- `url::Url::parse` → `url::parse`.
-- `HashMap`/`BTreeMap` → `Map`; `HashSet`/`BTreeSet` → `Set`; `VecDeque` → `Vec`.
-- `.entry(k).or_insert(v)` → check `contains_key` and insert.
-- Iterator chains → the same method names directly on the Vec. `.collect()` is optional.
-- `include_str!("../x")` is supported and resolved at compile time relative to the module file.
-
-If a needed capability is missing, add a call to a new function in the matching runtime library and record it in `aot/NEEDS.md` with its signature and meaning. Do not drop behavior silently.
+`node aot/tools/aot.js [module ...]` compiles modules to x64 with `mikasa-managed` and runs their named tests. `aot/tools/build.ps1` packages the app in `dist/aot-app`.

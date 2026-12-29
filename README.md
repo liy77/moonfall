@@ -167,17 +167,17 @@ MoonFall is written in [Mikasa](https://github.com/liy77/mikasa) and drawn with 
 <home>/
 ├── Projects/
 │   ├── mikasa/
-│   └── mocida/
-├── Documents/mocida.webview2/   # extracted Microsoft SDK on Windows
-└── moonfall/
+│   ├── mocida/
+│   └── moonfall/
+└── Documents/mocida.webview2/   # extracted Microsoft SDK on Windows
 ```
 
 Build the shared Windows SDK once. Run these commands from the MoonFall root, with the Microsoft WebView2 NuGet package extracted at the path shown above or set `MOCIDA_WEBVIEW2_NUGET_DIR` to an existing installation.
 
 ```powershell
 $env:MOCIDA_NATIVE_WEBVIEW = "1"
-$env:MOCIDA_WEBVIEW2_NUGET_DIR = (Resolve-Path ../Documents/mocida.webview2).Path
-../Projects/mocida/build.ps1 all
+$env:MOCIDA_WEBVIEW2_NUGET_DIR = (Resolve-Path ../../Documents/mocida.webview2).Path
+../mocida/build.ps1 all
 ```
 
 The floating bar uses `native::try_run_layered` to keep the Win32 canvas from covering the overlay and `desktop_glass::paint_composed`

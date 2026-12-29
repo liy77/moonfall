@@ -8,7 +8,7 @@ $app = Join-Path $root "app"
 if (-not $Mikasa) {
     # The host still uses Precise syntax, so builds prefer the pinned compiler in .toolchain.
     $local = Join-Path $root ".toolchain\mikasa.exe"
-    if (-not (Test-Path $local)) { $local = Join-Path $root "..\Projects\mikasa\target\release\mikasa.exe" }
+    if (-not (Test-Path $local)) { $local = Join-Path $root "..\mikasa\target\release\mikasa.exe" }
     $Mikasa = if (Test-Path $local) { $local } else { "mikasa" }
 }
 
@@ -53,7 +53,7 @@ if (-not $Check) {
 }
 
 # Older shells can inherit stale headers and libraries from a previous SDK.
-$source = Join-Path $root "..\Projects\mocida"
+$source = Join-Path $root "..\mocida"
 $lib = Join-Path $source "build\desktop\Release-3d-webview\sdk\lib"
 foreach ($archive in "mocida_native.lib", "mocida_native_scene3d.lib") {
     if (!(Test-Path -LiteralPath "$lib\$archive" -PathType Leaf)) {

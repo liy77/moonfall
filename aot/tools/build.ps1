@@ -5,7 +5,7 @@ $ErrorActionPreference = "Stop"
 $aot = Split-Path $PSScriptRoot -Parent
 $root = Split-Path $aot -Parent
 $out = Join-Path $root "dist\aot-app"
-$mikasa = if ($env:MIKASA_MANAGED_ROOT) { $env:MIKASA_MANAGED_ROOT } else { Join-Path $root "..\Projects\mikasa-aot" }
+$mikasa = if ($env:MIKASA_MANAGED_ROOT) { $env:MIKASA_MANAGED_ROOT } else { Join-Path $root "..\mikasa" }
 $profileName = if ($Debug) { "debug" } else { "release" }
 $compiler = if ($env:MIKASA_MANAGED) { $env:MIKASA_MANAGED } else { Join-Path $mikasa "target\$profileName\mikasa-managed.exe" }
 
@@ -24,7 +24,7 @@ if ($NativeLink) {
 
 $target = Join-Path $root "dist\rust\target"
 if (-not $SkipRenderer) {
-    $mocida = (Resolve-Path (Join-Path $root "..\Projects\mocida")).Path
+    $mocida = (Resolve-Path (Join-Path $root "..\mocida")).Path
     $lib = Join-Path $mocida "build\desktop\Release-3d-webview\sdk\lib"
     $env:MOCIDA_INCLUDE_DIR = Join-Path $mocida "mocida\src\headers"
     $env:MOCIDA_LIB_DIR = $lib

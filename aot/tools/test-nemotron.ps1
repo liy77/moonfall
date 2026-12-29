@@ -5,7 +5,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
-if (!$Compiler) { $Compiler = "$root/../Projects/mikasa-aot/target/release/mikasa-managed.exe" }
+if (!$Compiler) { $Compiler = "$root/../mikasa/target/release/mikasa-managed.exe" }
 if (!$Native) { $Native = "$root/dist/rust/target/release/moonfall_native.dll" }
 $oldNative = $env:MOONFALL_NATIVE_LIB
 $oldSample = $env:MOONFALL_TEST_SPEECH

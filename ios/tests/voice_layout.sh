@@ -4,7 +4,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 object="${1:?usage: voice_layout.sh app.o}"
 runtime="${MIKASA_RUNTIME:-$(dirname "$object")/mikasa_aot_rt.c}"
-mocida="${MOCIDA:-$here/../../../Projects/mocida/mocida}"
+mocida="${MOCIDA:-$here/../../../mocida/mocida}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 cc=gcc
