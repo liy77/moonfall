@@ -1,0 +1,80 @@
+// Bounded measures of the harness. Each write goes through a property wrapper.
+
+@propertyWrapper(field, struct)
+func int Floor(value: int, minimum: int) {
+    if value < minimum {
+        return minimum
+    }
+    return value
+}
+
+// Paired with @Clamped so a delay never overshoots.
+@propertyWrapper(field)
+func int Doubled(value: int, times: int) {
+    mut scaled = value
+    if times >= 1 {
+        scaled = scaled * 2
+    }
+    if times >= 2 {
+        scaled = scaled * 2
+    }
+    if times >= 3 {
+        scaled = scaled * 2
+    }
+    return scaled
+}
+
+@propertyWrapper(struct)
+func int Whole(value: int) {
+    rest = value % 500
+    if rest == 0 {
+        return value
+    }
+    return value - rest + 500
+}
+
+@Whole
+struct Reading {
+    @Floor(8000) @Clamped(8000, 60000) room: int,
+    @Clamped(2000, 6000) notes: int,
+}
+
+struct Progress {
+    @Clamped(0, 100) percent: int,
+}
+
+struct Pause {
+    @Doubled(1) @Clamped(250, 4000) millis: int,
+}
+
+/// Characters of conversation a chat keeps before compacting.
+pub func int context_room(tier: int) {
+    wanted = 12000 + tier * 8000
+    reading = Reading { room: wanted, notes: 4000 }
+    return reading.room
+}
+
+pub func int summary_room() {
+    reading = Reading { room: 20000, notes: 4000 }
+    return reading.notes
+}
+
+/// How full the context is, in percent.
+pub func int fullness(used: int, room: int) {
+    guard room > 0 else {
+        return 0
+    }
+    share = used * 100 / room
+    mut progress = Progress { percent: share }
+    if used < 0 {
+        progress.percent = 0
+    }
+    return progress.percent
+}
+
+/// Wait before a failed desktop round is tried again.
+pub func int recover_wait(failures: int) {
+    base = 250 * (failures + 1)
+    pause = Pause { millis: base }
+    return pause.millis
+}

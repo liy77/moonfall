@@ -1,4 +1,4 @@
-// The colors, the texts in two languages and the small pieces that every screen is made of.
+// The colors, the texts in the active language and the small pieces that every screen is made of.
 // Included by app.mika, which has the functions of host.mika.
 
 // uikit/native.h
@@ -38,8 +38,7 @@ static mut DARK: bool = true
 static mut SHOWN: int = 0 - 1 // the screen that the phone has now
 
 func str t(pt: &str, en: &str) {
-    if ENGLISH { return "" + en }
-    return "" + pt
+    return luna_translate(pt,en)
 }
 
 func int paper() { return if DARK { 0xFF0E1220 } else { 0xFFF5F7FA } }

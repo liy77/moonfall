@@ -160,6 +160,8 @@ impl JournalHost {
             e = self.entries.get(start + i)
             n = i + 1
             b.set(&format!("jTime{n}"), e.map(|e| e.when.clone()).unwrap_or_default())
+            let provider=e.and_then(|item|item.request.strip_prefix("API · ")).unwrap_or("Luna")
+            b.set(&format!("jIcon{n}"),crate::model_picker::icon(provider))
             b.set(&format!("jText{n}"), e.map(|e| crate::notes::fit(&e.request, 70)).unwrap_or_default())
             result = e.map(|e| {
                 label = crate::i18n::tr(result_text(e.kind))

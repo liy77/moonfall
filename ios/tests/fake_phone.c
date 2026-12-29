@@ -414,6 +414,8 @@ int32_t luna_language(void) {
     const char *chosen = luna_text("language");
     return *chosen ? !strcmp(chosen, "en") : getenv("LUNA_ENGLISH") != NULL;
 }
+const char *luna_locale(void) { return luna_language() ? "en" : "pt-BR"; }
+const char *luna_translate(const char *source, const char *fallback) { return luna_language() ? fallback : source; }
 int32_t luna_date(void) { return 20261228; }
 int32_t luna_minute(void) { return 600; }
 const char *luna_asset(const char *name) {
@@ -521,7 +523,7 @@ int32_t luna_dark(void) { return getenv("LUNA_LIGHT") == NULL; }
 /* ---- conversations */
 
 typedef struct { int role, steps, outside; char *text, provider[32], model[96], step[16][96]; } Turn;
-typedef struct { char title[256], own[4][2][1024]; int date, turns, from, owns; Turn turn[400]; } Chat;
+typedef struct { char title[256], own[12][2][1024]; int date, turns, from, owns; Turn turn[400]; } Chat;
 static Chat *chats[64], *current;
 static int chat_count;
 static Chat *asked;
@@ -584,7 +586,7 @@ int32_t luna_turn_outside(int32_t i) { return i >= 0 && i < open_chat()->turns &
 static char *own(const char *name) {
     Chat *chat = open_chat();
     for (int i = 0; i < chat->owns; ++i) if (!strcmp(chat->own[i][0], name)) return chat->own[i][1];
-    if (chat->owns == 4) abort();
+    if (chat->owns == 12) abort();
     strcpy(chat->own[chat->owns][0], name);
     return chat->own[chat->owns++][1];
 }
@@ -719,6 +721,7 @@ void luna_tool_page(const char *address) {
     step("phone/read_page");
     asked->turn[asked->turns - 1].outside = 1;
 }
+int32_t luna_context_part(int32_t index) { return index == 6 ? 40 * open_chat()->turns : 0; }
 int32_t luna_context_used(void) { return used ? used : 3500 + 40 * open_chat()->turns; }
 int32_t luna_window(const char *provider, const char *model) { (void)provider, (void)model; return 0; }
 int32_t luna_compacted(void) { return open_chat()->from; }
@@ -791,6 +794,7 @@ void luna_hold(int32_t place, const char *text) {
     snprintf(held[place], LONG_TEXT, "%s", text);
 }
 const char *luna_held(int32_t place) { return held[place]; }
+int32_t luna_save_document(const char *name, const char *text) { return name && *name && text && *text; }
 void luna_copy(const char *text) { printf("  COPY %s\n", text); }
 void luna_share(const char *text) { printf("  SHARE %s\n", text); }
 void luna_permissions(void) { printf("  PERMISSIONS\n"); }

@@ -27,7 +27,8 @@ pub const REMEMBER: int = 20
 pub const CHOOSE: int = 21
 pub const USE_SKILL: int = 22
 pub const SEARCH_PUBLIC: int = 23
-pub const TOOLS: int = 24
+pub const SAVE_DOCUMENT: int = 24
+pub const TOOLS: int = 25
 
 // Only looks or shows something; changes something on this phone; reaches other people.
 pub const LOOKS: int = 0
@@ -55,6 +56,7 @@ pub func str tool_name(tool: int) {
     if tool == FLASHLIGHT { return "flashlight" }
     if tool == SET_BRIGHTNESS { return "set_brightness" }
     if tool == READ_BATTERY { return "read_battery" }
+    if tool == SAVE_DOCUMENT { return "save_document" }
     if tool == COPY_TEXT { return "copy_text" }
     if tool == REMEMBER { return "remember" }
     if tool == CHOOSE { return "choose" }
@@ -71,7 +73,7 @@ pub func int tool_at(name: &str) {
 
 pub func int tool_care(tool: int) {
     if tool == PLACE_CALL || tool == SEND_MESSAGE || tool == SEND_PHOTOS { return REACHES }
-    if tool == ADD_EVENT || tool == ADD_REMINDER || tool == SET_TIMER || tool == SET_ALARM || tool == COPY_TEXT { return CHANGES }
+    if tool == ADD_EVENT || tool == ADD_REMINDER || tool == SET_TIMER || tool == SET_ALARM || tool == SAVE_DOCUMENT || tool == COPY_TEXT { return CHANGES }
     return LOOKS
 }
 
@@ -96,6 +98,7 @@ pub func str tool_about(tool: int) {
     if tool == FLASHLIGHT { return "Turns the flashlight on or off." }
     if tool == SET_BRIGHTNESS { return "Sets the brightness of the screen." }
     if tool == READ_BATTERY { return "Reads the battery level." }
+    if tool == SAVE_DOCUMENT { return "Create a new UTF-8 .txt or .md file for the user, then show the iOS share sheet. Requires confirmation. No paths or overwrites." }
     if tool == COPY_TEXT { return "Puts a text in the clipboard." }
     if tool == REMEMBER { return "Keeps one fact about the person for every later conversation: a preference, a name, a person, a routine. Do it without being asked when they reveal something lasting, one short sentence in their language, in the third person. Never passwords, documents, cards, or health and other sensitive facts unless they ask you to." }
     if tool == CHOOSE { return "Asks the person to pick one of 2 to 5 short options that they can tap, and ends your answer. Use it when only they can decide or a request has several readings; not to ask for permission, which the app does by itself." }
@@ -128,6 +131,7 @@ pub func str tool_schema(tool: int) {
     if tool == READ_PAGE { return object(text("url", "An https address"), "\"url\"") }
     if tool == FLASHLIGHT { return object("\"on\":{\"type\":\"boolean\"}", "\"on\"") }
     if tool == SET_BRIGHTNESS { return object(number("percent", "0 to 100"), "\"percent\"") }
+    if tool == SAVE_DOCUMENT { return object(text("name", "File name with extension") + "," + text("text", "Contents"), "\"name\",\"text\"") }
     if tool == COPY_TEXT { return object(text("text", "The text"), "\"text\"") }
     if tool == REMEMBER { return object(text("fact", "One short sentence"), "\"fact\"") }
     if tool == CHOOSE { return object(text("question", "The question") + "," + list("options", "2 to 5 options of a few words"), "\"question\",\"options\"") }
@@ -152,6 +156,7 @@ pub func str tool_icon(tool: int) {
     if tool == FLASHLIGHT { return "flashlight.on.fill" }
     if tool == SET_BRIGHTNESS { return "sun.max" }
     if tool == READ_BATTERY { return "battery.75" }
+    if tool == SAVE_DOCUMENT { return "doc.badge.plus" }
     if tool == COPY_TEXT { return "doc.on.doc" }
     if tool == REMEMBER { return "brain" }
     if tool == USE_SKILL { return "wand.and.stars" }
@@ -180,6 +185,7 @@ pub func str tool_label(tool: int, english: bool) {
     if tool == FLASHLIGHT { return if english { "Flashlight" } else { "Lanterna" } }
     if tool == SET_BRIGHTNESS { return if english { "Brightness" } else { "Brilho" } }
     if tool == READ_BATTERY { return if english { "Battery" } else { "Bateria" } }
+    if tool == SAVE_DOCUMENT { return if english { "Create file" } else { "Criar arquivo" } }
     if tool == COPY_TEXT { return if english { "Copied text" } else { "Texto copiado" } }
     if tool == REMEMBER { return if english { "Memory" } else { "Memória" } }
     if tool == USE_SKILL { return if english { "Skill" } else { "Habilidade" } }

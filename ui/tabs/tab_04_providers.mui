@@ -2,13 +2,17 @@
         Stack(freeLayout: true, width: Window.width - 200, height: Window.height + 30, animateIn: "slide", transition: 150) {
           Scroll(x: 0, y: 72, width: Window.width - 200, height: Window.height - 100, fadeEdges: 9) {
           Stack(freeLayout: true, width: Window.width - 200, height: 612 + guardCount * 40) {
-            Text("Salvaguardas", x: 24, y: 4, size: 23, weight: bold, color: #f5f7ff)
+            Image("assets/sidebar/safeguards.png", x: 24, y: 6, width: 28, height: 28, fillMode: fit)
+            Text("Salvaguardas", x: 59, y: 4, size: 23, weight: bold, color: #f5f7ff)
             Text("Escolha quando a Luna deve pedir sua autorização.", x: 25, y: 38, size: 13, color: #b4c0d6)
-            Button("Restaurar padrão", variant: "glass", size: 13, x: Window.width - 376, y: 9, width: 152, height: 34, radius: 15,
+            Button("", variant: "glass", x: Window.width - 392, y: 8, width: 168, height: 36, radius: 16, transition: 125,
                    onClick: { askSend = 0; askPay = 0; askDeleteForever = 1; askTrash = 0; askClose = 0; askCopy = 0; askTerminal = 0; askInstallers = 1 })
+            Image("assets/ui/undo-moon.png", x: Window.width - 378, y: 17, width: 18, height: 18, fillMode: fit)
+            Text("Restaurar padrão", x: Window.width - 352, y: 17, width: 120, size: 13, weight: bold, color: #edf4ff, wrap: ellipsis)
             Stack(freeLayout: true, x: 24, y: 72, width: Window.width / 2 - 131, height: 255) {
               Rectangle(x: 0, y: 0, width: Window.width / 2 - 131, height: 255, radius: 18, background: #9cb6ed0f, borderColor: #b8cdff1c, borderWidth: 1)
-              Text("Comunicação e arquivos", x: 18, y: 13, size: 13, weight: bold, color: #b3ceff)
+              Image("assets/sidebar/messages.png", x: 17, y: 12, width: 19, height: 19, fillMode: fit)
+              Text("Comunicação e arquivos", x: 44, y: 12, size: 14, weight: bold, color: #b3ceff)
               Text("Enviar ou publicar", x: 18, y: 42, size: 14, weight: bold, color: #f4f7ff)
               Text("Mensagens, e-mails e comentários", x: 18, y: 63, size: 12, color: #b2bdd3)
               Switch(value: askSend, material: "liquid-glass", x: Window.width / 2 - 190, y: 51, width: 39, height: 23)
@@ -27,7 +31,8 @@
             }
             Stack(freeLayout: true, x: Window.width / 2 - 93, y: 72, width: Window.width / 2 - 131, height: 255) {
               Rectangle(x: 0, y: 0, width: Window.width / 2 - 131, height: 255, radius: 18, background: #9cb6ed0f, borderColor: #b8cdff1c, borderWidth: 1)
-              Text("Aplicativos e sistema", x: 18, y: 13, size: 13, weight: bold, color: #b3ceff)
+              Image("assets/sidebar/devices.png", x: 17, y: 12, width: 19, height: 19, fillMode: fit)
+              Text("Aplicativos e sistema", x: 44, y: 12, size: 14, weight: bold, color: #b3ceff)
               Text("Fechar abas ou aplicativos", x: 18, y: 42, size: 14, weight: bold, color: #f4f7ff)
               Text("Inclui fechar a janela atual", x: 18, y: 63, size: 12, color: #b2bdd3)
               Switch(value: askClose, material: "liquid-glass", x: Window.width / 2 - 190, y: 51, width: 39, height: 23)
@@ -45,18 +50,25 @@
               Switch(value: askInstallers, material: "liquid-glass", x: Window.width / 2 - 190, y: 207, width: 39, height: 23)
             }
             Text("Com a opção desligada, a Luna ainda pede confirmação para ações de risco.", x: 26, y: 337, size: 12, color: #acb9d2)
-            Text("Regras pessoais", x: 24, y: 373, size: 17, weight: bold, color: #f3f6ff)
+            Image("assets/sidebar/rules.png", x: 24, y: 375, width: 21, height: 21, fillMode: fit)
+            Text("Regras pessoais", x: 52, y: 373, size: 17, weight: bold, color: #f3f6ff)
             Text("A regra vale quando a palavra, o app ou o site aparece na janela, no botão, no texto ou no endereço.", x: 25, y: 398, size: 12, color: #b6c2d8)
-            TextField(value: guardInput, onChange: { |v| guardInput = v }, placeholder: "Palavra, aplicativo ou domínio", material: "liquid-glass", x: 24, y: 426, width: Window.width - 534, height: 38, radius: 13, onSubmit: { guardAdd = 1 })
-            Button("Pedir autorização", variant: "glassProminent", tint: #375fab, tintOpacity: 0.82, size: 13, x: Window.width - 500, y: 426, width: 160, height: 38, radius: 14, onClick: { guardAdd = 1 })
-            Button("Bloquear", variant: "glass", tint: #9f465a, tintOpacity: 0.4, size: 13, x: Window.width - 330, y: 426, width: 106, height: 38, radius: 14, onClick: { guardAdd = 2 })
+            TextField(value: guardInput, onChange: { |v| guardInput = v }, placeholder: "Palavra, aplicativo ou domínio", material: "liquid-glass", x: 24, y: 426, width: Window.width - 600, height: 40, radius: 14, onSubmit: { guardAdd = 1 })
+            Button("", variant: "glassProminent", tint: #2368d4, tintOpacity: 0.88, x: Window.width - 566, y: 426, width: 202, height: 40, radius: 16, transition: 125, onClick: { guardAdd = 1 })
+            Image("assets/sidebar/safeguards.png", x: Window.width - 542, y: 435, width: 22, height: 22, fillMode: fit)
+            Text("Pedir autorização", x: Window.width - 511, y: 436, width: 146, size: 14, weight: bold, color: #ffffff, wrap: ellipsis)
+            Button("", variant: "glass", tint: #a32e46, tintOpacity: 0.53, x: Window.width - 354, y: 426, width: 130, height: 40, radius: 16, transition: 125, onClick: { guardAdd = 2 })
+            Image("assets/sidebar/blocked.png", x: Window.width - 337, y: 435, width: 22, height: 22, fillMode: fit)
+            Text("Bloquear", x: Window.width - 307, y: 436, width: 78, size: 14, weight: bold, color: #ffe5e9, wrap: ellipsis)
             Text("${guardNote}", x: 26, y: 469, width: Window.width - 250, size: 12, color: #ffbd7a, wrap: ellipsis)
             if guardCount >= 1 {
               Rectangle(x: 24, y: 494, width: Window.width - 248, height: 36, radius: 12, background: #bcd2ff0d)
               Text("${guard1}", x: 40, y: 503, width: Window.width - 478, size: 13, weight: bold, color: #edf2ff, wrap: ellipsis)
               if guardKind1 == 1 {
+                Image("assets/sidebar/blocked.png", x: Window.width - 448, y: 504, width: 16, height: 16, fillMode: fit)
                 Text("Bloqueado", x: Window.width - 426, y: 504, size: 12, weight: bold, color: #ffabab)
               } else {
+                Image("assets/sidebar/safeguards.png", x: Window.width - 448, y: 504, width: 16, height: 16, fillMode: fit)
                 Text("Pede autorização", x: Window.width - 426, y: 504, size: 12, weight: bold, color: #b3d0ff)
               }
               Button("×", variant: "row", hoverBackground: #ff88882a, transition: 115, size: 16, x: Window.width - 262, y: 496, width: 32, height: 32, radius: 12, onClick: { guardRemove = 1 })
@@ -65,8 +77,10 @@
               Rectangle(x: 24, y: 534, width: Window.width - 248, height: 36, radius: 12, background: #bcd2ff0d)
               Text("${guard2}", x: 40, y: 543, width: Window.width - 478, size: 13, weight: bold, color: #edf2ff, wrap: ellipsis)
               if guardKind2 == 1 {
+                Image("assets/sidebar/blocked.png", x: Window.width - 448, y: 544, width: 16, height: 16, fillMode: fit)
                 Text("Bloqueado", x: Window.width - 426, y: 544, size: 12, weight: bold, color: #ffabab)
               } else {
+                Image("assets/sidebar/safeguards.png", x: Window.width - 448, y: 544, width: 16, height: 16, fillMode: fit)
                 Text("Pede autorização", x: Window.width - 426, y: 544, size: 12, weight: bold, color: #b3d0ff)
               }
               Button("×", variant: "row", hoverBackground: #ff88882a, transition: 115, size: 16, x: Window.width - 262, y: 536, width: 32, height: 32, radius: 12, onClick: { guardRemove = 2 })
@@ -75,8 +89,10 @@
               Rectangle(x: 24, y: 574, width: Window.width - 248, height: 36, radius: 12, background: #bcd2ff0d)
               Text("${guard3}", x: 40, y: 583, width: Window.width - 478, size: 13, weight: bold, color: #edf2ff, wrap: ellipsis)
               if guardKind3 == 1 {
+                Image("assets/sidebar/blocked.png", x: Window.width - 448, y: 584, width: 16, height: 16, fillMode: fit)
                 Text("Bloqueado", x: Window.width - 426, y: 584, size: 12, weight: bold, color: #ffabab)
               } else {
+                Image("assets/sidebar/safeguards.png", x: Window.width - 448, y: 584, width: 16, height: 16, fillMode: fit)
                 Text("Pede autorização", x: Window.width - 426, y: 584, size: 12, weight: bold, color: #b3d0ff)
               }
               Button("×", variant: "row", hoverBackground: #ff88882a, transition: 115, size: 16, x: Window.width - 262, y: 576, width: 32, height: 32, radius: 12, onClick: { guardRemove = 3 })
@@ -85,8 +101,10 @@
               Rectangle(x: 24, y: 614, width: Window.width - 248, height: 36, radius: 12, background: #bcd2ff0d)
               Text("${guard4}", x: 40, y: 623, width: Window.width - 478, size: 13, weight: bold, color: #edf2ff, wrap: ellipsis)
               if guardKind4 == 1 {
+                Image("assets/sidebar/blocked.png", x: Window.width - 448, y: 624, width: 16, height: 16, fillMode: fit)
                 Text("Bloqueado", x: Window.width - 426, y: 624, size: 12, weight: bold, color: #ffabab)
               } else {
+                Image("assets/sidebar/safeguards.png", x: Window.width - 448, y: 624, width: 16, height: 16, fillMode: fit)
                 Text("Pede autorização", x: Window.width - 426, y: 624, size: 12, weight: bold, color: #b3d0ff)
               }
               Button("×", variant: "row", hoverBackground: #ff88882a, transition: 115, size: 16, x: Window.width - 262, y: 616, width: 32, height: 32, radius: 12, onClick: { guardRemove = 4 })
@@ -95,8 +113,10 @@
               Rectangle(x: 24, y: 654, width: Window.width - 248, height: 36, radius: 12, background: #bcd2ff0d)
               Text("${guard5}", x: 40, y: 663, width: Window.width - 478, size: 13, weight: bold, color: #edf2ff, wrap: ellipsis)
               if guardKind5 == 1 {
+                Image("assets/sidebar/blocked.png", x: Window.width - 448, y: 664, width: 16, height: 16, fillMode: fit)
                 Text("Bloqueado", x: Window.width - 426, y: 664, size: 12, weight: bold, color: #ffabab)
               } else {
+                Image("assets/sidebar/safeguards.png", x: Window.width - 448, y: 664, width: 16, height: 16, fillMode: fit)
                 Text("Pede autorização", x: Window.width - 426, y: 664, size: 12, weight: bold, color: #b3d0ff)
               }
               Button("×", variant: "row", hoverBackground: #ff88882a, transition: 115, size: 16, x: Window.width - 262, y: 656, width: 32, height: 32, radius: 12, onClick: { guardRemove = 5 })
@@ -105,8 +125,10 @@
               Rectangle(x: 24, y: 694, width: Window.width - 248, height: 36, radius: 12, background: #bcd2ff0d)
               Text("${guard6}", x: 40, y: 703, width: Window.width - 478, size: 13, weight: bold, color: #edf2ff, wrap: ellipsis)
               if guardKind6 == 1 {
+                Image("assets/sidebar/blocked.png", x: Window.width - 448, y: 704, width: 16, height: 16, fillMode: fit)
                 Text("Bloqueado", x: Window.width - 426, y: 704, size: 12, weight: bold, color: #ffabab)
               } else {
+                Image("assets/sidebar/safeguards.png", x: Window.width - 448, y: 704, width: 16, height: 16, fillMode: fit)
                 Text("Pede autorização", x: Window.width - 426, y: 704, size: 12, weight: bold, color: #b3d0ff)
               }
               Button("×", variant: "row", hoverBackground: #ff88882a, transition: 115, size: 16, x: Window.width - 262, y: 696, width: 32, height: 32, radius: 12, onClick: { guardRemove = 6 })

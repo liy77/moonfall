@@ -1,0 +1,504 @@
+// Explicit user requests only.
+import {cred_delete,cred_read,cred_write} from crate::providers
+import {encode} from crate::tools
+import {SignalBridge} from @uikit
+import {json,Value} from serde_json
+import {mpsc} from std::sync
+import {TimeZone} from chrono
+
+const SERVICES:&[(&str,&str,&str)] = &[
+    ("","",""),
+    ("Slack","brands/slack","Informe o ID do canal e um token de bot com chat:write e acesso ao histórico. Convide o bot para o canal."),
+    ("Discord","brands/discord","ID do canal e token de bot. Habilite leitura de histórico, conteúdo de mensagens e envio no canal."),
+    ("Teams","brands/teams","ID do chat e token delegado do Microsoft Graph com Chat.Read e ChatMessage.Send."),
+    ("Outlook","brands/outlook","Token do Microsoft Graph com Mail.Read e Mail.Send. Para ler a caixa de entrada, deixe o destino em branco."),
+    ("WhatsApp Business","brands/whatsapp","Twilio • Use SID:AuthToken:+remetente no campo protegido. Destinatário com DDI. O envio pode ter custo."),
+    ("Google Agenda","brands/google_calendar","Token OAuth com acesso a eventos da agenda principal. Revise o horário local. Duração de uma hora."),
+    ("Calendário Outlook","brands/outlook","Token delegado do Microsoft Graph com Calendars.ReadWrite. Horário local, duração de uma hora."),
+    ("","",""), ("","",""),
+    ("GitHub","brands/github",""),
+]
+
+func String key(id:i32) { return format!("desktop-api-{id}") }
+
+func Result<Value,String> api(url:&str,auth:&str,body:Option<Value>) {
+    if !auth.is_ascii() || auth.chars().any(|c|c.is_control()) {return Err("Credencial inválida.".into())}
+    headers = ["User-Agent: MoonFall".to_owned(),format!("Authorization: {auth}"),"Accept: application/json".to_owned()]
+    mut req = match body {
+        None => crate::web::get(url,&headers,16),
+        Some(Value::String(form)) => crate::web::post(url,&headers,"application/x-www-form-urlencoded",form,16),
+        Some(payload) => crate::web::post_json(url,&headers,payload.to_string(),16),
+    }
+    req.redirects(0)
+    req.limit(1500000)
+    response = req.send()
+    status = response.status()
+    if !(200..300).contains(&status) {
+        return Err(match status {
+            401 | 403 => "Acesso recusado. Verifique o token, a validade e as permissões.".into(),
+            404 => "Destino não encontrado ou sem acesso.".into(),
+            429 => "Limite de requisições atingido. Aguarde antes de tentar novamente.".into(),
+            _ => format!("Não foi possível confirmar a ação (HTTP {status}). Confira no serviço antes de repetir."),
+        })
+    }
+    if status==202 || status==204 {return Ok(Value::Null)}
+    data:Value = serde_json::from_str(&response.text()).map_err(|_|"O serviço não confirmou a operação.")?
+    if data["ok"]==false {
+        return Err("Slack recusou a ação. Confira o canal, a participação do bot e os escopos.".into())
+    }
+    return Ok(data)
+}
+
+func Result<String,String> slack_channel(target:&str,auth:&str) {
+    if target.starts_with(['C','G','D']) && target.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) { return Ok(target.into()) }
+    mut cursor = String::new()
+    for _ in 0..8 {
+        page = api(&format!("https://slack.com/api/conversations.list?limit=200&types=public_channel,private_channel&exclude_archived=true&cursor={}",encode(&cursor)),auth,None)?
+        for channel in page["channels"].as_array().into_iter().flatten() {
+            if channel["name"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(target.trim_start_matches('#'))) {
+                return channel["id"].as_str().map(str::to_owned).ok_or("Canal sem ID.".into())
+            }
+        }
+        cursor = page["response_metadata"]["next_cursor"].as_str().unwrap_or("").to_owned()
+        if cursor.is_empty() {break}
+    }
+    return Err("Canal não encontrado. Use o ID ou habilite channels:read e groups:read.".into())
+}
+
+func Result<Value,String> calendar_body(id:i32,title:&str,when:&str) {
+    if title.trim().is_empty() {return Err("Informe o nome do compromisso.".into())}
+    date = chrono::NaiveDateTime::parse_from_str(when.trim(),"%d/%m/%Y %H:%M").map_err(|_|"Informe DD/MM/AAAA HH:MM.")?
+    start = chrono::Local.from_local_datetime(&date).single().ok_or("Horário local ambíguo ou inexistente.")?
+    end = start + chrono::Duration::hours(1)
+    if id==6 {
+        return Ok(json!({"summary":title,"start":{"dateTime":start.to_rfc3339()},"end":{"dateTime":end.to_rfc3339()}}))
+    }
+    utc = |at:chrono::DateTime<chrono::Local>| at.with_timezone(&chrono::Utc).format("%Y-%m-%dT%H:%M:%S").to_string()
+    return Ok(json!({"subject":title,"start":{"dateTime":utc(start),"timeZone":"UTC"},"end":{"dateTime":utc(end),"timeZone":"UTC"}}))
+}
+
+// The official GitHub CLI owns device authorization and the session. Never read the token.
+func Result<std::process::Command,String> github_command() {
+    path=std::env::var_os("ProgramFiles").map(std::path::PathBuf::from).unwrap_or_default().join("GitHub CLI/gh.exe")
+    if !path.is_file() {return Err("Instale o GitHub CLI para conectar sua conta.".into())}
+    mut command=std::process::Command::new(path)
+    command.env_remove("GH_TOKEN").env_remove("GITHUB_TOKEN").env("GH_HOST","github.com").env("GH_NO_UPDATE_NOTIFIER","1")
+    return Ok(command)
+}
+
+func Result<Value,String> github_read(path:&str) {
+    mut command=github_command()?
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    response=command.args(["api","--hostname","github.com","--method","GET",path]).env("GH_PROMPT_DISABLED","1").output().map_err(|_|"GitHub indisponível.")?
+    if !response.status.success() || response.stdout.len()>4000000 {return Err("Confira sua conexão e o acesso ao repositório.".into())}
+    return serde_json::from_slice(&response.stdout).map_err(|_|"GitHub indisponível.".to_owned())
+}
+
+/// The account's picture, cut round, kept beside the other cached pictures.
+func Option<String> github_photo(user:&Value) {
+    id=user["id"].as_u64()?
+    let link=format!("https://avatars.githubusercontent.com/u/{id}?s=160&v=4")
+    folder=crate::platform::data_dir().join("site-icons")
+    std::fs::create_dir_all(&folder).ok()?
+    path=folder.join(format!("github-{id}.png"))
+    mut req=crate::web::get(&link,&["User-Agent: MoonFall".to_owned()],8)
+    req.redirects(0)
+    req.limit(2000000)
+    response=req.send()
+    if response.ok() {
+        if let Ok(picture)=crate::attachments::decode(response.bytes(),2048) {
+            mut round=picture.resize_to_fill(160,160,image::imageops::FilterType::Triangle).to_rgba8()
+            for (x,y,pixel) in round.enumerate_pixels_mut() {
+                distance=((x as f32-79.5).powi(2)+(y as f32-79.5).powi(2)).sqrt()
+                pixel.0[3]=(pixel.0[3] as f32*(80.0-distance).clamp(0.0,1.0)) as u8
+            }
+            let _=round.save(&path)
+        }
+    }
+    return path.is_file().then(||path.to_string_lossy().replace('\\',"/"))
+}
+
+func Result<(String,String),String> github_profile(interactive:bool) {
+    user=match github_read("user") {
+        Ok(user)=>user,
+        Err(_) if interactive => {
+            mut login=github_command()?
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                login.creation_flags(0x00000010);
+            }
+            status=login.args(["auth","login","--hostname","github.com","--web","--git-protocol","https","--skip-ssh-key"]).status().map_err(|_|"GitHub indisponível.")?
+            if !status.success() {return Err("Login cancelado.".into())}
+            github_read("user")?
+        }
+        Err(e)=>return Err(if e.starts_with("Instale") {e} else {String::new()}),
+    }
+    name=user["login"].as_str().filter(|s|!s.is_empty()).ok_or("GitHub indisponível.")?
+    return Ok((format!("@{name}"),github_photo(&user).unwrap_or_else(||"assets/brands/github.png".into())))
+}
+
+func Result<String,String> execute(id:i32,target:&str,text:&str,send:bool) {
+    token = cred_read(&key(id)).ok_or("Salve uma credencial antes de continuar.")?
+    if token.trim().is_empty() || token.chars().any(|c|c.is_control()) {return Err("Verifique a credencial.".into())}
+    auth = if id==2 {format!("Bot {token}")} else {format!("Bearer {token}")}
+    if send && (text.trim().is_empty() || text.chars().count()>1600) {return Err("Use de 1 a 1.600 caracteres.".into())}
+    if id!=4 && target.trim().is_empty() {return Err("Informe o destino ou a data.".into())}
+    if id==6 || id==7 {
+        body = calendar_body(id,text,target)?
+        url = if id==6 {"https://www.googleapis.com/calendar/v3/calendars/primary/events"} else {"https://graph.microsoft.com/v1.0/me/events"}
+        event = api(url,&auth,Some(body))?
+        if event["id"].as_str().is_none() {return Err("Confira o calendário antes de tentar outra vez.".into())}
+        return Ok(format!("Compromisso criado em {} • {target}\n{text}",SERVICES[id as usize].0))
+    }
+    let messages = match id {
+        1 => {
+            channel = slack_channel(target,&auth)?
+            if send {
+                let data = api("https://slack.com/api/chat.postMessage",&auth,Some(json!({"channel":channel,"text":text,"mrkdwn":false,"unfurl_links":false,"unfurl_media":false})))?
+                if data["ok"]!=true || !data["ts"].is_string() {return Err("O Slack não confirmou a mensagem.".into())}
+                return Ok(format!("Mensagem publicada no Slack • {target}"))
+            }
+            let data = api(&format!("https://slack.com/api/conversations.history?channel={}&limit=15",encode(&channel)),&auth,None)?
+            data["messages"].clone()
+        }
+        2 => {
+            if !target.bytes().all(|c| c.is_ascii_digit()) {return Err("Use o ID numérico do canal do Discord.".into())}
+            let endpoint = format!("https://discord.com/api/v10/channels/{target}/messages")
+            if send {
+                let data = api(&endpoint,&auth,Some(json!({"content":text,"allowed_mentions":{"parse":[]}})))?
+                if !data["id"].is_string() {return Err("O Discord não confirmou a mensagem.".into())}
+                return Ok(format!("Mensagem publicada no Discord • {target}"))
+            }
+            api(&format!("{endpoint}?limit=15"),&auth,None)?
+        }
+        3 => {
+            let endpoint = format!("https://graph.microsoft.com/v1.0/chats/{}/messages",encode(target))
+            if send {
+                let data = api(&endpoint,&auth,Some(json!({"body":{"contentType":"text","content":text}})))?
+                if !data["id"].is_string() {return Err("O Teams não confirmou a mensagem.".into())}
+                return Ok("Mensagem publicada no Teams.".into())
+            }
+            api(&format!("{endpoint}?$top=15"),&auth,None)?["value"].clone()
+        }
+        4 => {
+            if send {
+                if !crate::connections::valid_address(target) {return Err("Confira o endereço de e-mail.".into())}
+                let (subject,body) = text.split_once('|').unwrap_or(("Mensagem",text))
+                api("https://graph.microsoft.com/v1.0/me/sendMail",&auth,Some(json!({"message":{"subject":subject.trim(),"body":{"contentType":"Text","content":body.trim()},"toRecipients":[{"emailAddress":{"address":target}}]}})))?
+                return Ok(format!("O Outlook aceitou o envio para {target}."))
+            }
+            mut endpoint = "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$top=15&$select=from,subject,bodyPreview".to_owned()
+            if !target.is_empty() {
+                if !crate::connections::valid_address(target) || target.contains('\'') {return Err("Confira o remetente ou deixe em branco.".into())}
+                endpoint.push_str(&format!("&$filter=from/emailAddress/address%20eq%20%27{}%27",encode(target)))
+            }
+            api(&endpoint,&auth,None)?["value"].clone()
+        }
+        5 => {
+            parts:Vec<_> = token.split(':').collect()
+            if parts.len()!=3 || !parts[0].starts_with("AC") || parts[0].len()!=34 || !parts[0].bytes().all(|c| c.is_ascii_hexdigit()) {return Err("Use SID:AuthToken:+remetente da Twilio.".into())}
+            sender = crate::connections::phone_digits(parts[2]).ok_or("Confira o número de origem da Twilio.")?
+            recipient = crate::connections::phone_digits(target).ok_or("Confira o DDI e o número de destino.")?
+            account = parts[0]
+            basic = format!("Basic {}",crate::capture::base64(format!("{account}:{}",parts[1]).as_bytes()))
+            let endpoint = format!("https://api.twilio.com/2010-04-01/Accounts/{account}/Messages.json")
+            from = encode(&format!("whatsapp:+{sender}"))
+            to = encode(&format!("whatsapp:+{recipient}"))
+            if send {
+                let data = api(&endpoint,&basic,Some(Value::String(format!("From={from}&To={to}&Body={}",encode(text)))))?
+                if !data["sid"].is_string() || matches!(data["status"].as_str(),Some("failed"|"undelivered")) {return Err("A Twilio não confirmou o envio.".into())}
+                return Ok(format!("Twilio aceitou o envio para +{recipient}. A entrega depende do WhatsApp."))
+            }
+            mut list = Vec::new()
+            for direction in [format!("From={to}&To={from}"),format!("From={from}&To={to}")] {
+                page = api(&format!("{endpoint}?{direction}&PageSize=15"),&basic,None)?
+                list.extend(page["messages"].as_array().ok_or("Histórico indisponível.")?.iter().cloned())
+            }
+            list.sort_by_key(|m: &Value| std::cmp::Reverse(m["date_created"].as_str().and_then(|s|chrono::DateTime::parse_from_rfc2822(s).ok()).map(|d|d.timestamp())))
+            Value::Array(list)
+        }
+        _ => return Err("Serviço indisponível.".into()),
+    }
+    return history(id,&messages)
+}
+
+func Result<String,String> history(id:i32,messages:&Value) {
+    items = messages.as_array().ok_or("Histórico indisponível.")?
+    mut lines = Vec::new()
+    for msg in items.iter().take(15) {
+        let (author,body) = match id {
+            1 => (&msg["user"],&msg["text"]),
+            2 => (&msg["author"]["username"],&msg["content"]),
+            3 => (&msg["from"]["user"]["displayName"],&msg["body"]["content"]),
+            4 => (&msg["from"]["emailAddress"]["address"],&msg["bodyPreview"]),
+            _ => (&msg["from"],&msg["body"]),
+        }
+        sender = author.as_str().unwrap_or("Conta")
+        raw = body.as_str().unwrap_or("")
+        clean = if id==3 && msg["body"]["contentType"]=="html" {html2text::from_read(raw.as_bytes(),90).unwrap_or_default()} else {raw.to_owned()}
+        subject = msg["subject"].as_str().unwrap_or("")
+        content = if clean.is_empty() {"[conteúdo indisponível]"} else {clean.as_str()}
+        lines.push(format!("{sender}  {subject}\n{}",content.chars().take(800).collect::<String>()))
+    }
+    if lines.is_empty() {return Ok("Nenhuma mensagem encontrada.".into())}
+    return Ok(lines.join("\n\n"))
+}
+
+
+
+func bool blocked(value:&str) {
+    folded = crate::safety::fold(value)
+    return crate::safeguards::load().rules.iter().any(|(term,block)| *block && folded.contains(&crate::safety::fold(term)))
+}
+
+func Option<&'static str> login(text:&str) {
+    for (name,url) in [("slack","https://slack.com/signin"),("discord","https://discord.com/login"),("whatsapp","https://web.whatsapp.com/"),("teams","https://teams.microsoft.com/"),("outlook","https://outlook.office.com/"),("github","https://github.com/login"),("google","https://accounts.google.com/"),("gmail","https://mail.google.com/"),("amazon","https://www.amazon.com.br/"),("mercado livre","https://www.mercadolivre.com.br/"),("microsoft","https://login.microsoftonline.com/")] {
+        if text.contains(name) {return Some(url)}
+    }
+    return None
+}
+
+func Option<String> shopping(text:&str) {
+    lower = crate::safety::fold(text)
+    if !["look for ","find ","search ","procure ","procurar ","pesquise ","pesquisar ","busque ","buscar ","ache ","encontre ","compare "].iter().any(|p|lower.starts_with(p)) {return None}
+    for (shop,base) in [("amazon","https://www.amazon.com.br/s?k="),("mercado livre","https://lista.mercadolivre.com.br/"),("shopee","https://shopee.com.br/search?keyword="),("kabum","https://www.kabum.com.br/busca/"),("magalu","https://www.magazineluiza.com.br/busca/"),("lojas","https://www.google.com/search?tbm=shop&q=")] {
+        if !lower.contains(shop) {continue}
+        pattern = format!(r"(?i)\b(?:(?:na|no|nas|em|da|do)\s+)?{shop}\b")
+        query = regex::Regex::new(&pattern).ok()?.replace_all(text.split_once(' ')?.1,"")
+        let query = query.trim().trim_matches([':',',',' '])
+        if !query.is_empty() {return Some(format!("{base}{}",encode(query).replace('+',if base.ends_with('/') {"-"} else {"+"})))}
+    }
+    return None
+}
+
+// Route before model dispatch. Never execute a tool from generated or retrieved text.
+pub func bool route(b:&mut SignalBridge<'_>,text:&str) {
+    lower = crate::safety::fold(text)
+    if lower.starts_with("nao ") || text.is_empty() {return false}
+    if ["schedule ","agende ","agendar ","marque ","marcar ","adicione na agenda ","coloque na agenda ","crie um evento ","/agenda "].iter().any(|p|lower.starts_with(p)) {
+        event = crate::workspace::event_draft(text.split_once(' ').map_or(text,|v|v.1))
+        b.set("eventTitle",event.title)
+        b.set("eventWhen",event.date)
+        b.set("workStatus","Revise os dados e escolha a agenda. Duração de uma hora.")
+        b.set_i32("chatPanel",3)
+        return true
+    }
+    if ["sign in ","log in ","entre ","entrar ","faca login ","login ","acesse minha conta ","/login "].iter().any(|p|lower.starts_with(p)) {
+        if let Some(url) = login(&lower) {
+            b.set("deskUrl",url)
+            b.set_i32("deskOpen",8)
+            return true
+        }
+    }
+    if let Some(url) = shopping(text) {
+        if !blocked(&url) && !crate::safety::has_secret(text) && !crate::safety::has_card_or_id(text) {
+            b.set("deskUrl",url)
+            b.set_i32("deskOpen",9)
+        } else {b.set("attachName","Pesquisa bloqueada pelas salvaguardas."); b.set_i32("attachH",51)}
+        return true
+    }
+    if !["read ","send ","leia ","ler ","mostre ","ver ","veja ","abra ","envie ","enviar ","mande ","mandar ","escreva ","/ler ","/enviar "].iter().any(|p|lower.starts_with(p)) {return false}
+    let (head,body) = text.split_once(':').unwrap_or((text,""))
+    for (service,id) in [("slack",1),("discord",2),("teams",3),("outlook",4),("whatsapp",5)] {
+        if !crate::safety::fold(head).split_whitespace().any(|w|w==service) {continue}
+        pattern = format!(r"(?i)\b{service}(?:\s+(?:para|no|na|do|da|de))?(?:\s+(?:o|a))?(?:\s+(?:canal|chat))?\s+(.+)$")
+        mut to = regex::Regex::new(&pattern).unwrap().captures(head).and_then(|cap|cap.get(1)).map_or("",|m|m.as_str()).trim().to_owned()
+        if let Some(channel) = head.split_whitespace().find(|w|w.starts_with('#') || w.contains('@')) {to = channel.to_owned()}
+        if id==5 && !to.is_empty() {
+            if let Some(c) = crate::connections::find_contact(&to) {to = c.phone}
+        }
+        b.set_i32("deskOpen",id)
+        b.set("deskDest",to)
+        b.set("deskText",body.trim())
+        return true
+    }
+    return false
+}
+
+#[derive(Default)]
+pub struct Desk {
+    listed:bool,
+    github:Option<mpsc::Receiver<Result<(String,String),String>>>,
+    current:i32,
+    pending:Option<(String,String)>,
+    result:Option<mpsc::Receiver<Result<String,String>>>,
+}
+
+impl Desk {
+    func void display(b:&mut SignalBridge<'_>,text:&str) {
+        height:i32 = text.lines().map(|l| 22*(1+l.chars().count() as i32/68)).sum()
+        b.set_i32("deskHeight",height+34)
+        b.set("deskOutput",if !text.contains('\n') {crate::i18n::tr(text)} else {text.to_owned()})
+    }
+
+    func void close(&mut self,b:&mut SignalBridge<'_>) {
+        for field in ["deskText","deskSecret","deskDest","deskUrl","deskOutput","deskReview"] {b.set(field,"");}
+        b.set_i32("deskOpen",0)
+        b.set_i32("deskStage",0)
+        *self = Self::default()
+    }
+
+    func void check_github(&mut self,b:&mut SignalBridge<'_>,interactive:bool) {
+        if blocked("GitHub") {
+            b.set_i32("gitState",1)
+            Self::display(b,"Ação bloqueada pelas salvaguardas.")
+            return
+        }
+        if interactive || b.get_i32("gitState")!=2 { b.set_i32("gitState",0) }
+        Self::display(b,"")
+        let (out,inbox)=mpsc::channel()
+        self.github=Some(inbox)
+        std::thread::spawn(move || {let _=out.send(github_profile(interactive));})
+        b.keep_animating()
+    }
+
+    pub func void tick(&mut self,b:&mut SignalBridge<'_>) {
+        id = b.get_i32("deskOpen")
+        if id==0 {
+            visible = b.get_i32("screen")==1 && b.get_i32("tab")==11
+            if visible && !self.listed {
+                for n in 1..=5 { b.set_i32(&format!("apiSaved{n}"),i32::from(cred_read(&key(n)).is_some())); }
+            }
+            self.listed = visible
+            return
+        }
+        action = b.get_i32("deskAction")
+        if action!=0 { b.set_i32("deskAction",0) }
+        if action==5 || b.get_i32("screen")!=1 {
+            self.close(b)
+            return
+        }
+        if id==8 || id==9 {
+            if action==4 {
+                link = b.get("deskUrl").unwrap_or("")
+                if crate::workspace::public_link(link) && !blocked(link) {
+                    let target_url=link.to_owned()
+                    b.set("dockUrl",target_url)
+                    self.close(b)
+                    b.keep_animating()
+                }
+                else { b.set("deskOutput","Abertura bloqueada ou navegador indisponível.") }
+            }
+            return
+        }
+        if id==10 {
+            if self.current!=id { self.current=id; self.check_github(b,false); return }
+            if let Some(rx)=&self.github {
+                match rx.try_recv() {
+                    Err(mpsc::TryRecvError::Empty) => b.keep_animating(),
+                    done => {
+                        self.github=None
+                        match done.unwrap_or_else(|_|Err("GitHub indisponível.".into())) {
+                            Ok((user,photo)) => { b.set("gitUser",user); b.set("gitPhoto",photo); b.set_i32("gitState",2) }
+                            Err(e) => { b.set_i32("gitState",1); Self::display(b,&e) }
+                        }
+                    }
+                }
+            } else if action==15 { self.check_github(b,true) }
+            return
+        }
+        let Some(&(name,icon,hint)) = SERVICES.get(id as usize) else {return}
+        if self.current!=id {
+            self.current = id
+            b.set("deskName",name)
+            b.set("deskIcon",format!("assets/{icon}.png"))
+            b.set("deskHint",hint)
+            b.set("deskSecret","")
+            b.set_i32("deskStage",0)
+            b.set_i32("deskSaved",i32::from(id!=10 && cred_read(&key(id)).is_some()))
+            if id==6 || id==7 {
+                day = b.get("eventWhen").unwrap_or("").to_owned()
+                title = b.get("eventTitle").unwrap_or("").to_owned()
+                b.set("deskDest",day)
+                b.set("deskText",title)
+            }
+            Self::display(b,if id==10 {"GitHub"} else if id>=6 {"A agenda só será alterada após sua confirmação."} else {"As mensagens lidas ficam neste painel e não são enviadas ao modelo."})
+        }
+        if let Some(rx) = &self.result {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => {b.keep_animating();return}
+                done => {
+                    self.result = None
+                    b.set_i32("deskStage",0)
+                    match done.unwrap_or_else(|_|Err("Operação interrompida. Verifique no serviço.".into())) {
+                        Ok(output) => {Self::display(b,&output); if self.pending.is_some() { b.set("deskText",""); }}
+                        Err(e) => Self::display(b,&e),
+                    }
+                    self.pending = None
+                    return
+                }
+            }
+        }
+        if action==0 {return}
+        if action==1 {
+            token = b.get("deskSecret").unwrap_or("").trim().to_owned()
+            b.set("deskSecret","")
+            if token.is_empty() || !token.bytes().all(|v|v.is_ascii_graphic()) || !cred_write(&key(id),&token) {
+                Self::display(b,"Não consegui salvar. Confira o formato da credencial.")
+            } else {
+                b.set_i32("deskSaved",1)
+                Self::display(b,"Credencial salva no cofre do sistema. O serviço validará o acesso na próxima operação.")
+            }
+            return
+        }
+        if action==6 {
+            cred_delete(&key(id))
+            b.set("deskSecret","")
+            b.set_i32("deskSaved",i32::from(cred_read(&key(id)).is_some()))
+            Self::display(b,"Confira o estado da credencial acima.")
+            return
+        }
+        if action==7 {
+            b.set_i32("deskStage",0)
+            self.pending = None
+            return
+        }
+        if !matches!(action,2|3|4) || (action==2 && id>=6) {return}
+        if b.get_i32("deskSaved")==0 || !b.get("deskSecret").unwrap_or("").is_empty() {
+            Self::display(b,"Salve a credencial antes de continuar.")
+            return
+        }
+        target = b.get("deskDest").unwrap_or("").trim().to_owned()
+        content = b.get("deskText").unwrap_or("").trim().to_owned()
+        if (id!=4 || action!=2) && target.is_empty() {Self::display(b,"Preencha o destino ou a data.");return}
+        if action==3 {
+            if content.is_empty() || content.chars().count()>1600 {Self::display(b,"Informe um texto com até 1.600 caracteres.");return}
+            if id>=6 && calendar_body(id,&content,&target).is_err() {Self::display(b,"Use uma data válida no formato DD/MM/AAAA HH:MM.");return}
+            b.set_i32("deskStage",1)
+            Self::display(b,&format!("{name}  •  {target}\n\n{content}"))
+            self.pending = Some((target,content))
+            return
+        }
+        send = action==4
+        if send && self.pending.as_ref()!=Some(&(target.clone(),content.clone())) {return}
+        if blocked(&format!("{name} {target} {content}")) || (send && (crate::safety::has_secret(&content) || crate::safety::has_card_or_id(&content))) {
+            b.set_i32("deskStage",0)
+            self.pending = None
+            Self::display(b,"Ação bloqueada pelas salvaguardas.")
+            return
+        }
+        let (tx,rx) = mpsc::channel()
+        self.result = Some(rx)
+        std::thread::spawn(move || {let _ = tx.send(execute(id,&target,&content,send));});
+        b.set_i32("deskStage",2)
+        Self::display(b,"Aguardando resposta do serviço…")
+        b.keep_animating()
+    }
+}
+
+#[test]
+func void account_adapters_and_routing() {
+    assert!(calendar_body(6,"Reunião","31/02/2027 10:00").is_err())
+    assert!(calendar_body(7,"Reunião","21/06/2027 09:00").unwrap()["start"]["dateTime"].is_string())
+    assert_eq!(login("entre no github"),Some("https://github.com/login"))
+    assert!(shopping("procure teclado na Amazon").unwrap().ends_with("k=teclado"))
+    assert!(shopping("não procure na Amazon").is_none())
+    for (id,data) in [(1,json!([{"text":"olá"}])),(2,json!([{"content":"olá"}])),(3,json!([{"body":{"content":"olá"}}])),(4,json!([{"bodyPreview":"olá"}])),(5,json!([{"body":"olá"}]))] {
+        assert!(history(id,&data).unwrap().contains("olá"))
+    }
+}

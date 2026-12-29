@@ -16,6 +16,8 @@ pub struct Menu {
     last: String,
     selected: usize,
     key: i32,
+    repeat: Option<std::time::Instant>,
+    drawn:Option<usize>,
 }
 
 func String slug(s:&str) {
@@ -23,7 +25,7 @@ func String slug(s:&str) {
 }
 
 func Vec<Item> catalog() {
-    mut items: Vec<Item> = [("model","Escolher modelo ou definir /model ID"),("effort","Ajustar esforço · baixo, médio, alto ou máximo"),("provider","Trocar o provedor desta conversa"),("goal","Definir ou editar a meta da conversa"),("usage","Consultar limites dos modelos ativos"),("web","Pesquisar na web"),("code","Propor alterações em um arquivo"),("browser","Abrir o navegador")].iter().map(|(n,h)| Item{name:n.to_string(),hint:h.to_string(),steps:String::new(),file:None}).collect()
+    mut items: Vec<Item> = [("goal","Definir ou editar a meta da conversa"),("plan","Planejar sem executar"),("model","Escolher modelo ou definir /model ID"),("effort","Ajustar esforço · baixo, médio, alto ou máximo"),("fast","Modo rápido"),("compact","Compactar o contexto da conversa"),("context","Gerenciar o contexto"),("rename","Renomear esta conversa"),("provider","Trocar o provedor desta conversa"),("new","Nova conversa"),("voice","Falar com a Luna"),("mcp","Servidores MCP"),("history","Histórico"),("settings","Configurações"),("connections","Conexões"),("skills","Habilidades"),("status","Contexto da conversa"),("agenda","Calendários"),("usage","Consultar limites dos modelos ativos"),("web","Pesquisar na web"),("code","Propor alterações em um arquivo"),("browser","Abrir o navegador"),("git","Ver a conta do GitHub")].iter().map(|(n,h)| Item{name:n.to_string(),hint:h.to_string(),steps:String::new(),file:None}).collect()
     builtin_count = items.len()
     for skill in crate::notes::skills().into_iter().filter(|s| s.on) {
         let name = slug(&skill.name)
@@ -86,6 +88,7 @@ impl Menu {
         self.catalog = catalog()
         self.last = "/".into()
         self.filtered = (self.catalog.iter().position(|i| i.file.is_some() || !i.steps.is_empty()).unwrap_or(self.catalog.len())..self.catalog.len()).collect()
+        self.drawn=None
         self.selected = 0
         b.set_i32("slashCount",self.filtered.len().min(5) as i32)
         if self.filtered.is_empty() {
@@ -115,15 +118,23 @@ impl Menu {
         if self.last != text {
             refresh = self.last.is_empty()
             self.last = text.to_owned()
-            if refresh { self.catalog = catalog(); }
+            if refresh && self.catalog.is_empty() { self.catalog = catalog(); }
             prefix = self.last[1..].to_lowercase()
             self.filtered = self.catalog.iter().enumerate().filter(|(_,i)| i.name.starts_with(&prefix)).map(|(i,_)|i).collect()
+            self.drawn=None
             self.selected = 0
             b.set_i32("slashCount",self.filtered.len().min(5) as i32)
         }
         if self.filtered.is_empty() { return action }
         key = navigation()
-        changed = self.key!=key
+        // Poll every display tick while open, including when the edit box consumes arrow events.
+        b.keep_animating()
+        let now=std::time::Instant::now()
+        let fresh=self.key!=key
+        let changed=fresh || self.repeat.is_some_and(|due|now>=due)
+        if changed {
+            self.repeat=if key==38 || key==40 {Some(now+std::time::Duration::from_millis(if fresh {175} else {44}))} else {None}
+        }
         self.key = key
         if changed && key==27 { self.hide(b); self.last=b.get("chatDraft").unwrap_or("").to_owned(); return 0 }
         if changed && key==40 { self.selected = (self.selected+1)%self.filtered.len(); }
@@ -135,14 +146,26 @@ impl Menu {
             name = self.catalog[index].name.clone()
             self.hide(b)
             b.set("chatDraft",format!("/{name} "))
-            return if matches!(name.as_str(),"model"|"provider"|"effort"|"goal"|"usage"|"code"|"browser") {1} else {0}
-        }
-        for (n,&index) in self.filtered.iter().skip(start).take(5).enumerate() {
-            item = &self.catalog[index]
-            b.set(&format!("slashName{n}"),format!("/{}",item.name))
-            b.set(&format!("slashHint{n}"),item.hint.as_str())
+            return if matches!(name.as_str(),"new"|"voice"|"mcp"|"settings"|"connections"|"skills"|"history"|"status"|"fast"|"context"|"compact"|"rename"|"model"|"provider"|"effort"|"goal"|"usage"|"code"|"browser"|"git"|"github") {1} else {0}
         }
         b.set_i32("slashIndex",(self.selected-start) as i32)
+        if self.drawn==Some(start) {return action}
+        self.drawn=Some(start)
+        for (n,&index) in self.filtered.iter().skip(start).take(5).enumerate() {
+            item = &self.catalog[index]
+            let glyph=match item.name.as_str() {
+                "model"=>"sidebar/cube","provider"=>"sidebar/providers","compact"=>"sidebar/downloads",
+                "context"|"status"=>"sidebar/memory","browser"=>"sidebar/remote","web"=>"ui/chat_search",
+                "code"=>"sidebar/code","git"=>"brands/github","mcp"=>"sidebar/mcp","fast"=>"ui/bolt",
+                "new"=>"ui/chat_auto","goal"=>"sidebar/actions","plan"=>"sidebar/rules","voice"=>"sidebar/call",
+                "connections"=>"sidebar/connections","history"=>"sidebar/history","settings"=>"ui/chat_config",
+                "usage"=>"sidebar/server","agenda"=>"brands/google_calendar","effort"=>"sidebar/general",
+                "rename"=>"sidebar/messages",_=>"sidebar/skills",
+            }
+            b.set(&format!("slashIcon{n}"),format!("assets/{glyph}.png"))
+            b.set(&format!("slashName{n}"),format!("/{}",item.name))
+            b.set(&format!("slashHint{n}"),crate::i18n::tr(&item.hint))
+        }
         return action
     }
 }
@@ -151,4 +174,12 @@ impl Menu {
 func void skill_names_are_commands() {
     assert_eq!(slug("Revisar texto!"),"revisar-texto")
     assert_eq!(slug(" /../ "),"")
+}
+
+#[test]
+func void chat_shortcuts_are_unique_and_reachable() {
+    let choices=catalog()
+    for command in ["goal","plan","compact","web","git","model","effort","browser","fast","mcp"] {
+        assert_eq!(choices.iter().filter(|item|item.name==command).count(),1)
+    }
 }

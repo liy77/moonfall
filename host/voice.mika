@@ -540,6 +540,7 @@ pub(crate) func bool sounds_unfinished(text: &str) {
     const OPEN_ENDINGS: &[&str] = &[
         "no", "na", "nos", "nas", "o", "a", "os", "as", "de", "do", "da", "dos", "das", "em", "e", "pra", "pro", "para", "com", "um", "uma",
         "que", "ou", "pelo", "pela", "por", "meu", "minha", "seu", "sua", "mas", "se", "the", "to", "in", "on", "of", "and", "my", "with", "for", "at",
+        "arroba", "vou", "qual", "esse", "essa", "nesse", "nessa", "como", "sobre", "entre", "ate", "este", "esta", "num", "numa", "an", "or", "into", "from", "about",
     ]
     let text = text.trim()
     if text.ends_with(',') {
@@ -851,6 +852,25 @@ func Arc<Mutex<Option<Result<String, String>>>> spawn_transcription(audio: Vec<i
     return slot
 }
 
+/// Parakeet's text, or the live stream's when Parakeet failed or heard nothing.
+func Arc<Mutex<Option<Result<String, String>>>> or_else(pass: Arc<Mutex<Option<Result<String, String>>>>, otherwise: String) {
+    if otherwise.trim().is_empty() { return pass }
+    slot = Arc::new(Mutex::new(None))
+    out = slot.clone()
+    thread::spawn(move || {
+        result = loop {
+            if let Some(result) = pass.lock().unwrap_or_else(|p| p.into_inner()).take() { break result }
+            std::thread::sleep(Duration::from_millis(5))
+        }
+        chosen = match result {
+            Ok(text) if !text.trim().is_empty() => text,
+            _ => otherwise,
+        }
+        *out.lock().unwrap_or_else(|p| p.into_inner()) = Some(Ok(chosen))
+    })
+    return slot
+}
+
 func bool is_parakeet_ready(dir: &Path) {
     return PARAKEET_FILES
         .iter()
@@ -1080,6 +1100,8 @@ struct Dictation {
     live: Option<crate::nemotron::Turn>,
     inflight: Option<(usize, Slot)>,
     done: Option<(usize, String)>,
+    /// Parakeet's reading of the whole utterance while Nemotron only shows it live.
+    refined: Option<(usize, String)>,
     last_pass: Instant,
 }
 
@@ -1087,6 +1109,8 @@ struct Dictation {
 /// Through the voice DSP a quiet microphone speaks at 30–42, so talking starts at 32.
 const SPEECH_LEVEL: i32 = 32
 const QUIET_LEVEL: i32 = 18
+/// Between the two: quiet speech that resumes after a pause began.
+const SOFT_LEVEL: i32 = 28
 const END_PAUSE: Duration = Duration::from_millis(720)
 /// A sentence that stops on "no", "o", "de", "pra"… is still going: the pause may be longer.
 const UNFINISHED_PAUSE: Duration = Duration::from_millis(2200)
@@ -1100,6 +1124,25 @@ const NO_SPEECH_TIMEOUT: Duration = Duration::from_secs(8)
 /// In a conversation, how long the pill stays idle (no request, nothing playing) before it
 /// listens again; it also bridges the moment between a sent request and the agent starting.
 const RESUME_AFTER: Duration = Duration::from_millis(1200)
+const STREAM_RESUME: Duration = Duration::from_millis(360)
+
+// A partial is only a timing hint. The final decoder pass still decides the
+// text submitted to the agent. Leave incomplete or stale speech alone.
+func Duration agreed_pause(text: &str, live: Option<&(usize, String)>, needed: usize) {
+    normal = streaming_pause(text, true)
+    if !text.trim().is_empty() && !sounds_unfinished(text)
+        && live.is_some_and(|(len, partial)| *len >= needed && partial.trim().eq_ignore_ascii_case(text.trim())) {
+        return normal.min(Duration::from_millis(460))
+    }
+    return normal
+}
+
+func Duration streaming_pause(text: &str, covered: bool) {
+    normal = end_pause(text, covered)
+    if !covered || text.trim().is_empty() || sounds_unfinished(text) { return normal }
+    // A breath in the middle of a request is longer than a quarter second.
+    return normal.min(Duration::from_millis(if text.trim_end().ends_with(['.','?','!']) {600} else {700}))
+}
 
 /// Shorten only a complete local utterance. A stale live pass must not
 /// swallow a continuation, e.g. "open Excel ... and create a chart".
@@ -1156,6 +1199,8 @@ impl Default for VoiceHost {
 
 /// Set by the wake listener when the person talks over a spoken reply.
 pub static BARGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false)
+/// The pill's own dictation is taking what the person says.
+pub static CAPTURING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false)
 
 impl VoiceHost {
     func void choose_microphone(&mut self, b: &mut SignalBridge<'_>, index: usize) {
@@ -1168,6 +1213,7 @@ impl VoiceHost {
     }
 
     func void end_conversation(&mut self, b: &mut SignalBridge<'_>) {
+        crate::chat::end_call()
         self.converse = false
         self.resume_since = None
         b.set_i32("pillConverse", 0);
@@ -1211,9 +1257,10 @@ impl VoiceHost {
                 && b.get_i32("pillSubmit") == 0
                 && phase != 1
                 && phase != 2
+            resume_delay = if self.saved.voice == 0 { STREAM_RESUME } else { RESUME_AFTER }
             if !idle {
                 self.resume_since = None
-            } else if self.resume_since.get_or_insert_with(Instant::now).elapsed() >= RESUME_AFTER {
+            } else if self.resume_since.get_or_insert_with(Instant::now).elapsed() >= resume_delay {
                 self.resume_since = None
                 if phase != 0 {
                     b.set_i32("pillAgentReset", 1);
@@ -1225,13 +1272,15 @@ impl VoiceHost {
 
         if on_pill && pill_mic == 1 && self.dictation.is_none() && self.transcribing.is_none() {
             if !is_parakeet_ready(&parakeet_dir()) {
+                crate::chat::end_call()
                 b.set_i32("pillMic", 0)
                 crate::tray::notice(b, "Baixe o Parakeet em Ajustes › Voz.")
                 return
             }
             crate::speech::stop()
+            crate::agent::get_ready()
             #[cfg(feature = "versailles-asr")]
-            if self.saved.local_asr != 1 { crate::asr::warm(&parakeet_dir()) }
+            crate::asr::warm(&parakeet_dir())
             samples = Arc::new(Mutex::new(Vec::with_capacity(16_000 * 10)))
             self.dictation = Some(Dictation {
                 mic: MicMonitor::start(self.mic_choice, Some(samples.clone()), mic_options(false)),
@@ -1243,11 +1292,13 @@ impl VoiceHost {
                 live: if self.saved.voice == 0 && self.saved.local_asr == 1 { crate::nemotron::Turn::begin() } else { None },
                 inflight: None,
                 done: None,
+                refined: None,
                 last_pass: Instant::now(),
             })
             b.set("pillText", "")
             b.set("pillTitle", "Ouvindo… fale seu pedido")
             if !self.converse {
+                crate::chat::begin_call(String::new())
                 self.converse = true
                 b.set_i32("pillConverse", 1);
             }
@@ -1275,14 +1326,21 @@ impl VoiceHost {
                 } else if d.heard_speech && level <= QUIET_LEVEL && d.quiet_since.is_none() {
                     d.quiet_since = Some(now)
                     pause_began = true
+                } else if level >= SOFT_LEVEL && d.quiet_since.is_some() {
+                    // Softer syllables still belong to the sentence.
+                    d.quiet_since = None
+                    d.speech_until = recorded
                 }
 
                 if let Some(live) = &mut d.live {
                     update = d.samples.lock().map_err(|_| ()).and_then(|pcm| live.update(&pcm))
                     match update {
-                        Ok(Some(text)) => {
-                            b.set("pillText", text.as_str())
-                            d.done = Some((recorded, text))
+                        Ok(Some((decoded, text))) => {
+                            better = d.refined.as_ref().is_some_and(|(len, t)| *len >= d.speech_until.saturating_sub(SPEECH_SLACK) && !t.is_empty())
+                            if !better && b.get("pillText") != Some(text.as_str()) {
+                                b.set("pillText", text.as_str());
+                            }
+                            d.done = Some((decoded, text))
                         }
                         Ok(None) => {}
                         Err(_) => {
@@ -1303,11 +1361,24 @@ impl VoiceHost {
                             if !text.is_empty() {
                                 b.set("pillText", text.as_str());
                             }
-                            d.done = Some((len, text))
+                            if d.live.is_some() { d.refined = Some((len, text)) } else { d.done = Some((len, text)) }
+                        } else if d.live.is_some() {
+                            // Do not retry the same pause over and over.
+                            d.refined = Some((len, String::new()))
                         }
                     }
                 }
                 covered = d.done.as_ref().map_or(0, |(len, _)| *len)
+                if d.heard_speech
+                    && d.live.is_some()
+                    && d.inflight.is_none()
+                    && d.quiet_since.is_some()
+                    && d.refined.as_ref().is_none_or(|(len, _)| *len < d.speech_until.saturating_sub(SPEECH_SLACK))
+                {
+                    clip = d.samples.lock().map(|s| s.clone()).unwrap_or_default()
+                    d.inflight = Some((clip.len(), spawn_transcription(clip)))
+                    d.last_pass = now
+                }
                 if d.heard_speech
                     && d.live.is_none()
                     && d.inflight.is_none()
@@ -1319,9 +1390,12 @@ impl VoiceHost {
                     d.last_pass = now
                 }
 
-                pause = match &d.done {
-                    Some((len, text)) => end_pause(text, *len >= d.speech_until.saturating_sub(SPEECH_SLACK)),
-                    None => END_PAUSE,
+                fresh = d.refined.as_ref().filter(|(len, text)| *len >= d.speech_until.saturating_sub(SPEECH_SLACK) && !text.is_empty())
+                pause = match (fresh, &d.done) {
+                    (Some((_, text)), _) if d.live.is_some() => agreed_pause(text, d.done.as_ref(), d.speech_until.saturating_sub(SPEECH_SLACK)),
+                    (_, Some((len, text))) if d.live.is_some() => streaming_pause(text, *len >= d.speech_until.saturating_sub(SPEECH_SLACK)),
+                    (_, Some((len, text))) => end_pause(text, *len >= d.speech_until.saturating_sub(SPEECH_SLACK)),
+                    (_, None) => END_PAUSE,
                 }
                 paused = d.quiet_since.is_some_and(|q| now - q >= pause)
                 too_long = now - d.started >= MAX_DICTATION
@@ -1329,6 +1403,12 @@ impl VoiceHost {
                     // Nobody spoke yet: keep listening without holding on to the silence.
                     if let Ok(mut s) = d.samples.lock() {
                         s.clear();
+                    }
+                    // A fresh recording needs a fresh stream and sample cursor.
+                    if d.live.take().is_some() {
+                        d.live = crate::nemotron::Turn::begin()
+                        d.done = None
+                        b.set("pillText", "");
                     }
                     d.started = now
                 }
@@ -1342,8 +1422,18 @@ impl VoiceHost {
                     if audio.len() < 16_000 * 3 / 10 || !d.heard_speech {
                         crate::tray::notice(b, "Não ouvi nada. Tente de novo.");
                     } else if let Some(live) = d.live {
-                        b.set("pillTitle", "Transcrevendo…"); b.set_i32("pillAgent", 1)
-                        self.transcribing = Some(live.finish(audio))
+                        let streaming = d.done.map(|(_, text)| text).unwrap_or_default()
+                        drop(live)
+                        if let Some((_, text)) = d.refined.filter(|(len, text)| *len >= needed && !text.is_empty()) {
+                            self.transcribing = Some(Arc::new(Mutex::new(Some(Ok(text)))))
+                        } else {
+                            b.set("pillTitle", "Transcrevendo…"); b.set_i32("pillAgent", 1)
+                            pass = match d.inflight {
+                                Some((len, slot)) if len >= needed => slot,
+                                _ => spawn_transcription(audio),
+                            }
+                            self.transcribing = Some(or_else(pass, streaming))
+                        }
                     } else if let Some((_, text)) = d.done.filter(|(len, text)| *len >= needed && !text.is_empty()) {
                         // The live pass already heard everything that was said.
                         slot: Slot = Arc::new(Mutex::new(Some(Ok(text))))
@@ -1361,6 +1451,7 @@ impl VoiceHost {
         }
 
         crate::tray::set_listening(self.dictation.as_ref().map(|d| d.mic.level.load(Ordering::Relaxed)))
+        CAPTURING.store(self.dictation.is_some() || self.transcribing.is_some(), Ordering::SeqCst)
 
         if let Some(slot) = &self.transcribing {
             let result = slot.lock().ok().and_then(|mut g| g.take())
@@ -1403,6 +1494,7 @@ impl VoiceHost {
             if self.saved.voice == 0 && !ready {
                 self.saved.voice = 9
             }
+            crate::nemotron::prepare(self.saved.voice == 0 && self.saved.local_asr == 1, self.saved.keep_loaded == 1)
             b.set_i32("voice", self.saved.voice)
             b.set_i32("silent", self.saved.silent)
             b.set_i32("lowerSound", self.saved.lower_sound)
@@ -1583,6 +1675,9 @@ impl VoiceHost {
             music_filter: b.get_i32("musicFilter"),
         }
         if current != self.saved {
+            if current.local_asr != self.saved.local_asr || current.voice != self.saved.voice || current.keep_loaded != self.saved.keep_loaded {
+                crate::nemotron::prepare(current.voice == 0 && current.local_asr == 1, current.keep_loaded == 1);
+            }
             #[cfg(feature = "versailles-asr")]
             if current.keep_loaded != self.saved.keep_loaded || current.voice != self.saved.voice {
                 self.keep_parakeet(current.voice == 0 && current.keep_loaded == 1);
@@ -1608,6 +1703,19 @@ impl VoiceHost {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    func void live_pauses_require_fresh_and_complete_speech() {
+        live = (16000usize, String::from("Tell me a story"))
+        assert_eq!(super::agreed_pause("tell me a story", Some(&live), 16000).as_millis(), 460)
+        assert_eq!(super::agreed_pause("tell me a story", Some(&live), 17000).as_millis(), 700)
+        assert_eq!(super::agreed_pause("tell me a joke", Some(&live), 16000).as_millis(), 700)
+        assert_eq!(super::streaming_pause("tell me a story", true).as_millis(), 700)
+        assert_eq!(super::streaming_pause("tell me a story", false), super::END_PAUSE)
+        assert_eq!(super::streaming_pause("abra o navegador e", true), super::UNFINISHED_PAUSE)
+        assert_eq!(super::streaming_pause("open the", true), super::UNFINISHED_PAUSE)
+        assert_eq!(super::streaming_pause("stop", true).as_millis(), 190);
+    }
+
     #[test]
     func void only_complete_local_commands_get_a_shorter_pause() {
         assert_eq!(super::end_pause("abre o youtube", true).as_millis(), 400)

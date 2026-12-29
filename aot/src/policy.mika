@@ -1,0 +1,127 @@
+// Pure harness limits for managed AOT. Durations are milliseconds.
+pub enum Halt { Rounds, Stalled, Messages }
+
+func int count(n: int) {
+    return n.clamp(0, 1000000000)
+}
+
+pub func int goal_messages() { return 500 }
+pub func int goal_batch() { return 25 }
+pub func int repeats() { return 3 }
+
+pub func int step_budget(tier: int, goal: bool)
+    ensures { result >= 4 && result <= 14 }
+{
+    base = 2 + tier.clamp(1, 3) * 2
+    return goal ? base + 6 : base
+}
+
+pub func int backoff(attempt: int, asked: int)
+    ensures { result >= 0 && result <= 20000 }
+{
+    if attempt <= 0 && asked <= 0 { return 0 }
+    mut wait = 600
+    mut i = 1
+    while i < attempt && wait < 8000 {
+        wait *= 2
+        i += 1
+    }
+    return wait.min(8000).max(asked).min(20000)
+}
+
+pub func int retries_for(status: int, timed_out: bool, last: bool) {
+    if status > 0 && status != 408 && status != 409 && status != 429 && status < 500 { return 0 }
+    if timed_out { return last ? 1 : 0 }
+    return last ? 3 : 1
+}
+
+pub func int shrunk(size: int, attempt: int)
+    requires { size >= 0 }
+    ensures { result <= size }
+{
+    percent = match count(attempt) {
+        0 => 85,
+        1 => 70,
+        2 => 50,
+        _ => 35,
+    }
+    return size / 100 * percent + size % 100 * percent / 100
+}
+
+pub func int tool_room(used: int, window: int) {
+    room = count(window).max(4000)
+    share = (room - count(used)) / 3
+    return share.clamp(600, room / 4)
+}
+
+pub func int stalls(before: int, progressed: bool) {
+    return progressed ? 0 : count(before) + 1
+}
+
+pub func Option<Halt> goal_stop(round: int, stalled: int, sent: int) {
+    if round >= 40 { return Some(Halt::Rounds) }
+    if stalled >= 3 { return Some(Halt::Stalled) }
+    if sent >= goal_messages() { return Some(Halt::Messages) }
+    return None
+}
+
+pub func int pace(characters: int) { return 350 + (characters.clamp(0, 209) * 6).min(1250) }
+
+pub func int calls_left(spent: int, limit: int) {
+    return (count(limit) - count(spent)).max(0)
+}
+
+pub func bool escalate(round: int, misses: int, misread: int, game: bool) {
+    return misread > 0 || misses >= 2 || round >= 4 || (game && (misses > 0 || round >= 2))
+}
+
+pub func int desktop_rounds(game: bool, advancing: bool) {
+    base = game ? 12 : 8
+    return advancing ? base + 4 : base
+}
+
+pub func int context_room(tier: int) { return 12000 + tier.clamp(1, 3) * 8000 }
+pub func int summary_room() { return 4000 }
+
+pub func int fullness(used: int, room: int) {
+    if room <= 0 { return 0 }
+    return (count(used) * 100 / count(room)).min(100)
+}
+
+pub func int recover_wait(failures: int) {
+    return (failures.clamp(0, 7) + 1) * 500
+}
+
+test "desktop policy parity" {
+    assert_eq(step_budget(1, false), 4)
+    assert_eq(step_budget(3, true), 14)
+    assert_eq(backoff(1, -1), 600)
+    assert_eq(backoff(20, -1), 8000)
+    assert_eq(backoff(1, 99_000), 20000)
+    assert_eq(retries_for(401, false, true), 0)
+    assert_eq(retries_for(503, false, true), 3)
+    assert_eq(shrunk(1000, 2), 500)
+    assert_eq(tool_room(0, 40000), 10000)
+    assert_eq(tool_room(50000, 40000), 600)
+    assert_eq(goal_stop(1, 3, 0), Some(Halt::Stalled))
+    assert_eq(goal_stop(1, 2, 0), None)
+    assert_eq(stalls(2, true), 0)
+    assert_eq(fullness(50, 200), 25)
+    assert_eq(fullness(500, 200), 100)
+    assert_eq(context_room(2), 28000)
+    assert(!escalate(1, 1, 0, false))
+    assert(escalate(0, 1, 0, true))
+    assert_eq(recover_wait(0), 500)
+}
+
+test "limits and precedence" {
+    assert_eq(goal_stop(40, 3, 500), Some(Halt::Rounds))
+    assert_eq(goal_stop(2, 0, 500), Some(Halt::Messages))
+    assert_eq(retries_for(429, true, false), 0)
+    assert_eq(retries_for(429, true, true), 1)
+    assert_eq(fullness(10, 0), 0)
+    assert_eq(recover_wait(100), 4000)
+    assert_eq(pace(300), 1600)
+    assert_eq(calls_left(10, 5), 0)
+    assert_eq(shrunk(199, 0), 169)
+}

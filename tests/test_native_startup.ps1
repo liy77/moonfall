@@ -1,5 +1,5 @@
 # Check the integrated, packaged GUI separately from the standalone signal tests.
-param([string]$Package = "$PSScriptRoot/../dist/aot-preview/package")
+param([string]$Package = "$PSScriptRoot/../dist/aot-preview/direct")
 $ErrorActionPreference = "Stop"
 $packagePath = (Resolve-Path -LiteralPath $Package).Path
 $hidden = $env:MOCIDA_WINDOW_HIDDEN
@@ -14,10 +14,10 @@ try {
         $children = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id)"
         if ($children.Name -contains 'mikasa.exe') { throw "Application started the compiler" }
         $jobs = $children | Where-Object Name -eq 'mikasa-rt.exe'
-        $pending = @('luna', 'providers', 'appearance') | Where-Object {
+        $pending = @('luna', 'appearance') | Where-Object {
             -not ($jobs.CommandLine -match "runtime[/\\]$($_)\.mkp")
         }
-        if (!$pending) {
+        if (!$pending -and $children.Name -contains 'providers.exe') {
             Write-Host "Native window started all three resident AOT jobs"
             return
         }

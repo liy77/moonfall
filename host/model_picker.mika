@@ -1,0 +1,242 @@
+// Shared catalog for the provider editor and the chat. Only the caller persists a selection.
+import {SignalBridge} from mui_runtime::native
+import {mpsc} from std::sync
+import {models, roster} from crate
+
+pub func String asset(path: &str) {
+    return crate::platform::data_dir().join("app/assets").join(path).to_string_lossy().replace('\\', "/")
+}
+
+pub func String icon(name: &str) {
+    if name.is_empty() || name == "Luna" { return asset("luna/0.png") }
+    if name == "Auto" { return asset("ui/chat_auto.png") }
+    return asset(&format!("providers/{}.png", crate::roster::chat_icon(name)))
+}
+
+pub func String model_mark(owner: &str, id: &str) {
+    family = models::ModelHost::icon_for(owner, id)
+    if family == "qwen" { return asset("models/qwen.png") }
+    return asset(&format!("providers/{family}.png"))
+}
+
+func String model_title(id: &str) {
+    leaf = id.rsplit('/').next().unwrap_or(id)
+    lower = leaf.to_ascii_lowercase()
+    mode = if lower.contains("non-reasoning") { " · Direto" }
+        else if lower.contains("reasoning") { " · Raciocínio" }
+        else if lower.contains("multi-agent") { " · Multiagente" }
+        else { "" }
+    if let Some(grok) = lower.strip_prefix("grok-") {
+        let grok = grok.trim_end_matches("-0309")
+        version = grok.strip_suffix("-non-reasoning").or_else(|| grok.strip_suffix("-reasoning"))
+            .or_else(|| grok.strip_suffix("-multi-agent")).unwrap_or(grok)
+        return format!("Grok {}{mode}", version.trim_end_matches("-0309").replace('-', " "))
+    }
+    parts: Vec<_> = leaf.split(['-', '_']).filter(|word| !word.is_empty()).map(|word| {
+        if word.eq_ignore_ascii_case("gpt") { return "GPT".to_owned() }
+        if word.eq_ignore_ascii_case("deepseek") { return "DeepSeek".to_owned() }
+        mut title = word.to_owned()
+        if let Some(first) = title.get_mut(0..1) { first.make_ascii_uppercase(); }
+        title
+    }).collect()
+    return parts.join(" ")
+}
+
+// Keep a small strip of rows mounted, with an overlap on both sides of the viewport.
+const MODEL_WINDOW: usize = 16
+
+func bool model_matches(id:&str, query:&str) {
+    if query.is_empty() {return true}
+    key = id.to_lowercase()
+    if key.contains(query) {return true}
+    title = model_title(id).to_lowercase()
+    return query.split_whitespace().all(|part|key.contains(part) || title.contains(part))
+}
+
+func usize model_start(first:usize,total:usize,edge:i32) {
+    limit = total.saturating_sub(MODEL_WINDOW)
+    return match edge {
+        1 => first.saturating_add(4).min(limit),
+        -1 => first.saturating_sub(4),
+        _ => 0,
+    }
+}
+
+#[derive(Default)]
+pub struct ModelMenu {
+    conversation: bool,
+    waiting: Option<mpsc::Receiver<(&'static str,String,Result<Vec<String>,String>)>>,
+    provider: Option<&'static str>,
+    list: Vec<String>,
+    filtered: Vec<String>,
+    search: String,
+    first: usize,
+    note: String,
+}
+
+impl ModelMenu {
+    pub func void open(&mut self,b:&mut SignalBridge<'_>,provider:Option<&'static str>,selected:&str,refresh:bool,conversation:bool) {
+        if refresh && self.waiting.is_some() {return}
+        *self = Self::default()
+        self.provider = provider
+        self.conversation = conversation
+        b.set_i32("tuneBar",0)
+        b.set_i32("tuneMax",0)
+        b.set_i32("tuneFast",0)
+        b.set_i32("tuneCount",0)
+        b.set_i32("modelAction",0)
+        b.set("modelSelected",selected)
+        b.set("modelQuery","")
+        b.set("modelOwnerIcon",icon(provider.unwrap_or("Auto")))
+        b.set("modelOwner",provider.unwrap_or("Auto"))
+        b.set_i32("modelEdge",0)
+        b.set("modelPick","")
+        if provider.is_some() && selected!="Padrão" && models::model_id(selected) {
+            self.list.push(selected.to_owned())
+        }
+        self.filtered = self.list.clone()
+        self.note = "Buscando modelos…".into()
+        self.rows(b,0)
+        let (tx,rx) = mpsc::channel()
+        self.waiting = Some(rx)
+        std::thread::spawn(move || {
+            owner = provider.or_else(|| roster::text_chain().first().map(|(_,name)| *name))
+            let Some(name) = owner else {return}
+            standard = models::choice(name).0
+            result = models::chat_catalog(name,refresh)
+            let _ = tx.send((name,standard,result))
+        });
+        b.keep_animating()
+    }
+
+    func Option<&str> submitted(&self) {
+        if self.search.is_empty() {return None}
+        if let Some(id) = self.filtered.iter().find(|id|id.eq_ignore_ascii_case(&self.search)) {
+            return Some(id.as_str())
+        }
+        if let Some(id) = self.filtered.first() {return Some(id.as_str())}
+        return Some(self.search.as_str())
+    }
+
+    func void rows(&mut self,b:&mut SignalBridge<'_>,edge:i32) {
+        start = model_start(self.first,self.filtered.len(),edge)
+        if edge!=0 && start==self.first {return}
+        // Re-anchor to the same model. A new query instead pulls the last slot up to the first.
+        from = if edge==0 {b.get_i32("modelRows").max(1) as usize} else {1+start.saturating_sub(self.first)}
+        to = if edge==0 {1} else {1+self.first.saturating_sub(start)}
+        self.first = start
+        let rows = &self.filtered[start..]
+        for (i,id) in rows.iter().take(MODEL_WINDOW).enumerate() {
+            b.set(&format!("modelItem{i}"),id.as_str())
+            b.set(&format!("modelTitle{i}"),model_title(id))
+            b.set(&format!("modelMark{i}"),model_mark(self.provider.unwrap_or(""),id))
+        }
+        b.set_i32("modelRows",rows.len().min(MODEL_WINDOW) as i32)
+        // Scroll indices are one-based.
+        b.set_i32("modelFrom",from as i32)
+        b.set_i32("modelHold",to as i32)
+        tick = b.get_i32("modelTick").wrapping_add(1)
+        b.set_i32("modelTick",tick)
+        if !self.search.is_empty() && rows.is_empty() {
+            b.set("modelNote",if models::model_id(&self.search) {"Enter para selecionar este ID"} else {"Nenhum modelo encontrado"})
+        } else if !self.search.is_empty() {
+            b.set("modelNote","Enter para selecionar o primeiro resultado")
+        } else { b.set("modelNote",self.note.as_str()) }
+    }
+
+    pub func Option<(&'static str,String)> selection(&self,b:&mut SignalBridge<'_>,action:i32) {
+        id = if action==114 { self.submitted() } else {
+            b.get("modelPick").filter(|id|self.filtered.iter().any(|item|item.as_str()==*id))
+        }
+        if let (Some(name),Some(id)) = (self.provider,id.filter(|id|models::model_id(id))) {
+            return Some((name,id.to_owned()))
+        }
+        if self.waiting.is_none() { b.set("modelNote","Informe um ID válido, sem espaços.") }
+        return None
+    }
+
+    pub func Option<&'static str> owner(&self) {return self.provider}
+
+    pub func void tick(&mut self,b:&mut SignalBridge<'_>) {
+        mut changed = false
+        if let Some(rx) = &self.waiting {
+            match rx.try_recv() {
+                Ok((name,standard,result)) => {
+                    self.waiting = None
+                    self.provider = Some(name)
+                    b.set("modelOwnerIcon",icon(name))
+                    b.set("modelOwner",name)
+                    if models::model_id(&standard) && !self.list.contains(&standard) { self.list.push(standard); }
+                    match result {
+                        Ok(ids) => {
+                            mut unique = self.list.iter().cloned().collect::<std::collections::HashSet<_>>()
+                            self.list.extend(ids.into_iter().filter(|id| models::model_id(id) && unique.insert(id.clone())))
+                            self.note = if self.conversation { "Somente nesta conversa".into() }
+                                else { b.get("modelSelected").unwrap_or("").to_owned() }
+                        }
+                        Err(_) => { self.note = "Lista indisponível. Digite o ID do modelo.".into(); }
+                    }
+                    changed = true
+                }
+                Err(mpsc::TryRecvError::Empty) => { b.keep_animating(); }
+                Err(_) => {
+                    self.waiting = None
+                    b.set("modelNote","Configure um provedor de texto primeiro.")
+                    return
+                }
+            }
+        }
+        edge = b.get_i32("modelEdge")
+        if edge!=0 {b.set_i32("modelEdge",0)}
+        query = b.get("modelQuery").unwrap_or("").trim()
+        if changed || query != self.search {
+            self.search = query.to_owned()
+            lower = query.to_lowercase()
+            self.filtered = self.list.iter().filter(|id|model_matches(id,&lower)).cloned().collect()
+            if !lower.is_empty() {
+                if let Some(pos) = self.filtered.iter().position(|id|id.eq_ignore_ascii_case(&lower)) {
+                    self.filtered[..=pos].rotate_right(1)
+                }
+            }
+            self.rows(b,0)
+        } else if edge!=0 {
+            self.rows(b,edge)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    func void continuous_catalog_and_search() {
+        assert!(super::model_matches("grok-4.20-0309-non-reasoning","grok direto"))
+        assert!(!super::model_matches("grok-4.7","direto"))
+        mut first = 0
+        for _ in 0..200 {first=super::model_start(first,503,1)}
+        assert_eq!(first+super::MODEL_WINDOW,503)
+        for _ in 0..200 {first=super::model_start(first,503,-1)}
+        assert_eq!(first,0)
+        assert_eq!(super::model_start(0,7,1),0)
+        mut menu = super::ModelMenu::default()
+        menu.filtered = vec!["grok-4.7".to_owned(),"grok-4".to_owned()]
+        menu.search = "Grok-4".to_owned()
+        assert_eq!(menu.submitted(),Some("grok-4"))
+        menu.search = "grok".to_owned()
+        assert_eq!(menu.submitted(),Some("grok-4.7"))
+        menu.filtered.clear()
+        menu.search = "local/custom".to_owned()
+        assert_eq!(menu.submitted(),Some("local/custom"))
+    }
+
+    #[test]
+    func void model_families_follow_id_even_when_the_provider_is_a_router() {
+        assert_eq!(super::model_title("xai/grok-4.20-0309-non-reasoning"), "Grok 4.20 · Direto")
+        assert_eq!(super::model_title("grok-4.20-0309-reasoning"), "Grok 4.20 · Raciocínio")
+        assert_eq!(super::model_title("grok-4.20-multi-agent-0309"), "Grok 4.20 · Multiagente")
+        assert_eq!(super::model_title("cursor/composer-2"), "Composer 2")
+        assert_eq!(super::models::ModelHost::icon_for("OpenRouter","cursor/composer-2"), "grok")
+        assert_eq!(super::models::ModelHost::icon_for("OpenRouter","grok-4.7"), "grok_model")
+        assert_eq!(super::models::ModelHost::icon_for("OpenRouter","o3-mini"), "openai")
+    }
+
+}

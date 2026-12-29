@@ -28,7 +28,6 @@ pub static HOLD: AtomicBool = AtomicBool::new(false)
 static REQUEST: Mutex<Option<String>> = Mutex::new(None)
 
 const CONFIRM_SECONDS: u64 = 15
-const MAX_ROUNDS: usize = 8
 
 /// Hands a typed or spoken request to the agent (from the pill).
 pub func void submit(text: String) {
@@ -135,7 +134,7 @@ impl AgentHost {
     func void show(&mut self, b: &mut SignalBridge<'_>, title: &str, detail: &str, phase: i32) {
         shown = self.shown.take()
         if shown.as_ref().map_or(true, |s| s.0 != title) {
-            b.set("pillTitle", i18n::tr(title));
+            b.set("pillTitle", if title=="Pensando…" && phase==1 {"Luna".to_owned()} else {i18n::tr(title)});
         }
         // Only the safety gate's summary is the app's own text; other details are the
         // person's request or the model's words and stay as written.
@@ -469,6 +468,11 @@ struct Turn<'a> {
     replace: bool,
     /// Tools that only read, running side by side until the round ends.
     pending: Vec<(String, JoinHandle<(String, bool)>)>,
+    /// The rhythm game this request is to play: no "done" before it really plays.
+    game: Option<crate::play::Game>,
+    retries: usize,
+    /// The last round, when only a closing word is taken.
+    closing: bool,
 }
 
 func bool confirm_local(state: &Arc<Mutex<State>>, cancel: &Arc<AtomicBool>, summary: &str) {
@@ -653,6 +657,37 @@ impl Turn<'_> {
         return self.cancel.load(Ordering::SeqCst)
     }
 
+    func bool playing(&self) {
+        return crate::play::active() && crate::play::seen() > 0
+    }
+
+    /// A request to play goes on until notes are on the screen and the game is being played.
+    func bool unplayed(&mut self) {
+        let Some(game) = self.game.clone() else { return false }
+        if self.playing() { return false }
+        if self.retries >= 3 {
+            self.outcome = Some(Outcome::Message(NOT_PLAYING.into()))
+            return true
+        }
+        self.retries += 1
+        self.looked = true
+        self.end_round = true
+        self.history.push(format!("done (refused: no note is being played yet. Open a song or map, press its start or play button, then write play {game})"))
+        return true
+    }
+
+    /// Whether a plan that opens something finishes before doing the rest of a two-part request.
+    func bool unfinished(&mut self) {
+        if self.retries > 0 || !self.moved || !planner::two_parts(&self.request) { return false }
+        acts: Vec<&String> = self.history.iter().filter(|h| !h.starts_with("wait")).collect()
+        if acts.len() != 1 || !(acts[0].starts_with("open") || acts[0].starts_with("focus")) { return false }
+        self.retries += 1
+        self.looked = true
+        self.end_round = true
+        self.history.push("done (refused: only the place was opened. Look at it and do the rest of the request; write done again only if it is truly all done)".into())
+        return true
+    }
+
     func Snapshot snapshot(&self) {
         return self.live.as_ref().map(|l| l.snapshot.clone()).unwrap_or_else(|| empty_snapshot("desktop"))
     }
@@ -709,7 +744,7 @@ impl Turn<'_> {
                 let (Some(p), Some(d)) = (self.picture.as_ref(), self.decider.as_ref()) else {
                     return Err("sem imagem da tela".into())
                 }
-                set_status(self.state, "Procurando na tela…")
+                set_status(self.state, if d.label=="Jev" {"Consultando o Jev…"} else {"Procurando na tela…"})
                 candidates: Vec<(usize, String)> = self
                     .live
                     .as_ref()
@@ -724,7 +759,11 @@ impl Turn<'_> {
                             .collect()
                     })
                     .unwrap_or_default()
-                match decision::locate(d, p, what, &candidates)? {
+                found = decision::locate(d, p, what, &candidates)
+                if d.label=="Jev" || d.model.to_ascii_lowercase().starts_with("jev") {
+                    if found.is_ok() { crate::chat::voice_event("jev",what) } else { crate::chat::voice_event("jevfail",what) }
+                }
+                match found? {
                     Found::Box(l, t, r, b) => p.box_center(l, t, r, b).map(|(x, y)| Spot::Screen(x, y)).ok_or_else(|| "ponto fora da tela".to_owned()),
                     Found::Element(i) if self.live.as_ref().is_some_and(|l| i < l.snapshot.elements.len()) => Ok(Spot::Element(i)),
                     _ => Err(format!("Não achei “{}” na tela.", short(what, 40))),
@@ -1000,7 +1039,34 @@ impl Turn<'_> {
             }
             Line::Play(game) => {
                 in_front(hwnd)
-                crate::play::start(hwnd, game.clone()).map_err(str::to_owned)
+                mut chosen = game.clone()
+                // Browser games take the click on the ring more surely than the desktop keys.
+                if self.game.is_some() && matches!(&chosen, crate::play::Game::Rings(keys) if keys.join(" ") == "z x" && crate::context::in_browser(hwnd)) {
+                    chosen = crate::play::Game::Rings(Vec::new())
+                }
+                if crate::play::active() {
+                    crate::play::stop()
+                    uia::settle(120, || self.cancelled())
+                    let _ = crate::play::take_report()
+                }
+                crate::play::start(hwnd, chosen).map_err(str::to_owned)?;
+                if self.game.is_none() { return Ok(()) }
+                // Wait here until a note shows, so that "playing" is only said once it is true.
+                begin = Instant::now()
+                while Instant::now() < begin + Duration::from_secs(12) && crate::play::seen() == 0 && crate::play::active() {
+                    if !uia::settle(80, || self.cancelled()) {
+                        crate::play::stop()
+                        return Err("cancelado".into())
+                    }
+                }
+                if self.playing() {
+                    Ok(())
+                } else {
+                    crate::play::stop()
+                    uia::settle(150, || self.cancelled())
+                    let _ = crate::play::take_report()
+                    Err("nenhuma nota apareceu".into())
+                }
             }
             Line::Wait(ms) => {
                 uia::settle(*ms, || self.cancelled())
@@ -1213,7 +1279,9 @@ impl Turn<'_> {
         if safety::injection_score(&[(text.as_str(), false)]) >= 0.5 {
             self.tool_results.push("(the result held text that tries to give orders; it was left out)".into());
         } else {
-            self.tool_results.push(text);
+            used = self.tool_results.iter().rev().take(5).map(|r| r.chars().count()).sum()
+            room = crate::policy::tool_room(used, crate::policy::context_room(2))
+            self.tool_results.push(crate::harness::clip(&text, room));
         }
     }
 
@@ -1252,6 +1320,16 @@ impl Turn<'_> {
                 cursor::note(&format!("{} “{}”", i18n::tr("Pesquisando"), short(q, 40)));
             }
             if self.pending.len() >= 6 {
+                return true
+            }
+            // The same search twice in one request brings the same results.
+            if self.history.contains(&entry) || self.pending.iter().any(|(e, _)| *e == entry) {
+                if self.pending.is_empty() {
+                    self.history.push("(the same tool call was skipped: its results are already in TOOL RESULTS)".into())
+                    self.misread += 1
+                    self.end_round = true
+                    return false
+                }
                 return true
             }
             self.steps += 1
@@ -1407,14 +1485,26 @@ impl Turn<'_> {
                 return false
             }
         }
+        if self.closing {
+            match &line {
+                Line::Finish(_) | Line::Answer(_) | Line::Ask(_) | Line::Cannot(_) | Line::Choose { .. } | Line::Note(_) | Line::React(_) => {}
+                Line::Done if self.game.is_some() && self.playing() => {}
+                _ => {
+                    self.end_round = true
+                    return false
+                }
+            }
+        }
         match line {
             Line::Done => {
+                if self.unplayed() || self.unfinished() { return false }
                 // Nothing is done when the last thing tried did not work.
                 missed = self.history.last().is_some_and(|h| h.contains("(failed"))
                 self.outcome = Some(if missed { Outcome::Message("Não consegui terminar o que você pediu.".into()) } else { Outcome::Done })
                 return false
             }
             Line::Finish(text) => {
+                if self.unplayed() || self.unfinished() { return false }
                 self.outcome = Some(if safety::has_card_or_id(&text) || safety::has_secret(&text) {
                     Outcome::Done
                 } else {
@@ -1427,6 +1517,7 @@ impl Turn<'_> {
                 return false
             }
             Line::Answer(text) => {
+                if self.unplayed() { return false }
                 self.outcome = Some(if safety::has_card_or_id(&text) || safety::has_secret(&text) {
                     Outcome::Message(safety::CARD_OR_ID.into())
                 } else {
@@ -1479,6 +1570,11 @@ impl Turn<'_> {
                 return self.own_tool(line, &snapshot)
             }
             _ => {}
+        }
+        // The game already runs: nothing more is pressed over it.
+        if self.game.is_some() && self.playing() {
+            self.outcome = Some(Outcome::Finished(if planner::portuguese(&self.request) { "Tô jogando agora. Diz “para” quando quiser encerrar.".into() } else { "I'm playing now. Say “stop” to end it.".into() }))
+            return false
         }
         // A window already open beats a new one; a closed app is opened like `open`.
         mut line = line
@@ -1635,7 +1731,7 @@ impl Turn<'_> {
         }
         mut entry = line.redacted(snapshot)
         if result.is_err() {
-            entry += " (failed)"
+            entry += if matches!(line, Line::Play(_)) { " (failed: no note appeared; the song has not started. Press the game's start button or pick a map first)" } else { " (failed)" }
         }
         self.history.push(entry)
         self.steps += 1
@@ -1698,7 +1794,11 @@ func (String, bool) read_only(line: &Line) {
             let found = crate::tools::find_files(q)
             (if found.is_empty() { format!("find-files \"{q}\": nothing matched.") } else { format!("find-files \"{q}\" found:\n{}", found.join("\n")) }, false)
         }
-        Line::Web(q) => said(format!("web \"{q}\" results"), crate::tools::web_search(q)),
+        Line::Web(q) => {
+            let found=crate::tools::web_search(q)
+            if found.is_ok() {crate::chat::voice_event("web",q)}
+            said(format!("web \"{q}\" results"),found)
+        },
         Line::ReadUrl(url) => said(format!("read-url {url}"), crate::tools::read_url(url)),
         Line::ReadFile(path) => said(format!("read-file {path}"), crate::tools::read_file(path)),
         Line::Recall(q) => {
@@ -1711,6 +1811,20 @@ func (String, bool) read_only(line: &Line) {
         }
         _ => (String::new(), true),
     }
+}
+
+// A complete terminal answer can go through the normal safety checks before SSE EOF.
+func bool answer_ready(line: &str) {
+    text = line.trim()
+    return text.ends_with('"') && text.starts_with("answer \"") && planner::quotes_closed(text)
+}
+
+#[cfg(test)]
+#[test]
+func void answer_needs_a_real_closing_quote() {
+    assert!(answer_ready("answer \"hello\""))
+    assert!(!answer_ready("answer \"hello \\\""))
+    assert!(!answer_ready("type \"hello\""))
 }
 
 /// Reads the plan as it streams and hands each closed line to the turn.
@@ -1732,8 +1846,14 @@ func bool feed(turn: &mut Turn<'_>, buffer: &mut String, piece: &str) {
         }
     }
     if consumed > 0 { buffer.drain(..consumed); }
+    if answer_ready(buffer) {
+        let line = std::mem::take(buffer)
+        return turn.handle(line.trim())
+    }
     return true
 }
+
+const NOT_PLAYING: &str = "Não consegui começar a jogar. Abra a música do jogo e me peça de novo."
 
 const NO_PROVIDER: &str = "Para eu agir na tela, ative um provedor em Ajustes › Provedores › Texto: Grok com a chave da xAI, ChatGPT, Claude, Gemini, Anthropic ou OpenAI."
 
@@ -1748,6 +1868,19 @@ func (String, String) quick_choice(name: &str) {
         effort = "low".into()
     }
     return (model, effort)
+}
+
+/// A model of the same provider that answers without thinking first, when its catalog lists one.
+func Option<(String, String)> quicker(name: &str, saved: &str, catalog: &[(String, Vec<String>)]) {
+    if name == "Grok Build" {
+        if saved.contains("non-reasoning") { return None }
+        ids = catalog.iter().find(|(n, _)| n == name).map(|(_, ids)| ids.as_slice()).unwrap_or(&[])
+        found = ids.iter().filter(|id| id.starts_with("grok-") && id.contains("non-reasoning") && !id.contains("multi-agent")).max().cloned()
+        return Some((found.unwrap_or_else(|| "grok-4.20-0309-non-reasoning".to_owned()), String::new()))
+    }
+    if crate::models::allows(name, saved, "none") { return Some((saved.to_owned(), "none".to_owned())) }
+    if crate::models::allows(name, saved, "minimal") { return Some((saved.to_owned(), "minimal".to_owned())) }
+    return None
 }
 
 func usize first_provider(chain: &[(llm::Kind, &'static str)], last: Option<(llm::Kind, Instant)>) {
@@ -1814,6 +1947,13 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
         planned: false,
         replace: false,
         pending: Vec::new(),
+        game: None,
+        retries: 0,
+        closing: false,
+    }
+    turn.game = planner::game_wanted(&turn.request, &crate::context::recent_requests(300))
+    if turn.game.is_some() {
+        turn.deadline = Instant::now() + Duration::from_secs(planner::TURN_SECONDS + 60)
     }
     if let Some(outcome) = turn.quick().or_else(|| turn.quick_drag()) {
         return outcome
@@ -1839,18 +1979,41 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
     saved_notes = planner::Notes { facts, skills }
     // macOS takes a while to list its windows, and every request would wait for it.
     open: Vec<(String, String)> = if cfg!(target_os = "macos") { Vec::new() } else { crate::context::windows().into_iter().map(|w| (w.program, w.title)).collect() }
-    conversation = planner::conversation_block(&crate::context::block()) + &planner::windows_block(&open)
+    language = i18n::LANGS.get(i18n::current()).map_or("pt-BR", |l| l.0)
+    now = chrono::Local::now().format("%A, %Y-%m-%d %H:%M").to_string()
+    conversation = planner::environment_block(&now, language) + &planner::conversation_block(&crate::context::block()) + &planner::windows_block(&open)
     crate::tools::warm()
     system = planner::system_prompt(&extras)
     // The provider that answered last keeps the turn; a failure before any line moves on.
     mut current = first_provider(&chain, *LAST_GOOD.lock().unwrap_or_else(|e| e.into_inner()))
-    for round in 0..MAX_ROUNDS {
+    catalog: Vec<(String, Vec<String>)> = crate::models::load_models_cache().into_iter().collect()
+    quicks: Vec<(String, String)> = chain.iter().map(|&(kind, name)| {
+        saved = quick_choice(name)
+        match quicker(name, &saved.0, &catalog) {
+            Some(q) if llm::sees_images(kind, &q.0) => q,
+            _ => saved,
+        }
+    }).collect()
+    // Speed first; the saved model takes over once a round went wrong.
+    mut careful = false
+    mut advancing = false
+    mut next_round = 0
+    loop {
+        rounds = crate::policy::desktop_rounds(turn.game.is_some(), advancing)
+        round = next_round
+        if round >= rounds { break }
+        next_round += 1
         if turn.cancelled() {
             return Outcome::Cancelled
         }
         if Instant::now() >= turn.deadline {
             return Outcome::Message("Passei de 90 segundos neste pedido e parei.".into())
         }
+        // Running out of time closes the request the same way as running out of rounds.
+        turn.closing = round + 1 == rounds || (round > 0 && turn.deadline.saturating_duration_since(Instant::now()) < Duration::from_secs(8))
+        repeated = planner::looping(&turn.history, crate::policy::repeats())
+        if repeated.is_some() { careful = true }
+        began = turn.history.len()
         // Reading the screen costs about a second: a request that does not need it goes without.
         if turn.blind {
             turn.live = None
@@ -1866,12 +2029,13 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
         mut tried = 0
         result = loop {
             let (kind, name) = chain[current]
-            let (model, effort) = quick_choice(name)
+            let (model, effort) = if careful { quick_choice(name) } else { quicks[current].clone() }
             last = tried + 1 >= chain.len()
+            other = (current + 1) % chain.len()
             spare = chain
-                .get((current + 1) % chain.len())
+                .get(other)
                 .filter(|(k, _)| !last && *k != llm::Kind::Claude)
-                .map(|&(k, name)| (k, quick_choice(name)))
+                .map(|&(k, name)| (k, if careful { quick_choice(name) } else { quicks[other].clone() }))
                 .map(|(k, (model, effort))| (k, model, effort))
             let picture = turn.picture.as_ref().filter(|_| !stay_home && llm::sees_images(kind, &model)).cloned()
             turn.sight = Sight { picture: picture.as_ref().map(|p| (p.width, p.height)), locator: turn.decider.is_some() && !turn.blind }
@@ -1882,6 +2046,15 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
                     planner::user_prompt(&turn.request, &snapshot, &turn.history, round > 0, &saved_notes, turn.sight.picture)
                 }
                 + &planner::tools_block(&turn.tool_results)
+                + &planner::progress_block(round, rounds, repeated.as_deref(), turn.closing)
+                + &turn.game.as_ref().filter(|_| !turn.closing).map(|g| format!("\nGOAL: this request is to actually play a rhythm game. Reach real gameplay on the screen, step by step, then write play {g}. Opening the site is only the beginning. For an online game with no site named, use web with the game's name and \"play online in browser\", or open a Google search for it, and enter a result that runs in the browser. Do not answer or finish before gameplay runs.\n")).unwrap_or_default()
+            // Count bytes of the assembled request, never log its contents.
+            mcp=extras.mcp_tools.len()
+            sys=system.find("STEPS BY NAME").unwrap_or(system.len()).min(system.len().saturating_sub(mcp))
+            let facts=saved_notes.facts.iter().map(String::len).sum::<usize>()
+            let skills=saved_notes.skills.iter().map(|(k,v)|k.len()+v.len()).sum::<usize>()
+            results=planner::tools_block(&turn.tool_results).len()+turn.history.iter().map(String::len).sum::<usize>()
+            crate::chat::voice_profile(name,&model,[sys,system.len().saturating_sub(sys+mcp),facts,skills,mcp,results,prompt.len().saturating_sub(facts+skills+results)],turn.steps)
             turn.round_actions = 0
             turn.invalid = 0
             turn.end_round = false
@@ -1902,6 +2075,14 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
             turn.collect()
             match result {
                 Err(f) if !cancel.load(Ordering::SeqCst) && turn.lines == 0 && turn.outcome.is_none() => {
+                    if !careful && model != quick_choice(name).0 {
+                        careful = true
+                        continue
+                    }
+                    if f.image_refused() && !careful {
+                        careful = true
+                        continue
+                    }
                     if f.image_refused() {
                         continue
                     }
@@ -1943,13 +2124,37 @@ func Outcome run(request: String, target: isize, state: &Arc<Mutex<State>>, canc
         }
         // Blind only while the plan keeps to Luna's own tools.
         turn.blind = turn.blind && !turn.looked && turn.screen_actions == 0 && turn.invalid == 0
+        if turn.closing { break }
+        misses = turn.history.iter().filter(|h| h.contains("(failed") || h.contains("(refused")).count()
+        if crate::policy::escalate(round, misses, turn.misread, turn.game.is_some()) { careful = true }
+        fresh = &turn.history[began.min(turn.history.len())..]
+        // A request still making headway keeps going a little longer.
+        if round + 2 == rounds && fresh.iter().any(|h| !h.starts_with('(') && !h.starts_with("wait") && !h.contains("(failed") && !h.contains("(refused")) && planner::looping(&turn.history, crate::policy::repeats()).is_none() {
+            advancing = true
+        }
         if turn.round_actions == 0 && !turn.end_round {
-            return if round == 0 {
+            unplayed = turn.game.is_some() && !turn.playing()
+            // An empty plan gets one more look, with the screen and the stronger model.
+            if (round == 0 || turn.blind || unplayed) && turn.retries < 2 {
+                turn.retries += 1
+                turn.blind = false
+                careful = true
+                turn.history.push("(nothing was done in the last round: do what is left of the request, or explain with cannot)".into())
+                continue
+            }
+            if unplayed { return Outcome::Message(NOT_PLAYING.into()) }
+            return if turn.history.iter().all(|h| h.starts_with('(') || h.contains("(failed")) {
                 Outcome::Message("Não entendi o que fazer aqui. Tente dizer de outro jeito.".into())
+            } else if planner::two_parts(&turn.request) || turn.history.last().is_some_and(|h| h.contains("(failed")) {
+                Outcome::Message("Não tenho certeza de que terminei tudo. Confira a tela.".into())
             } else {
                 Outcome::Done
             }
         }
     }
-    return Outcome::Done
+    if turn.game.is_some() && !turn.playing() {
+        return Outcome::Message(NOT_PLAYING.into())
+    }
+    if turn.game.is_some() { return Outcome::Done }
+    return Outcome::Message("Parei antes de terminar o pedido. Confira a tela e me diga o que falta.".into())
 }

@@ -20,9 +20,46 @@ typedef NSArray<NSArray<NSString *> *> Lines;
 static void post(int32_t code, NSString *text) { UINativeApp_Post(code, text.UTF8String ?: ""); }
 static void onMain(dispatch_block_t work) { dispatch_async(dispatch_get_main_queue(), work); }
 static NSString *string(const char *text) { return [NSString stringWithUTF8String:text ?: ""] ?: @""; }
-static BOOL english(void) {
-    NSString *chosen = [NSUserDefaults.standardUserDefaults stringForKey:@"luna.language"];
-    return ![chosen.length ? chosen : NSLocale.preferredLanguages.firstObject hasPrefix:@"pt"];
+// Legacy "pt" remains the Brazilian Portuguese preference.
+static NSString *interfaceCode(void) {
+    NSString *code = [NSUserDefaults.standardUserDefaults stringForKey:@"luna.language"];
+    if (!code.length) code = NSLocale.preferredLanguages.firstObject ?: @"en";
+    if ([code hasPrefix:@"pt-PT"]) return @"pt-PT";
+    if ([code hasPrefix:@"pt"]) return @"pt-BR";
+    if ([code hasPrefix:@"zh"]) return @"zh-CN";
+    for (NSString *lang in @[@"de",@"ja",@"ru",@"fr"])
+        if ([code hasPrefix:lang]) return lang;
+    return @"en";
+}
+
+static NSString *voiceLocale(void) {
+    NSString *code = interfaceCode();
+    NSDictionary *locales = @{@"en":@"en-US",@"de":@"de-DE",@"ru":@"ru-RU",@"fr":@"fr-FR",@"ja":@"ja-JP"};
+    return locales[code] ?: code;
+}
+
+static BOOL english(void) { return ![interfaceCode() hasPrefix:@"pt"]; }
+
+const char *luna_locale(void) {
+    @autoreleasepool { return luna_lend(interfaceCode()); }
+}
+
+const char *luna_translate(const char *source, const char *fallback) {
+    @autoreleasepool {
+        static NSString *last;
+        static NSDictionary *entries;
+        NSString *code = interfaceCode();
+        if (![last isEqualToString:code]) {
+            NSURL *url = [NSBundle.mainBundle URLForResource:code withExtension:@"json" subdirectory:@"i18n"];
+            NSData *data = url ? [NSData dataWithContentsOfURL:url] : nil;
+            NSDictionary *sections = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+            NSMutableDictionary *all = [NSMutableDictionary dictionary];
+            for (NSDictionary *section in sections.allValues) [all addEntriesFromDictionary:section];
+            entries = all;
+            last = code;
+        }
+        return luna_lend(entries[string(source)] ?: string([code hasPrefix:@"pt"] ? source : fallback));
+    }
 }
 
 static NSString *fold(NSString *text) {
@@ -255,11 +292,7 @@ static NSString *called(NSString *text) {
 }
 
 - (SFSpeechRecognizer *)recognizer {
-    NSString *language = NSLocale.preferredLanguages.firstObject ?: @"pt-BR";
-    if ([language hasPrefix:@"pt"] == english()) language = english() ? @"en-US" : @"pt-BR";
-    if (![language hasPrefix:@"pt"] && ![language hasPrefix:@"en"]) language = @"en-US";
-    return [[SFSpeechRecognizer alloc] initWithLocale:[NSLocale localeWithLocaleIdentifier:language]] ?:
-        [[SFSpeechRecognizer alloc] initWithLocale:[NSLocale localeWithLocaleIdentifier:english() ? @"en-US" : @"pt-BR"]];
+    return [[SFSpeechRecognizer alloc] initWithLocale:[NSLocale localeWithLocaleIdentifier:voiceLocale()]];
 }
 
 - (BOOL)openEngine {
@@ -404,7 +437,7 @@ static NSString *called(NSString *text) {
 }
 
 - (AVSpeechSynthesisVoice *)voice {
-    NSString *language = english() ? @"en-US" : @"pt-BR";
+    NSString *language = voiceLocale();
     NSString *chosen = [NSUserDefaults.standardUserDefaults stringForKey:@"luna.voice"];
     AVSpeechSynthesisVoice *own = chosen.length ? [AVSpeechSynthesisVoice voiceWithIdentifier:chosen] : nil;
     if ([own.language isEqualToString:language]) return own;
@@ -494,7 +527,7 @@ int32_t luna_voices(void) {
     @autoreleasepool {
         NSMutableArray *lines = [NSMutableArray array];
         for (AVSpeechSynthesisVoice *one in AVSpeechSynthesisVoice.speechVoices) {
-            if (![one.language isEqualToString:english() ? @"en-US" : @"pt-BR"]) continue;
+            if (![one.language isEqualToString:voiceLocale()]) continue;
             NSString *better = one.quality == AVSpeechSynthesisVoiceQualityDefault ? @"" : @"  \u2726";
             [lines addObject:@[ one.identifier, [one.name stringByAppendingString:better] ]];
         }

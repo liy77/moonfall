@@ -1,9 +1,198 @@
-// Firefox owns content, JavaScript, navigation, downloads and site isolation.
-// Only host a Mozilla window created by our launcher, never an existing session.
+// MoonFall's own browser. A bundled Gecko engine only draws pages: its chrome is hidden and
+// MoonFall drives its tabs over a private local socket (host/gecko.js).
+
+pub const HOME: &str = "https://www.google.com/"
+pub const SEARCH: &str = "https://www.google.com/search?q="
+
+/// Where words typed in the address bar lead: the site they name, or a Google search for them.
+pub func String destination(typed: &str) {
+    text = typed.trim()
+    if text.is_empty() { return HOME.into() }
+    if text.starts_with("https://") || text.starts_with("http://") {
+        let rest = text.split_once("://").map_or("", |p| p.1)
+        candidate = format!("https://{rest}")
+        if crate::workspace::public_link(&candidate) { return candidate }
+    }
+    if !text.contains(char::is_whitespace) && !text.contains("://") {
+        site = format!("https://{text}")
+        if crate::workspace::public_link(&site) { return site }
+    }
+    return format!("{SEARCH}{}", crate::tools::encode(text))
+}
+
+/// The address as shown: a Google search reads as its words, a site without its scheme.
+pub func String shown(url: &str) {
+    if url.trim_end_matches('/') == "https://www.google.com" { return String::new() }
+    if let Ok(parsed) = url::Url::parse(url) {
+        if parsed.host_str() == Some("www.google.com") && parsed.path() == "/search" {
+            if let Some((_, q)) = parsed.query_pairs().find(|(k, _)| k == "q") { return q.into_owned() }
+        }
+    }
+    let bare = url.strip_prefix("https://").unwrap_or(url)
+    return bare.strip_suffix('/').filter(|s| !s.contains('/')).unwrap_or(bare).to_owned()
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub struct Tab {
+    pub id: i64,
+    pub title: String,
+    pub url: String,
+    pub active: bool,
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub struct State {
+    pub tabs: Vec<Tab>,
+    pub back: bool,
+    pub forward: bool,
+    pub loading: bool,
+    pub ended: bool,
+    pub ready: bool,
+}
+
+impl State {
+    pub func Option<&Tab> current(&self) { return self.tabs.iter().find(|t| t.active) }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    func void read(&mut self, data: &serde_json::Value) {
+        if data["end"] == true { self.ended = true }
+        let Some(tabs) = data["tabs"].as_array() else { return }
+        text = |v: &serde_json::Value| v.as_str().unwrap_or("").chars().filter(|c| !c.is_control()).collect::<String>()
+        self.tabs = tabs.iter().map(|t| Tab { id: t["id"].as_i64().unwrap_or(0), title: text(&t["title"]), url: text(&t["url"]), active: t["active"] == true }).collect()
+        self.back = data["back"] == true
+        self.forward = data["forward"] == true
+        self.loading = data["loading"] == true
+        self.ready = true
+    }
+}
+
+/// The page area inside the glass panel, below MoonFall's tab strip and toolbar.
+/// The margins keep the window's own resize edges free.
+pub const TOP: i32 = 142
+pub const INSET: i32 = 8
+pub const EDGE: i32 = 20
+
+import {SignalBridge} from mui_runtime::native
+
+const SLOTS: usize = 12
+const GLOBE: &str = "assets/ui/chat_globe.png"
+
+/// The tab strip and address bar in MoonFall.
+#[derive(Default)]
+pub struct Chrome {
+    last: State,
+    width: i32,
+    field: String,
+    page: (i64, String),
+    slots: Vec<i64>,
+    icons: std::collections::HashMap<String, String>,
+    found: Option<(std::sync::mpsc::Sender<(String, String)>, std::sync::mpsc::Receiver<(String, String)>)>,
+}
+
+impl Chrome {
+    pub func Self opened(url: &str) { return Self { field: shown(url), ..Self::default() } }
+
+    /// False once the last tab was closed.
+    pub func bool tick(&mut self, b: &mut SignalBridge<'_>, browser: &Browser, width: i32) {
+        state = browser.state()
+        if state.ended { return false }
+        action = b.get_i32("browserAction")
+        if action != 0 {
+            b.set_i32("browserAction", 0)
+            tab = self.slots.get(b.get_i32("browserTab").max(0) as usize).copied().unwrap_or(0)
+            match action {
+                1 => {
+                    typed = b.get("webField").unwrap_or("").trim().to_owned()
+                    if !typed.is_empty() {
+                        target = destination(&typed)
+                        self.write(b, shown(&target))
+                        browser.go(&target)
+                    }
+                }
+                2 => { self.page = (0, String::new()); self.write(b, String::new()); browser.add(HOME) }
+                3 if state.back => browser.step("back"),
+                4 if state.forward => browser.step("forward"),
+                5 => browser.step("reload"),
+                6 => { shown_now = state.current().map(|t| shown(&t.url)).unwrap_or_default(); self.write(b, shown_now) }
+                10 if tab != 0 => browser.select(tab),
+                11 if tab != 0 => browser.close(tab),
+                _ => {}
+            }
+        }
+        mut fresh = false
+        if let Some((_, rx)) = &self.found {
+            while let Ok((site, path)) = rx.try_recv() { self.icons.insert(site, path); fresh = true }
+        }
+        if !fresh && state == self.last && width == self.width { return true }
+        self.last = state.clone()
+        self.width = width
+        b.set_i32("webReady", i32::from(state.ready))
+        b.set_i32("webBack", i32::from(state.back))
+        b.set_i32("webForward", i32::from(state.forward))
+        b.set_i32("webBusy", i32::from(state.loading || !state.ready))
+        asked = crate::i18n::tr("Perguntar").chars().map(|c: char| if c as u32 > 0x2e80 { 13 } else { 7 }).sum::<i32>()
+        b.set_i32("webAskW", if width >= 560 { asked + 46 } else { 32 })
+        if let Some(tab) = state.current() {
+            now = (tab.id, tab.url.clone())
+            if now != self.page && !tab.url.is_empty() {
+                typing = b.get("webField").unwrap_or("") != self.field
+                if !typing || now.0 != self.page.0 { self.write(b, shown(&tab.url)) }
+                self.page = now
+            }
+        }
+        active = state.tabs.iter().position(|t| t.active).unwrap_or(0)
+        room = (width - 132).max(60)
+        fits = ((room / 64) as usize).clamp(1, SLOTS).min(state.tabs.len())
+        first = if active >= fits { active + 1 - fits } else { 0 }
+        each = if fits == 0 { 0 } else { (room / fits as i32).min(190) }
+        b.set_i32("webTabW", each)
+        b.set_i32("webTabs", fits as i32)
+        self.slots.clear()
+        for (i, tab) in state.tabs.iter().skip(first).take(fits).enumerate() {
+            self.slots.push(tab.id)
+            host = crate::attachments::domain(&tab.url)
+            title = if !tab.title.is_empty() { tab.title.clone() } else if !host.is_empty() { host.clone() } else { crate::i18n::tr("Nova aba") }
+            b.set(&format!("webTitle{i}"), title)
+            b.set(&format!("webIcon{i}"), self.icon(&host, &tab.url))
+            b.set_i32(&format!("webOn{i}"), i32::from(tab.active))
+        }
+        return true
+    }
+
+    func void write(&mut self, b: &mut SignalBridge<'_>, text: String) {
+        b.set("webField", text.as_str())
+        self.field = text
+    }
+
+    func String icon(&mut self, host: &str, url: &str) {
+        if host.is_empty() || !crate::workspace::public_link(url) { return GLOBE.into() }
+        if let Some(path) = self.icons.get(host) { return path.clone() }
+        out = self.found.get_or_insert_with(std::sync::mpsc::channel).0.clone()
+        self.icons.insert(host.to_owned(), GLOBE.into())
+        let (host, url) = (host.to_owned(), url.to_owned())
+        std::thread::spawn(move || {
+            if let Some(path) = crate::attachments::favicon(&url) { let _ = out.send((host, path)); }
+        });
+        return GLOBE.into()
+    }
+}
+
 #[cfg(windows)]
 mod win {
     import {PathBuf} from @path
     import {Instant} from @time
+    import {BufRead, BufReader, Write} from std::io
+    import {mpsc, Arc, Mutex} from std::sync
+    import {TcpListener, TcpStream} from std::net
+    import {State, TOP, INSET, EDGE} from super
+    import {json, Value} from serde_json
+
+    const ENGINE: &str = include_str!("gecko.js")
+    const LOADER: &str = "pref(\"general.config.filename\", \"moonfall.cfg\");\npref(\"general.config.obscure_value\", 0);\npref(\"general.config.sandbox_enabled\", false);\n"
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Point { x:i32, y:i32 }
     #[repr(C)]
     #[derive(Default)]
     struct Rect { l: i32, t: i32, r: i32, b: i32 }
@@ -18,6 +207,14 @@ mod win {
         fn Process32FirstW(h: isize, p: *mut Process) -> i32;
         fn Process32NextW(h: isize, p: *mut Process) -> i32;
         fn CloseHandle(h: isize) -> i32;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+        fn TerminateProcess(h: isize, code: u32) -> i32;
+        fn QueryFullProcessImageNameW(h: isize, flags: u32, buf: *mut u16, len: *mut u32) -> i32;
+        fn WaitForSingleObject(h: isize, ms: u32) -> u32;
+    }
+    #[link(name = "bcrypt")]
+    extern "system" {
+        fn BCryptGenRandom(alg: *mut std::ffi::c_void, buf: *mut u8, len: u32, flags: u32) -> i32;
     }
     #[link(name = "user32")]
     extern "system" {
@@ -26,12 +223,24 @@ mod win {
         fn GetWindowThreadProcessId(w: isize, pid: *mut u32) -> u32;
         fn GetWindowLongW(w: isize, index: i32) -> i32;
         fn SetWindowLongW(w: isize, index: i32, value: i32) -> i32;
+        fn GetCursorPos(p:*mut Point) -> i32;
+        fn ScreenToClient(w:isize,p:*mut Point) -> i32;
+        fn GetAsyncKeyState(key:i32) -> i16;
+        fn GetForegroundWindow() -> isize;
         fn GetParent(w: isize) -> isize;
         fn SetParent(w: isize, parent: isize) -> isize;
         fn GetClientRect(w: isize, bounds: *mut Rect) -> i32;
         fn GetDpiForWindow(w: isize) -> u32;
         fn SetWindowPos(w: isize, after: isize, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32;
-        fn PostMessageW(w: isize, message: u32, wp: usize, lp: isize) -> i32;
+        fn GetFocus() -> isize;
+        fn SetFocus(w: isize) -> isize;
+        fn IsChild(parent: isize, w: isize) -> i32;
+        fn GetWindowRect(w: isize, bounds: *mut Rect) -> i32;
+        fn ClientToScreen(w: isize, p: *mut Point) -> i32;
+        fn IsWindowVisible(w: isize) -> i32;
+        fn IsZoomed(w: isize) -> i32;
+        fn IsIconic(w: isize) -> i32;
+        fn ShowWindow(w: isize, how: i32) -> i32;
     }
 
     struct Find { ids: Vec<u32>, window: isize, owner: u32 }
@@ -52,8 +261,8 @@ mod win {
         return 1
     }
 
-    func Find find(launcher: u32) {
-        mut lookup = Find { ids: vec![launcher], window: 0, owner: 0 }
+    func Vec<u32> family(launcher: u32) {
+        mut ids = vec![launcher]
         unsafe {
             handle = CreateToolhelp32Snapshot(2,0)
             if handle != -1 {
@@ -61,14 +270,80 @@ mod win {
                 entry.size = std::mem::size_of::<Process>() as u32
                 mut more = Process32FirstW(handle,&mut entry)
                 while more != 0 {
-                    if entry.parent == launcher { lookup.ids.push(entry.id); }
+                    if entry.parent == launcher { ids.push(entry.id); }
                     more = Process32NextW(handle,&mut entry)
                 }
                 CloseHandle(handle);
             }
-            EnumWindows(visit, &mut lookup as *mut Find as isize);
         }
+        return ids
+    }
+
+    func Find find(launcher: u32) {
+        mut lookup = Find { ids: family(launcher), window: 0, owner: 0 }
+        unsafe { EnumWindows(visit, &mut lookup as *mut Find as isize); }
         return lookup
+    }
+
+    func void end(pid: u32) {
+        unsafe {
+            h = OpenProcess(1, 0, pid)
+            if h != 0 { TerminateProcess(h, 0); CloseHandle(h); }
+        }
+    }
+
+    /// An engine left over from before would hold the profile and keep the new one from opening.
+    func void clear_leftovers(exe: &std::path::Path) {
+        wanted = exe.to_string_lossy().replace('/', "\\").to_lowercase()
+        unsafe {
+            handle = CreateToolhelp32Snapshot(2,0)
+            if handle == -1 { return }
+            mut entry: Process = std::mem::zeroed()
+            entry.size = std::mem::size_of::<Process>() as u32
+            mut more = Process32FirstW(handle,&mut entry)
+            while more != 0 {
+                len = entry.exe.iter().position(|&c| c == 0).unwrap_or(entry.exe.len())
+                if String::from_utf16_lossy(&entry.exe[..len]).eq_ignore_ascii_case("firefox.exe") {
+                    h = OpenProcess(0x0010_1001, 0, entry.id)
+                    if h != 0 {
+                        mut buf = [0u16; 1024]
+                        mut size = buf.len() as u32
+                        if QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut size) != 0
+                            && String::from_utf16_lossy(&buf[..size as usize]).to_lowercase() == wanted {
+                            TerminateProcess(h, 0);
+                            WaitForSingleObject(h, 1500);
+                        }
+                        CloseHandle(h);
+                    }
+                }
+                more = Process32NextW(handle,&mut entry)
+            }
+            CloseHandle(handle);
+        }
+    }
+
+    /// Pixels per logical pixel, in 96ths: the monitor's DPI and the content zoom of a larger window.
+    func i32 content_dpi(parent: isize, area: &Rect) {
+        dpi = unsafe { GetDpiForWindow(parent) }.max(96) as f64
+        wide = area.r as f64 / (1064.0 * dpi / 96.0)
+        tall = area.b as f64 / (600.0 * dpi / 96.0)
+        zoom = wide.min(tall).clamp(1.0, 1.6)
+        return (dpi * zoom + 0.5) as i32
+    }
+
+    /// Keeps the engine a plain child of MoonFall.
+    func bool embed(window: isize, parent: isize) {
+        unsafe {
+            if IsZoomed(window) != 0 || IsIconic(window) != 0 { ShowWindow(window, 9); }
+            style = GetWindowLongW(window,-16)
+            child = (style & !(0x80cf0000u32 as i32)) | 0x40000000
+            if child != style { SetWindowLongW(window,-16,child); }
+            extra = GetWindowLongW(window,-20)
+            plain = extra & !0x00040300
+            if plain != extra { SetWindowLongW(window,-20,plain); }
+            if GetParent(window) != parent { SetParent(window,parent); }
+            return GetParent(window) == parent
+        }
     }
 
     pub struct Browser {
@@ -78,32 +353,111 @@ mod win {
         owner: u32,
         window: isize,
         rect: (i32,i32,i32,i32),
+        /// Share of the window the dock takes, in thousandths; 0 picks it automatically.
+        preferred: i32,
+        dragging: bool,
+        pressed: bool,
+        commands: mpsc::Sender<String>,
+        state: Arc<Mutex<State>>,
+        link: Arc<Mutex<Option<TcpStream>>>,
     }
 
-    func Option<PathBuf> firefox() {
-        mut paths = Vec::new()
-        for root in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
-            if let Some(folder) = std::env::var_os(root) {
-                paths.push(PathBuf::from(folder).join("Mozilla Firefox/firefox.exe"))
+    /// Only the engine that comes with MoonFall: an installed Firefox is never changed.
+    func Option<PathBuf> engine() {
+        mut roots = Vec::new()
+        if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
+            roots.push(dir.join("gecko/core"))
+            roots.push(dir.join("dist/gecko/core"))
+        }
+        roots.push(crate::platform::data_dir().join("gecko/core"))
+        return roots.into_iter().find(|r| r.join("firefox.exe").is_file())
+    }
+
+    func std::io::Result<()> place(path: PathBuf, text: &str) {
+        if std::fs::read_to_string(&path).is_ok_and(|t| t == text) { return Ok(()) }
+        return std::fs::write(path, text)
+    }
+
+    func void serve(listener: TcpListener, key: String, commands: mpsc::Receiver<String>, state: Arc<Mutex<State>>, link: Arc<Mutex<Option<TcpStream>>>) {
+        let _ = listener.set_nonblocking(true)
+        since = Instant::now()
+        loop {
+            if since.elapsed().as_secs() > 30 || Arc::strong_count(&state) == 1 { return }
+            let stream = match listener.accept() {
+                Ok((s, _)) => s,
+                Err(_) => { std::thread::sleep(std::time::Duration::from_millis(30)); continue }
             }
+            let _ = stream.set_nonblocking(false)
+            let _ = stream.set_nodelay(true)
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            mut reader = BufReader::new(&stream)
+            mut hello = String::new()
+            if std::io::Read::take(&mut reader, 256).read_line(&mut hello).is_err() { continue }
+            let ok = serde_json::from_str::<Value>(&hello).is_ok_and(|v| v["hello"].as_str() == Some(key.as_str()))
+            if !ok { continue }
+            drop(listener)
+            let _ = stream.set_read_timeout(None)
+            buffered = reader.buffer().to_vec()
+            drop(reader)
+            let Ok(mut writer) = stream.try_clone() else { return }
+            if let Ok(copy) = stream.try_clone() { *link.lock().unwrap_or_else(|e| e.into_inner()) = Some(copy) }
+            std::thread::spawn(move || {
+                for line in commands {
+                    if writer.write_all(line.as_bytes()).is_err() { break }
+                }
+                let _ = writer.shutdown(std::net::Shutdown::Both)
+            });
+            input = BufReader::new(std::io::Read::chain(std::io::Cursor::new(buffered), &stream))
+            for line in input.lines() {
+                let Ok(line) = line else { break }
+                if let Ok(data) = serde_json::from_str::<Value>(&line) {
+                    state.lock().unwrap_or_else(|e| e.into_inner()).read(&data)
+                }
+            }
+            state.lock().unwrap_or_else(|e| e.into_inner()).ended = true
+            return
         }
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() { paths.push(dir.join("gecko/core/firefox.exe")); }
-        }
-        return paths.into_iter().find(|p| p.is_file())
     }
 
     impl Browser {
         pub func Result<Self,String> start(url: &str) {
-            path = firefox().ok_or("Instale o Firefox ou use o Leitor para páginas simples.")?
+            root = engine().ok_or("O motor do navegador interno não foi encontrado.")?
+            failed = |_| "Não consegui preparar o navegador interno."
+            place(root.join("moonfall.cfg"), ENGINE).map_err(failed)?;
+            place(root.join("defaults/pref/moonfall.js"), LOADER).map_err(failed)?;
             profile = crate::platform::data_dir().join("web-profile")
-            std::fs::create_dir_all(&profile).map_err(|_| "Não consegui preparar o perfil da Luna.")?
-            settings = profile.join("user.js")
-            if !settings.exists() {
-                std::fs::write(settings, "user_pref(\"browser.shell.checkDefaultBrowser\", false);\nuser_pref(\"browser.aboutwelcome.enabled\", false);\nuser_pref(\"browser.startup.homepage_override.mstone\", \"ignore\");\nuser_pref(\"browser.startup.page\", 0);\n").map_err(|_| "Erro ao preparar o Firefox.")?
-            }
-            child = std::process::Command::new(path).args(["-no-remote","-new-instance","-profile"]).arg(profile).arg("-new-window").arg(url).spawn().map_err(|_| "Falha ao iniciar o Firefox.")?
-            return Ok(Self { launcher: child.id(), started: Instant::now(), check: None, owner: 0, window: 0, rect: (0,0,0,0) })
+            std::fs::create_dir_all(&profile).map_err(failed)?;
+            clear_leftovers(&root.join("firefox.exe"))
+            let _ = std::fs::remove_file(profile.join("xulstore.json"))
+            listener = TcpListener::bind(("127.0.0.1", 0)).map_err(failed)?
+            port = listener.local_addr().map_err(failed)?.port()
+            mut bytes = [0u8; 24]
+            if unsafe { BCryptGenRandom(std::ptr::null_mut(), bytes.as_mut_ptr(), 24, 2) } != 0 { return Err("Não consegui preparar o navegador interno.".into()) }
+            key = crate::capture::base64(&bytes)
+            child = std::process::Command::new(root.join("firefox.exe"))
+                .args(["-no-remote","-new-instance","-wait-for-browser","-profile"]).arg(profile).arg("-new-window").arg(url)
+                .env("MOONFALL_ENGINE_PORT", port.to_string()).env("MOONFALL_ENGINE_KEY", &key)
+                .env("MOZ_CRASHREPORTER_DISABLE", "1")
+                .spawn().map_err(|_| "Falha ao iniciar o navegador interno.")?
+            let (commands, inbox) = mpsc::channel()
+            state = Arc::new(Mutex::new(State::default()))
+            link = Arc::new(Mutex::new(None))
+            let (shared, held) = (state.clone(), link.clone())
+            std::thread::spawn(move || serve(listener, key, inbox, shared, held));
+            return Ok(Self { launcher: child.id(), started: Instant::now(), check: None, owner: 0, window: 0, rect: (0,0,0,0),preferred:0,dragging:false,pressed:false, commands, state, link })
+        }
+
+        pub func State state(&self) { return self.state.lock().unwrap_or_else(|e| e.into_inner()).clone() }
+
+        func void send(&self, command: Value) { let _ = self.commands.send(command.to_string() + "\n"); }
+        pub func void go(&self, url: &str) { self.focus(); self.send(json!({"do":"go","url":url})) }
+        pub func void add(&self, url: &str) { self.send(json!({"do":"new","url":url})) }
+        pub func void select(&self, tab: i64) { self.focus(); self.send(json!({"do":"select","tab":tab})) }
+        pub func void close(&self, tab: i64) { self.send(json!({"do":"close","tab":tab})) }
+        pub func void step(&self, what: &str) { self.focus(); self.send(json!({"do":what})) }
+
+        func void focus(&self) {
+            if self.ours() { unsafe { SetFocus(self.window); } }
         }
 
         func bool ours(&self) {
@@ -112,58 +466,138 @@ mod win {
             return self.window != 0 && id == self.owner && id != 0
         }
 
-        pub func Result<bool,String> tick(&mut self, shift: i32) {
+        pub func std::sync::mpsc::Receiver<String> page(&self) {
+            let (out,inbox)=std::sync::mpsc::channel()
+            handle=self.window
+            owner=self.owner
+            current = self.state().current().map(|t| format!("{}\n{}", t.title, t.url)).unwrap_or_default()
+            std::thread::spawn(move || {
+                mut id=0
+                unsafe {GetWindowThreadProcessId(handle,&mut id);}
+                if id!=owner || id==0 {return}
+                body=crate::uia::Observer::new().ok().and_then(|observer|observer.page(handle,2800)).unwrap_or_default()
+                let safe=crate::safety::redact(&format!("{current}\n{body}"))
+                let _=out.send(safe)
+            })
+            return inbox
+        }
+
+        pub func Result<i32,String> tick(&mut self, hidden: bool) {
             parent = crate::tray::main_window()
             if parent == 0 { return Err("Janela principal indisponível.".into()) }
+            mut r = Rect::default()
+            unsafe { GetClientRect(parent,&mut r); }
+            dpi = content_dpi(parent, &r)
+            px = |v: i32| v*dpi/96
+            logical = r.r*96/dpi
+            max_width=(logical-714).max(1)
+            least = max_width.min(300)
+            initial=max_width.min(logical/2)
+            mut dock=if self.preferred==0 {initial} else {(logical*self.preferred/1000).clamp(least,max_width)}
             if self.window == 0 {
-                if self.started.elapsed().as_secs() >= 22 { return Err("O Firefox não abriu a tempo. Tente novamente.".into()) }
-                if self.check.is_some_and(|at| at.elapsed().as_millis() < 120) { return Ok(false) }
+                if self.started.elapsed().as_secs() >= 30 { return Err("O navegador não abriu a tempo. Tente novamente.".into()) }
+                if hidden { return Ok(0) }
+                // The layout opens at once; the engine fills it when ready.
+                if self.check.is_some_and(|at| at.elapsed().as_millis() < 30) { return Ok(dock) }
                 self.check = Some(Instant::now())
                 found = find(self.launcher)
-                if found.window == 0 { return Ok(false) }
+                if found.window == 0 { return Ok(dock) }
+                style = unsafe { GetWindowLongW(found.window,-16) }
+                if !embed(found.window, parent) {
+                    unsafe { SetWindowLongW(found.window,-16,style); }
+                    return Err("O Windows recusou a integração da janela.".into())
+                }
                 self.window = found.window
                 self.owner = found.owner
-                unsafe {
-                    style = GetWindowLongW(self.window,-16)
-                    SetWindowLongW(self.window,-16,(style & !(0x80cf0000u32 as i32)) | 0x40000000);
-                    SetParent(self.window,parent);
-                    if GetParent(self.window) != parent {
-                        SetWindowLongW(self.window,-16,style);
-                        return Err("O Windows recusou a integração da janela.".into())
-                    }
-                }
             }
             if !self.ours() { return Err("Navegador fechado.".into()) }
             unsafe {
-                mut r = Rect::default()
-                GetClientRect(parent,&mut r);
-                dpi = GetDpiForWindow(parent).max(96) as i32
-                left = (242 - 2*shift)*dpi/96
-                top = 100*dpi/96
-                rect = (left,top,(r.r-left-4).max(1),(r.b-top-4).max(1))
-                if self.rect != rect {
-                    SetWindowPos(self.window,0,left,top,rect.2,rect.3,0x0060);
+                if hidden {
+                    if self.rect.2 != -1 || IsWindowVisible(self.window) != 0 {
+                        SetWindowPos(self.window,0,0,0,0,0,0x97);
+                        self.rect = (0,0,-1,0)
+                    }
+                    return Ok(0)
+                }
+                mut point=Point::default()
+                left_now = r.r-px(dock)
+                top = px(TOP)
+                pressed=GetAsyncKeyState(1)<0 && GetForegroundWindow()==parent
+                if pressed && GetCursorPos(&mut point)!=0 && ScreenToClient(parent,&mut point)!=0 {
+                    pointer=logical-point.x*96/dpi
+                    if !self.pressed {
+                        // A click on MoonFall itself takes the keyboard back from the page.
+                        held = GetFocus()
+                        if (point.x < left_now || point.y < top) && held != 0 && (held == self.window || IsChild(self.window, held) != 0) {
+                            SetFocus(parent);
+                        }
+                        if pointer>=dock && pointer<=dock+12 && point.y>=px(48) && point.y<r.b-px(12) {
+                            self.dragging=true
+                        }
+                    }
+                    if self.dragging {
+                        dock=(pointer-4).clamp(least,max_width)
+                        self.preferred=(dock*1000/logical.max(1)).max(1)
+                    }
+                } else {self.dragging=false}
+                self.pressed=pressed
+                left = r.r-px(dock)+px(INSET)
+                rect = (left,top,(r.r-px(EDGE)-left).max(1),(r.b-px(EDGE)-top).max(1))
+                // The engine moves itself now and then: what is on screen decides, not what was asked.
+                mut origin = Point::default()
+                ClientToScreen(parent,&mut origin);
+                mut now = Rect::default()
+                GetWindowRect(self.window,&mut now);
+                placed = (now.l-origin.x, now.t-origin.y, now.r-now.l, now.b-now.t)
+                if GetParent(self.window) != parent || GetWindowLongW(self.window,-16) & 0x40000000 == 0 || IsZoomed(self.window) != 0 {
+                    embed(self.window, parent);
+                    self.rect = (0,0,0,0)
+                }
+                shown_now = GetWindowLongW(self.window,-16) & 0x10000000 != 0
+                if self.rect != rect || placed != rect || !shown_now {
+                    SetWindowPos(self.window,0,rect.0,rect.1,rect.2,rect.3,0x0070);
                     self.rect = rect
                 }
+                return Ok(dock)
             }
-            return Ok(true)
         }
     }
 
     impl Drop for Browser {
         func void drop(&mut self) {
-            if self.ours() { unsafe { PostMessageW(self.window,0x10,0,0); } }
-            else if self.window == 0 {
-                launcher = self.launcher
-                started = self.started
-                std::thread::spawn(move || {
-                    while started.elapsed().as_secs() < 24 {
-                        found = find(launcher)
-                        if found.window != 0 { unsafe { PostMessageW(found.window,0x10,0,0); } break }
-                        std::thread::sleep(std::time::Duration::from_millis(200));
-                    }
-                });
+            self.send(json!({"do":"stop"}))
+            if let Some(stream) = self.link.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = stream.shutdown(std::net::Shutdown::Both)
             }
+            if self.ours() { unsafe { SetWindowPos(self.window,0,0,0,0,0,0x97); } }
+            ids = if self.owner != 0 { vec![self.owner] } else { family(self.launcher) }
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(2500));
+                for pid in ids {
+                    if family_is_engine(pid) { end(pid) }
+                }
+            });
+        }
+    }
+
+    func bool family_is_engine(pid: u32) {
+        unsafe {
+            handle = CreateToolhelp32Snapshot(2,0)
+            if handle == -1 { return false }
+            mut entry: Process = std::mem::zeroed()
+            entry.size = std::mem::size_of::<Process>() as u32
+            mut more = Process32FirstW(handle,&mut entry)
+            mut found = false
+            while more != 0 {
+                if entry.id == pid {
+                    len = entry.exe.iter().position(|&c| c == 0).unwrap_or(entry.exe.len())
+                    found = String::from_utf16_lossy(&entry.exe[..len]).eq_ignore_ascii_case("firefox.exe")
+                    break
+                }
+                more = Process32NextW(handle,&mut entry)
+            }
+            CloseHandle(handle);
+            return found
         }
     }
 }
@@ -178,5 +612,41 @@ impl Browser {
         if crate::platform::open_default(url) { return Err("Página aberta no navegador do sistema.".into()) }
         return Err("Não consegui abrir a página.".into())
     }
-    pub func Result<bool,String> tick(&mut self, _shift:i32) { return Ok(false) }
+    pub func std::sync::mpsc::Receiver<String> page(&self) {return std::sync::mpsc::channel().1}
+    pub func Result<i32,String> tick(&mut self, _hidden:bool) { return Ok(0) }
+    pub func State state(&self) { return State::default() }
+    pub func void go(&self, _url: &str) {}
+    pub func void add(&self, _url: &str) {}
+    pub func void select(&self, _tab: i64) {}
+    pub func void close(&self, _tab: i64) {}
+    pub func void step(&self, _what: &str) {}
+}
+
+#[cfg(test)]
+mod tests {
+    import {*} from super
+
+    #[test]
+    func void typed_words_search_google() {
+        assert_eq!(destination(""), HOME)
+        assert_eq!(destination("github.com"), "https://github.com")
+        assert_eq!(destination("http://example.com/a"), "https://example.com/a")
+        assert_eq!(destination("gatos fofos"), "https://www.google.com/search?q=gatos+fofos")
+        assert_eq!(destination("rust"), "https://www.google.com/search?q=rust")
+        assert_eq!(destination("1.5"), "https://www.google.com/search?q=1.5")
+        assert!(destination("file:///c:/x").starts_with(SEARCH))
+        assert_eq!(shown("https://www.google.com/search?q=gatos+fofos&hl=pt"), "gatos fofos")
+        assert_eq!(shown("https://github.com/"), "github.com")
+        assert_eq!(shown(HOME), "")
+    }
+
+    #[test]
+    func void engine_state_is_read() {
+        mut s = State::default()
+        s.read(&serde_json::json!({"tabs":[{"id":1,"title":"A","url":"https://a.com/","active":false},{"id":2,"title":"B","url":"https://b.com/","active":true}],"back":true}))
+        assert!(s.ready && s.back && !s.forward)
+        assert_eq!(s.current().unwrap().id, 2)
+        s.read(&serde_json::json!({"end":true}))
+        assert!(s.ended)
+    }
 }

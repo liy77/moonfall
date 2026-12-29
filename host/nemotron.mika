@@ -23,19 +23,37 @@ pub func bool installed() {
 
 struct Job {
     audio: mpsc::Receiver<(Vec<i16>, bool)>,
-    text: mpsc::Sender<String>,
+    text: mpsc::Sender<(usize, String)>,
     result: Slot,
 }
 
 pub struct Turn {
     audio: mpsc::Sender<(Vec<i16>, bool)>,
-    text: mpsc::Receiver<String>,
+    text: mpsc::Receiver<(usize, String)>,
     result: Slot,
     sent: usize,
 }
 
 #[cfg(target_os = "windows")]
-func void listen(jobs: mpsc::Receiver<Job>) {
+func &'static mpsc::Sender<Option<Job>> worker() {
+        static JOBS: OnceLock<mpsc::Sender<Option<Job>>> = OnceLock::new()
+        return JOBS.get_or_init(|| {
+            let (tx, rx) = mpsc::channel()
+            std::thread::spawn(move || listen(rx));
+            tx
+        })
+}
+
+// Loading the model must never open the microphone or send audio.
+static KEEP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false)
+pub func void prepare(selected: bool, keep: bool) {
+    KEEP.store(selected && keep, std::sync::atomic::Ordering::Relaxed)
+    #[cfg(target_os = "windows")]
+    if selected && installed() { let _ = worker().send(None); }
+}
+
+#[cfg(target_os = "windows")]
+func void listen(jobs: mpsc::Receiver<Option<Job>>) {
     mut engine = None
     loop {
         match jobs.recv_timeout(Duration::from_secs(90)) {
@@ -43,9 +61,10 @@ func void listen(jobs: mpsc::Receiver<Job>) {
                 if engine.is_none() {
                     engine = crate::nemotron_native::Engine::open(&directory()).ok()
                 }
+                let Some(job) = job else { continue }
                 let Some(model) = engine.as_ref() else { continue }
                 let Ok(stream) = model.stream() else { continue }
-                mut last_text = String::new()
+                mut decoded = 0usize
                 while let Ok((pcm, last)) = job.audio.recv() {
                     let Ok(text) = stream.push(&pcm, last) else { break }
                     if last {
@@ -54,13 +73,14 @@ func void listen(jobs: mpsc::Receiver<Job>) {
                         }
                         break
                     }
-                    if !text.is_empty() && text != last_text {
-                        if job.text.send(text.clone()).is_err() { break }
-                        last_text = text
-                    }
+                    // Do not label a delayed hypothesis with the UI's newer mic position.
+                    decoded += pcm.len()
+                    if !text.is_empty() && job.text.send((decoded, text)).is_err() { break }
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => engine = None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if !KEEP.load(std::sync::atomic::Ordering::Relaxed) { engine = None }
+            }
             Err(_) => break,
         }
     }
@@ -72,21 +92,17 @@ impl Turn {
 
     #[cfg(target_os = "windows")]
     pub func Option<Self> begin() {
-        static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new()
         if !installed() { return None }
-        jobs = JOBS.get_or_init(|| {
-            let (tx, rx) = mpsc::channel()
-            std::thread::spawn(move || listen(rx));
-            tx
-        })
+        jobs = worker()
         let (audio, rx) = mpsc::channel()
         let (tx, text) = mpsc::channel()
         result: Slot = Arc::new(Mutex::new(None))
-        jobs.send(Job { audio: rx, text: tx, result: result.clone() }).ok()?
+        jobs.send(Some(Job { audio: rx, text: tx, result: result.clone() })).ok()?
         return Some(Self { audio, text, result, sent: 0 })
     }
 
-    pub func Result<Option<String>, ()> update(&mut self, samples: &[i16]) {
+    pub func Result<Option<(usize, String)>, ()> update(&mut self, samples: &[i16]) {
+        if self.sent > samples.len() { return Err(()) }
         while self.sent + BLOCK <= samples.len() {
             end = self.sent + BLOCK
             self.audio.send((samples[self.sent..end].to_vec(), false)).map_err(|_| ())?
@@ -99,12 +115,15 @@ impl Turn {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub func Slot finish(self, audio: Vec<i16>) {
         // A runtime that disconnects after release must never strand the pill.
         slot: Slot = Arc::new(Mutex::new(None))
         out = slot.clone()
         std::thread::spawn(move || {
-            let _ = self.audio.send((audio[self.sent..].to_vec(), true))
+            if let Some(tail) = audio.get(self.sent..) {
+                let _ = self.audio.send((tail.to_vec(), true))
+            }
             drop(self.audio)
             while self.text.recv().is_ok() {}
             value = self.result.lock().ok().and_then(|mut g| g.take())
@@ -162,7 +181,7 @@ mod tests {
         turn.update(&audio).unwrap()
         start = Instant::now()
         loop {
-            if let Some(partial) = turn.update(&audio).unwrap() {
+            if let Some((_, partial)) = turn.update(&audio).unwrap() {
                 println!("partial={partial}");
                 break
             }

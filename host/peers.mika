@@ -1,4 +1,4 @@
-// One transfer per click. No listener on startup or after leaving the panel.
+// First pairing is interactive. Only a pinned device may reconnect automatically.
 import {QuicPeer, PeerEvent} from @quic
 import {SignalBridge} from mui_runtime::native
 
@@ -35,6 +35,8 @@ mod vault {
 
 func std::path::PathBuf path() {return crate::platform::data_dir().join("peer.dpapi")}
 
+static WATCH:std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false)
+
 #[derive(Default)]
 pub struct Link {
     listener: Option<QuicPeer>,
@@ -42,10 +44,12 @@ pub struct Link {
     pin: String,
     pending: String,
     invite: String,
+    retry: Option<std::time::Instant>,
 }
 
 impl Link {
     pub func void close(&mut self,b:&mut SignalBridge<'_>) {
+        WATCH.store(false,std::sync::atomic::Ordering::Relaxed)
         self.listener = None
         self.pending.clear()
         self.invite.clear()
@@ -57,8 +61,8 @@ impl Link {
 
     pub func void show(&mut self,b:&mut SignalBridge<'_>) {
         self.close(b)
-        b.set_i32("chatPanel",6)
-        if !cfg!(windows) { b.set("workStatus","O pareamento requer o cofre do Windows."); return }
+        b.set_i32("peerPaired",0)
+        if !cfg!(windows) { b.set("peerStatus","O pareamento requer o cofre do Windows."); return }
         if let Ok(blob) = std::fs::read(path()) {
             if let Some(saved) = vault::convert(&blob,false).and_then(|s|String::from_utf8(s).ok()) {
                 if let Some((secret,id)) = saved.split_once(':') {
@@ -68,28 +72,44 @@ impl Link {
             }
         }
         if self.pin.is_empty() {
-            b.set("workStatus","Primeira conexão · use a mesma rede Wi-Fi")
+            b.set("peerStatus","Primeira conexão · use a mesma rede Wi-Fi")
         } else {
-            b.set("workStatus","iPhone pareado · conexão direta ou retransmissão criptografada")
+            b.set_i32("peerPaired",1)
+            b.set("peerCode",self.pin.as_str())
+            b.set("peerStatus","iPhone pareado · conexão direta ou retransmissão criptografada")
         }
         b.set_i32("peerStep",1)
+    }
+
+    pub func bool ready(&self) {
+        return self.listener.is_none() && !self.pin.is_empty() && self.retry.is_none_or(|t|t<=std::time::Instant::now())
     }
 
     pub func void start(&mut self,b:&mut SignalBridge<'_>,data:Vec<u8>) {
         if !cfg!(windows) || self.listener.is_some() {return}
         if self.pin.is_empty() { self.key = QuicPeer::secret() }
+        self.retry = Some(std::time::Instant::now()+std::time::Duration::from_secs(15))
         match QuicPeer::listen(&self.key,&self.pin,data) {
             Ok(listener) => {
                 self.listener = Some(listener)
                 b.set_i32("peerStep",2)
-                b.set("workStatus","Preparando conexão QUIC…")
-                b.keep_animating()
+                b.set("peerStatus","Preparando conexão QUIC…")
+                static TIMER:std::sync::Once = std::sync::Once::new()
+                TIMER.call_once(|| {std::thread::spawn(|| loop {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    if WATCH.load(std::sync::atomic::Ordering::Relaxed) {mui_runtime::native::request_poll();}
+                });});
+                WATCH.store(true,std::sync::atomic::Ordering::Relaxed)
             }
-            Err(_) => b.set("workStatus","Não foi possível compartilhar. O limite é 2 MB por troca."),
+            Err(_) => b.set("peerStatus","Não foi possível compartilhar. O limite é 2 MB por troca."),
         }
     }
 
-    pub func void approve(&mut self) {
+    pub func void approve(&mut self,b:&mut SignalBridge<'_>) {
+        if !same_phone(&self.pending,b.get("peerIdentity").unwrap_or("")) {
+            b.set("peerStatus","O ID não confere. Copie o ID público do iPhone e tente novamente.")
+            return
+        }
         if !self.pending.is_empty() {
             if let Some(listener) = self.listener.as_mut() { listener.approve(&self.pending); }
         }
@@ -101,34 +121,42 @@ impl Link {
 
     pub func void forget(&mut self,b:&mut SignalBridge<'_>) {
         self.close(b)
+        b.set("peerIdentity","")
+        b.set_i32("peerPaired",0)
         if path().exists() && std::fs::remove_file(path()).is_err() {
-            b.set("workStatus","Não consegui remover o pareamento.")
+            b.set("peerStatus","Não consegui remover o pareamento.")
         } else {
-            b.set("workStatus","Pareamento removido deste PC.")
+            b.set("peerStatus","Pareamento removido deste PC.")
         }
         b.set_i32("peerStep",1)
     }
 
     pub func Option<Vec<u8>> poll(&mut self,b:&mut SignalBridge<'_>) {
         let Some(session) = &self.listener else {return None}
-        b.keep_animating()
+        if self.pin.is_empty() {b.keep_animating()}
         match session.poll()? {
             PeerEvent::Invite(code) => {
                 self.invite = code
                 b.set("peerCode", self.invite.as_str())
                 b.set_i32("peerStep",3)
-                b.set("workStatus","No iPhone, abra Ajustes › Sincronizar conversas e cole o convite.")
+                b.set("peerStatus","No iPhone, abra Ajustes › Sincronizar conversas e cole o convite.")
             }
             PeerEvent::Confirm(id) => {
                 self.pending = id
                 b.set("peerCode",self.pending.as_str())
                 b.set_i32("peerStep",4)
-                b.set("workStatus","Compare a identidade completa do iPhone antes de autorizar.")
+                b.set("peerStatus","Compare a identidade completa do iPhone antes de autorizar.")
             }
-            PeerEvent::Waiting => b.set("workStatus","Aguardando o iPhone pareado. Toque em Sincronizar no iPhone."),
+            PeerEvent::Waiting => b.set("peerStatus","Sincronização automática ativa · aguardando o iPhone."),
             PeerEvent::Failed(_) => {
+                self.listener=None
+                if !self.pin.is_empty() {
+                    self.retry=Some(std::time::Instant::now()+std::time::Duration::from_secs(6))
+                    b.set("peerStatus","Aguardando reconexão automática…")
+                    return None
+                }
                 self.show(b)
-                b.set("workStatus","Sem conexão. Confira a rede e tente de novo nos dois aparelhos.")
+                b.set("peerStatus","Sem conexão. Confira a rede e tente de novo nos dois aparelhos.")
             }
             PeerEvent::Received(id,data) => {
                 self.listener = None
@@ -141,13 +169,31 @@ impl Link {
                     stored = vault::convert(payload.as_bytes(),true).is_some_and(|blob|std::fs::write(path(),blob).is_ok())
                     if !stored {
                         self.pin.clear()
-                        b.set("workStatus","Não consegui guardar a chave no Windows. Refaça o pareamento.")
+                        b.set("peerStatus","Não consegui guardar a chave no Windows. Refaça o pareamento.")
                         return None
                     }
                 }
+                b.set_i32("peerPaired",1)
+                b.set("peerCode",self.pin.as_str())
+                b.set("peerIdentity","")
+                self.retry=None
                 return Some(data)
             }
         }
         return None
     }
+}
+
+
+func bool same_phone(actual:&str,entered:&str) {
+    return actual.len()==64 && actual.bytes().all(|c|c.is_ascii_hexdigit()) && actual.eq_ignore_ascii_case(entered.trim())
+}
+
+#[test]
+func void pairing_requires_the_full_phone_id() {
+    id="a".repeat(64)
+    assert!(same_phone(&id,&id))
+    assert!(!same_phone(&id,&id[1..]))
+    assert!(!same_phone(&id,&"b".repeat(64)))
+    assert!(!same_phone("",""))
 }

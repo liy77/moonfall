@@ -467,6 +467,181 @@ func Failure http_failure(kind: Kind, status: u16, body: &str, model: &str, had_
     })
 }
 
+// --- Conversations with tools ---
+
+/// One tool a model may ask for: name, purpose and the JSON Schema of its arguments.
+#[derive(Clone, Debug)]
+pub struct Offer {
+    pub name: &'static str,
+    pub about: String,
+    pub schema: String,
+}
+
+/// What a model asked to be run.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Call {
+    pub id: String,
+    pub name: String,
+    pub args: serde_json::Value,
+}
+
+pub struct Step {
+    pub text: String,
+    pub calls: Vec<Call>,
+    /// The answer was cut by the output limit or a dropped connection.
+    pub cut: bool,
+    answer: AiResult,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// The request held more than the model takes.
+    TooLong,
+    /// The provider does not take this kind of request.
+    Refused,
+    /// The model takes no effort setting.
+    Effort,
+    /// The sign-in was renewed and the request can go again.
+    Renewed,
+    Busy,
+    Other,
+}
+
+pub struct Mishap {
+    pub message: String,
+    pub trouble: Trouble,
+}
+
+func Trouble trouble_of(status: i64, failure: i64, said: &str) {
+    lower = said.to_lowercase()
+    if matches!(status, 400 | 413 | 422 | 200 | 0)
+        && ["context length", "context_length", "context window", "too long", "maximum context", "too many tokens", "input is too", "prompt is too", "exceeds the maximum", "maximum prompt"].iter().any(|w| lower.contains(w)) {
+        return Trouble::TooLong
+    }
+    if failure == -12 || failure == -16 { return Trouble::Other }
+    if matches!(status, 0 | 408 | 409 | 429) || status >= 500 { return Trouble::Busy }
+    if matches!(status, 400 | 404 | 422) { return Trouble::Refused }
+    return Trouble::Other
+}
+
+/// Waits unless cancelled. False when cancelled.
+pub func bool rest(wait: Duration, cancel: &AtomicBool) {
+    end = Instant::now() + wait
+    while Instant::now() < end {
+        if cancel.load(Ordering::Relaxed) { return false }
+        std::thread::sleep(Duration::from_millis(25).min(wait));
+    }
+    return !cancel.load(Ordering::Relaxed)
+}
+
+/// A conversation that goes on over several model calls, tools included.
+pub struct Session {
+    kind: Kind,
+    model: String,
+    effort: String,
+    request: AiRequest,
+    pictured: bool,
+    /// No other provider follows this one.
+    last: bool,
+}
+
+impl Session {
+    /// None when this provider cannot hold such a conversation.
+    pub func Result<Self, String> open(kind: Kind, chosen: &str, effort: &str, system: &str, tools: &[Offer], last: bool) {
+        if kind == Kind::Claude { return Err("O Claude Code não usa ferramentas aqui.".into()) }
+        let Some(key) = credential(kind) else { return Err(format!("Falta a chave de {}. Salve em Ajustes › Provedores.", kind.label())) }
+        let Some(model) = model_for(kind, &key, chosen) else { return Err(format!("Escolha um modelo de {} em Ajustes › Provedores.", kind.label())) }
+        request = Self::fresh(kind, &key, &model, effort, system, tools)
+        return Ok(Self { kind, model, effort: effort.to_owned(), request, pictured: false, last })
+    }
+
+    func AiRequest fresh(kind: Kind, key: &str, model: &str, effort: &str, system: &str, tools: &[Offer]) {
+        mut ai = client(kind, key, model, effort)
+        if kind == Kind::Grok && crate::models::grok_priority() { enable_priority(&mut ai) }
+        if kind != Kind::ChatGPT {
+            // Long answers need room; reasoning counts against it too.
+            ai.max_tokens(if effort.is_empty() || effort == "none" { 8000 } else { 16000 });
+        }
+        ai.timeout(180_000);
+        ai.idle_timeout(90_000);
+        mut request = ai.request()
+        request.system(system);
+        for tool in tools { request.tool(tool.name, &tool.about, &tool.schema); }
+        return request
+    }
+
+    pub func void user(&mut self, text: &str, picture: Option<&Picture>) {
+        self.request.user(text);
+        if let Some(p) = picture {
+            self.pictured = true
+            self.request.image("image/jpeg", &p.base64);
+        }
+    }
+
+    pub func void said(&mut self, question: &str, answer: &str) {
+        if !question.trim().is_empty() { self.request.user(question); }
+        if !answer.trim().is_empty() { self.request.assistant(answer); }
+    }
+
+    /// Puts an answer into the conversation, so that results follow it.
+    pub func void keep(&mut self, step: &Step) {
+        if step.cut || !step.answer.ok() || self.request.reply(&step.answer) != 0 {
+            if !step.text.trim().is_empty() { self.request.assistant(&step.text); }
+        }
+    }
+
+    pub func void result(&mut self, call: &Call, text: &str) {
+        self.request.tool_result(&call.id, text);
+    }
+
+    /// One model call. `allow` false keeps the tools from running.
+    pub func Result<Step, Mishap> step(&mut self, allow: bool, cancel: &Arc<AtomicBool>, on_text: &mut dyn FnMut(&str), on_retry: &mut dyn FnMut()) {
+        if !allow { self.request.tool_choice("none"); }
+        mut tries = 0
+        loop {
+            start = Instant::now()
+            answer = self.request.each(cancel, |event| {
+                if let AiEvent::Text(piece) = event { on_text(piece) }
+                true
+            })
+            crate::quota::record(self.kind, &self.model, answer.request_quota())
+            spoke = !answer.text().trim().is_empty()
+            if crate::prefs::history_on() {
+                status = if cancel.load(Ordering::Relaxed) { crate::journal::Kind::Cancelled } else if answer.ok() || spoke { crate::journal::Kind::Answer } else { crate::journal::Kind::Failed }
+                crate::journal::record(&format!("API · {}", self.kind.label()), status, &format!("{} ms", start.elapsed().as_millis()));
+            }
+            if answer.ok() || spoke {
+                // Never dispatch an incomplete tool batch, even if some arguments parse.
+                cut = !answer.ok() || answer.finish_reason() == "length"
+                calls: Vec<Call> = if !cut {
+                    (0..answer.tool_count()).map(|i| Call {
+                        id: answer.tool_id(i).to_owned(),
+                        name: answer.tool_name(i).to_owned(),
+                        args: if answer.tool_arguments(i).trim().is_empty() { serde_json::json!({}) } else { serde_json::from_str(answer.tool_arguments(i)).unwrap_or(serde_json::Value::Null) },
+                    }).collect()
+                } else { Vec::new() }
+                return Ok(Step { text: answer.text().to_owned(), calls, cut, answer })
+            }
+            why = failure(self.kind, &answer, &self.model, self.pictured, !self.effort.is_empty())
+            if cancel.load(Ordering::Relaxed) { return Err(Mishap { message: why.message, trouble: Trouble::Other }) }
+            match why.retry {
+                Retry::WithoutEffort if !self.effort.is_empty() => return Err(Mishap { message: why.message, trouble: Trouble::Effort }),
+                Retry::WithoutImage => mark_text_only(self.kind, &self.model),
+                Retry::NewToken if providers::chatgpt_refresh().is_ok() => return Err(Mishap { message: why.message, trouble: Trouble::Renewed }),
+                _ => {}
+            }
+            let trouble = trouble_of(answer.status(), answer.failure(), &format!("{} {} {}", answer.error(), answer.error_code(), answer.raw_json().chars().take(800).collect::<String>()))
+            allowance = if why.retry == Retry::NewToken { 0 } else { crate::policy::retries_for(answer.status(), answer.failure() == TIMED_OUT, self.last) }
+            if trouble == Trouble::Busy && tries < allowance {
+                tries += 1
+                on_retry()
+                if rest(crate::policy::backoff(tries, answer.retry_after()), cancel) { continue }
+            }
+            return Err(Mishap { message: why.message, trouble })
+        }
+    }
+}
+
 // --- Claude Code (the person's own Claude plan) ---
 
 /// Where the `claude` program is and how to start it: the native installer's exe, or the npm

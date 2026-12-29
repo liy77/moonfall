@@ -23,7 +23,7 @@
                 Text("Nenhuma conversa encontrada.", x: 35, y: 225, width: 174, size: 13, color: #a9b2c9, wrap: word)
               }
             } else {
-              Scroll(x: 22, y: 218, width: 208, height: Window.height - 351, fadeEdges: 5) {
+              Scroll(x: 22, y: 218, width: 208, height: Window.height - 351, fadeEdges: 5, wheelPace: 40) {
                 Stack(freeLayout: true, width: 208, height: recentCount * 40 + 8) {
                   if recentCount > 0 {
                     if recentSelected0 == 1 {
@@ -167,7 +167,8 @@
             Image("assets/ui/chat_config.png", x: 36, y: Window.height - 57, width: 20, height: 20, fillMode: fit)
             Text("Configurações", x: 67, y: Window.height - 57, size: 14, color: #f2f5ff)
           }
-        } else {
+        }
+        if chatShift == 84 {
           Stack(freeLayout: true, x: 0, y: 0, width: 72, height: Window.height, animateIn: "slide", transition: 165) {
             Glass(x: 12, y: 12, width: 60, height: Window.height - 24, radius: 22, effect: "liquid-glass", glassStyle: "regular", tint: #151929, tintOpacity: 0.44, blur: 9, refraction: 0.45, bevel: 9) {}
             Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 23, y: 28, width: 38, height: 36, radius: 11, onClick: { chatPicker = 0; chatShift = 0 })
@@ -185,40 +186,49 @@
           }
         }
         if chatPanel == 0 {
+        if dockWidth > 0 {
+// @include "components/browser.mui"
+        }
+
+        Button("", variant: "glass", x: Window.width - dockWidth - 295 + dockNudge, y: 17, width: 36, height: 36, radius: 18, onClick: { chatPicker = 0; chatAction = 140 })
+        Image("assets/sidebar/remote.png", x: Window.width - dockWidth - 287 + dockNudge, y: 25, width: 20, height: 20, fillMode: fit)
+        if dockOpen == 2 { Rectangle(x: Window.width - dockWidth - 280 + dockNudge, y: 47, width: 6, height: 3, radius: 1, background: #79e2cd) }
+        Button("", variant: "row", hoverBackground: #bfd3ff21, x: Window.width - dockWidth - 251 + dockNudge, y: 17, width: 36, height: 36, radius: 18, onClick: { chatPicker = 0; ctxEdit = 0; chatAction = 122 })
+        Ring(count: 60, seen: ctxProgress, thickness: 3, trackColor: #79ccff, color: #586581, x: Window.width - dockWidth - 245 + dockNudge, y: 23, width: 24, height: 24)
         if chatBusy == 0 {
-          Button("", variant: "row", x: Window.width - 205, y: 17, width: 36, height: 36, radius: 13, hoverBackground: #a9c7ff25, transition: 105, transitionEase: 2, onClick: { chatPicker = 0; chatAction = 85 })
-          Image("assets/ui/chat_sync.png", x: Window.width - 197, y: 25, width: 20, height: 20, fillMode: fit)
+          Button("", variant: "glassProminent", tint: #167765, tintOpacity: 0.9, x: Window.width - dockWidth - 207 + dockNudge, y: 17, width: 36, height: 36, radius: 18, onClick: { chatPicker = 0; chatAction = 121 })
+          Image("assets/sidebar/call.png", x: Window.width - dockWidth - 199 + dockNudge, y: 25, width: 20, height: 20, fillMode: fit)
         }
         if chatCount == 0 {
           if mascot == 1 {
-            Image("${lunaImage}", x: Window.width / 2 - chatShift + 64, y: Window.height / 2 - 244, width: 112, height: 112, fillMode: fit, animateIn: "popin", transition: 210)
+            Image("${lunaImage}", x: Window.width / 2 - chatShift - dockWidth / 2 + 64, y: Window.height / 2 - 244, width: 112, height: 112, fillMode: fit, animateIn: "popin", transition: 210)
           } else {
-            Image("assets/ribbon.png", x: Window.width / 2 - chatShift + 80, y: Window.height / 2 - 225, width: 80, height: 80, fillMode: fit)
+            Image("assets/ribbon.png", x: Window.width / 2 - chatShift - dockWidth / 2 + 80, y: Window.height / 2 - 225, width: 80, height: 80, fillMode: fit)
           }
-          Text("${chatGreeting}", x: 240 - chatShift * 2, y: Window.height / 2 - 120, width: Window.width - 240 + chatShift * 2, align: center, size: 29, weight: bold, color: #f7f9ff)
-          Text("Em que posso ajudar?", x: 240 - chatShift * 2, y: Window.height / 2 - 76, width: Window.width - 240 + chatShift * 2, align: center, size: 16, color: #b9c4dc)
-          Stack(freeLayout: true, x: Window.width / 2 - chatShift - 155, y: Window.height / 2 - 29, width: 269, height: 50, animateIn: "slide", transition: 205) {
+          Text("${chatGreeting}", x: 240 - chatShift * 2, y: Window.height / 2 - 120, width: Window.width - dockWidth - 240 + chatShift * 2, align: center, size: 29, weight: bold, color: #f7f9ff)
+          Text("Em que posso ajudar?", x: 240 - chatShift * 2, y: Window.height / 2 - 76, width: Window.width - dockWidth - 240 + chatShift * 2, align: center, size: 16, color: #b9c4dc)
+          Stack(freeLayout: true, x: Window.width / 2 - chatShift - dockWidth / 2 - 155, y: Window.height / 2 - 29, width: 269, height: 50, animateIn: "slide", transition: 205) {
             Rectangle(x: 0, y: 0, width: 269, height: 50, radius: 15, background: #c2d5ff0c, borderColor: #b7cfff1f, borderWidth: 1)
             Image("assets/ui/chat_calendar.png", x: 17, y: 15, width: 20, height: 20, fillMode: fit)
             Text("Planejar meu dia", x: 50, y: 15, size: 14, color: #e9eefa)
             Image("assets/ui/chat_diagonal.png", x: 237, y: 18, width: 14, height: 14, fillMode: fit)
             Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 0, y: 0, width: 269, height: 50, radius: 15, onClick: { chatDraft = "Ajude-me a organizar meu dia. " })
           }
-          Stack(freeLayout: true, x: Window.width / 2 - chatShift + 126, y: Window.height / 2 - 29, width: 269, height: 50, animateIn: "slide", transition: 205) {
+          Stack(freeLayout: true, x: Window.width / 2 - chatShift - dockWidth / 2 + 126, y: Window.height / 2 - 29, width: 269, height: 50, animateIn: "slide", transition: 205) {
             Rectangle(x: 0, y: 0, width: 269, height: 50, radius: 15, background: #c2d5ff0c, borderColor: #b7cfff1f, borderWidth: 1)
             Image("assets/ui/chat_write.png", x: 17, y: 15, width: 20, height: 20, fillMode: fit)
             Text("Revisar um texto", x: 50, y: 15, size: 14, color: #e9eefa)
             Image("assets/ui/chat_diagonal.png", x: 237, y: 18, width: 14, height: 14, fillMode: fit)
             Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 0, y: 0, width: 269, height: 50, radius: 15, onClick: { chatDraft = "Revise este texto e preserve meu estilo. " })
           }
-          Stack(freeLayout: true, x: Window.width / 2 - chatShift - 155, y: Window.height / 2 + 32, width: 269, height: 50, animateIn: "slide", transition: 205) {
+          Stack(freeLayout: true, x: Window.width / 2 - chatShift - dockWidth / 2 - 155, y: Window.height / 2 + 32, width: 269, height: 50, animateIn: "slide", transition: 205) {
             Rectangle(x: 0, y: 0, width: 269, height: 50, radius: 15, background: #c2d5ff0c, borderColor: #b7cfff1f, borderWidth: 1)
             Image("assets/ui/chat_read.png", x: 17, y: 15, width: 20, height: 20, fillMode: fit)
             Text("Resumir um conteúdo", x: 50, y: 15, size: 14, color: #e9eefa)
             Image("assets/ui/chat_diagonal.png", x: 237, y: 18, width: 14, height: 14, fillMode: fit)
             Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 0, y: 0, width: 269, height: 50, radius: 15, onClick: { chatDraft = "Resuma os pontos principais deste conteúdo. " })
           }
-          Stack(freeLayout: true, x: Window.width / 2 - chatShift + 126, y: Window.height / 2 + 32, width: 269, height: 50, animateIn: "slide", transition: 205) {
+          Stack(freeLayout: true, x: Window.width / 2 - chatShift - dockWidth / 2 + 126, y: Window.height / 2 + 32, width: 269, height: 50, animateIn: "slide", transition: 205) {
             Rectangle(x: 0, y: 0, width: 269, height: 50, radius: 15, background: #c2d5ff0c, borderColor: #b7cfff1f, borderWidth: 1)
             Image("assets/ui/chat_idea.png", x: 17, y: 15, width: 20, height: 20, fillMode: fit)
             Text("Explorar ideias", x: 50, y: 15, size: 14, color: #e9eefa)
@@ -226,256 +236,621 @@
             Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 0, y: 0, width: 269, height: 50, radius: 15, onClick: { chatDraft = "Sugira algumas ideias sobre " })
           }
         } else {
-          Text("${chatTitle}", x: 274 - chatShift * 2, y: 26, width: Window.width - 499 + chatShift * 2, size: 16, weight: bold, color: #f1f4ff, wrap: ellipsis)
+          Image("assets/sidebar/messages.png", x: 269 - chatShift * 2, y: 24, width: 22, height: 22, fillMode: fit)
+          Text("${chatTitle}", x: 301 - chatShift * 2, y: 22, width: Window.width - dockWidth - 636 + dockNudge + chatShift * 2, size: 18, weight: bold, color: #f1f4ff, wrap: ellipsis)
+          Rectangle(x: 266 - chatShift * 2, y: 62, width: Window.width - dockWidth - 291 + chatShift * 2, height: 1, background: #bfd3ff17)
           if chatBusy == 0 {
-            Button("", variant: "row", x: Window.width - 165, y: 17, width: 36, height: 36, radius: 13, hoverBackground: #a9c7ff25, transition: 105, transitionEase: 2, onClick: { chatPicker = 3 })
-            Image("assets/ui/chat_more.png", x: Window.width - 158, y: 24, width: 22, height: 22, fillMode: fit)
+            Button("", variant: "glass", x: Window.width - dockWidth - 163 + dockNudge, y: 17, width: 36, height: 36, radius: 18, hoverBackground: #a9c7ff25, transition: 105, transitionEase: 2, onClick: { chatPicker = 3 })
+            Image("assets/ui/chat_more.png", x: Window.width - dockWidth - 156 + dockNudge, y: 24, width: 22, height: 22, fillMode: fit)
           }
-          Scroll(x: Window.width / 2 - chatShift - 226, y: 68, width: 692, height: Window.height - 211 - goalH - attachH, anchor: "bottom", focusItem: 0 - 1, focusTick: chatFocus, fadeEdges: 10) {
-            Stack(freeLayout: true, width: 682, height: chatBody) {
-              if chatThinking != "" {
-                Text("${chatThinking}", x: 44, y: thinkingY, size: 15, weight: bold, color: #8f9ab2, shimmer: true, shimmerColor: #f6f9ff, animateIn: "fade", transition: 140)
-              }
+          Scroll(x: Window.width / 2 - chatShift - dockWidth / 2 - 226, y: 68, width: 692, height: Window.height - 211 - goalH - attachH - chatQueueH, anchor: "bottom", focusItem: 0 - 1, focusTick: chatFocus, fadeEdges: 10) {
+            // Each turn takes the height its text really has.
+            Stack(width: 682, spacing: 0) {
               if chatCount > 0 {
-                Rectangle(x: 156, y: turnTop0 + 8, width: 514, height: turnQH0, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a)
-                Text("${turnQuestion0}", rich: true, linkColor: #88c5ff, x: 173, y: turnTop0 + 20, width: 480, size: 15, color: #f4f7ff, wrap: word)
-                Image("${turnIcon0}", x: 11, y: turnTop0 + turnQH0 + 36, width: 22, height: 22, fillMode: fit)
-                Text("${turnName0}", x: 44, width: 568, wrap: ellipsis, y: turnTop0 + turnQH0 + 37, size: 14, weight: bold, color: #d1dfff)
-                Text("${turnReply0}", rich: true, linkColor: #88c5ff, x: 44, y: turnTop0 + turnQH0 + 67, width: 616, size: 15, color: #f4f6fc, wrap: word)
-                if chatBusy == 0 {
-                  Image("assets/ui/chat_copy.png", x: 47, y: turnTop0 + turnQH0 + turnAH0 + 53, width: 15, height: 15, fillMode: fit)
-                  Text("Copiar", x: 68, y: turnTop0 + turnQH0 + turnAH0 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop0 + turnQH0 + turnAH0 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 50 })
+                if turnQuestion0 != "" {
+                  Stack(marginLeft: 156, marginTop: 8, width: 514, paddingLeft: 17, paddingRight: 17, paddingTop: 12, paddingBottom: 12, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a) {
+                    Text("${turnQuestion0}", rich: true, linkColor: #88c5ff, width: 480, size: 15, color: #f4f7ff, wrap: word)
+                  }
+                }
+                Stack(freeLayout: true, width: 682, height: 40, marginTop: 12) {
+                  Image("assets/luna/0.png", x: 4, y: 0, width: 39, height: 39, fillMode: fit)
+                  Text("Luna", x: 50, y: 8, size: 16, weight: bold, color: #e7eaff)
+                }
+                if stepH0 > 0 {
+                  Stack(freeLayout: true, width: 682, height: stepH0) {
+                    Image("${stepIcon0}", x: 50, y: 1, width: 16, height: 16, fillMode: fit)
+                    Text("${stepNote0}", x: 74, y: 0, width: 580, size: 13, color: #acbbd1, wrap: word)
+                  }
+                }
+                if turnReply0 != "" {
+                  Text("${turnReply0}", rich: true, linkColor: #88c5ff, marginLeft: 50, width: 616, size: 15, color: #f4f6fc, wrap: word)
+                  Stack(freeLayout: true, width: 682, height: 28, marginTop: 6) {
+                    if turnName0 != "" {
+                      Image("${turnIcon0}", x: 136, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("${turnName0}", x: 159, width: 364, wrap: ellipsis, y: 6, size: 12, color: #aabbd5)
+                    }
+                    if codeCopy0 == 1 {
+                      Button("Copiar código", variant: "glass", x: 531, y: 0, width: 134, height: 28, size: 12, radius: 14, onClick: { chatAction = 150 })
+                    }
+                    if chatBusy == 0 {
+                      Image("assets/ui/chat_copy.png", x: 47, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("Copiar", x: 68, y: 7, size: 11, color: #b5c2d8)
+                      Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: 0, width: 82, height: 28, radius: 10, onClick: { chatAction = 50 })
+                    }
+                  }
                 }
               }
               if chatCount > 1 {
-                Rectangle(x: 156, y: turnTop1 + 8, width: 514, height: turnQH1, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a)
-                Text("${turnQuestion1}", rich: true, linkColor: #88c5ff, x: 173, y: turnTop1 + 20, width: 480, size: 15, color: #f4f7ff, wrap: word)
-                Image("${turnIcon1}", x: 11, y: turnTop1 + turnQH1 + 36, width: 22, height: 22, fillMode: fit)
-                Text("${turnName1}", x: 44, width: 568, wrap: ellipsis, y: turnTop1 + turnQH1 + 37, size: 14, weight: bold, color: #d1dfff)
-                Text("${turnReply1}", rich: true, linkColor: #88c5ff, x: 44, y: turnTop1 + turnQH1 + 67, width: 616, size: 15, color: #f4f6fc, wrap: word)
-                if chatBusy == 0 {
-                  Image("assets/ui/chat_copy.png", x: 47, y: turnTop1 + turnQH1 + turnAH1 + 53, width: 15, height: 15, fillMode: fit)
-                  Text("Copiar", x: 68, y: turnTop1 + turnQH1 + turnAH1 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop1 + turnQH1 + turnAH1 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 51 })
+                if turnQuestion1 != "" {
+                  Stack(marginLeft: 156, marginTop: 8, width: 514, paddingLeft: 17, paddingRight: 17, paddingTop: 12, paddingBottom: 12, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a) {
+                    Text("${turnQuestion1}", rich: true, linkColor: #88c5ff, width: 480, size: 15, color: #f4f7ff, wrap: word)
+                  }
+                }
+                Stack(freeLayout: true, width: 682, height: 40, marginTop: 12) {
+                  Image("assets/luna/0.png", x: 4, y: 0, width: 39, height: 39, fillMode: fit)
+                  Text("Luna", x: 50, y: 8, size: 16, weight: bold, color: #e7eaff)
+                }
+                if stepH1 > 0 {
+                  Stack(freeLayout: true, width: 682, height: stepH1) {
+                    Image("${stepIcon1}", x: 50, y: 1, width: 16, height: 16, fillMode: fit)
+                    Text("${stepNote1}", x: 74, y: 0, width: 580, size: 13, color: #acbbd1, wrap: word)
+                  }
+                }
+                if turnReply1 != "" {
+                  Text("${turnReply1}", rich: true, linkColor: #88c5ff, marginLeft: 50, width: 616, size: 15, color: #f4f6fc, wrap: word)
+                  Stack(freeLayout: true, width: 682, height: 28, marginTop: 6) {
+                    if turnName1 != "" {
+                      Image("${turnIcon1}", x: 136, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("${turnName1}", x: 159, width: 364, wrap: ellipsis, y: 6, size: 12, color: #aabbd5)
+                    }
+                    if codeCopy1 == 1 {
+                      Button("Copiar código", variant: "glass", x: 531, y: 0, width: 134, height: 28, size: 12, radius: 14, onClick: { chatAction = 151 })
+                    }
+                    if chatBusy == 0 {
+                      Image("assets/ui/chat_copy.png", x: 47, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("Copiar", x: 68, y: 7, size: 11, color: #b5c2d8)
+                      Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: 0, width: 82, height: 28, radius: 10, onClick: { chatAction = 51 })
+                    }
+                  }
                 }
               }
               if chatCount > 2 {
-                Rectangle(x: 156, y: turnTop2 + 8, width: 514, height: turnQH2, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a)
-                Text("${turnQuestion2}", rich: true, linkColor: #88c5ff, x: 173, y: turnTop2 + 20, width: 480, size: 15, color: #f4f7ff, wrap: word)
-                Image("${turnIcon2}", x: 11, y: turnTop2 + turnQH2 + 36, width: 22, height: 22, fillMode: fit)
-                Text("${turnName2}", x: 44, width: 568, wrap: ellipsis, y: turnTop2 + turnQH2 + 37, size: 14, weight: bold, color: #d1dfff)
-                Text("${turnReply2}", rich: true, linkColor: #88c5ff, x: 44, y: turnTop2 + turnQH2 + 67, width: 616, size: 15, color: #f4f6fc, wrap: word)
-                if chatBusy == 0 {
-                  Image("assets/ui/chat_copy.png", x: 47, y: turnTop2 + turnQH2 + turnAH2 + 53, width: 15, height: 15, fillMode: fit)
-                  Text("Copiar", x: 68, y: turnTop2 + turnQH2 + turnAH2 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop2 + turnQH2 + turnAH2 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 52 })
+                if turnQuestion2 != "" {
+                  Stack(marginLeft: 156, marginTop: 8, width: 514, paddingLeft: 17, paddingRight: 17, paddingTop: 12, paddingBottom: 12, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a) {
+                    Text("${turnQuestion2}", rich: true, linkColor: #88c5ff, width: 480, size: 15, color: #f4f7ff, wrap: word)
+                  }
+                }
+                Stack(freeLayout: true, width: 682, height: 40, marginTop: 12) {
+                  Image("assets/luna/0.png", x: 4, y: 0, width: 39, height: 39, fillMode: fit)
+                  Text("Luna", x: 50, y: 8, size: 16, weight: bold, color: #e7eaff)
+                }
+                if stepH2 > 0 {
+                  Stack(freeLayout: true, width: 682, height: stepH2) {
+                    Image("${stepIcon2}", x: 50, y: 1, width: 16, height: 16, fillMode: fit)
+                    Text("${stepNote2}", x: 74, y: 0, width: 580, size: 13, color: #acbbd1, wrap: word)
+                  }
+                }
+                if turnReply2 != "" {
+                  Text("${turnReply2}", rich: true, linkColor: #88c5ff, marginLeft: 50, width: 616, size: 15, color: #f4f6fc, wrap: word)
+                  Stack(freeLayout: true, width: 682, height: 28, marginTop: 6) {
+                    if turnName2 != "" {
+                      Image("${turnIcon2}", x: 136, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("${turnName2}", x: 159, width: 364, wrap: ellipsis, y: 6, size: 12, color: #aabbd5)
+                    }
+                    if codeCopy2 == 1 {
+                      Button("Copiar código", variant: "glass", x: 531, y: 0, width: 134, height: 28, size: 12, radius: 14, onClick: { chatAction = 152 })
+                    }
+                    if chatBusy == 0 {
+                      Image("assets/ui/chat_copy.png", x: 47, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("Copiar", x: 68, y: 7, size: 11, color: #b5c2d8)
+                      Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: 0, width: 82, height: 28, radius: 10, onClick: { chatAction = 52 })
+                    }
+                  }
                 }
               }
               if chatCount > 3 {
-                Rectangle(x: 156, y: turnTop3 + 8, width: 514, height: turnQH3, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a)
-                Text("${turnQuestion3}", rich: true, linkColor: #88c5ff, x: 173, y: turnTop3 + 20, width: 480, size: 15, color: #f4f7ff, wrap: word)
-                Image("${turnIcon3}", x: 11, y: turnTop3 + turnQH3 + 36, width: 22, height: 22, fillMode: fit)
-                Text("${turnName3}", x: 44, width: 568, wrap: ellipsis, y: turnTop3 + turnQH3 + 37, size: 14, weight: bold, color: #d1dfff)
-                Text("${turnReply3}", rich: true, linkColor: #88c5ff, x: 44, y: turnTop3 + turnQH3 + 67, width: 616, size: 15, color: #f4f6fc, wrap: word)
-                if chatBusy == 0 {
-                  Image("assets/ui/chat_copy.png", x: 47, y: turnTop3 + turnQH3 + turnAH3 + 53, width: 15, height: 15, fillMode: fit)
-                  Text("Copiar", x: 68, y: turnTop3 + turnQH3 + turnAH3 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop3 + turnQH3 + turnAH3 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 53 })
+                if turnQuestion3 != "" {
+                  Stack(marginLeft: 156, marginTop: 8, width: 514, paddingLeft: 17, paddingRight: 17, paddingTop: 12, paddingBottom: 12, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a) {
+                    Text("${turnQuestion3}", rich: true, linkColor: #88c5ff, width: 480, size: 15, color: #f4f7ff, wrap: word)
+                  }
+                }
+                Stack(freeLayout: true, width: 682, height: 40, marginTop: 12) {
+                  Image("assets/luna/0.png", x: 4, y: 0, width: 39, height: 39, fillMode: fit)
+                  Text("Luna", x: 50, y: 8, size: 16, weight: bold, color: #e7eaff)
+                }
+                if stepH3 > 0 {
+                  Stack(freeLayout: true, width: 682, height: stepH3) {
+                    Image("${stepIcon3}", x: 50, y: 1, width: 16, height: 16, fillMode: fit)
+                    Text("${stepNote3}", x: 74, y: 0, width: 580, size: 13, color: #acbbd1, wrap: word)
+                  }
+                }
+                if turnReply3 != "" {
+                  Text("${turnReply3}", rich: true, linkColor: #88c5ff, marginLeft: 50, width: 616, size: 15, color: #f4f6fc, wrap: word)
+                  Stack(freeLayout: true, width: 682, height: 28, marginTop: 6) {
+                    if turnName3 != "" {
+                      Image("${turnIcon3}", x: 136, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("${turnName3}", x: 159, width: 364, wrap: ellipsis, y: 6, size: 12, color: #aabbd5)
+                    }
+                    if codeCopy3 == 1 {
+                      Button("Copiar código", variant: "glass", x: 531, y: 0, width: 134, height: 28, size: 12, radius: 14, onClick: { chatAction = 153 })
+                    }
+                    if chatBusy == 0 {
+                      Image("assets/ui/chat_copy.png", x: 47, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("Copiar", x: 68, y: 7, size: 11, color: #b5c2d8)
+                      Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: 0, width: 82, height: 28, radius: 10, onClick: { chatAction = 53 })
+                    }
+                  }
                 }
               }
               if chatCount > 4 {
-                Rectangle(x: 156, y: turnTop4 + 8, width: 514, height: turnQH4, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a)
-                Text("${turnQuestion4}", rich: true, linkColor: #88c5ff, x: 173, y: turnTop4 + 20, width: 480, size: 15, color: #f4f7ff, wrap: word)
-                Image("${turnIcon4}", x: 11, y: turnTop4 + turnQH4 + 36, width: 22, height: 22, fillMode: fit)
-                Text("${turnName4}", x: 44, width: 568, wrap: ellipsis, y: turnTop4 + turnQH4 + 37, size: 14, weight: bold, color: #d1dfff)
-                Text("${turnReply4}", rich: true, linkColor: #88c5ff, x: 44, y: turnTop4 + turnQH4 + 67, width: 616, size: 15, color: #f4f6fc, wrap: word)
-                if chatBusy == 0 {
-                  Image("assets/ui/chat_copy.png", x: 47, y: turnTop4 + turnQH4 + turnAH4 + 53, width: 15, height: 15, fillMode: fit)
-                  Text("Copiar", x: 68, y: turnTop4 + turnQH4 + turnAH4 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop4 + turnQH4 + turnAH4 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 54 })
+                if turnQuestion4 != "" {
+                  Stack(marginLeft: 156, marginTop: 8, width: 514, paddingLeft: 17, paddingRight: 17, paddingTop: 12, paddingBottom: 12, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a) {
+                    Text("${turnQuestion4}", rich: true, linkColor: #88c5ff, width: 480, size: 15, color: #f4f7ff, wrap: word)
+                  }
+                }
+                Stack(freeLayout: true, width: 682, height: 40, marginTop: 12) {
+                  Image("assets/luna/0.png", x: 4, y: 0, width: 39, height: 39, fillMode: fit)
+                  Text("Luna", x: 50, y: 8, size: 16, weight: bold, color: #e7eaff)
+                }
+                if stepH4 > 0 {
+                  Stack(freeLayout: true, width: 682, height: stepH4) {
+                    Image("${stepIcon4}", x: 50, y: 1, width: 16, height: 16, fillMode: fit)
+                    Text("${stepNote4}", x: 74, y: 0, width: 580, size: 13, color: #acbbd1, wrap: word)
+                  }
+                }
+                if turnReply4 != "" {
+                  Text("${turnReply4}", rich: true, linkColor: #88c5ff, marginLeft: 50, width: 616, size: 15, color: #f4f6fc, wrap: word)
+                  Stack(freeLayout: true, width: 682, height: 28, marginTop: 6) {
+                    if turnName4 != "" {
+                      Image("${turnIcon4}", x: 136, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("${turnName4}", x: 159, width: 364, wrap: ellipsis, y: 6, size: 12, color: #aabbd5)
+                    }
+                    if codeCopy4 == 1 {
+                      Button("Copiar código", variant: "glass", x: 531, y: 0, width: 134, height: 28, size: 12, radius: 14, onClick: { chatAction = 154 })
+                    }
+                    if chatBusy == 0 {
+                      Image("assets/ui/chat_copy.png", x: 47, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("Copiar", x: 68, y: 7, size: 11, color: #b5c2d8)
+                      Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: 0, width: 82, height: 28, radius: 10, onClick: { chatAction = 54 })
+                    }
+                  }
                 }
               }
               if chatCount > 5 {
-                Rectangle(x: 156, y: turnTop5 + 8, width: 514, height: turnQH5, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a)
-                Text("${turnQuestion5}", rich: true, linkColor: #88c5ff, x: 173, y: turnTop5 + 20, width: 480, size: 15, color: #f4f7ff, wrap: word)
-                Image("${turnIcon5}", x: 11, y: turnTop5 + turnQH5 + 36, width: 22, height: 22, fillMode: fit)
-                Text("${turnName5}", x: 44, width: 568, wrap: ellipsis, y: turnTop5 + turnQH5 + 37, size: 14, weight: bold, color: #d1dfff)
-                Text("${turnReply5}", rich: true, linkColor: #88c5ff, x: 44, y: turnTop5 + turnQH5 + 67, width: 616, size: 15, color: #f4f6fc, wrap: word)
-                if chatBusy == 0 {
-                  Image("assets/ui/chat_copy.png", x: 47, y: turnTop5 + turnQH5 + turnAH5 + 53, width: 15, height: 15, fillMode: fit)
-                  Text("Copiar", x: 68, y: turnTop5 + turnQH5 + turnAH5 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop5 + turnQH5 + turnAH5 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 55 })
+                if turnQuestion5 != "" {
+                  Stack(marginLeft: 156, marginTop: 8, width: 514, paddingLeft: 17, paddingRight: 17, paddingTop: 12, paddingBottom: 12, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a) {
+                    Text("${turnQuestion5}", rich: true, linkColor: #88c5ff, width: 480, size: 15, color: #f4f7ff, wrap: word)
+                  }
+                }
+                Stack(freeLayout: true, width: 682, height: 40, marginTop: 12) {
+                  Image("assets/luna/0.png", x: 4, y: 0, width: 39, height: 39, fillMode: fit)
+                  Text("Luna", x: 50, y: 8, size: 16, weight: bold, color: #e7eaff)
+                }
+                if stepH5 > 0 {
+                  Stack(freeLayout: true, width: 682, height: stepH5) {
+                    Image("${stepIcon5}", x: 50, y: 1, width: 16, height: 16, fillMode: fit)
+                    Text("${stepNote5}", x: 74, y: 0, width: 580, size: 13, color: #acbbd1, wrap: word)
+                  }
+                }
+                if turnReply5 != "" {
+                  Text("${turnReply5}", rich: true, linkColor: #88c5ff, marginLeft: 50, width: 616, size: 15, color: #f4f6fc, wrap: word)
+                  Stack(freeLayout: true, width: 682, height: 28, marginTop: 6) {
+                    if turnName5 != "" {
+                      Image("${turnIcon5}", x: 136, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("${turnName5}", x: 159, width: 364, wrap: ellipsis, y: 6, size: 12, color: #aabbd5)
+                    }
+                    if codeCopy5 == 1 {
+                      Button("Copiar código", variant: "glass", x: 531, y: 0, width: 134, height: 28, size: 12, radius: 14, onClick: { chatAction = 155 })
+                    }
+                    if chatBusy == 0 {
+                      Image("assets/ui/chat_copy.png", x: 47, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("Copiar", x: 68, y: 7, size: 11, color: #b5c2d8)
+                      Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: 0, width: 82, height: 28, radius: 10, onClick: { chatAction = 55 })
+                    }
+                  }
                 }
               }
               if chatCount > 6 {
-                Rectangle(x: 156, y: turnTop6 + 8, width: 514, height: turnQH6, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a)
-                Text("${turnQuestion6}", rich: true, linkColor: #88c5ff, x: 173, y: turnTop6 + 20, width: 480, size: 15, color: #f4f7ff, wrap: word)
-                Image("${turnIcon6}", x: 11, y: turnTop6 + turnQH6 + 36, width: 22, height: 22, fillMode: fit)
-                Text("${turnName6}", x: 44, width: 568, wrap: ellipsis, y: turnTop6 + turnQH6 + 37, size: 14, weight: bold, color: #d1dfff)
-                Text("${turnReply6}", rich: true, linkColor: #88c5ff, x: 44, y: turnTop6 + turnQH6 + 67, width: 616, size: 15, color: #f4f6fc, wrap: word)
-                if chatBusy == 0 {
-                  Image("assets/ui/chat_copy.png", x: 47, y: turnTop6 + turnQH6 + turnAH6 + 53, width: 15, height: 15, fillMode: fit)
-                  Text("Copiar", x: 68, y: turnTop6 + turnQH6 + turnAH6 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop6 + turnQH6 + turnAH6 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 56 })
+                if turnQuestion6 != "" {
+                  Stack(marginLeft: 156, marginTop: 8, width: 514, paddingLeft: 17, paddingRight: 17, paddingTop: 12, paddingBottom: 12, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a) {
+                    Text("${turnQuestion6}", rich: true, linkColor: #88c5ff, width: 480, size: 15, color: #f4f7ff, wrap: word)
+                  }
+                }
+                Stack(freeLayout: true, width: 682, height: 40, marginTop: 12) {
+                  Image("assets/luna/0.png", x: 4, y: 0, width: 39, height: 39, fillMode: fit)
+                  Text("Luna", x: 50, y: 8, size: 16, weight: bold, color: #e7eaff)
+                }
+                if stepH6 > 0 {
+                  Stack(freeLayout: true, width: 682, height: stepH6) {
+                    Image("${stepIcon6}", x: 50, y: 1, width: 16, height: 16, fillMode: fit)
+                    Text("${stepNote6}", x: 74, y: 0, width: 580, size: 13, color: #acbbd1, wrap: word)
+                  }
+                }
+                if turnReply6 != "" {
+                  Text("${turnReply6}", rich: true, linkColor: #88c5ff, marginLeft: 50, width: 616, size: 15, color: #f4f6fc, wrap: word)
+                  Stack(freeLayout: true, width: 682, height: 28, marginTop: 6) {
+                    if turnName6 != "" {
+                      Image("${turnIcon6}", x: 136, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("${turnName6}", x: 159, width: 364, wrap: ellipsis, y: 6, size: 12, color: #aabbd5)
+                    }
+                    if codeCopy6 == 1 {
+                      Button("Copiar código", variant: "glass", x: 531, y: 0, width: 134, height: 28, size: 12, radius: 14, onClick: { chatAction = 156 })
+                    }
+                    if chatBusy == 0 {
+                      Image("assets/ui/chat_copy.png", x: 47, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("Copiar", x: 68, y: 7, size: 11, color: #b5c2d8)
+                      Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: 0, width: 82, height: 28, radius: 10, onClick: { chatAction = 56 })
+                    }
+                  }
                 }
               }
               if chatCount > 7 {
-                Rectangle(x: 156, y: turnTop7 + 8, width: 514, height: turnQH7, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a)
-                Text("${turnQuestion7}", rich: true, linkColor: #88c5ff, x: 173, y: turnTop7 + 20, width: 480, size: 15, color: #f4f7ff, wrap: word)
-                Image("${turnIcon7}", x: 11, y: turnTop7 + turnQH7 + 36, width: 22, height: 22, fillMode: fit)
-                Text("${turnName7}", x: 44, width: 568, wrap: ellipsis, y: turnTop7 + turnQH7 + 37, size: 14, weight: bold, color: #d1dfff)
-                Text("${turnReply7}", rich: true, linkColor: #88c5ff, x: 44, y: turnTop7 + turnQH7 + 67, width: 616, size: 15, color: #f4f6fc, wrap: word)
-                if chatBusy == 0 {
-                  Image("assets/ui/chat_copy.png", x: 47, y: turnTop7 + turnQH7 + turnAH7 + 53, width: 15, height: 15, fillMode: fit)
-                  Text("Copiar", x: 68, y: turnTop7 + turnQH7 + turnAH7 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop7 + turnQH7 + turnAH7 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 57 })
+                if turnQuestion7 != "" {
+                  Stack(marginLeft: 156, marginTop: 8, width: 514, paddingLeft: 17, paddingRight: 17, paddingTop: 12, paddingBottom: 12, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a) {
+                    Text("${turnQuestion7}", rich: true, linkColor: #88c5ff, width: 480, size: 15, color: #f4f7ff, wrap: word)
+                  }
+                }
+                Stack(freeLayout: true, width: 682, height: 40, marginTop: 12) {
+                  Image("assets/luna/0.png", x: 4, y: 0, width: 39, height: 39, fillMode: fit)
+                  Text("Luna", x: 50, y: 8, size: 16, weight: bold, color: #e7eaff)
+                }
+                if stepH7 > 0 {
+                  Stack(freeLayout: true, width: 682, height: stepH7) {
+                    Image("${stepIcon7}", x: 50, y: 1, width: 16, height: 16, fillMode: fit)
+                    Text("${stepNote7}", x: 74, y: 0, width: 580, size: 13, color: #acbbd1, wrap: word)
+                  }
+                }
+                if turnReply7 != "" {
+                  Text("${turnReply7}", rich: true, linkColor: #88c5ff, marginLeft: 50, width: 616, size: 15, color: #f4f6fc, wrap: word)
+                  Stack(freeLayout: true, width: 682, height: 28, marginTop: 6) {
+                    if turnName7 != "" {
+                      Image("${turnIcon7}", x: 136, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("${turnName7}", x: 159, width: 364, wrap: ellipsis, y: 6, size: 12, color: #aabbd5)
+                    }
+                    if codeCopy7 == 1 {
+                      Button("Copiar código", variant: "glass", x: 531, y: 0, width: 134, height: 28, size: 12, radius: 14, onClick: { chatAction = 157 })
+                    }
+                    if chatBusy == 0 {
+                      Image("assets/ui/chat_copy.png", x: 47, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("Copiar", x: 68, y: 7, size: 11, color: #b5c2d8)
+                      Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: 0, width: 82, height: 28, radius: 10, onClick: { chatAction = 57 })
+                    }
+                  }
                 }
               }
               if chatCount > 8 {
-                Rectangle(x: 156, y: turnTop8 + 8, width: 514, height: turnQH8, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a)
-                Text("${turnQuestion8}", rich: true, linkColor: #88c5ff, x: 173, y: turnTop8 + 20, width: 480, size: 15, color: #f4f7ff, wrap: word)
-                Image("${turnIcon8}", x: 11, y: turnTop8 + turnQH8 + 36, width: 22, height: 22, fillMode: fit)
-                Text("${turnName8}", x: 44, width: 568, wrap: ellipsis, y: turnTop8 + turnQH8 + 37, size: 14, weight: bold, color: #d1dfff)
-                Text("${turnReply8}", rich: true, linkColor: #88c5ff, x: 44, y: turnTop8 + turnQH8 + 67, width: 616, size: 15, color: #f4f6fc, wrap: word)
-                if chatBusy == 0 {
-                  Image("assets/ui/chat_copy.png", x: 47, y: turnTop8 + turnQH8 + turnAH8 + 53, width: 15, height: 15, fillMode: fit)
-                  Text("Copiar", x: 68, y: turnTop8 + turnQH8 + turnAH8 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop8 + turnQH8 + turnAH8 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 58 })
+                if turnQuestion8 != "" {
+                  Stack(marginLeft: 156, marginTop: 8, width: 514, paddingLeft: 17, paddingRight: 17, paddingTop: 12, paddingBottom: 12, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a) {
+                    Text("${turnQuestion8}", rich: true, linkColor: #88c5ff, width: 480, size: 15, color: #f4f7ff, wrap: word)
+                  }
+                }
+                Stack(freeLayout: true, width: 682, height: 40, marginTop: 12) {
+                  Image("assets/luna/0.png", x: 4, y: 0, width: 39, height: 39, fillMode: fit)
+                  Text("Luna", x: 50, y: 8, size: 16, weight: bold, color: #e7eaff)
+                }
+                if stepH8 > 0 {
+                  Stack(freeLayout: true, width: 682, height: stepH8) {
+                    Image("${stepIcon8}", x: 50, y: 1, width: 16, height: 16, fillMode: fit)
+                    Text("${stepNote8}", x: 74, y: 0, width: 580, size: 13, color: #acbbd1, wrap: word)
+                  }
+                }
+                if turnReply8 != "" {
+                  Text("${turnReply8}", rich: true, linkColor: #88c5ff, marginLeft: 50, width: 616, size: 15, color: #f4f6fc, wrap: word)
+                  Stack(freeLayout: true, width: 682, height: 28, marginTop: 6) {
+                    if turnName8 != "" {
+                      Image("${turnIcon8}", x: 136, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("${turnName8}", x: 159, width: 364, wrap: ellipsis, y: 6, size: 12, color: #aabbd5)
+                    }
+                    if codeCopy8 == 1 {
+                      Button("Copiar código", variant: "glass", x: 531, y: 0, width: 134, height: 28, size: 12, radius: 14, onClick: { chatAction = 158 })
+                    }
+                    if chatBusy == 0 {
+                      Image("assets/ui/chat_copy.png", x: 47, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("Copiar", x: 68, y: 7, size: 11, color: #b5c2d8)
+                      Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: 0, width: 82, height: 28, radius: 10, onClick: { chatAction = 58 })
+                    }
+                  }
                 }
               }
               if chatCount > 9 {
-                Rectangle(x: 156, y: turnTop9 + 8, width: 514, height: turnQH9, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a)
-                Text("${turnQuestion9}", rich: true, linkColor: #88c5ff, x: 173, y: turnTop9 + 20, width: 480, size: 15, color: #f4f7ff, wrap: word)
-                Image("${turnIcon9}", x: 11, y: turnTop9 + turnQH9 + 36, width: 22, height: 22, fillMode: fit)
-                Text("${turnName9}", x: 44, width: 568, wrap: ellipsis, y: turnTop9 + turnQH9 + 37, size: 14, weight: bold, color: #d1dfff)
-                Text("${turnReply9}", rich: true, linkColor: #88c5ff, x: 44, y: turnTop9 + turnQH9 + 67, width: 616, size: 15, color: #f4f6fc, wrap: word)
-                if chatBusy == 0 {
-                  Image("assets/ui/chat_copy.png", x: 47, y: turnTop9 + turnQH9 + turnAH9 + 53, width: 15, height: 15, fillMode: fit)
-                  Text("Copiar", x: 68, y: turnTop9 + turnQH9 + turnAH9 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop9 + turnQH9 + turnAH9 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 59 })
+                if turnQuestion9 != "" {
+                  Stack(marginLeft: 156, marginTop: 8, width: 514, paddingLeft: 17, paddingRight: 17, paddingTop: 12, paddingBottom: 12, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a) {
+                    Text("${turnQuestion9}", rich: true, linkColor: #88c5ff, width: 480, size: 15, color: #f4f7ff, wrap: word)
+                  }
+                }
+                Stack(freeLayout: true, width: 682, height: 40, marginTop: 12) {
+                  Image("assets/luna/0.png", x: 4, y: 0, width: 39, height: 39, fillMode: fit)
+                  Text("Luna", x: 50, y: 8, size: 16, weight: bold, color: #e7eaff)
+                }
+                if stepH9 > 0 {
+                  Stack(freeLayout: true, width: 682, height: stepH9) {
+                    Image("${stepIcon9}", x: 50, y: 1, width: 16, height: 16, fillMode: fit)
+                    Text("${stepNote9}", x: 74, y: 0, width: 580, size: 13, color: #acbbd1, wrap: word)
+                  }
+                }
+                if turnReply9 != "" {
+                  Text("${turnReply9}", rich: true, linkColor: #88c5ff, marginLeft: 50, width: 616, size: 15, color: #f4f6fc, wrap: word)
+                  Stack(freeLayout: true, width: 682, height: 28, marginTop: 6) {
+                    if turnName9 != "" {
+                      Image("${turnIcon9}", x: 136, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("${turnName9}", x: 159, width: 364, wrap: ellipsis, y: 6, size: 12, color: #aabbd5)
+                    }
+                    if codeCopy9 == 1 {
+                      Button("Copiar código", variant: "glass", x: 531, y: 0, width: 134, height: 28, size: 12, radius: 14, onClick: { chatAction = 159 })
+                    }
+                    if chatBusy == 0 {
+                      Image("assets/ui/chat_copy.png", x: 47, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("Copiar", x: 68, y: 7, size: 11, color: #b5c2d8)
+                      Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: 0, width: 82, height: 28, radius: 10, onClick: { chatAction = 59 })
+                    }
+                  }
                 }
               }
               if chatCount > 10 {
-                Rectangle(x: 156, y: turnTop10 + 8, width: 514, height: turnQH10, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a)
-                Text("${turnQuestion10}", rich: true, linkColor: #88c5ff, x: 173, y: turnTop10 + 20, width: 480, size: 15, color: #f4f7ff, wrap: word)
-                Image("${turnIcon10}", x: 11, y: turnTop10 + turnQH10 + 36, width: 22, height: 22, fillMode: fit)
-                Text("${turnName10}", x: 44, width: 568, wrap: ellipsis, y: turnTop10 + turnQH10 + 37, size: 14, weight: bold, color: #d1dfff)
-                Text("${turnReply10}", rich: true, linkColor: #88c5ff, x: 44, y: turnTop10 + turnQH10 + 67, width: 616, size: 15, color: #f4f6fc, wrap: word)
-                if chatBusy == 0 {
-                  Image("assets/ui/chat_copy.png", x: 47, y: turnTop10 + turnQH10 + turnAH10 + 53, width: 15, height: 15, fillMode: fit)
-                  Text("Copiar", x: 68, y: turnTop10 + turnQH10 + turnAH10 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop10 + turnQH10 + turnAH10 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 60 })
+                if turnQuestion10 != "" {
+                  Stack(marginLeft: 156, marginTop: 8, width: 514, paddingLeft: 17, paddingRight: 17, paddingTop: 12, paddingBottom: 12, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a) {
+                    Text("${turnQuestion10}", rich: true, linkColor: #88c5ff, width: 480, size: 15, color: #f4f7ff, wrap: word)
+                  }
+                }
+                Stack(freeLayout: true, width: 682, height: 40, marginTop: 12) {
+                  Image("assets/luna/0.png", x: 4, y: 0, width: 39, height: 39, fillMode: fit)
+                  Text("Luna", x: 50, y: 8, size: 16, weight: bold, color: #e7eaff)
+                }
+                if stepH10 > 0 {
+                  Stack(freeLayout: true, width: 682, height: stepH10) {
+                    Image("${stepIcon10}", x: 50, y: 1, width: 16, height: 16, fillMode: fit)
+                    Text("${stepNote10}", x: 74, y: 0, width: 580, size: 13, color: #acbbd1, wrap: word)
+                  }
+                }
+                if turnReply10 != "" {
+                  Text("${turnReply10}", rich: true, linkColor: #88c5ff, marginLeft: 50, width: 616, size: 15, color: #f4f6fc, wrap: word)
+                  Stack(freeLayout: true, width: 682, height: 28, marginTop: 6) {
+                    if turnName10 != "" {
+                      Image("${turnIcon10}", x: 136, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("${turnName10}", x: 159, width: 364, wrap: ellipsis, y: 6, size: 12, color: #aabbd5)
+                    }
+                    if codeCopy10 == 1 {
+                      Button("Copiar código", variant: "glass", x: 531, y: 0, width: 134, height: 28, size: 12, radius: 14, onClick: { chatAction = 160 })
+                    }
+                    if chatBusy == 0 {
+                      Image("assets/ui/chat_copy.png", x: 47, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("Copiar", x: 68, y: 7, size: 11, color: #b5c2d8)
+                      Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: 0, width: 82, height: 28, radius: 10, onClick: { chatAction = 60 })
+                    }
+                  }
                 }
               }
               if chatCount > 11 {
-                Rectangle(x: 156, y: turnTop11 + 8, width: 514, height: turnQH11, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a)
-                Text("${turnQuestion11}", rich: true, linkColor: #88c5ff, x: 173, y: turnTop11 + 20, width: 480, size: 15, color: #f4f7ff, wrap: word)
-                Image("${turnIcon11}", x: 11, y: turnTop11 + turnQH11 + 36, width: 22, height: 22, fillMode: fit)
-                Text("${turnName11}", x: 44, width: 568, wrap: ellipsis, y: turnTop11 + turnQH11 + 37, size: 14, weight: bold, color: #d1dfff)
-                Text("${turnReply11}", rich: true, linkColor: #88c5ff, x: 44, y: turnTop11 + turnQH11 + 67, width: 616, size: 15, color: #f4f6fc, wrap: word)
-                if chatBusy == 0 {
-                  Image("assets/ui/chat_copy.png", x: 47, y: turnTop11 + turnQH11 + turnAH11 + 53, width: 15, height: 15, fillMode: fit)
-                  Text("Copiar", x: 68, y: turnTop11 + turnQH11 + turnAH11 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop11 + turnQH11 + turnAH11 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 61 })
+                if turnQuestion11 != "" {
+                  Stack(marginLeft: 156, marginTop: 8, width: 514, paddingLeft: 17, paddingRight: 17, paddingTop: 12, paddingBottom: 12, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a) {
+                    Text("${turnQuestion11}", rich: true, linkColor: #88c5ff, width: 480, size: 15, color: #f4f7ff, wrap: word)
+                  }
+                }
+                Stack(freeLayout: true, width: 682, height: 40, marginTop: 12) {
+                  Image("assets/luna/0.png", x: 4, y: 0, width: 39, height: 39, fillMode: fit)
+                  Text("Luna", x: 50, y: 8, size: 16, weight: bold, color: #e7eaff)
+                }
+                if stepH11 > 0 {
+                  Stack(freeLayout: true, width: 682, height: stepH11) {
+                    Image("${stepIcon11}", x: 50, y: 1, width: 16, height: 16, fillMode: fit)
+                    Text("${stepNote11}", x: 74, y: 0, width: 580, size: 13, color: #acbbd1, wrap: word)
+                  }
+                }
+                if turnReply11 != "" {
+                  Text("${turnReply11}", rich: true, linkColor: #88c5ff, marginLeft: 50, width: 616, size: 15, color: #f4f6fc, wrap: word)
+                  Stack(freeLayout: true, width: 682, height: 28, marginTop: 6) {
+                    if turnName11 != "" {
+                      Image("${turnIcon11}", x: 136, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("${turnName11}", x: 159, width: 364, wrap: ellipsis, y: 6, size: 12, color: #aabbd5)
+                    }
+                    if codeCopy11 == 1 {
+                      Button("Copiar código", variant: "glass", x: 531, y: 0, width: 134, height: 28, size: 12, radius: 14, onClick: { chatAction = 161 })
+                    }
+                    if chatBusy == 0 {
+                      Image("assets/ui/chat_copy.png", x: 47, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("Copiar", x: 68, y: 7, size: 11, color: #b5c2d8)
+                      Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: 0, width: 82, height: 28, radius: 10, onClick: { chatAction = 61 })
+                    }
+                  }
                 }
               }
               if chatCount > 12 {
-                Rectangle(x: 156, y: turnTop12 + 8, width: 514, height: turnQH12, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a)
-                Text("${turnQuestion12}", rich: true, linkColor: #88c5ff, x: 173, y: turnTop12 + 20, width: 480, size: 15, color: #f4f7ff, wrap: word)
-                Image("${turnIcon12}", x: 11, y: turnTop12 + turnQH12 + 36, width: 22, height: 22, fillMode: fit)
-                Text("${turnName12}", x: 44, width: 568, wrap: ellipsis, y: turnTop12 + turnQH12 + 37, size: 14, weight: bold, color: #d1dfff)
-                Text("${turnReply12}", rich: true, linkColor: #88c5ff, x: 44, y: turnTop12 + turnQH12 + 67, width: 616, size: 15, color: #f4f6fc, wrap: word)
-                if chatBusy == 0 {
-                  Image("assets/ui/chat_copy.png", x: 47, y: turnTop12 + turnQH12 + turnAH12 + 53, width: 15, height: 15, fillMode: fit)
-                  Text("Copiar", x: 68, y: turnTop12 + turnQH12 + turnAH12 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop12 + turnQH12 + turnAH12 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 62 })
+                if turnQuestion12 != "" {
+                  Stack(marginLeft: 156, marginTop: 8, width: 514, paddingLeft: 17, paddingRight: 17, paddingTop: 12, paddingBottom: 12, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a) {
+                    Text("${turnQuestion12}", rich: true, linkColor: #88c5ff, width: 480, size: 15, color: #f4f7ff, wrap: word)
+                  }
+                }
+                Stack(freeLayout: true, width: 682, height: 40, marginTop: 12) {
+                  Image("assets/luna/0.png", x: 4, y: 0, width: 39, height: 39, fillMode: fit)
+                  Text("Luna", x: 50, y: 8, size: 16, weight: bold, color: #e7eaff)
+                }
+                if stepH12 > 0 {
+                  Stack(freeLayout: true, width: 682, height: stepH12) {
+                    Image("${stepIcon12}", x: 50, y: 1, width: 16, height: 16, fillMode: fit)
+                    Text("${stepNote12}", x: 74, y: 0, width: 580, size: 13, color: #acbbd1, wrap: word)
+                  }
+                }
+                if turnReply12 != "" {
+                  Text("${turnReply12}", rich: true, linkColor: #88c5ff, marginLeft: 50, width: 616, size: 15, color: #f4f6fc, wrap: word)
+                  Stack(freeLayout: true, width: 682, height: 28, marginTop: 6) {
+                    if turnName12 != "" {
+                      Image("${turnIcon12}", x: 136, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("${turnName12}", x: 159, width: 364, wrap: ellipsis, y: 6, size: 12, color: #aabbd5)
+                    }
+                    if codeCopy12 == 1 {
+                      Button("Copiar código", variant: "glass", x: 531, y: 0, width: 134, height: 28, size: 12, radius: 14, onClick: { chatAction = 162 })
+                    }
+                    if chatBusy == 0 {
+                      Image("assets/ui/chat_copy.png", x: 47, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("Copiar", x: 68, y: 7, size: 11, color: #b5c2d8)
+                      Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: 0, width: 82, height: 28, radius: 10, onClick: { chatAction = 62 })
+                    }
+                  }
                 }
               }
               if chatCount > 13 {
-                Rectangle(x: 156, y: turnTop13 + 8, width: 514, height: turnQH13, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a)
-                Text("${turnQuestion13}", rich: true, linkColor: #88c5ff, x: 173, y: turnTop13 + 20, width: 480, size: 15, color: #f4f7ff, wrap: word)
-                Image("${turnIcon13}", x: 11, y: turnTop13 + turnQH13 + 36, width: 22, height: 22, fillMode: fit)
-                Text("${turnName13}", x: 44, width: 568, wrap: ellipsis, y: turnTop13 + turnQH13 + 37, size: 14, weight: bold, color: #d1dfff)
-                Text("${turnReply13}", rich: true, linkColor: #88c5ff, x: 44, y: turnTop13 + turnQH13 + 67, width: 616, size: 15, color: #f4f6fc, wrap: word)
-                if chatBusy == 0 {
-                  Image("assets/ui/chat_copy.png", x: 47, y: turnTop13 + turnQH13 + turnAH13 + 53, width: 15, height: 15, fillMode: fit)
-                  Text("Copiar", x: 68, y: turnTop13 + turnQH13 + turnAH13 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop13 + turnQH13 + turnAH13 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 63 })
+                if turnQuestion13 != "" {
+                  Stack(marginLeft: 156, marginTop: 8, width: 514, paddingLeft: 17, paddingRight: 17, paddingTop: 12, paddingBottom: 12, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a) {
+                    Text("${turnQuestion13}", rich: true, linkColor: #88c5ff, width: 480, size: 15, color: #f4f7ff, wrap: word)
+                  }
+                }
+                Stack(freeLayout: true, width: 682, height: 40, marginTop: 12) {
+                  Image("assets/luna/0.png", x: 4, y: 0, width: 39, height: 39, fillMode: fit)
+                  Text("Luna", x: 50, y: 8, size: 16, weight: bold, color: #e7eaff)
+                }
+                if stepH13 > 0 {
+                  Stack(freeLayout: true, width: 682, height: stepH13) {
+                    Image("${stepIcon13}", x: 50, y: 1, width: 16, height: 16, fillMode: fit)
+                    Text("${stepNote13}", x: 74, y: 0, width: 580, size: 13, color: #acbbd1, wrap: word)
+                  }
+                }
+                if turnReply13 != "" {
+                  Text("${turnReply13}", rich: true, linkColor: #88c5ff, marginLeft: 50, width: 616, size: 15, color: #f4f6fc, wrap: word)
+                  Stack(freeLayout: true, width: 682, height: 28, marginTop: 6) {
+                    if turnName13 != "" {
+                      Image("${turnIcon13}", x: 136, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("${turnName13}", x: 159, width: 364, wrap: ellipsis, y: 6, size: 12, color: #aabbd5)
+                    }
+                    if codeCopy13 == 1 {
+                      Button("Copiar código", variant: "glass", x: 531, y: 0, width: 134, height: 28, size: 12, radius: 14, onClick: { chatAction = 163 })
+                    }
+                    if chatBusy == 0 {
+                      Image("assets/ui/chat_copy.png", x: 47, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("Copiar", x: 68, y: 7, size: 11, color: #b5c2d8)
+                      Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: 0, width: 82, height: 28, radius: 10, onClick: { chatAction = 63 })
+                    }
+                  }
                 }
               }
               if chatCount > 14 {
-                Rectangle(x: 156, y: turnTop14 + 8, width: 514, height: turnQH14, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a)
-                Text("${turnQuestion14}", rich: true, linkColor: #88c5ff, x: 173, y: turnTop14 + 20, width: 480, size: 15, color: #f4f7ff, wrap: word)
-                Image("${turnIcon14}", x: 11, y: turnTop14 + turnQH14 + 36, width: 22, height: 22, fillMode: fit)
-                Text("${turnName14}", x: 44, width: 568, wrap: ellipsis, y: turnTop14 + turnQH14 + 37, size: 14, weight: bold, color: #d1dfff)
-                Text("${turnReply14}", rich: true, linkColor: #88c5ff, x: 44, y: turnTop14 + turnQH14 + 67, width: 616, size: 15, color: #f4f6fc, wrap: word)
-                if chatBusy == 0 {
-                  Image("assets/ui/chat_copy.png", x: 47, y: turnTop14 + turnQH14 + turnAH14 + 53, width: 15, height: 15, fillMode: fit)
-                  Text("Copiar", x: 68, y: turnTop14 + turnQH14 + turnAH14 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop14 + turnQH14 + turnAH14 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 64 })
+                if turnQuestion14 != "" {
+                  Stack(marginLeft: 156, marginTop: 8, width: 514, paddingLeft: 17, paddingRight: 17, paddingTop: 12, paddingBottom: 12, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a) {
+                    Text("${turnQuestion14}", rich: true, linkColor: #88c5ff, width: 480, size: 15, color: #f4f7ff, wrap: word)
+                  }
+                }
+                Stack(freeLayout: true, width: 682, height: 40, marginTop: 12) {
+                  Image("assets/luna/0.png", x: 4, y: 0, width: 39, height: 39, fillMode: fit)
+                  Text("Luna", x: 50, y: 8, size: 16, weight: bold, color: #e7eaff)
+                }
+                if stepH14 > 0 {
+                  Stack(freeLayout: true, width: 682, height: stepH14) {
+                    Image("${stepIcon14}", x: 50, y: 1, width: 16, height: 16, fillMode: fit)
+                    Text("${stepNote14}", x: 74, y: 0, width: 580, size: 13, color: #acbbd1, wrap: word)
+                  }
+                }
+                if turnReply14 != "" {
+                  Text("${turnReply14}", rich: true, linkColor: #88c5ff, marginLeft: 50, width: 616, size: 15, color: #f4f6fc, wrap: word)
+                  Stack(freeLayout: true, width: 682, height: 28, marginTop: 6) {
+                    if turnName14 != "" {
+                      Image("${turnIcon14}", x: 136, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("${turnName14}", x: 159, width: 364, wrap: ellipsis, y: 6, size: 12, color: #aabbd5)
+                    }
+                    if codeCopy14 == 1 {
+                      Button("Copiar código", variant: "glass", x: 531, y: 0, width: 134, height: 28, size: 12, radius: 14, onClick: { chatAction = 164 })
+                    }
+                    if chatBusy == 0 {
+                      Image("assets/ui/chat_copy.png", x: 47, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("Copiar", x: 68, y: 7, size: 11, color: #b5c2d8)
+                      Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: 0, width: 82, height: 28, radius: 10, onClick: { chatAction = 64 })
+                    }
+                  }
                 }
               }
               if chatCount > 15 {
-                Rectangle(x: 156, y: turnTop15 + 8, width: 514, height: turnQH15, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a)
-                Text("${turnQuestion15}", rich: true, linkColor: #88c5ff, x: 173, y: turnTop15 + 20, width: 480, size: 15, color: #f4f7ff, wrap: word)
-                Image("${turnIcon15}", x: 11, y: turnTop15 + turnQH15 + 36, width: 22, height: 22, fillMode: fit)
-                Text("${turnName15}", x: 44, width: 568, wrap: ellipsis, y: turnTop15 + turnQH15 + 37, size: 14, weight: bold, color: #d1dfff)
-                Text("${turnReply15}", rich: true, linkColor: #88c5ff, x: 44, y: turnTop15 + turnQH15 + 67, width: 616, size: 15, color: #f4f6fc, wrap: word)
-                if chatBusy == 0 {
-                  Image("assets/ui/chat_copy.png", x: 47, y: turnTop15 + turnQH15 + turnAH15 + 53, width: 15, height: 15, fillMode: fit)
-                  Text("Copiar", x: 68, y: turnTop15 + turnQH15 + turnAH15 + 53, size: 11, color: #b5c2d8)
-                  Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: turnTop15 + turnQH15 + turnAH15 + 46, width: 82, height: 28, radius: 10, onClick: { chatAction = 65 })
+                if turnQuestion15 != "" {
+                  Stack(marginLeft: 156, marginTop: 8, width: 514, paddingLeft: 17, paddingRight: 17, paddingTop: 12, paddingBottom: 12, radius: 18, background: #779bff28, borderWidth: 1, borderColor: #a6beff1a) {
+                    Text("${turnQuestion15}", rich: true, linkColor: #88c5ff, width: 480, size: 15, color: #f4f7ff, wrap: word)
+                  }
+                }
+                Stack(freeLayout: true, width: 682, height: 40, marginTop: 12) {
+                  Image("assets/luna/0.png", x: 4, y: 0, width: 39, height: 39, fillMode: fit)
+                  Text("Luna", x: 50, y: 8, size: 16, weight: bold, color: #e7eaff)
+                }
+                if stepH15 > 0 {
+                  Stack(freeLayout: true, width: 682, height: stepH15) {
+                    Image("${stepIcon15}", x: 50, y: 1, width: 16, height: 16, fillMode: fit)
+                    Text("${stepNote15}", x: 74, y: 0, width: 580, size: 13, color: #acbbd1, wrap: word)
+                  }
+                }
+                if turnReply15 != "" {
+                  Text("${turnReply15}", rich: true, linkColor: #88c5ff, marginLeft: 50, width: 616, size: 15, color: #f4f6fc, wrap: word)
+                  Stack(freeLayout: true, width: 682, height: 28, marginTop: 6) {
+                    if turnName15 != "" {
+                      Image("${turnIcon15}", x: 136, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("${turnName15}", x: 159, width: 364, wrap: ellipsis, y: 6, size: 12, color: #aabbd5)
+                    }
+                    if codeCopy15 == 1 {
+                      Button("Copiar código", variant: "glass", x: 531, y: 0, width: 134, height: 28, size: 12, radius: 14, onClick: { chatAction = 165 })
+                    }
+                    if chatBusy == 0 {
+                      Image("assets/ui/chat_copy.png", x: 47, y: 7, width: 15, height: 15, fillMode: fit)
+                      Text("Copiar", x: 68, y: 7, size: 11, color: #b5c2d8)
+                      Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 115, transitionEase: 2, x: 38, y: 0, width: 82, height: 28, radius: 10, onClick: { chatAction = 65 })
+                    }
+                  }
+                }
+              }
+              if chatThinking != "" {
+                Stack(freeLayout: true, width: 682, height: 24, marginTop: 4) {
+                  if thinkingJev == 1 {
+                    Image("assets/providers/jev.png", x: 50, y: 1, width: 18, height: 18, fillMode: fit)
+                    Text("${chatThinking}", x: 76, y: 0, size: 15, weight: bold, color: #8f9ab2, shimmer: true, shimmerColor: #f6f9ff, animateIn: "fade", transition: 140)
+                  } else {
+                    Text("${chatThinking}", x: 50, y: 0, size: 15, weight: bold, color: #8f9ab2, shimmer: true, shimmerColor: #f6f9ff, animateIn: "fade", transition: 140)
+                  }
                 }
               }
               if chatSources > 0 && chatBusy == 0 {
-                Text("Fontes", x: 44, y: chatEnd + 7, size: 12, weight: bold, color: #c0ccdf)
-              }
-              if chatSources > 0 && chatBusy == 0 {
-                Stack(freeLayout: true, x: siteX0, y: chatEnd + 3, width: siteW0, height: 23) {
-                  Rectangle(x: 0, y: 0, width: siteW0, height: 23, radius: 11, background: #cad9ff10)
-                  if siteIcon0 == "" {
-                    Rectangle(x: 6, y: 4, width: 15, height: 15, radius: 7, background: #52627c)
-                    Text("${siteLetter0}", x: 6, y: 5, width: 15, size: 10, align: center, color: #ffffff, weight: bold)
-                  } else {
-                    Rectangle(x: 6, y: 4, width: 15, height: 15, radius: 7.5, background: #edf2ff)
-                    Image("${siteIcon0}", x: 6, y: 4, width: 15, height: 15, fillMode: fit)
+                Stack(freeLayout: true, width: 682, height: 32, marginTop: 6) {
+                  if chatSources > 0 && chatBusy == 0 {
+                    Text("Fontes", x: 44, y: 7, size: 12, weight: bold, color: #c0ccdf)
                   }
-                  Text("${siteName0}", x: 26, y: 4, width: siteW0 - 30, size: 12, color: #c5d0e1, wrap: ellipsis)
-                  Button("", variant: "row", hoverBackground: #cee1ff16, x: 0, y: 0, width: siteW0, height: 23, radius: 11, onClick: { chatAction = 80 })
+                  if chatSources > 0 && chatBusy == 0 {
+                    Stack(freeLayout: true, x: siteX0, y: 3, width: siteW0, height: 23) {
+                      Rectangle(x: 0, y: 0, width: siteW0, height: 23, radius: 11, background: #cad9ff10)
+                      if siteIcon0 == "" {
+                        Rectangle(x: 6, y: 4, width: 15, height: 15, radius: 7, background: #52627c)
+                        Text("${siteLetter0}", x: 6, y: 5, width: 15, size: 10, align: center, color: #ffffff, weight: bold)
+                      } else {
+                        Rectangle(x: 6, y: 4, width: 15, height: 15, radius: 7.5, background: #edf2ff)
+                        Image("${siteIcon0}", x: 6, y: 4, width: 15, height: 15, fillMode: fit)
+                      }
+                      Text("${siteName0}", x: 26, y: 4, width: siteW0 - 30, size: 12, color: #c5d0e1, wrap: ellipsis)
+                      Button("", variant: "row", hoverBackground: #cee1ff16, x: 0, y: 0, width: siteW0, height: 23, radius: 11, onClick: { chatAction = 80 })
+                    }
+                  }
+                  if chatSources > 1 && chatBusy == 0 {
+                    Stack(freeLayout: true, x: siteX1, y: 3, width: siteW1, height: 23) {
+                      Rectangle(x: 0, y: 0, width: siteW1, height: 23, radius: 11, background: #cad9ff10)
+                      if siteIcon1 == "" {
+                        Rectangle(x: 6, y: 4, width: 15, height: 15, radius: 7, background: #52627c)
+                        Text("${siteLetter1}", x: 6, y: 5, width: 15, size: 10, align: center, color: #ffffff, weight: bold)
+                      } else {
+                        Rectangle(x: 6, y: 4, width: 15, height: 15, radius: 7.5, background: #edf2ff)
+                        Image("${siteIcon1}", x: 6, y: 4, width: 15, height: 15, fillMode: fit)
+                      }
+                      Text("${siteName1}", x: 26, y: 4, width: siteW1 - 30, size: 12, color: #c5d0e1, wrap: ellipsis)
+                      Button("", variant: "row", hoverBackground: #cee1ff16, x: 0, y: 0, width: siteW1, height: 23, radius: 11, onClick: { chatAction = 81 })
+                    }
+                  }
+                  if chatSources > 2 && chatBusy == 0 {
+                    Stack(freeLayout: true, x: siteX2, y: 3, width: siteW2, height: 23) {
+                      Rectangle(x: 0, y: 0, width: siteW2, height: 23, radius: 11, background: #cad9ff10)
+                      if siteIcon2 == "" {
+                        Rectangle(x: 6, y: 4, width: 15, height: 15, radius: 7, background: #52627c)
+                        Text("${siteLetter2}", x: 6, y: 5, width: 15, size: 10, align: center, color: #ffffff, weight: bold)
+                      } else {
+                        Rectangle(x: 6, y: 4, width: 15, height: 15, radius: 7.5, background: #edf2ff)
+                        Image("${siteIcon2}", x: 6, y: 4, width: 15, height: 15, fillMode: fit)
+                      }
+                      Text("${siteName2}", x: 26, y: 4, width: siteW2 - 30, size: 12, color: #c5d0e1, wrap: ellipsis)
+                      Button("", variant: "row", hoverBackground: #cee1ff16, x: 0, y: 0, width: siteW2, height: 23, radius: 11, onClick: { chatAction = 82 })
+                    }
+                  }
                 }
               }
-              if chatSources > 1 && chatBusy == 0 {
-                Stack(freeLayout: true, x: siteX1, y: chatEnd + 3, width: siteW1, height: 23) {
-                  Rectangle(x: 0, y: 0, width: siteW1, height: 23, radius: 11, background: #cad9ff10)
-                  if siteIcon1 == "" {
-                    Rectangle(x: 6, y: 4, width: 15, height: 15, radius: 7, background: #52627c)
-                    Text("${siteLetter1}", x: 6, y: 5, width: 15, size: 10, align: center, color: #ffffff, weight: bold)
-                  } else {
-                    Rectangle(x: 6, y: 4, width: 15, height: 15, radius: 7.5, background: #edf2ff)
-                    Image("${siteIcon1}", x: 6, y: 4, width: 15, height: 15, fillMode: fit)
-                  }
-                  Text("${siteName1}", x: 26, y: 4, width: siteW1 - 30, size: 12, color: #c5d0e1, wrap: ellipsis)
-                  Button("", variant: "row", hoverBackground: #cee1ff16, x: 0, y: 0, width: siteW1, height: 23, radius: 11, onClick: { chatAction = 81 })
-                }
-              }
-              if chatSources > 2 && chatBusy == 0 {
-                Stack(freeLayout: true, x: siteX2, y: chatEnd + 3, width: siteW2, height: 23) {
-                  Rectangle(x: 0, y: 0, width: siteW2, height: 23, radius: 11, background: #cad9ff10)
-                  if siteIcon2 == "" {
-                    Rectangle(x: 6, y: 4, width: 15, height: 15, radius: 7, background: #52627c)
-                    Text("${siteLetter2}", x: 6, y: 5, width: 15, size: 10, align: center, color: #ffffff, weight: bold)
-                  } else {
-                    Rectangle(x: 6, y: 4, width: 15, height: 15, radius: 7.5, background: #edf2ff)
-                    Image("${siteIcon2}", x: 6, y: 4, width: 15, height: 15, fillMode: fit)
-                  }
-                  Text("${siteName2}", x: 26, y: 4, width: siteW2 - 30, size: 12, color: #c5d0e1, wrap: ellipsis)
-                  Button("", variant: "row", hoverBackground: #cee1ff16, x: 0, y: 0, width: siteW2, height: 23, radius: 11, onClick: { chatAction = 82 })
-                }
-              }
-
               if chatPlan == 1 && chatBusy == 0 {
-                Stack(freeLayout: true, x: 44, y: chatEnd + sourceH + 6, width: 454, height: 64) {
+                Stack(freeLayout: true, marginLeft: 44, marginTop: 6, marginBottom: 13, width: 454, height: 64) {
                   Rectangle(x: 0, y: 0, width: 454, height: 64, radius: 16, background: #a9c7ff10, borderColor: #cedeFF20, borderWidth: 1)
                   Rectangle(x: 12, y: 10, width: 44, height: 44, radius: 11, background: #ffffff10)
                   Text("${planMonth}", x: 12, y: 14, width: 44, align: center, weight: bold, size: 10, color: #ff9f96)
@@ -486,24 +861,25 @@
                   Button("", variant: "row", x: 0, y: 0, width: 454, height: 64, radius: 16, hoverBackground: #a9c7ff10, onClick: { chatAction = 74 })
                 }
               }
+              Rectangle(width: 1, height: 12, background: #00000000)
             }
           }
         }
-        Glass(x: Window.width / 2 - chatShift - 229, y: Window.height - 128, width: 698, height: 105, radius: 23, effect: "liquid-glass", glassStyle: "regular", tint: #252c40, tintOpacity: 0.54, blur: 8, refraction: 0.45, bevel: 10) {}
+        Glass(x: Window.width / 2 - chatShift - dockWidth / 2 - 229, y: Window.height - 128, width: 698, height: 105, radius: 23, effect: "liquid-glass", glassStyle: "regular", tint: #252c40, tintOpacity: 0.54, blur: 8, refraction: 0.45, bevel: 10) {}
         if deleteChat == 0 {
-          Button("", variant: "row", x: Window.width / 2 - chatShift - 212, y: Window.height - 118, width: 36, height: 36, radius: 18, hoverBackground: #ffffff1c, onClick: { chatPicker = 2 })
-          Image("assets/ui/chat_plus.png", x: Window.width / 2 - chatShift - 204, y: Window.height - 110, width: 20, height: 20, fillMode: fit)
-          TextField(value: chatDraft, onChange: { |v| chatDraft = v }, placeholder: "Digite / para comandos", filesSignal: "chatFiles", dragSignal: "chatDrag", onFiles: { chatAction = 90 }, x: Window.width / 2 - chatShift - 174, y: Window.height - 120, width: 625, height: 40, size: 15, radius: 15, background: #00000000, borderWidth: 0, onSubmit: { chatAction = 1 })
+          Button("", variant: "row", x: Window.width / 2 - chatShift - dockWidth / 2 - 212, y: Window.height - 118, width: 36, height: 36, radius: 18, hoverBackground: #ffffff1c, onClick: { chatPicker = 2 })
+          Image("assets/ui/chat_plus.png", x: Window.width / 2 - chatShift - dockWidth / 2 - 204, y: Window.height - 110, width: 20, height: 20, fillMode: fit)
+          TextField(value: chatDraft, onChange: { |v| chatDraft = v }, placeholder: "Digite / para comandos", filesSignal: "chatFiles", dragSignal: "chatDrag", onFiles: { chatAction = 90 }, x: Window.width / 2 - chatShift - dockWidth / 2 - 174, y: Window.height - 120, width: 625, height: 40, size: 15, radius: 15, background: #00000000, borderWidth: 0, onSubmit: { chatAction = 1 })
         }
         // The provider and the model for this conversation are separate choices.
-        Stack(freeLayout: true, x: Window.width / 2 - chatShift - 213, y: Window.height - 75, width: 382, height: 41) {
+        Stack(freeLayout: true, x: Window.width / 2 - chatShift - dockWidth / 2 - 213, y: Window.height - 75, width: 144 + modelPillW, height: 41) {
           Rectangle(x: 0, y: 5, width: 138, height: 30, radius: 12, background: #bacbff0b, borderWidth: 1, borderColor: #b4cdff14)
-          Rectangle(x: 144, y: 5, width: 210, height: 30, radius: 12, background: #bacbff0b, borderWidth: 1, borderColor: #b4cdff14)
+          Rectangle(x: 144, y: 5, width: modelPillW, height: 30, radius: 12, background: #bacbff0b, borderWidth: 1, borderColor: #b4cdff14)
           if chatBusy == 0 {
             Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 125, x: 0, y: 5, width: 138, height: 30, radius: 12, onClick: { chatAction = 4 })
-            Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 125, x: 144, y: 5, width: 210, height: 30, radius: 12, onClick: { chatAction = 110 })
+            Button("", variant: "row", hoverBackground: #a9c7ff22, transition: 125, x: 144, y: 5, width: modelPillW, height: 30, radius: 12, onClick: { chatAction = 110 })
             Image("assets/ui/chat_down.png", x: 116, y: 15, width: 10, height: 10, fillMode: fit)
-            Image("assets/ui/chat_down.png", x: 334, y: 15, width: 10, height: 10, fillMode: fit)
+            Image("assets/ui/chat_down.png", x: 124 + modelPillW, y: 15, width: 10, height: 10, fillMode: fit)
           }
           Image("${chatModelIcon}", x: 10, y: 12, width: 16, height: 16, fillMode: fit)
           Text("${chatModel}", x: 32, y: 10, width: 81, size: 13, color: #f2f5ff, wrap: ellipsis)
@@ -512,57 +888,78 @@
           } else {
             Image("assets/ui/chat_auto.png", x: 154, y: 12, width: 16, height: 16, fillMode: fit)
           }
-          if chatPriority == 1 { Image("assets/ui/bolt-active.png", x: 265, y: 13, width: 14, height: 14, fillMode: fit) }
-          if chatEffort == "" {
-            Text("${chatModelId}", x: 176, y: 10, width: 148, size: 13, color: #eff4ff, wrap: ellipsis)
-          } else {
-            Text("${chatModelId}", x: 176, y: 10, width: 87, size: 13, color: #eff4ff, wrap: ellipsis)
-            Text("${chatEffort}", x: 278, y: 11, width: 48, align: right, size: 12, color: #becdeb, wrap: ellipsis)
+          Text("${chatModelId}", x: 176, y: 10, width: modelLabelW, size: 13, color: #eff4ff, wrap: ellipsis)
+          if chatPriority == 1 {
+            Image("assets/ui/bolt-active.png", x: 180 + modelLabelW, y: 13, width: 14, height: 14, fillMode: fit)
+          }
+          if chatEffort != "" {
+            Text("${chatEffort}", x: effortLeft, y: 11, width: effortWidth, size: 12, color: #becdeb, wrap: ellipsis)
           }
         }
-        if chatBusy == 1 {
-          Button("", variant: "glass", x: Window.width / 2 - chatShift + 410, y: Window.height - 76, width: 42, height: 42, radius: 21, onClick: { chatAction = 2 })
-          Image("assets/ui/chat_stop.png", x: Window.width / 2 - chatShift + 420, y: Window.height - 66, width: 22, height: 22, fillMode: fit)
-        } else {
+        if chatBusy == 1 && chatDraft != "" {
+          Button("", variant: "glassProminent", tint: #366bed, tintOpacity: 0.92, x: Window.width / 2 - chatShift - dockWidth / 2 + 410, y: Window.height - 76, width: 42, height: 42, radius: 21, onClick: { chatAction = 1 })
+          Image("assets/ui/chat_up.png", x: Window.width / 2 - chatShift - dockWidth / 2 + 420, y: Window.height - 66, width: 22, height: 22, fillMode: fit)
+        }
+        if chatBusy == 1 && chatDraft == "" {
+          Button("", variant: "glass", x: Window.width / 2 - chatShift - dockWidth / 2 + 410, y: Window.height - 76, width: 42, height: 42, radius: 21, onClick: { chatAction = 2 })
+          Image("assets/ui/chat_stop.png", x: Window.width / 2 - chatShift - dockWidth / 2 + 420, y: Window.height - 66, width: 22, height: 22, fillMode: fit)
+        }
+        if chatBusy == 0 {
           if chatDraft == "" && attachPreview == "" {
-            Rectangle(x: Window.width / 2 - chatShift + 410, y: Window.height - 76, width: 42, height: 42, radius: 21, background: #ffffff20, borderWidth: 1, borderColor: #ffffff20)
+            Rectangle(x: Window.width / 2 - chatShift - dockWidth / 2 + 410, y: Window.height - 76, width: 42, height: 42, radius: 21, background: #ffffff20, borderWidth: 1, borderColor: #ffffff20)
           } else {
-            Button("", variant: "glassProminent", tint: #366bed, tintOpacity: 0.92, x: Window.width / 2 - chatShift + 410, y: Window.height - 76, width: 42, height: 42, radius: 21, onClick: { chatAction = 1 })
+            Button("", variant: "glassProminent", tint: #366bed, tintOpacity: 0.92, x: Window.width / 2 - chatShift - dockWidth / 2 + 410, y: Window.height - 76, width: 42, height: 42, radius: 21, onClick: { chatAction = 1 })
           }
-          Image("assets/ui/chat_up.png", x: Window.width / 2 - chatShift + 420, y: Window.height - 66, width: 22, height: 22, fillMode: fit)
+          Image("assets/ui/chat_up.png", x: Window.width / 2 - chatShift - dockWidth / 2 + 420, y: Window.height - 66, width: 22, height: 22, fillMode: fit)
         }
         if chatDrag == 1 {
-          Rectangle(x: Window.width / 2 - chatShift - 229, y: Window.height - 128, width: 698, height: 105, radius: 23, background: #609fff24, borderColor: #9bcfff, borderWidth: 2)
+          Rectangle(x: Window.width / 2 - chatShift - dockWidth / 2 - 229, y: Window.height - 128, width: 698, height: 105, radius: 23, background: #609fff24, borderColor: #9bcfff, borderWidth: 2)
         }
         if attachH > 0 {
-          Stack(freeLayout: true, x: Window.width / 2 - chatShift - 218, y: Window.height - 179, width: 540, height: 44) {
+          Stack(freeLayout: true, x: Window.width / 2 - chatShift - dockWidth / 2 - 218, y: Window.height - 179, width: 540, height: 44) {
             Rectangle(x: 0, y: 0, width: 540, height: 44, radius: 14, background: #202737, borderWidth: 1, borderColor: #ffffff1c)
             if attachPreview != "" { Image("${attachPreview}", x: 6, y: 5, width: 34, height: 34, fillMode: fit) }
             Text("${attachName}", x: 49, y: 13, width: 445, size: 13, color: #d7e2ff, wrap: ellipsis)
             Button("×", x: 500, y: 5, width: 34, height: 34, radius: 17, variant: "row", hoverBackground: #ffffff15, onClick: { chatAction = 91 })
           }
         }
+        if chatQueueH > 0 {
+          Text("${chatQueue}", x: Window.width / 2 - chatShift - dockWidth / 2 - 199, y: Window.height - 161 - goalH - attachH, width: 644, size: 12, color: #aabbd5, wrap: ellipsis)
+        }
         if goalH > 0 {
-          Stack(freeLayout: true, x: Window.width / 2 - chatShift - 211, y: Window.height - 174 - attachH, width: 662, height: 37, animateIn: "slide", transition: 155) {
+          Stack(freeLayout: true, x: Window.width / 2 - chatShift - dockWidth / 2 - 211, y: Window.height - 174 - attachH, width: 662, height: 37, animateIn: "slide", transition: 155) {
             Rectangle(x: 0, y: 0, width: 662, height: 37, radius: 19, background: #202531, borderColor: #ffffff20, borderWidth: 1)
+            if goalLive == 1 {
+              Rectangle(x: 11, y: 7, width: 23, height: 23, radius: 12, background: #4f8dff40)
+            }
+            if goalDone == 1 {
+              Rectangle(x: 11, y: 7, width: 23, height: 23, radius: 12, background: #3fc58a55)
+            }
             Image("assets/ui/chat_target.png", x: 12, y: 8, width: 21, height: 21, fillMode: fit)
             Text("${goalText}", x: 44, y: 9, width: 405, size: 14, color: #e1e7f1, wrap: ellipsis)
             Text("${goalTime}", x: 454, y: 10, width: 98, size: 13, align: right, color: #bbc5d8)
             Button("", x: 559, y: 2, width: 32, height: 33, radius: 16, variant: "row", hoverBackground: #ff8c8c29, onClick: { chatAction = 94 })
             Image("assets/ui/chat_trash.png", x: 567, y: 10, width: 16, height: 16, fillMode: fit)
-            Button("", x: 591, y: 2, width: 32, height: 33, radius: 16, variant: "row", hoverBackground: #ffffff18, onClick: { chatAction = 97 })
-            if goalPaused == 1 {
-              Image("assets/ui/chat_resume.png", x: 597, y: 8, width: 21, height: 21, fillMode: fit)
-            } else {
-              Image("assets/ui/chat_pause.png", x: 597, y: 8, width: 21, height: 21, fillMode: fit)
+            if goalDone == 0 {
+              Button("", x: 591, y: 2, width: 32, height: 33, radius: 16, variant: "row", hoverBackground: #ffffff18, onClick: { chatAction = 97 })
+              if goalPaused == 1 {
+                Image("assets/ui/chat_resume.png", x: 597, y: 8, width: 21, height: 21, fillMode: fit)
+              } else {
+                Image("assets/ui/chat_pause.png", x: 597, y: 8, width: 21, height: 21, fillMode: fit)
+              }
             }
             Button("", x: 623, y: 2, width: 32, height: 33, radius: 16, variant: "row", hoverBackground: #ffffff18, onClick: { chatAction = 92 })
             Image("assets/icons/pencil.png", x: 632, y: 11, width: 15, height: 15, fillMode: fit)
           }
         }
+        if compactingNow == 1 {
+          Image("assets/sidebar/downloads.png", x: Window.width / 2 - chatShift - dockWidth / 2 - 208, y: Window.height - 155, width: 17, height: 17, fillMode: fit)
+          Text("Compactando o contexto…", x: Window.width / 2 - chatShift - dockWidth / 2 - 183, y: Window.height - 158, size: 14, color: #b6c7e1)
+        }
+        // @include "components/chat_context.mui"
         if goalEdit == 1 {
           Button("", variant: "row", modal: true, x: 0, y: 0, width: Window.width, height: Window.height, onClick: { goalEdit = 0 }, onEscape: { goalEdit = 0 })
-          Stack(freeLayout: true, x: Window.width / 2 - chatShift - 223, y: Window.height - 334 - attachH, width: 686, height: 182, animateIn: "menu", animateOrigin: "bottom", transition: 150, onEscape: { goalEdit = 0 }) {
+          Stack(freeLayout: true, x: Window.width / 2 - chatShift - dockWidth / 2 - 223, y: Window.height - 334 - attachH, width: 686, height: 182, animateIn: "menu", animateOrigin: "bottom", transition: 150, onEscape: { goalEdit = 0 }) {
             Glass(x: 0, y: 0, width: 686, height: 172, radius: 20, effect: "liquid-glass", glassStyle: "regular", glassAppearance: "dark", blur: 18, tint: #202a43, tintOpacity: 0.83, refraction: 0.4, bevel: 8, shadow: "0 10 24 #00000062")
             Rectangle(x: 0, y: 0, width: 686, height: 172, radius: 20, background: #17203870, borderColor: #99bafa4a, borderWidth: 1)
             Rectangle(x: 30, y: 164, width: 14, height: 14, radius: 3, rotation: 45, background: #222c44)
@@ -571,43 +968,48 @@
             TextField(value: goalDraft, onChange: { |v| goalDraft = v }, placeholder: "O que você quer alcançar?", x: 18, y: 50, width: 650, height: 46, radius: 14, size: 15, onSubmit: { chatAction = 93 })
             if goalH > 0 { Button("Encerrar meta", x: 18, y: 113, width: 144, height: 39, radius: 16, variant: "glass", onClick: { chatAction = 94 }) }
             Button("Cancelar", x: 420, y: 113, width: 116, height: 39, radius: 16, variant: "glass", onClick: { goalEdit = 0 })
-            Button("Salvar", x: 548, y: 113, width: 120, height: 39, radius: 16, variant: "glassProminent", onClick: { chatAction = 93 })
+            Button("Iniciar", x: 548, y: 113, width: 120, height: 39, radius: 16, variant: "glassProminent", onClick: { chatAction = 93 })
           }
         }
         if slashCount > 0 && chatBusy == 0 {
           Button("", variant: "row", modal: true, modalInput: "chatDraft", x: 0, y: 0, width: Window.width, height: Window.height, onClick: { chatAction = 109 }, onEscape: { chatAction = 109 })
-          Stack(freeLayout: true, x: Window.width / 2 - chatShift - 218, y: Window.height - 157 - slashCount * 41, width: 676, height: slashCount * 41 + 26, animateIn: "menu", animateOrigin: "bottom", transition: 130) {
+          Stack(freeLayout: true, x: Window.width / 2 - chatShift - dockWidth / 2 - 218, y: Window.height - 157 - slashCount * 41, width: 676, height: slashCount * 41 + 26) {
             Glass(x: 0, y: 0, width: 676, height: slashCount * 41 + 16, radius: 20, effect: "liquid-glass", glassStyle: "regular", glassAppearance: "dark", blur: 18, tint: #202a43, tintOpacity: 0.83, refraction: 0.4, bevel: 8, shadow: "0 10 24 #00000062")
             Rectangle(x: 0, y: 0, width: 676, height: slashCount * 41 + 16, radius: 20, background: #17203870, borderColor: #99bafa4a, borderWidth: 1)
             Rectangle(x: 72, y: slashCount * 41 + 8, width: 14, height: 14, radius: 3, rotation: 45, background: #222c44)
             Button("", variant: "row", x: 0, y: 0, width: 676, height: slashCount * 41 + 16 + 10, onClick: { chatAction = 0 })
             if slashCount > 0 {
               if slashIndex == 0 { Rectangle(x: 8, y: 8, width: 660, height: 40, radius: 12, background: #a9c7ff1c) }
-              Text("${slashName0}", x: 21, y: 18, width: 223, size: 14, weight: bold, color: #f0f5ff, wrap: ellipsis)
+              Image("${slashIcon0}", x: 21, y: 18, width: 20, height: 20, fillMode: fit)
+              Text("${slashName0}", x: 53, y: 18, width: 185, size: 14, weight: bold, color: #f0f5ff, wrap: ellipsis)
               Text("${slashHint0}", x: 249, y: 19, width: 401, size: 13, color: #c1c9db, wrap: ellipsis)
               Button("", variant: "row", x: 8, y: 8, width: 660, height: 40, radius: 12, hoverBackground: #ffffff12, onClick: { chatAction = 100 })
             }
             if slashCount > 1 {
               if slashIndex == 1 { Rectangle(x: 8, y: 49, width: 660, height: 40, radius: 12, background: #a9c7ff1c) }
-              Text("${slashName1}", x: 21, y: 59, width: 223, size: 14, weight: bold, color: #f0f5ff, wrap: ellipsis)
+              Image("${slashIcon1}", x: 21, y: 59, width: 20, height: 20, fillMode: fit)
+              Text("${slashName1}", x: 53, y: 59, width: 185, size: 14, weight: bold, color: #f0f5ff, wrap: ellipsis)
               Text("${slashHint1}", x: 249, y: 60, width: 401, size: 13, color: #c1c9db, wrap: ellipsis)
               Button("", variant: "row", x: 8, y: 49, width: 660, height: 40, radius: 12, hoverBackground: #ffffff12, onClick: { chatAction = 101 })
             }
             if slashCount > 2 {
               if slashIndex == 2 { Rectangle(x: 8, y: 90, width: 660, height: 40, radius: 12, background: #a9c7ff1c) }
-              Text("${slashName2}", x: 21, y: 100, width: 223, size: 14, weight: bold, color: #f0f5ff, wrap: ellipsis)
+              Image("${slashIcon2}", x: 21, y: 100, width: 20, height: 20, fillMode: fit)
+              Text("${slashName2}", x: 53, y: 100, width: 185, size: 14, weight: bold, color: #f0f5ff, wrap: ellipsis)
               Text("${slashHint2}", x: 249, y: 101, width: 401, size: 13, color: #c1c9db, wrap: ellipsis)
               Button("", variant: "row", x: 8, y: 90, width: 660, height: 40, radius: 12, hoverBackground: #ffffff12, onClick: { chatAction = 102 })
             }
             if slashCount > 3 {
               if slashIndex == 3 { Rectangle(x: 8, y: 131, width: 660, height: 40, radius: 12, background: #a9c7ff1c) }
-              Text("${slashName3}", x: 21, y: 141, width: 223, size: 14, weight: bold, color: #f0f5ff, wrap: ellipsis)
+              Image("${slashIcon3}", x: 21, y: 141, width: 20, height: 20, fillMode: fit)
+              Text("${slashName3}", x: 53, y: 141, width: 185, size: 14, weight: bold, color: #f0f5ff, wrap: ellipsis)
               Text("${slashHint3}", x: 249, y: 142, width: 401, size: 13, color: #c1c9db, wrap: ellipsis)
               Button("", variant: "row", x: 8, y: 131, width: 660, height: 40, radius: 12, hoverBackground: #ffffff12, onClick: { chatAction = 103 })
             }
             if slashCount > 4 {
               if slashIndex == 4 { Rectangle(x: 8, y: 172, width: 660, height: 40, radius: 12, background: #a9c7ff1c) }
-              Text("${slashName4}", x: 21, y: 182, width: 223, size: 14, weight: bold, color: #f0f5ff, wrap: ellipsis)
+              Image("${slashIcon4}", x: 21, y: 182, width: 20, height: 20, fillMode: fit)
+              Text("${slashName4}", x: 53, y: 182, width: 185, size: 14, weight: bold, color: #f0f5ff, wrap: ellipsis)
               Text("${slashHint4}", x: 249, y: 183, width: 401, size: 13, color: #c1c9db, wrap: ellipsis)
               Button("", variant: "row", x: 8, y: 172, width: 660, height: 40, radius: 12, hoverBackground: #ffffff12, onClick: { chatAction = 104 })
             }
@@ -618,7 +1020,7 @@
         }
         if chatPicker == 2 {
           Button("", variant: "row", modal: true, x: 0, y: 0, width: Window.width, height: Window.height, onClick: { chatPicker = 0 }, onEscape: { chatPicker = 0 })
-          Stack(freeLayout: true, x: Window.width / 2 - chatShift - 219, y: Window.height - 396 - goalH - attachH, width: 314, height: 254, animateIn: "menu", animateOrigin: "bottom", transition: 180) {
+          Stack(freeLayout: true, x: Window.width / 2 - chatShift - dockWidth / 2 - 219, y: Window.height - 396 - goalH - attachH, width: 314, height: 254, animateIn: "menu", animateOrigin: "bottom", transition: 180) {
             Glass(x: 0, y: 0, width: 314, height: 244, radius: 20, effect: "liquid-glass", glassStyle: "regular", glassAppearance: "dark", blur: 18, tint: #202a43, tintOpacity: 0.83, refraction: 0.4, bevel: 8, shadow: "0 10 24 #00000062")
             Rectangle(x: 0, y: 0, width: 314, height: 244, radius: 20, background: #17203870, borderColor: #99bafa4a, borderWidth: 1)
             Rectangle(x: 18, y: 236, width: 14, height: 14, radius: 3, rotation: 45, background: #222c44)
@@ -644,88 +1046,13 @@
         }
         if chatPicker == 4 {
           Button("", variant: "row", modal: true, x: 0, y: 0, width: Window.width, height: Window.height, onClick: { chatPicker = 0 }, onEscape: { chatPicker = 0 })
-          Stack(freeLayout: true, x: Window.width / 2 - chatShift - 71, y: Window.height - 493 - goalH - attachH, width: 382, height: 354, animateIn: "menu", animateOrigin: "bottom", transition: 160) {
-            Glass(x: 0, y: 0, width: 382, height: 344, radius: 20, effect: "liquid-glass", glassStyle: "regular", glassAppearance: "dark", blur: 18, tint: #202a43, tintOpacity: 0.83, refraction: 0.4, bevel: 8, shadow: "0 10 24 #00000062")
-            Rectangle(x: 0, y: 0, width: 382, height: 344, radius: 20, background: #17203870, borderColor: #99bafa4a, borderWidth: 1)
-            Rectangle(x: 54, y: 336, width: 14, height: 14, radius: 3, rotation: 45, background: #222c44)
-            Button("", variant: "row", x: 0, y: 0, width: 382, height: 354, onClick: { chatPicker = 4 })
-            Image("${modelOwnerIcon}", x: 18, y: 13, width: 18, height: 18, fillMode: fit)
-            Text("${modelOwner}", x: 45, y: 12, size: 14, weight: bold, width: 190, wrap: ellipsis, color: #f2f6ff)
-            Button("Padrão", variant: "row", size: 12, x: 242, y: 7, width: 78, height: 30, radius: 10, hoverBackground: #a9c7ff22, transition: 120, onClick: { chatAction = 120 })
-            Button("", variant: "row", x: 328, y: 6, width: 40, height: 32, radius: 11, hoverBackground: #a9c7ff22, transition: 120, onClick: { chatAction = 111 })
-            Image("assets/ui/chat_sync.png", x: 340, y: 14, width: 16, height: 16, fillMode: fit)
-            TextField(value: modelQuery, onChange: { |v| modelQuery = v }, placeholder: "Buscar ou digitar ID do modelo", x: 14, y: 43, width: 280, height: 34, size: 13, radius: 12, onSubmit: { chatAction = 114 })
-            Button("Usar", variant: "glassProminent", tint: #365891, tintOpacity: 0.75, textColor: #ffffff, x: 302, y: 43, width: 66, height: 34, size: 13, radius: 13, onClick: { chatAction = 114 })
-            if modelRows > 0 {
-              if chatModelId == modelItem0 {
-                Rectangle(x: 10, y: 84, width: 362, height: 42, radius: 12, background: #7ca7ff32)
-                Image("assets/ui/check-moon.png", x: 342, y: 97, width: 16, height: 16, fillMode: fit)
-              }
-              Button("", variant: "row", x: 10, y: 84, width: 362, height: 42, radius: 12, hoverBackground: #a9c7ff22, transition: 100, onClick: { chatAction = 115 })
-              Rectangle(x: 18, y: 90, width: 30, height: 30, radius: 10, background: #c3d9ff13)
-              Image("${modelMark0}", x: 21, y: 93, width: 24, height: 24, fillMode: fit)
-              Text("${modelTitle0}", x: 59, y: 87, width: 277, size: 13, weight: bold, color: #f3f7ff, wrap: ellipsis)
-              Text("${modelItem0}", x: 59, y: 105, width: 277, size: 11, color: #b5c5e1, wrap: ellipsis)
-            }
-            if modelRows > 1 {
-              if chatModelId == modelItem1 {
-                Rectangle(x: 10, y: 128, width: 362, height: 42, radius: 12, background: #7ca7ff32)
-                Image("assets/ui/check-moon.png", x: 342, y: 141, width: 16, height: 16, fillMode: fit)
-              }
-              Button("", variant: "row", x: 10, y: 128, width: 362, height: 42, radius: 12, hoverBackground: #a9c7ff22, transition: 100, onClick: { chatAction = 116 })
-              Rectangle(x: 18, y: 134, width: 30, height: 30, radius: 10, background: #c3d9ff13)
-              Image("${modelMark1}", x: 21, y: 137, width: 24, height: 24, fillMode: fit)
-              Text("${modelTitle1}", x: 59, y: 131, width: 277, size: 13, weight: bold, color: #f3f7ff, wrap: ellipsis)
-              Text("${modelItem1}", x: 59, y: 149, width: 277, size: 11, color: #b5c5e1, wrap: ellipsis)
-            }
-            if modelRows > 2 {
-              if chatModelId == modelItem2 {
-                Rectangle(x: 10, y: 172, width: 362, height: 42, radius: 12, background: #7ca7ff32)
-                Image("assets/ui/check-moon.png", x: 342, y: 185, width: 16, height: 16, fillMode: fit)
-              }
-              Button("", variant: "row", x: 10, y: 172, width: 362, height: 42, radius: 12, hoverBackground: #a9c7ff22, transition: 100, onClick: { chatAction = 117 })
-              Rectangle(x: 18, y: 178, width: 30, height: 30, radius: 10, background: #c3d9ff13)
-              Image("${modelMark2}", x: 21, y: 181, width: 24, height: 24, fillMode: fit)
-              Text("${modelTitle2}", x: 59, y: 175, width: 277, size: 13, weight: bold, color: #f3f7ff, wrap: ellipsis)
-              Text("${modelItem2}", x: 59, y: 193, width: 277, size: 11, color: #b5c5e1, wrap: ellipsis)
-            }
-            if modelRows > 3 {
-              if chatModelId == modelItem3 {
-                Rectangle(x: 10, y: 216, width: 362, height: 42, radius: 12, background: #7ca7ff32)
-                Image("assets/ui/check-moon.png", x: 342, y: 229, width: 16, height: 16, fillMode: fit)
-              }
-              Button("", variant: "row", x: 10, y: 216, width: 362, height: 42, radius: 12, hoverBackground: #a9c7ff22, transition: 100, onClick: { chatAction = 118 })
-              Rectangle(x: 18, y: 222, width: 30, height: 30, radius: 10, background: #c3d9ff13)
-              Image("${modelMark3}", x: 21, y: 225, width: 24, height: 24, fillMode: fit)
-              Text("${modelTitle3}", x: 59, y: 219, width: 277, size: 13, weight: bold, color: #f3f7ff, wrap: ellipsis)
-              Text("${modelItem3}", x: 59, y: 237, width: 277, size: 11, color: #b5c5e1, wrap: ellipsis)
-            }
-            if modelRows > 4 {
-              if chatModelId == modelItem4 {
-                Rectangle(x: 10, y: 260, width: 362, height: 42, radius: 12, background: #7ca7ff32)
-                Image("assets/ui/check-moon.png", x: 342, y: 273, width: 16, height: 16, fillMode: fit)
-              }
-              Button("", variant: "row", x: 10, y: 260, width: 362, height: 42, radius: 12, hoverBackground: #a9c7ff22, transition: 100, onClick: { chatAction = 119 })
-              Rectangle(x: 18, y: 266, width: 30, height: 30, radius: 10, background: #c3d9ff13)
-              Image("${modelMark4}", x: 21, y: 269, width: 24, height: 24, fillMode: fit)
-              Text("${modelTitle4}", x: 59, y: 263, width: 277, size: 13, weight: bold, color: #f3f7ff, wrap: ellipsis)
-              Text("${modelItem4}", x: 59, y: 281, width: 277, size: 11, color: #b5c5e1, wrap: ellipsis)
-            }
-            Rectangle(x: 18, y: 306, width: 346, height: 1, background: #ffffff19)
-            Text("${modelNote}", x: 20, y: 317, width: 268, size: 12, color: #bdcbe6, wrap: ellipsis)
-            if modelPage > 1 {
-              Button("", variant: "row", x: 291, y: 310, width: 36, height: 30, radius: 10, hoverBackground: #a9c7ff22, onClick: { chatAction = 112 })
-              Image("assets/ui/chevron_down.png", x: 302, y: 318, width: 14, height: 14, rotation: 90, fillMode: fit)
-            }
-            if modelPage < modelPages {
-              Button("", variant: "row", x: 331, y: 310, width: 36, height: 30, radius: 10, hoverBackground: #a9c7ff22, onClick: { chatAction = 113 })
-              Image("assets/ui/chevron_down.png", x: 342, y: 318, width: 14, height: 14, rotation: 270, fillMode: fit)
-            }
+          Stack(freeLayout: true, x: Window.width / 2 - chatShift - dockWidth / 2 - 71, y: Window.height - 493 - goalH - attachH - tuneBar, width: 382, height: 354 + tuneBar, animateIn: "menu", animateOrigin: "bottom", transition: 160) {
+// @include "components/model_picker.mui"
           }
         }
         if chatPicker == 1 {
           Button("", variant: "row", modal: true, x: 0, y: 0, width: Window.width, height: Window.height, onClick: { chatPicker = 0 }, onEscape: { chatPicker = 0 })
-          Stack(freeLayout: true, x: Window.width / 2 - chatShift - 219, y: Window.height - 452 - goalH - attachH, width: 314, height: 312, animateIn: "menu", animateOrigin: "bottom", transition: 180) {
+          Stack(freeLayout: true, x: Window.width / 2 - chatShift - dockWidth / 2 - 219, y: Window.height - 452 - goalH - attachH, width: 314, height: 312, animateIn: "menu", animateOrigin: "bottom", transition: 180) {
             Glass(x: 0, y: 0, width: 314, height: 302, radius: 20, effect: "liquid-glass", glassStyle: "regular", glassAppearance: "dark", blur: 18, tint: #202a43, tintOpacity: 0.83, refraction: 0.4, bevel: 8, shadow: "0 10 24 #00000062")
             Rectangle(x: 0, y: 0, width: 314, height: 302, radius: 20, background: #17203870, borderColor: #99bafa4a, borderWidth: 1)
             Rectangle(x: 44, y: 294, width: 14, height: 14, radius: 3, rotation: 45, background: #222c44)
@@ -884,7 +1211,7 @@
         }
         if chatPicker == 3 {
           Button("", variant: "row", modal: true, x: 0, y: 0, width: Window.width, height: Window.height, onClick: { chatPicker = 0 }, onEscape: { chatPicker = 0 })
-          Stack(freeLayout: true, x: Window.width - 346, y: 54, width: 218, height: 110, animateIn: "menu", transition: 160) {
+          Stack(freeLayout: true, x: Window.width - dockWidth - 346 + dockNudge, y: 54, width: 218, height: 110, animateIn: "menu", transition: 160) {
             Glass(x: 0, y: 8, width: 218, height: 100, radius: 20, effect: "liquid-glass", glassStyle: "regular", glassAppearance: "dark", blur: 18, tint: #202a43, tintOpacity: 0.83, refraction: 0.4, bevel: 8, shadow: "0 10 24 #00000062")
             Rectangle(x: 0, y: 8, width: 218, height: 100, radius: 20, background: #17203870, borderColor: #99bafa4a, borderWidth: 1)
             Rectangle(x: 191, y: 3, width: 14, height: 14, radius: 3, rotation: 45, background: #222c44)
@@ -899,52 +1226,28 @@
           }
         }
         if deleteChat == 1 {
-          Rectangle(x: 242 - chatShift * 2, y: 46, width: Window.width - 244 + chatShift * 2, height: Window.height - 48, radius: 20, background: #060a147d)
+          Rectangle(x: 242 - chatShift * 2, y: 46, width: Window.width - dockWidth - 244 + chatShift * 2, height: Window.height - 48, radius: 20, background: #060a147d)
           Button("", variant: "row", modal: true, x: 0, y: 0, width: Window.width, height: Window.height, onClick: { deleteChat = 0 }, onEscape: { deleteChat = 0 })
-          Glass(x: Window.width / 2 - chatShift - 76, y: Window.height / 2 - 78, width: 392, height: 156, radius: 20, effect: "liquid-glass", glassStyle: "regular", glassAppearance: "dark", blur: 18, tint: #202a43, tintOpacity: 0.83, refraction: 0.4, bevel: 8, shadow: "0 10 24 #00000062")
-            Rectangle(x: Window.width / 2 - chatShift - 76, y: Window.height / 2 - 78, width: 392, height: 156, radius: 20, background: #17203870, borderColor: #99bafa4a, borderWidth: 1)
-          Button("", variant: "row", x: Window.width / 2 - chatShift - 76, y: Window.height / 2 - 78, width: 392, height: 156, onClick: { deleteChat = 1 })
-          Text("Apagar esta conversa?", x: Window.width / 2 - chatShift - 54, y: Window.height / 2 - 52, size: 18, weight: bold, color: #ffffff)
-          Text("As mensagens serão removidas deste PC.", x: Window.width / 2 - chatShift - 54, y: Window.height / 2 - 21, size: 13, color: #c9d1e0)
-          Button("Cancelar", variant: "glass", x: Window.width / 2 - chatShift - 54, y: Window.height / 2 + 16, width: 168, height: 40, radius: 19, size: 13, onClick: { deleteChat = 0 })
-          Button("Apagar", variant: "glassProminent", tint: #872e42, tintOpacity: 0.8, x: Window.width / 2 - chatShift + 126, y: Window.height / 2 + 16, width: 168, height: 40, radius: 19, size: 13, onClick: { chatAction = 6 })
+          Glass(x: Window.width / 2 - chatShift - dockWidth / 2 - 76, y: Window.height / 2 - 78, width: 392, height: 156, radius: 20, effect: "liquid-glass", glassStyle: "regular", glassAppearance: "dark", blur: 18, tint: #202a43, tintOpacity: 0.83, refraction: 0.4, bevel: 8, shadow: "0 10 24 #00000062")
+            Rectangle(x: Window.width / 2 - chatShift - dockWidth / 2 - 76, y: Window.height / 2 - 78, width: 392, height: 156, radius: 20, background: #17203870, borderColor: #99bafa4a, borderWidth: 1)
+          Button("", variant: "row", x: Window.width / 2 - chatShift - dockWidth / 2 - 76, y: Window.height / 2 - 78, width: 392, height: 156, onClick: { deleteChat = 1 })
+          Text("Apagar esta conversa?", x: Window.width / 2 - chatShift - dockWidth / 2 - 54, y: Window.height / 2 - 52, size: 18, weight: bold, color: #ffffff)
+          Text("As mensagens serão removidas deste PC.", x: Window.width / 2 - chatShift - dockWidth / 2 - 54, y: Window.height / 2 - 21, size: 13, color: #c9d1e0)
+          Button("Cancelar", variant: "glass", x: Window.width / 2 - chatShift - dockWidth / 2 - 54, y: Window.height / 2 + 16, width: 168, height: 40, radius: 19, size: 13, onClick: { deleteChat = 0 })
+          Button("Apagar", variant: "glassProminent", tint: #872e42, tintOpacity: 0.8, x: Window.width / 2 - chatShift - dockWidth / 2 + 126, y: Window.height / 2 + 16, width: 168, height: 40, radius: 19, size: 13, onClick: { chatAction = 6 })
         }
         } else {
-          Stack(freeLayout: true, x: 240 - chatShift * 2, y: 48, width: Window.width - 240 + chatShift * 2, height: Window.height - 48) {
+          Stack(freeLayout: true, x: 240 - chatShift * 2, y: 48, width: Window.width - dockWidth - 240 + chatShift * 2, height: Window.height - 48) {
             Button("‹  Conversa", variant: "glass", x: 16, y: 6, width: 122, height: 38, radius: 14, onClick: { chatAction = 75 })
-            Text("${workStatus}", x: 154, y: 16, width: Window.width - 420 + chatShift * 2, size: 14, color: #bed1f7, wrap: ellipsis)
+            Text("${workStatus}", x: 154, y: 16, width: Window.width - dockWidth - 420 + chatShift * 2, size: 14, color: #bed1f7, wrap: ellipsis)
             if chatPanel == 1 {
-              TextField(value: webAddress, onChange: { |v| webAddress = v }, placeholder: "Buscar ou digitar um endereço HTTPS", x: 16, y: 56, width: 425, height: 42, radius: 14, size: 15, onSubmit: { chatAction = 84 })
-              Button("Navegar", variant: "glassProminent", x: 450, y: 56, width: 112, height: 42, radius: 14, onClick: { chatAction = 84 })
+              TextField(value: webAddress, onChange: { |v| webAddress = v }, placeholder: "Buscar ou digitar um endereço HTTPS", material: "liquid-glass", x: 16, y: 56, width: 425, height: 42, radius: 14, size: 15, onSubmit: { chatAction = 84 })
+              Button("Navegar", variant: "glassProminent", tint: #304a78, tintOpacity: 0.82, x: 450, y: 56, width: 112, height: 42, radius: 14, onClick: { chatAction = 84 })
               Button("Leitor", variant: "glass", x: 570, y: 56, width: 92, height: 42, radius: 14, onClick: { chatAction = 76 })
               Button("Voltar", variant: "glass", x: 670, y: 56, width: 100, height: 42, radius: 14, onClick: { chatAction = 77 })
               if workText != "" {
-                TextField(value: linkIndex, onChange: { |v| linkIndex = v }, placeholder: "Nº do link", x: 16, y: 109, width: 110, height: 36, size: 14, onSubmit: { chatAction = 83 })
+                TextField(value: linkIndex, onChange: { |v| linkIndex = v }, placeholder: "Nº do link", material: "liquid-glass", x: 16, y: 109, width: 110, height: 36, radius: 12, size: 14, onSubmit: { chatAction = 83 })
                 Button("Seguir link", variant: "glass", x: 136, y: 109, width: 112, height: 36, radius: 12, onClick: { chatAction = 83 })
-              }
-            }
-            if chatPanel == 6 {
-              Text("Conversas entre dispositivos", x: 32, y: 66, size: 24, weight: bold, color: #f5f8ff)
-              Text("Compartilhe até 16 conversas salvas. Conflitos ficam separados. Chaves e permissões não são enviadas. Após o pareamento, a conexão pode usar o serviço de descoberta e retransmissão da n0.", x: 32, y: 112, width: 690, size: 15, wrap: word, color: #b8c8ef)
-              if chatRemember == 0 {
-                Switch(value: chatRemember, material: "liquid-glass", x: 32, y: 194, width: 40, height: 24)
-              } else {
-                Text("✓", x: 46, y: 193, size: 18, color: #8cddbd)
-              }
-              Text("Manter histórico neste PC", x: 84, y: 197, size: 14, color: #cbdcff)
-              if peerStep == 1 {
-                Button("Iniciar troca", variant: "glassProminent", x: 32, y: 250, width: 158, height: 42, radius: 15, onClick: { chatAction = 86 })
-                Button("Esquecer aparelho", variant: "glass", x: 208, y: 250, width: 182, height: 42, radius: 15, onClick: { chatAction = 89 })
-              }
-              if peerStep > 1 {
-                Text("${peerCode}", x: 32, y: 240, width: 690, size: 15, color: #f1f5ff, wrap: word)
-                if peerStep == 3 {
-                  Button("Copiar convite", x: 32, y: 314, width: 170, height: 42, radius: 16, variant: "glass", onClick: { chatAction = 88 })
-                }
-                if peerStep == 4 {
-                  Button("Identidade confere · autorizar", x: 32, y: 314, width: 282, height: 42, radius: 16, variant: "glassProminent", onClick: { chatAction = 87 })
-                }
-                Button("Cancelar", x: 336, y: 314, width: 128, height: 42, radius: 16, variant: "glass", onClick: { chatAction = 75 })
               }
             }
             if chatPanel == 2 {
@@ -958,11 +1261,15 @@
               Text("Revisar compromisso", x: 32, y: 85, size: 23, weight: bold, color: #f4f7ff)
               TextField(value: eventTitle, onChange: { |v| eventTitle = v }, placeholder: "Nome do compromisso", x: 32, y: 144, width: 680, height: 46, radius: 14, size: 15)
               TextField(value: eventWhen, onChange: { |v| eventWhen = v }, placeholder: "DD/MM/AAAA HH:MM", x: 32, y: 204, width: 262, height: 46, radius: 14, size: 15)
-              Button("Abrir no calendário", variant: "glassProminent", x: 32, y: 279, width: 212, height: 44, radius: 16, onClick: { chatAction = 79 })
+              Button("Google Agenda", variant: "glassProminent", x: 32, y: 279, width: 178, height: 42, radius: 18, onClick: { deskOpen = 6 })
+              Button("Outlook", variant: "glass", x: 220, y: 279, width: 132, height: 42, radius: 18, onClick: { deskOpen = 7 })
+              Button("Abrir convite local", variant: "glass", x: 362, y: 279, width: 194, height: 42, radius: 18, onClick: { chatAction = 79 })
             }
             if chatPanel == 7 {
-              Text("Limites de uso", x: 26, y: 82, size: 24, weight: bold, color: #f4f7ff)
+              Image("assets/sidebar/actions.png", x: 26, y: 84, width: 28, height: 28, fillMode: fit)
+              Text("Limites de uso", x: 63, y: 80, size: 24, weight: bold, color: #f4f7ff)
               Button("Atualizar", variant: "glass", x: 584, y: 75, width: 136, height: 40, radius: 18, onClick: { chatAction = 95 })
+              // @include "components/usage.mui"
             }
             if chatPanel == 4 {
               Text("Revise a alteração", x: 20, y: 80, size: 23, weight: bold, color: #f4f7ff)

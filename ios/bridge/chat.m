@@ -209,6 +209,7 @@ static void touched(Chat *chat) {
     save(chat);
 }
 
+static void peer_schedule(void);
 void luna_chats_load(void) {
     guard = [[NSObject alloc] init];
     chats = [NSMutableArray array];
@@ -227,6 +228,8 @@ void luna_chats_load(void) {
     }
     [chats sortUsingComparator:^NSComparisonResult(Chat *a, Chat *b) { return [b[@"changed"] compare:a[@"changed"]]; }];
     current = new_chat();
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ peer_schedule(); });
 }
 
 /* Guard held. */
@@ -499,6 +502,27 @@ static NSUInteger first_sent(Chat *chat) {
     NSNumber *from = chat[@"from"];
     const NSInteger at = [from isKindOfClass:NSNumber.class] && part_of(chat, @"summary").length ? from.integerValue : 0;
     return at > 0 && at <= (NSInteger)[chat[@"turns"] count] ? (NSUInteger)at : 0;
+}
+
+static NSInteger payload_tokens(NSArray *items) {
+    if (!items.count) return 0;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:items options:0 error:nil];
+    return (data.length * 10 + 34) / 35;
+}
+
+static NSInteger section_tokens(NSString *system, NSString *tag) {
+    NSRange start = [system rangeOfString:[NSString stringWithFormat:@"<%@>",tag]];
+    NSRange end = [system rangeOfString:[NSString stringWithFormat:@"</%@>",tag]];
+    if (start.location == NSNotFound || end.location == NSNotFound || start.location >= end.location) return 0;
+    return tokens_in([system substringWithRange:NSMakeRange(start.location, NSMaxRange(end) - start.location)]);
+}
+
+int32_t luna_context_part(int32_t index) {
+    @synchronized(guard) {
+        NSArray *parts = current[@"profile"];
+        if (![parts isKindOfClass:NSArray.class] || index < 0 || index >= (int32_t)parts.count || ![parts[index] isKindOfClass:NSNumber.class]) return 0;
+        return (int32_t)MIN(10000000,MAX(0,[parts[index] integerValue]));
+    }
 }
 
 static void forget_count(Chat *chat) { [chat removeObjectsForKeys:@[ @"used", @"counted" ]]; }
@@ -1081,7 +1105,11 @@ static NSString *text_in(id value) { return [value isKindOfClass:NSString.class]
 - (void)done:(NSString *)text failed:(BOOL)failed {
     NSDictionary *tool = [self take];
     if (!tool) return;
-    @synchronized(guard) { [self log:[@"phone/" stringByAppendingString:tool[@"name"]]]; }
+    @synchronized(guard) {
+        if ([tool[@"name"] isEqualToString:@"save_document"])
+            [self log:failed ? @"failed/file" : [@"file/" stringByAppendingString:text]];
+        else [self log:[@"phone/" stringByAppendingString:tool[@"name"]]];
+    }
     [self result:text failed:failed];
 }
 
@@ -1106,7 +1134,10 @@ static NSString *text_in(id value) { return [value isKindOfClass:NSString.class]
     NSDictionary *tool = [self take];
     if (!tool) return;
     @synchronized(guard) {
-        [self log:[@"phone/" stringByAppendingString:tool[@"name"]]];
+        NSString *subject = [[address componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"?#"]] firstObject];
+        if ([tool[@"name"] isEqualToString:@"search_public_web"])
+            [self log:[@"web/" stringByAppendingString:[subject substringToIndex:MIN(subject.length, 100)]]];
+        else [self log:[@"phone/" stringByAppendingString:tool[@"name"]]];
         [self turn][@"outside"] = @YES;
     }
     LunaTold finished = ^(NSString *text, BOOL failed) {
@@ -1292,7 +1323,19 @@ static void begin(NSString *who, int32_t wire, NSString *where, NSString *name, 
     answer.compacting = compacting;
     answer.phone = compacting || !offered ? @[] : offered;
     offered = nil;
+    __weak Answer *weakAnswer = answer;
     answer.ask = ^(NSString *tried, NSArray *steps, NSArray *tools) {
+        Answer *active = weakAnswer;
+        if (active && !compacting && (steps.count || tools.count || !active.phone.count)) {
+            NSInteger rules = section_tokens(how, @"memory");
+            NSInteger skills = section_tokens(how, @"skills") + section_tokens(how, @"skill");
+            NSInteger system = MAX(0,tokens_in(how) - rules - skills);
+            NSInteger native = tools.count ? payload_tokens(tools_for(wire,active.phone)) : 0;
+            NSInteger dynamic = MAX(0,payload_tokens(tools_for(wire,tools)) - native);
+            @synchronized(guard) {
+                active.chat[@"profile"] = @[@(system),@(native),@(rules),@(skills),@(dynamic),@(payload_tokens(steps)),@(payload_tokens(turns))];
+            }
+        }
         return question(who, wire, where, name, tried, how, turns, steps, tools);
     };
     if (!answer.ask(level, @[], @[])) {
@@ -1425,6 +1468,29 @@ void luna_hold(int32_t place, const char *text) {
 
 const char *luna_held(int32_t place) {
     @autoreleasepool { return luna_lend(place >= 0 && place < LUNA_HOLDS && held[place] ? held[place] : @""); }
+}
+
+int32_t luna_save_document(const char *name, const char *text) {
+    @autoreleasepool {
+        NSString *leaf = luna_string(name);
+        NSData *data = [luna_string(text) dataUsingEncoding:NSUTF8StringEncoding];
+        if (!data.length || data.length > 262144 || leaf.length > 120 || [leaf hasPrefix:@"."]
+            || ![leaf isEqualToString:leaf.lastPathComponent] || [leaf containsString:@":"]
+            || [leaf rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound
+            || ![@[@"txt", @"md"] containsObject:leaf.pathExtension.lowercaseString]) return 0;
+        NSURL *folder = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+        NSURL *file = [folder URLByAppendingPathComponent:leaf];
+        if (!file || ![data writeToURL:file options:NSDataWritingWithoutOverwriting | NSDataWritingFileProtectionComplete error:nil]) return 0;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIViewController *from = luna_top();
+            if (!from) return;
+            UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil];
+            sheet.popoverPresentationController.sourceView = from.view;
+            sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(from.view.bounds), 80, 1, 1);
+            [from presentViewController:sheet animated:YES completion:nil];
+        });
+        return 1;
+    }
 }
 
 void luna_copy(const char *text) {

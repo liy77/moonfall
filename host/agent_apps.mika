@@ -398,6 +398,7 @@ impl Turn<'_> {
                     Ok(path) => {
                         self.did(entry)
                         shown = path.to_string_lossy().trim_start_matches(r"\\\\?\\").to_owned()
+                        crate::chat::voice_event("create",&format!("{}  +{} −0",path.file_name().unwrap_or_default().to_string_lossy(),text.lines().count()))
                         self.keep_result(format!("write-file: created {shown}"))
                         cursor::note(&format!("{} {}", i18n::tr("Criei"), short(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), 50)))
                         true

@@ -240,6 +240,14 @@ pub func Option<&'static str> chat_name(name: &str) {
 }
 
 pub func &'static str chat_icon(name: &str) {
+    // API journal entries use the short wire label, while chat shows the account label.
+    match name {
+        "Grok (xAI)" => return "grok",
+        "ChatGPT"|"OpenAI" => return "openai",
+        "Claude Code"|"Claude" => return "claude",
+        "Gemini" => return "gemini",
+        _=>{},
+    }
     return ENTRIES.iter().find(|e| e.name == name).map(|e| e.icon)
         .or_else(|| services::SERVICES.iter().find(|s| s.name == name).map(|s| s.icon))
         .unwrap_or("server")
@@ -283,6 +291,15 @@ pub func Option<Decider> decider() {
         _ => "Gemini Decisions",
     }
     return Some(Decider { label, host: e.credential, model, wire })
+}
+
+/// Jev itself, whenever the person enabled it and gave a key, even behind another decider.
+pub func Option<Decider> jev() {
+    s = load()
+    if !s.decision.iter().any(|id| id == "jev") || !s.is_on(Group::Decision, "jev") { return None }
+    e = entry("jev").filter(|e| ready(e, &s))?
+    let (model, _) = crate::models::choice(e.name)
+    return Some(Decider { label: "Jev", host: e.credential, model, wire: Wire::SystemOne { base: "https://api.typesafe.ai/v1", opencode: false } })
 }
 
 /// The status a row shows.
@@ -450,7 +467,7 @@ impl RosterHost {
     /// opens that provider.
     func bool drag_rows(&mut self, b: &mut SignalBridge<'_>) {
         let Some(group) = Self::group_of(b) else { return false }
-        if group == Group::Voice || b.get_i32("serviceMenu") != 0 || b.get_i32("editing") != 0 { return false }
+        if group == Group::Voice || b.get_i32("confirmRemove")!=0 || b.get_i32("serviceMenu") != 0 || b.get_i32("editing") != 0 { return false }
         p = group.prefix()
         // fill publishes the visible rows. A wheel event needs no file I/O.
         n = b.get_i32(&format!("{p}Count")).clamp(0,ROWS as i32) as usize
@@ -566,9 +583,11 @@ impl RosterHost {
         }
         if b.get_i32("serviceRemove") == 1 {
             b.set_i32("serviceRemove", 0)
+            if b.get_i32("confirmRemove")!=1 {return}
+            b.set_i32("confirmRemove",0)
             if let (Some(e), Some(g)) = (entry_by_name(b.get("editName").unwrap_or("")), Self::group_of(b)) {
                 mut s = load()
-                if b.get_i32("editing") == 1 && s.remove_entry(g, e.id) {
+                if s.remove_entry(g, e.id) {
                     save(&s)
                     b.set_i32("editing", 0)
                     b.set("apiKey", "")
@@ -589,7 +608,9 @@ impl RosterHost {
             }
         }
 
-        open = b.get_i32("rowOpen")
+        trash = b.get_i32("rowTrash")
+        if trash!=0 {b.set_i32("rowTrash",0)}
+        open = if trash!=0 {trash} else {b.get_i32("rowOpen")}
         if open != 0 {
             b.set_i32("rowOpen", 0)
             if open / 100 != self.category + 1 { return }
@@ -599,6 +620,11 @@ impl RosterHost {
             let s = load()
             if let Some(e) = s.list(group).get(k.wrapping_sub(1)).and_then(|id| entry(id)) {
                 b.set("editName", e.name)
+                // Remember the canonical name, not the row position or its translated label.
+                if trash!=0 {
+                    b.set_i32("confirmRemove",1)
+                    return
+                }
                 b.set("studioVoice", crate::speech::studio_voice(e.host))
                 b.set_i32("studioId",match e.id {"elevenlabs"=>3,"cartesia"=>4,_=>0})
                 b.set("editHost", e.host)
@@ -742,4 +768,11 @@ mod tests {
         let s = Saved { off: vec!["text:grok".into()], ..Default::default() }
         assert!(!s.is_on(Group::Text, "grok") && s.is_on(Group::Decision, "grok"));
     }
+}
+
+#[test]
+func void journal_icons_match_the_wire_label() {
+    assert_eq!(chat_icon("Grok (xAI)"),"grok")
+    assert_eq!(chat_icon("ChatGPT"),"openai")
+    assert_eq!(chat_icon("Claude Code"),"claude")
 }

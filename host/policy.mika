@@ -1,0 +1,110 @@
+// The harness decisions written in ordinary Mikasa under policy/src.
+// Callers go through the wrappers below, which keep inputs inside the contracts.
+
+import {bounds, rules} from moonfall_policy
+
+func i64 count(n: usize)
+    ensures { result >= 0 && result <= 1_000_000_000 }
+{
+    return n.min(1_000_000_000) as i64
+}
+
+pub func usize goal_messages() { return rules::goal_messages() as usize }
+pub func usize goal_batch() { return rules::goal_batch() as usize }
+pub func usize repeats() { return rules::repeats() as usize }
+
+pub func usize step_budget(tier: i32, goal: bool) {
+    return rules::step_budget(i64::from(tier.clamp(1, 3)), goal) as usize
+}
+
+pub func std::time::Duration backoff(attempt: usize, asked: i64) {
+    return std::time::Duration::from_millis(rules::backoff(count(attempt), asked.clamp(0, 1_000_000)) as u64)
+}
+
+pub func usize retries_for(status: i64, timed_out: bool, last: bool) {
+    return rules::retries_for(status.clamp(0, 999), timed_out, last) as usize
+}
+
+/// Characters of `size` to keep after the `attempt`-th request found too long.
+pub func usize shrunk(size: usize, attempt: usize)
+    ghost { before = size }
+    ensures { result <= before }
+{
+    return size / 100 * rules::shrink(count(attempt)) as usize + size % 100 * rules::shrink(count(attempt)) as usize / 100
+}
+
+pub func usize tool_room(used: usize, window: usize) {
+    return rules::tool_room(count(used), count(window.max(4000))) as usize
+}
+
+pub func usize stalls(before: usize, progressed: bool) {
+    return rules::stalls(count(before), progressed) as usize
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Halt { Rounds, Stalled, Messages }
+
+pub func Option<Halt> goal_stop(round: usize, stalled: usize, sent: usize) {
+    return match rules::goal_stop(count(round), count(stalled), count(sent)) {
+        1 => Some(Halt::Rounds),
+        2 => Some(Halt::Stalled),
+        3 => Some(Halt::Messages),
+        _ => None,
+    }
+}
+
+pub func std::time::Duration pace(characters: usize) {
+    return std::time::Duration::from_millis(rules::pace(count(characters)) as u64)
+}
+
+pub func usize calls_left(spent: usize, limit: usize) {
+    return rules::calls_left(count(spent), count(limit)) as usize
+}
+
+pub func bool escalate(round: usize, misses: usize, misread: usize, game: bool) {
+    return rules::escalate(count(round), count(misses), count(misread), game)
+}
+
+pub func usize desktop_rounds(game: bool, advancing: bool) {
+    return rules::desktop_rounds(game, advancing) as usize
+}
+
+pub func usize context_room(tier: i32) {
+    return bounds::context_room(i64::from(tier.clamp(1, 3))) as usize
+}
+
+pub func usize summary_room() { return bounds::summary_room() as usize }
+
+pub func usize fullness(used: usize, room: usize) {
+    return bounds::fullness(count(used), count(room)) as usize
+}
+
+pub func std::time::Duration recover_wait(failures: usize) {
+    return std::time::Duration::from_millis(bounds::recover_wait(count(failures.min(8))) as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    func void harness_limits_hold() {
+        assert_eq!(super::step_budget(1, false), 4)
+        assert_eq!(super::step_budget(3, true), 14)
+        assert_eq!(super::backoff(1, -1).as_millis(), 600)
+        assert_eq!(super::backoff(20, -1).as_millis(), 8000)
+        assert_eq!(super::backoff(1, 99_000).as_millis(), 20000)
+        assert_eq!(super::retries_for(401, false, true), 0)
+        assert_eq!(super::retries_for(503, false, true), 3)
+        assert_eq!(super::shrunk(1000, 2), 500)
+        assert_eq!(super::tool_room(0, 40000), 10000)
+        assert_eq!(super::tool_room(50000, 40000), 600)
+        assert_eq!(super::goal_stop(1, 3, 0), Some(super::Halt::Stalled))
+        assert_eq!(super::goal_stop(1, 2, 0), None)
+        assert_eq!(super::stalls(2, true), 0)
+        assert_eq!(super::fullness(50, 200), 25)
+        assert_eq!(super::fullness(500, 200), 100)
+        assert_eq!(super::context_room(2), 28000)
+        assert!(!super::escalate(1, 1, 0, false))
+        assert!(super::escalate(0, 1, 0, true))
+        assert_eq!(super::recover_wait(0).as_millis(), 500)
+    }
+}

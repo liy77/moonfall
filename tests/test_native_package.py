@@ -4,7 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-RUNTIME = (Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[1] / "dist/aot-preview/package") / "runtime"
+RUNTIME = (Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[1] / "dist/aot-preview/direct") / "runtime"
 
 
 package = RUNTIME.parent
@@ -12,7 +12,9 @@ assert not list(package.glob("*.mika")) and not list(package.glob("*.sidecar"))
 for image in [package / "MoonFall.exe", RUNTIME / "mikasa-rt.exe"]:
     with image.open("rb") as f:
         assert f.read(2) == b"MZ", image
-for name in ["appearance", "providers", "luna", "preview"]:
+assert (RUNTIME / "providers.exe").read_bytes()[:2] == b"MZ"
+assert not (RUNTIME / "providers.mkp").exists()
+for name in ["appearance", "luna", "preview"]:
     job = (RUNTIME / f"{name}.mkp").read_bytes()
     assert job[:8] == b"MIKAPKG1" and len(job) > 40, name
     assert hashlib.sha256(job[40:]).digest() == job[8:40], name
@@ -21,6 +23,7 @@ for name in ["appearance", "providers", "luna", "preview"]:
 def exchange(job, frames):
     data = "".join("".join(f"{k}={v}\n" for k, v in frame.items()) + "\n" for frame in frames)
     run = subprocess.run(
+        [RUNTIME / "providers.exe"] if job == "providers" else
         [RUNTIME / "mikasa-rt.exe", "--timeout-seconds", "5", RUNTIME / f"{job}.mkp"],
         input=data.encode(), capture_output=True, timeout=12, check=True,
     )

@@ -1,152 +1,240 @@
       if tab == 12 {
         Stack(freeLayout: true, width: Window.width - 200, height: Window.height + 30, animateIn: "slide", transition: 150) {
+        if marketOpen == 1 {
+          Button("‹  Voltar", variant: "glass", x: 24, y: 77, width: 94, height: 34, radius: 17, size: 13, onClick: { marketOpen = 0 }, onEscape: { marketOpen = 0 })
+          Image("assets/sidebar/market.png", x: 138, y: 81, width: 24, height: 24, fillMode: fit)
+          Text("Marketplace MCP", x: 170, y: 80, size: 20, weight: bold, color: #f5f8ff)
+          Text("Registro oficial · Streamable HTTP", x: Window.width - 492, y: 86, width: 266, align: right, size: 12, color: #b8c7df)
+          TextField(value: marketQuery, onChange: { |v| marketQuery = v }, placeholder: "Buscar no registro por nome, como GitHub ou Notion", x: 24, y: 126, width: Window.width - 382, height: 38, radius: 16, material: "liquid-glass", onSubmit: { marketAction = 2 })
+          Button("Buscar", variant: "glassProminent", tint: #2263cc, tintOpacity: 0.85, x: Window.width - 346, y: 126, width: 122, height: 38, radius: 18, onClick: { marketAction = 2 })
+          Text("${marketStatus}", x: 25, y: 175, width: Window.width - 248, size: 12, color: #bed0ed, wrap: ellipsis)
+          Scroll(x: 24, y: 206, width: Window.width - 244, height: Window.height - 196, gap: 8) {
+            if marketCount > 0 {
+              Stack(freeLayout: true, width: Window.width - 256, height: 78) {
+                Rectangle(x: 0, y: 0, width: Window.width - 256, height: 78, radius: 16, background: #94b5ff12, borderColor: #c1d7ff1c, borderWidth: 1)
+                Image("${marketIcon0}", x: 17, y: 24, width: 30, height: 30, fillMode: fit)
+                Text("${marketName0}", x: 62, y: 8, width: Window.width - 460, size: 14, weight: bold, color: #f5f8ff, wrap: ellipsis)
+                Text("${marketUrl0}", x: 62, y: 30, width: Window.width - 460, size: 12, color: #8fcbff, wrap: ellipsis)
+                Text("${marketDetail0}", x: 62, y: 50, width: Window.width - 460, size: 12, color: #b8c7df, wrap: ellipsis)
+                Button("Revisar", variant: "glass", x: Window.width - 375, y: 22, width: 104, height: 34, radius: 17, size: 13, onClick: { marketAction = 10 })
+              }
+            }
+            if marketCount > 1 {
+              Stack(freeLayout: true, width: Window.width - 256, height: 78) {
+                Rectangle(x: 0, y: 0, width: Window.width - 256, height: 78, radius: 16, background: #94b5ff12, borderColor: #c1d7ff1c, borderWidth: 1)
+                Image("${marketIcon1}", x: 17, y: 24, width: 30, height: 30, fillMode: fit)
+                Text("${marketName1}", x: 62, y: 8, width: Window.width - 460, size: 14, weight: bold, color: #f5f8ff, wrap: ellipsis)
+                Text("${marketUrl1}", x: 62, y: 30, width: Window.width - 460, size: 12, color: #8fcbff, wrap: ellipsis)
+                Text("${marketDetail1}", x: 62, y: 50, width: Window.width - 460, size: 12, color: #b8c7df, wrap: ellipsis)
+                Button("Revisar", variant: "glass", x: Window.width - 375, y: 22, width: 104, height: 34, radius: 17, size: 13, onClick: { marketAction = 11 })
+              }
+            }
+            if marketCount > 2 {
+              Stack(freeLayout: true, width: Window.width - 256, height: 78) {
+                Rectangle(x: 0, y: 0, width: Window.width - 256, height: 78, radius: 16, background: #94b5ff12, borderColor: #c1d7ff1c, borderWidth: 1)
+                Image("${marketIcon2}", x: 17, y: 24, width: 30, height: 30, fillMode: fit)
+                Text("${marketName2}", x: 62, y: 8, width: Window.width - 460, size: 14, weight: bold, color: #f5f8ff, wrap: ellipsis)
+                Text("${marketUrl2}", x: 62, y: 30, width: Window.width - 460, size: 12, color: #8fcbff, wrap: ellipsis)
+                Text("${marketDetail2}", x: 62, y: 50, width: Window.width - 460, size: 12, color: #b8c7df, wrap: ellipsis)
+                Button("Revisar", variant: "glass", x: Window.width - 375, y: 22, width: 104, height: 34, radius: 17, size: 13, onClick: { marketAction = 12 })
+              }
+            }
+            if marketCount > 3 {
+              Stack(freeLayout: true, width: Window.width - 256, height: 78) {
+                Rectangle(x: 0, y: 0, width: Window.width - 256, height: 78, radius: 16, background: #94b5ff12, borderColor: #c1d7ff1c, borderWidth: 1)
+                Image("${marketIcon3}", x: 17, y: 24, width: 30, height: 30, fillMode: fit)
+                Text("${marketName3}", x: 62, y: 8, width: Window.width - 460, size: 14, weight: bold, color: #f5f8ff, wrap: ellipsis)
+                Text("${marketUrl3}", x: 62, y: 30, width: Window.width - 460, size: 12, color: #8fcbff, wrap: ellipsis)
+                Text("${marketDetail3}", x: 62, y: 50, width: Window.width - 460, size: 12, color: #b8c7df, wrap: ellipsis)
+                Button("Revisar", variant: "glass", x: Window.width - 375, y: 22, width: 104, height: 34, radius: 17, size: 13, onClick: { marketAction = 13 })
+              }
+            }
+            if marketCount > 4 {
+              Stack(freeLayout: true, width: Window.width - 256, height: 78) {
+                Rectangle(x: 0, y: 0, width: Window.width - 256, height: 78, radius: 16, background: #94b5ff12, borderColor: #c1d7ff1c, borderWidth: 1)
+                Image("${marketIcon4}", x: 17, y: 24, width: 30, height: 30, fillMode: fit)
+                Text("${marketName4}", x: 62, y: 8, width: Window.width - 460, size: 14, weight: bold, color: #f5f8ff, wrap: ellipsis)
+                Text("${marketUrl4}", x: 62, y: 30, width: Window.width - 460, size: 12, color: #8fcbff, wrap: ellipsis)
+                Text("${marketDetail4}", x: 62, y: 50, width: Window.width - 460, size: 12, color: #b8c7df, wrap: ellipsis)
+                Button("Revisar", variant: "glass", x: Window.width - 375, y: 22, width: 104, height: 34, radius: 17, size: 13, onClick: { marketAction = 14 })
+              }
+            }
+            if marketCount > 5 {
+              Stack(freeLayout: true, width: Window.width - 256, height: 78) {
+                Rectangle(x: 0, y: 0, width: Window.width - 256, height: 78, radius: 16, background: #94b5ff12, borderColor: #c1d7ff1c, borderWidth: 1)
+                Image("${marketIcon5}", x: 17, y: 24, width: 30, height: 30, fillMode: fit)
+                Text("${marketName5}", x: 62, y: 8, width: Window.width - 460, size: 14, weight: bold, color: #f5f8ff, wrap: ellipsis)
+                Text("${marketUrl5}", x: 62, y: 30, width: Window.width - 460, size: 12, color: #8fcbff, wrap: ellipsis)
+                Text("${marketDetail5}", x: 62, y: 50, width: Window.width - 460, size: 12, color: #b8c7df, wrap: ellipsis)
+                Button("Revisar", variant: "glass", x: Window.width - 375, y: 22, width: 104, height: 34, radius: 17, size: 13, onClick: { marketAction = 15 })
+              }
+            }
+          }
+        } else {
         if mcpEditing == 0 {
-          Text("Servidores MCP", x: 24, y: 76, size: 17, weight: bold, color: #f4f7ff)
-          Button("Importar do Claude e do Cursor", variant: "glass", size: 12, x: 180, y: 70, width: 228, height: 32, radius: 16, onClick: { mcpImport = 1 })
-          Button("+", variant: "glass", tint: #060b1c, tintOpacity: 0.9, size: 17, x: Window.width - 266, y: 68, width: 36, height: 36, radius: 18, onClick: { mcpOpen = 9 })
-          Text("Servidores MCP dão ferramentas novas ao MoonFall: arquivos, GitHub, agenda, bancos de dados e o que mais você conectar. Ele pede sua confirmação antes de qualquer ferramenta que possa mudar algo.",
-               x: 24, y: 106, width: Window.width - 248, size: 12, color: #c6d1e5, wrap: word)
+          Image("assets/sidebar/mcp.png", x: 24, y: 82, width: 28, height: 28, fillMode: fit)
+          Text("Servidores MCP", x: 60, y: 80, size: 22, weight: bold, color: #f5f8ff)
+          Button("Importar do Claude e do Cursor", variant: "glass", size: 12, x: Window.width - 790, y: 78, width: 226, height: 36, radius: 18, onClick: { mcpImport = 1 })
+          Button("", variant: "glass", x: Window.width - 552, y: 78, width: 152, height: 36, radius: 18, onClick: { marketAction = 1 })
+          Image("assets/sidebar/market.png", x: Window.width - 535, y: 86, width: 20, height: 20, fillMode: fit)
+          Text("Marketplace", x: Window.width - 507, y: 86, size: 14, color: #f5f8ff)
+          Button("", variant: "glassProminent", tint: #2568d6, tintOpacity: 0.86, x: Window.width - 388, y: 78, width: 164, height: 36, radius: 18, transition: 120, onClick: { mcpOpen = 9 })
+          Image("assets/ui/chat_plus.png", x: Window.width - 368, y: 87, width: 18, height: 18, fillMode: fit)
+          Text("Novo servidor", x: Window.width - 343, y: 86, size: 14, weight: bold, color: #ffffff)
+          Text("Conecte ferramentas à Luna. Você confirma as ações que podem alterar dados.", x: 25, y: 127, width: Window.width - 248, size: 13, color: #b8c7df)
           if mcpCount == 0 {
-            Rectangle(x: 24, y: 150, width: Window.width - 248, height: 96, radius: 14, background: #ffffff08, borderColor: #ffffff1f, borderWidth: 1)
+            Rectangle(x: 24, y: 162, width: Window.width - 248, height: 96, radius: 14, background: #ffffff08, borderColor: #ffffff1f, borderWidth: 1)
             Image("assets/sidebar/mcp.png", x: 44, y: 180, width: 36, height: 36, fillMode: fit)
             Text("Nenhum servidor ainda", x: 98, y: 176, size: 14, weight: bold, color: #ffffff)
-            Text("Clique em + para adicionar um, ou importe os que você já usa no Claude Desktop e no Cursor.", x: 98, y: 198, width: 720, size: 12, color: #abb9d1)
+            Text("Explore o Marketplace, adicione um servidor ou importe do Claude Desktop e do Cursor.", x: 98, y: 198, width: 720, size: 12, color: #abb9d1)
           }
           if mcpCount >= 1 {
-            Stack(freeLayout: true, x: 24, y: 150, width: Window.width - 248, height: 44) {
-              Rectangle(x: 0, y: 0, width: Window.width - 248, height: 44, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
-              Rectangle(x: 12, y: 8, width: 28, height: 28, radius: 8, background: #ffffff12)
-              if mcpR1 == 1 {
-                Image("assets/sidebar/remote.png", x: 18, y: 14, width: 16, height: 16, fillMode: fit)
+            Stack(freeLayout: true, x: 24, y: 162, width: Window.width - 248, height: 52) {
+              Rectangle(x: 0, y: 0, width: Window.width - 248, height: 52, radius: 15, background: #96b7f011, borderColor: #adc6ff1d, borderWidth: 1)
+              Button("", variant: "row", x: 0, y: 0, width: Window.width - 374, height: 52, radius: 15, hoverBackground: #bcd4ff10, transition: 115, onClick: { mcpOpen = 1 })
+              Rectangle(x: 10, y: 8, width: 36, height: 36, radius: 11, background: #b9ceff19)
+              Image("${mcpIcon1}", x: 15, y: 13, width: 26, height: 26, fillMode: fit)
+              Text("${mcpN1}", x: 60, y: 6, width: Window.width - 740, size: 15, weight: bold, color: #f4f7ff, wrap: ellipsis)
+              Text("${mcpK1}", x: 60, y: 28, size: 11, color: #acbddb)
+              if mcpOff1 == 1 {
+                Text("${mcpS1}", x: Window.width - 624, y: 17, width: 240, size: 12, color: #a2b0c8)
               } else {
-                Image("assets/sidebar/server.png", x: 18, y: 14, width: 16, height: 16, fillMode: fit)
+                if mcpG1 == 1 {
+                  Rectangle(x: Window.width - 640, y: 22, width: 8, height: 8, radius: 4, background: #4cd38a)
+                  Text("${mcpS1}", x: Window.width - 624, y: 17, width: 265, size: 12, color: #bdf5dd, wrap: ellipsis)
+                } else {
+                  Rectangle(x: Window.width - 640, y: 22, width: 8, height: 8, radius: 4, background: #ffae52)
+                  Text("${mcpS1}", x: Window.width - 624, y: 17, width: 265, size: 12, color: #ffca8d, wrap: ellipsis)
+                }
               }
-              Text("${mcpN1}", x: 52, y: 5, width: 340, size: 14, weight: bold, color: #ffffff)
-              Text("${mcpK1}", x: 52, y: 24, size: 10, color: #ffffff8c)
-              if mcpG1 == 1 {
-                Rectangle(x: 400, y: 18, width: 8, height: 8, radius: 4, background: #4cd38a)
-                Text("${mcpS1}", x: 416, y: 13, width: 280, size: 12, weight: bold, color: #bdf5dd)
-              } else {
-                Rectangle(x: 400, y: 18, width: 8, height: 8, radius: 4, background: #ff9f43)
-                Text("${mcpS1}", x: 416, y: 13, width: 280, size: 12, weight: bold, color: #ffbd7a)
-              }
-              Switch(value: mcpOn1, material: "liquid-glass", x: 716, y: 11, width: 38, height: 23)
-              Button("›", variant: "glass", size: 16, x: Window.width - 286, y: 7, width: 30, height: 30, radius: 15, onClick: { mcpOpen = 1 })
+              Switch(value: mcpOn1, material: "liquid-glass", x: Window.width - 353, y: 14, width: 40, height: 24)
+              Button("", variant: "glass", x: Window.width - 292, y: 10, width: 32, height: 32, radius: 16, onClick: { mcpOpen = 1 })
+              Image("assets/ui/chevron_down.png", x: Window.width - 283, y: 19, width: 14, height: 14, rotation: 270, fillMode: fit)
             }
           }
           if mcpCount >= 2 {
-            Stack(freeLayout: true, x: 24, y: 200, width: Window.width - 248, height: 44) {
-              Rectangle(x: 0, y: 0, width: Window.width - 248, height: 44, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
-              Rectangle(x: 12, y: 8, width: 28, height: 28, radius: 8, background: #ffffff12)
-              if mcpR2 == 1 {
-                Image("assets/sidebar/remote.png", x: 18, y: 14, width: 16, height: 16, fillMode: fit)
+            Stack(freeLayout: true, x: 24, y: 223, width: Window.width - 248, height: 52) {
+              Rectangle(x: 0, y: 0, width: Window.width - 248, height: 52, radius: 15, background: #96b7f011, borderColor: #adc6ff1d, borderWidth: 1)
+              Button("", variant: "row", x: 0, y: 0, width: Window.width - 374, height: 52, radius: 15, hoverBackground: #bcd4ff10, transition: 115, onClick: { mcpOpen = 2 })
+              Rectangle(x: 10, y: 8, width: 36, height: 36, radius: 11, background: #b9ceff19)
+              Image("${mcpIcon2}", x: 15, y: 13, width: 26, height: 26, fillMode: fit)
+              Text("${mcpN2}", x: 60, y: 6, width: Window.width - 740, size: 15, weight: bold, color: #f4f7ff, wrap: ellipsis)
+              Text("${mcpK2}", x: 60, y: 28, size: 11, color: #acbddb)
+              if mcpOff2 == 1 {
+                Text("${mcpS2}", x: Window.width - 624, y: 17, width: 240, size: 12, color: #a2b0c8)
               } else {
-                Image("assets/sidebar/server.png", x: 18, y: 14, width: 16, height: 16, fillMode: fit)
+                if mcpG2 == 1 {
+                  Rectangle(x: Window.width - 640, y: 22, width: 8, height: 8, radius: 4, background: #4cd38a)
+                  Text("${mcpS2}", x: Window.width - 624, y: 17, width: 265, size: 12, color: #bdf5dd, wrap: ellipsis)
+                } else {
+                  Rectangle(x: Window.width - 640, y: 22, width: 8, height: 8, radius: 4, background: #ffae52)
+                  Text("${mcpS2}", x: Window.width - 624, y: 17, width: 265, size: 12, color: #ffca8d, wrap: ellipsis)
+                }
               }
-              Text("${mcpN2}", x: 52, y: 5, width: 340, size: 14, weight: bold, color: #ffffff)
-              Text("${mcpK2}", x: 52, y: 24, size: 10, color: #ffffff8c)
-              if mcpG2 == 1 {
-                Rectangle(x: 400, y: 18, width: 8, height: 8, radius: 4, background: #4cd38a)
-                Text("${mcpS2}", x: 416, y: 13, width: 280, size: 12, weight: bold, color: #bdf5dd)
-              } else {
-                Rectangle(x: 400, y: 18, width: 8, height: 8, radius: 4, background: #ff9f43)
-                Text("${mcpS2}", x: 416, y: 13, width: 280, size: 12, weight: bold, color: #ffbd7a)
-              }
-              Switch(value: mcpOn2, material: "liquid-glass", x: 716, y: 11, width: 38, height: 23)
-              Button("›", variant: "glass", size: 16, x: Window.width - 286, y: 7, width: 30, height: 30, radius: 15, onClick: { mcpOpen = 2 })
+              Switch(value: mcpOn2, material: "liquid-glass", x: Window.width - 353, y: 14, width: 40, height: 24)
+              Button("", variant: "glass", x: Window.width - 292, y: 10, width: 32, height: 32, radius: 16, onClick: { mcpOpen = 2 })
+              Image("assets/ui/chevron_down.png", x: Window.width - 283, y: 19, width: 14, height: 14, rotation: 270, fillMode: fit)
             }
           }
           if mcpCount >= 3 {
-            Stack(freeLayout: true, x: 24, y: 250, width: Window.width - 248, height: 44) {
-              Rectangle(x: 0, y: 0, width: Window.width - 248, height: 44, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
-              Rectangle(x: 12, y: 8, width: 28, height: 28, radius: 8, background: #ffffff12)
-              if mcpR3 == 1 {
-                Image("assets/sidebar/remote.png", x: 18, y: 14, width: 16, height: 16, fillMode: fit)
+            Stack(freeLayout: true, x: 24, y: 284, width: Window.width - 248, height: 52) {
+              Rectangle(x: 0, y: 0, width: Window.width - 248, height: 52, radius: 15, background: #96b7f011, borderColor: #adc6ff1d, borderWidth: 1)
+              Button("", variant: "row", x: 0, y: 0, width: Window.width - 374, height: 52, radius: 15, hoverBackground: #bcd4ff10, transition: 115, onClick: { mcpOpen = 3 })
+              Rectangle(x: 10, y: 8, width: 36, height: 36, radius: 11, background: #b9ceff19)
+              Image("${mcpIcon3}", x: 15, y: 13, width: 26, height: 26, fillMode: fit)
+              Text("${mcpN3}", x: 60, y: 6, width: Window.width - 740, size: 15, weight: bold, color: #f4f7ff, wrap: ellipsis)
+              Text("${mcpK3}", x: 60, y: 28, size: 11, color: #acbddb)
+              if mcpOff3 == 1 {
+                Text("${mcpS3}", x: Window.width - 624, y: 17, width: 240, size: 12, color: #a2b0c8)
               } else {
-                Image("assets/sidebar/server.png", x: 18, y: 14, width: 16, height: 16, fillMode: fit)
+                if mcpG3 == 1 {
+                  Rectangle(x: Window.width - 640, y: 22, width: 8, height: 8, radius: 4, background: #4cd38a)
+                  Text("${mcpS3}", x: Window.width - 624, y: 17, width: 265, size: 12, color: #bdf5dd, wrap: ellipsis)
+                } else {
+                  Rectangle(x: Window.width - 640, y: 22, width: 8, height: 8, radius: 4, background: #ffae52)
+                  Text("${mcpS3}", x: Window.width - 624, y: 17, width: 265, size: 12, color: #ffca8d, wrap: ellipsis)
+                }
               }
-              Text("${mcpN3}", x: 52, y: 5, width: 340, size: 14, weight: bold, color: #ffffff)
-              Text("${mcpK3}", x: 52, y: 24, size: 10, color: #ffffff8c)
-              if mcpG3 == 1 {
-                Rectangle(x: 400, y: 18, width: 8, height: 8, radius: 4, background: #4cd38a)
-                Text("${mcpS3}", x: 416, y: 13, width: 280, size: 12, weight: bold, color: #bdf5dd)
-              } else {
-                Rectangle(x: 400, y: 18, width: 8, height: 8, radius: 4, background: #ff9f43)
-                Text("${mcpS3}", x: 416, y: 13, width: 280, size: 12, weight: bold, color: #ffbd7a)
-              }
-              Switch(value: mcpOn3, material: "liquid-glass", x: 716, y: 11, width: 38, height: 23)
-              Button("›", variant: "glass", size: 16, x: Window.width - 286, y: 7, width: 30, height: 30, radius: 15, onClick: { mcpOpen = 3 })
+              Switch(value: mcpOn3, material: "liquid-glass", x: Window.width - 353, y: 14, width: 40, height: 24)
+              Button("", variant: "glass", x: Window.width - 292, y: 10, width: 32, height: 32, radius: 16, onClick: { mcpOpen = 3 })
+              Image("assets/ui/chevron_down.png", x: Window.width - 283, y: 19, width: 14, height: 14, rotation: 270, fillMode: fit)
             }
           }
           if mcpCount >= 4 {
-            Stack(freeLayout: true, x: 24, y: 300, width: Window.width - 248, height: 44) {
-              Rectangle(x: 0, y: 0, width: Window.width - 248, height: 44, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
-              Rectangle(x: 12, y: 8, width: 28, height: 28, radius: 8, background: #ffffff12)
-              if mcpR4 == 1 {
-                Image("assets/sidebar/remote.png", x: 18, y: 14, width: 16, height: 16, fillMode: fit)
+            Stack(freeLayout: true, x: 24, y: 345, width: Window.width - 248, height: 52) {
+              Rectangle(x: 0, y: 0, width: Window.width - 248, height: 52, radius: 15, background: #96b7f011, borderColor: #adc6ff1d, borderWidth: 1)
+              Button("", variant: "row", x: 0, y: 0, width: Window.width - 374, height: 52, radius: 15, hoverBackground: #bcd4ff10, transition: 115, onClick: { mcpOpen = 4 })
+              Rectangle(x: 10, y: 8, width: 36, height: 36, radius: 11, background: #b9ceff19)
+              Image("${mcpIcon4}", x: 15, y: 13, width: 26, height: 26, fillMode: fit)
+              Text("${mcpN4}", x: 60, y: 6, width: Window.width - 740, size: 15, weight: bold, color: #f4f7ff, wrap: ellipsis)
+              Text("${mcpK4}", x: 60, y: 28, size: 11, color: #acbddb)
+              if mcpOff4 == 1 {
+                Text("${mcpS4}", x: Window.width - 624, y: 17, width: 240, size: 12, color: #a2b0c8)
               } else {
-                Image("assets/sidebar/server.png", x: 18, y: 14, width: 16, height: 16, fillMode: fit)
+                if mcpG4 == 1 {
+                  Rectangle(x: Window.width - 640, y: 22, width: 8, height: 8, radius: 4, background: #4cd38a)
+                  Text("${mcpS4}", x: Window.width - 624, y: 17, width: 265, size: 12, color: #bdf5dd, wrap: ellipsis)
+                } else {
+                  Rectangle(x: Window.width - 640, y: 22, width: 8, height: 8, radius: 4, background: #ffae52)
+                  Text("${mcpS4}", x: Window.width - 624, y: 17, width: 265, size: 12, color: #ffca8d, wrap: ellipsis)
+                }
               }
-              Text("${mcpN4}", x: 52, y: 5, width: 340, size: 14, weight: bold, color: #ffffff)
-              Text("${mcpK4}", x: 52, y: 24, size: 10, color: #ffffff8c)
-              if mcpG4 == 1 {
-                Rectangle(x: 400, y: 18, width: 8, height: 8, radius: 4, background: #4cd38a)
-                Text("${mcpS4}", x: 416, y: 13, width: 280, size: 12, weight: bold, color: #bdf5dd)
-              } else {
-                Rectangle(x: 400, y: 18, width: 8, height: 8, radius: 4, background: #ff9f43)
-                Text("${mcpS4}", x: 416, y: 13, width: 280, size: 12, weight: bold, color: #ffbd7a)
-              }
-              Switch(value: mcpOn4, material: "liquid-glass", x: 716, y: 11, width: 38, height: 23)
-              Button("›", variant: "glass", size: 16, x: Window.width - 286, y: 7, width: 30, height: 30, radius: 15, onClick: { mcpOpen = 4 })
+              Switch(value: mcpOn4, material: "liquid-glass", x: Window.width - 353, y: 14, width: 40, height: 24)
+              Button("", variant: "glass", x: Window.width - 292, y: 10, width: 32, height: 32, radius: 16, onClick: { mcpOpen = 4 })
+              Image("assets/ui/chevron_down.png", x: Window.width - 283, y: 19, width: 14, height: 14, rotation: 270, fillMode: fit)
             }
           }
           if mcpCount >= 5 {
-            Stack(freeLayout: true, x: 24, y: 350, width: Window.width - 248, height: 44) {
-              Rectangle(x: 0, y: 0, width: Window.width - 248, height: 44, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
-              Rectangle(x: 12, y: 8, width: 28, height: 28, radius: 8, background: #ffffff12)
-              if mcpR5 == 1 {
-                Image("assets/sidebar/remote.png", x: 18, y: 14, width: 16, height: 16, fillMode: fit)
+            Stack(freeLayout: true, x: 24, y: 406, width: Window.width - 248, height: 52) {
+              Rectangle(x: 0, y: 0, width: Window.width - 248, height: 52, radius: 15, background: #96b7f011, borderColor: #adc6ff1d, borderWidth: 1)
+              Button("", variant: "row", x: 0, y: 0, width: Window.width - 374, height: 52, radius: 15, hoverBackground: #bcd4ff10, transition: 115, onClick: { mcpOpen = 5 })
+              Rectangle(x: 10, y: 8, width: 36, height: 36, radius: 11, background: #b9ceff19)
+              Image("${mcpIcon5}", x: 15, y: 13, width: 26, height: 26, fillMode: fit)
+              Text("${mcpN5}", x: 60, y: 6, width: Window.width - 740, size: 15, weight: bold, color: #f4f7ff, wrap: ellipsis)
+              Text("${mcpK5}", x: 60, y: 28, size: 11, color: #acbddb)
+              if mcpOff5 == 1 {
+                Text("${mcpS5}", x: Window.width - 624, y: 17, width: 240, size: 12, color: #a2b0c8)
               } else {
-                Image("assets/sidebar/server.png", x: 18, y: 14, width: 16, height: 16, fillMode: fit)
+                if mcpG5 == 1 {
+                  Rectangle(x: Window.width - 640, y: 22, width: 8, height: 8, radius: 4, background: #4cd38a)
+                  Text("${mcpS5}", x: Window.width - 624, y: 17, width: 265, size: 12, color: #bdf5dd, wrap: ellipsis)
+                } else {
+                  Rectangle(x: Window.width - 640, y: 22, width: 8, height: 8, radius: 4, background: #ffae52)
+                  Text("${mcpS5}", x: Window.width - 624, y: 17, width: 265, size: 12, color: #ffca8d, wrap: ellipsis)
+                }
               }
-              Text("${mcpN5}", x: 52, y: 5, width: 340, size: 14, weight: bold, color: #ffffff)
-              Text("${mcpK5}", x: 52, y: 24, size: 10, color: #ffffff8c)
-              if mcpG5 == 1 {
-                Rectangle(x: 400, y: 18, width: 8, height: 8, radius: 4, background: #4cd38a)
-                Text("${mcpS5}", x: 416, y: 13, width: 280, size: 12, weight: bold, color: #bdf5dd)
-              } else {
-                Rectangle(x: 400, y: 18, width: 8, height: 8, radius: 4, background: #ff9f43)
-                Text("${mcpS5}", x: 416, y: 13, width: 280, size: 12, weight: bold, color: #ffbd7a)
-              }
-              Switch(value: mcpOn5, material: "liquid-glass", x: 716, y: 11, width: 38, height: 23)
-              Button("›", variant: "glass", size: 16, x: Window.width - 286, y: 7, width: 30, height: 30, radius: 15, onClick: { mcpOpen = 5 })
+              Switch(value: mcpOn5, material: "liquid-glass", x: Window.width - 353, y: 14, width: 40, height: 24)
+              Button("", variant: "glass", x: Window.width - 292, y: 10, width: 32, height: 32, radius: 16, onClick: { mcpOpen = 5 })
+              Image("assets/ui/chevron_down.png", x: Window.width - 283, y: 19, width: 14, height: 14, rotation: 270, fillMode: fit)
             }
           }
           if mcpCount >= 6 {
-            Stack(freeLayout: true, x: 24, y: 400, width: Window.width - 248, height: 44) {
-              Rectangle(x: 0, y: 0, width: Window.width - 248, height: 44, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
-              Rectangle(x: 12, y: 8, width: 28, height: 28, radius: 8, background: #ffffff12)
-              if mcpR6 == 1 {
-                Image("assets/sidebar/remote.png", x: 18, y: 14, width: 16, height: 16, fillMode: fit)
+            Stack(freeLayout: true, x: 24, y: 467, width: Window.width - 248, height: 52) {
+              Rectangle(x: 0, y: 0, width: Window.width - 248, height: 52, radius: 15, background: #96b7f011, borderColor: #adc6ff1d, borderWidth: 1)
+              Button("", variant: "row", x: 0, y: 0, width: Window.width - 374, height: 52, radius: 15, hoverBackground: #bcd4ff10, transition: 115, onClick: { mcpOpen = 6 })
+              Rectangle(x: 10, y: 8, width: 36, height: 36, radius: 11, background: #b9ceff19)
+              Image("${mcpIcon6}", x: 15, y: 13, width: 26, height: 26, fillMode: fit)
+              Text("${mcpN6}", x: 60, y: 6, width: Window.width - 740, size: 15, weight: bold, color: #f4f7ff, wrap: ellipsis)
+              Text("${mcpK6}", x: 60, y: 28, size: 11, color: #acbddb)
+              if mcpOff6 == 1 {
+                Text("${mcpS6}", x: Window.width - 624, y: 17, width: 240, size: 12, color: #a2b0c8)
               } else {
-                Image("assets/sidebar/server.png", x: 18, y: 14, width: 16, height: 16, fillMode: fit)
+                if mcpG6 == 1 {
+                  Rectangle(x: Window.width - 640, y: 22, width: 8, height: 8, radius: 4, background: #4cd38a)
+                  Text("${mcpS6}", x: Window.width - 624, y: 17, width: 265, size: 12, color: #bdf5dd, wrap: ellipsis)
+                } else {
+                  Rectangle(x: Window.width - 640, y: 22, width: 8, height: 8, radius: 4, background: #ffae52)
+                  Text("${mcpS6}", x: Window.width - 624, y: 17, width: 265, size: 12, color: #ffca8d, wrap: ellipsis)
+                }
               }
-              Text("${mcpN6}", x: 52, y: 5, width: 340, size: 14, weight: bold, color: #ffffff)
-              Text("${mcpK6}", x: 52, y: 24, size: 10, color: #ffffff8c)
-              if mcpG6 == 1 {
-                Rectangle(x: 400, y: 18, width: 8, height: 8, radius: 4, background: #4cd38a)
-                Text("${mcpS6}", x: 416, y: 13, width: 280, size: 12, weight: bold, color: #bdf5dd)
-              } else {
-                Rectangle(x: 400, y: 18, width: 8, height: 8, radius: 4, background: #ff9f43)
-                Text("${mcpS6}", x: 416, y: 13, width: 280, size: 12, weight: bold, color: #ffbd7a)
-              }
-              Switch(value: mcpOn6, material: "liquid-glass", x: 716, y: 11, width: 38, height: 23)
-              Button("›", variant: "glass", size: 16, x: Window.width - 286, y: 7, width: 30, height: 30, radius: 15, onClick: { mcpOpen = 6 })
+              Switch(value: mcpOn6, material: "liquid-glass", x: Window.width - 353, y: 14, width: 40, height: 24)
+              Button("", variant: "glass", x: Window.width - 292, y: 10, width: 32, height: 32, radius: 16, onClick: { mcpOpen = 6 })
+              Image("assets/ui/chevron_down.png", x: Window.width - 283, y: 19, width: 14, height: 14, rotation: 270, fillMode: fit)
             }
           }
-          Text("${mcpSummary}", x: 24, y: 456, width: Window.width - 248, size: 12, weight: bold, color: #c8d6ff)
-          Text("${mcpListNote}", x: 24, y: 476, width: Window.width - 248, size: 11, color: #ffbd7a)
-          Text("Servidores locais só rodam enquanto são usados. Tokens e variáveis ficam no cofre de senhas do sistema.", x: 24, y: 496, width: Window.width - 248, size: 11, color: #abb9d1)
+          Text("${mcpSummary}", x: 24, y: 529, width: Window.width - 248, size: 12, weight: bold, color: #c8d6ff)
+          Text("${mcpListNote}", x: 24, y: 550, width: Window.width - 248, size: 11, color: #ffbd7a)
+          Text("Servidores locais só rodam enquanto são usados. Tokens e variáveis ficam no cofre de senhas do sistema.", x: 24, y: 571, width: Window.width - 248, size: 11, color: #abb9d1)
         } else {
           Button("‹ Voltar", variant: "glass", size: 13, x: 24, y: 70, width: 92, height: 32, radius: 16, onClick: { mcpAction = 4 })
           Text("Servidor MCP", x: 130, y: 76, size: 15, weight: bold, color: #ffffff)
@@ -189,4 +277,5 @@
           Text("${mcpTools}", x: 24, y: 458, width: Window.width - 248, size: 11, color: #abb9d1, wrap: word)
         }
         }
+      }
       }

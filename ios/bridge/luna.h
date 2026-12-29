@@ -45,6 +45,8 @@ enum { LUNA_ROLE_PERSON, LUNA_ROLE_LUNA, LUNA_ROLE_NOTE };
 /* How a server is asked. */
 enum { LUNA_WIRE_OPENAI, LUNA_WIRE_CLAUDE, LUNA_WIRE_RESPONSES };
 
+const char *luna_locale(void);
+const char *luna_translate(const char *source, const char *fallback);
 int32_t luna_language(void); /* 0 Portuguese, 1 English */
 /* Dates are year * 10000 + month * 100 + day; times are minutes since midnight. */
 int32_t luna_date(void);
@@ -160,6 +162,7 @@ void luna_ask(const char *provider, int32_t wire, const char *base, const char *
 void luna_ask_stop(void);
 int32_t luna_asking(void); /* 1 for the current conversation, 2 for another one */
 /* About how many tokens the next question takes, counted by the server up to the last answer. */
+int32_t luna_context_part(int32_t index);
 int32_t luna_context_used(void);
 /* How many the model takes, when the list of models said so; 0 otherwise. */
 int32_t luna_window(const char *provider, const char *model);
@@ -200,6 +203,7 @@ enum { LUNA_HOLDS = 24 };
 void luna_hold(int32_t place, const char *text);
 const char *luna_held(int32_t place);
 
+int32_t luna_save_document(const char *name, const char *text);
 void luna_copy(const char *text);
 void luna_share(const char *text);
 void luna_permissions(void); /* the page of this app in the phone's settings */

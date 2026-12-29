@@ -1,0 +1,56 @@
+        if ctxOpen == 1 {
+          Button("", variant: "row", modal: true, x: 0, y: 0, width: Window.width, height: Window.height, onClick: { ctxOpen = 0 }, onEscape: { ctxOpen = 0 })
+          Stack(freeLayout: true, x: Window.width - dockWidth - 475 + dockNudge, y: 57, width: 364, height: 364, animateIn: "menu", transition: 130) {
+            Glass(x: 0, y: 0, width: 364, height: 364, radius: 21, effect: "liquid-glass", glassStyle: "regular", glassAppearance: "dark", blur: 21, tint: #18243b, tintOpacity: 0.81, refraction: 1.25, bevel: 17, shadow: "0 12 32 #00000080")
+            Button("", variant: "row", x: 0, y: 0, width: 364, height: 364, onClick: { ctxOpen = 1 })
+            Text("Contexto da conversa", x: 20, y: 13, size: 15, weight: bold, color: #f5f8ff)
+            Text("${ctxTotal}", x: 199, y: 14, width: 145, align: right, size: 13, color: #acd6ff)
+            Rectangle(x: 20, y: 43, width: 324, height: 7, radius: 3, background: #b5c6fc24)
+            if ctxW0 > 0 { Rectangle(x: 20 + ctxX0, y: 43, width: ctxW0, height: 7, gradientFrom: #b6b9c6, gradientTo: #bd9bf8, gradientDir: horizontal) }
+            Rectangle(x: 20, y: 64, width: 9, height: 9, radius: 3, background: #b6b9c6)
+            Text("Instruções do sistema", x: 38, y: 59, width: 230, wrap: ellipsis, size: 13, color: #dae7f8)
+            Text("${ctxVal0}", x: 270, y: 59, width: 74, align: right, size: 13, color: #c0d3ec)
+            if ctxW1 > 0 { Rectangle(x: 20 + ctxX1, y: 43, width: ctxW1, height: 7, gradientFrom: #bd9bf8, gradientTo: #a3d5ab, gradientDir: horizontal) }
+            Rectangle(x: 20, y: 83, width: 9, height: 9, radius: 3, background: #bd9bf8)
+            Text("Definições de ferramentas", x: 38, y: 78, width: 230, wrap: ellipsis, size: 13, color: #dae7f8)
+            Text("${ctxVal1}", x: 270, y: 78, width: 74, align: right, size: 13, color: #c0d3ec)
+            if ctxW2 > 0 { Rectangle(x: 20 + ctxX2, y: 43, width: ctxW2, height: 7, gradientFrom: #a3d5ab, gradientTo: #f2c675, gradientDir: horizontal) }
+            Rectangle(x: 20, y: 102, width: 9, height: 9, radius: 3, background: #a3d5ab)
+            Text("Regras e memória", x: 38, y: 97, width: 230, wrap: ellipsis, size: 13, color: #dae7f8)
+            Text("${ctxVal2}", x: 270, y: 97, width: 74, align: right, size: 13, color: #c0d3ec)
+            if ctxW3 > 0 { Rectangle(x: 20 + ctxX3, y: 43, width: ctxW3, height: 7, gradientFrom: #f2c675, gradientTo: #e2a1d9, gradientDir: horizontal) }
+            Rectangle(x: 20, y: 121, width: 9, height: 9, radius: 3, background: #f2c675)
+            Text("Habilidades", x: 38, y: 116, width: 230, wrap: ellipsis, size: 13, color: #dae7f8)
+            Text("${ctxVal3}", x: 270, y: 116, width: 74, align: right, size: 13, color: #c0d3ec)
+            if ctxW4 > 0 { Rectangle(x: 20 + ctxX4, y: 43, width: ctxW4, height: 7, gradientFrom: #e2a1d9, gradientTo: #71bdf7, gradientDir: horizontal) }
+            Rectangle(x: 20, y: 140, width: 9, height: 9, radius: 3, background: #e2a1d9)
+            Text("MCP e ferramentas dinâmicas", x: 38, y: 135, width: 230, wrap: ellipsis, size: 13, color: #dae7f8)
+            Text("${ctxVal4}", x: 270, y: 135, width: 74, align: right, size: 13, color: #c0d3ec)
+            if ctxW5 > 0 { Rectangle(x: 20 + ctxX5, y: 43, width: ctxW5, height: 7, gradientFrom: #71bdf7, gradientTo: #fb917b, gradientDir: horizontal) }
+            Rectangle(x: 20, y: 159, width: 9, height: 9, radius: 3, background: #71bdf7)
+            Text("Ferramentas e resultados", x: 38, y: 154, width: 230, wrap: ellipsis, size: 13, color: #dae7f8)
+            Text("${ctxVal5}", x: 270, y: 154, width: 74, align: right, size: 13, color: #c0d3ec)
+            if ctxW6 > 0 { Rectangle(x: 20 + ctxX6, y: 43, width: ctxW6, height: 7, gradientFrom: #fb917b, gradientTo: #ffb58b, gradientDir: horizontal) }
+            Rectangle(x: 20, y: 178, width: 9, height: 9, radius: 3, background: #fb917b)
+            Text("Conversa", x: 38, y: 173, width: 230, wrap: ellipsis, size: 13, color: #dae7f8)
+            Text("${ctxVal6}", x: 270, y: 173, width: 74, align: right, size: 13, color: #c0d3ec)
+            Rectangle(x: 20, y: 198, width: 324, height: 1, background: #ffffff20)
+            Text("Caracteres de contexto", x: 20, y: 205, size: 12, color: #c4d6ef)
+            Text("${ctxUsage}", x: 167, y: 205, width: 177, align: right, size: 12, color: #a9d8ff)
+            Text("Compactar automaticamente aos 80%", x: 20, y: 231, width: 278, wrap: ellipsis, size: 13, color: #f6f9ff)
+            Switch(value: ctxAuto, material: "liquid-glass", x: 305, y: 229, width: 39, height: 22)
+            if ctxEdit == 0 {
+              Button("Renomear", variant: "glass", x: 20, y: 264, width: 108, height: 32, radius: 15, size: 12, onClick: { ctxEdit = 1 })
+              if ctxOlder == 1 { Button("‹ Anteriores", variant: "glass", x: 135, y: 264, width: 102, height: 32, radius: 15, size: 12, onClick: { chatAction = 125 }) }
+              if ctxNewer == 1 { Button("Recentes ›", variant: "glass", x: 243, y: 264, width: 101, height: 32, radius: 15, size: 12, onClick: { chatAction = 126 }) }
+              if ctxOlder == 0 && ctxNewer == 0 {
+                Text("Interações compactadas", x: 142, y: 270, size: 12, color: #adbed7)
+                Text("${ctxCount}", x: 277, y: 270, width: 67, align: right, size: 12, color: #dfe9ff)
+              }
+            } else {
+              TextField(value: ctxName, onChange: { |v| ctxName = v }, placeholder: "Nome da conversa · automático", x: 20, y: 263, width: 324, height: 34, radius: 14, size: 14, onSubmit: { chatAction = 123 })
+            }
+            Button("Compactar agora", variant: "glass", x: 20, y: 309, width: 177, height: 36, radius: 17, size: 13, onClick: { chatAction = 124 })
+            Button("Salvar", variant: "glassProminent", x: 205, y: 309, width: 139, height: 36, radius: 17, size: 13, onClick: { chatAction = 123 })
+          }
+        }

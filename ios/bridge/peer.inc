@@ -11,7 +11,6 @@ static NSArray *peer_pairs(Chat *chat) {
         if ([q[@"role"] intValue] != LUNA_ROLE_PERSON || [a[@"role"] intValue] != LUNA_ROLE_LUNA ||
             ![q[@"text"] length] || ![a[@"text"] length]) continue;
         [pairs addObject:@[q[@"text"],a[@"text"],@"Luna"]];
-        if (pairs.count > 16) [pairs removeObjectAtIndex:0];
     }
     return pairs;
 }
@@ -21,7 +20,7 @@ static NSData *peer_snapshot(void) {
     @synchronized(guard) {
         for (Chat *chat in chats) {
             NSArray *messages = peer_pairs(chat);
-            if (messages.count) [rows addObject:@{@"messages":messages}];
+            if (messages.count) [rows addObject:@{@"messages":messages,@"title":chat[@"title"] ?: @""}];
             if (rows.count == 16) break;
         }
     }
@@ -34,7 +33,7 @@ static NSInteger peer_merge(NSData *data) {
     for (NSDictionary *row in rows) {
         if (![row isKindOfClass:NSDictionary.class]) return -1;
         NSArray *pairs = row[@"messages"];
-        if (![pairs isKindOfClass:NSArray.class] || !pairs.count || pairs.count > 16) return -1;
+        if (![pairs isKindOfClass:NSArray.class] || !pairs.count) return -1;
         for (NSArray *p in pairs)
             if (![p isKindOfClass:NSArray.class] || p.count < 2 ||
                 ![p[0] isKindOfClass:NSString.class] || ![p[1] isKindOfClass:NSString.class]) return -1;
@@ -61,7 +60,7 @@ static NSInteger peer_merge(NSData *data) {
             if (skip == pairs.count) continue;
             if (!target) {
                 target = new_chat();
-                NSString *title = pairs[0][0];
+                NSString *title = [row[@"title"] isKindOfClass:NSString.class] && [row[@"title"] length] ? row[@"title"] : pairs[0][0];
                 target[@"title"] = [title substringWithRange:[title rangeOfComposedCharacterSequencesForRange:NSMakeRange(0,MIN(70,title.length))]];
             }
             for (NSUInteger n = skip; n < pairs.count; n++) {
@@ -76,6 +75,31 @@ static NSInteger peer_merge(NSData *data) {
 }
 
 static BOOL syncing;
+
+// A paired phone exchanges only complete turns while the app is active.
+static void peer_schedule(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        peer_schedule();
+        if (syncing || UIApplication.sharedApplication.applicationState != UIApplicationStateActive || luna_asking()) return;
+        NSString *pin = luna_secret(@"moonfall.peer.pc");
+        if (pin.length != 64) return;
+        NSString *key = luna_secret(@"moonfall.peer.key");
+        if (!key.length) return;
+        syncing = YES;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{
+            NSData *source = peer_snapshot();
+            NSMutableData *out = [NSMutableData dataWithLength:2*1024*1024];
+            size_t size = source ? mikasa_peer_exchange(key.UTF8String,pin.UTF8String,source.bytes,source.length,out.mutableBytes,out.length) : 0;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                syncing = NO;
+                if (!size || size > out.length || luna_asking() || ![luna_secret(@"moonfall.peer.pc") isEqual:pin]) return;
+                out.length = size;
+                peer_merge(out);
+            });
+        });
+    });
+}
+
 static void peer_note(NSString *text) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"MoonFall" message:text preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
@@ -99,9 +123,9 @@ void luna_pair(int32_t english) {
         if (!mikasa_peer_key(key.UTF8String, buffer)) { peer_note(@"Erro no Keychain."); return; }
         NSString *device = [NSString stringWithUTF8String:(char *)buffer];
         NSString *intro = pin.length ?
-            (english ? @"Start sync on the paired PC. The encrypted connection may use n0 discovery and relays." : @"Inicie a troca no PC pareado. A conexão criptografada pode usar descoberta e retransmissão da n0.") :
-            (english ? @"On the same Wi-Fi, paste the PC invitation. Compare this iPhone ID before approving on the PC." : @"No mesmo Wi-Fi, cole o convite do PC. Confira esta identidade do iPhone antes de autorizar no PC.");
-        NSString *detail = english ? @"Merge the last 16 chats, up to 16 replies each. No provider keys." : @"Combinar as 16 últimas conversas, até 16 respostas por conversa. Sem as chaves dos provedores.";
+            (english ? @"Sync is automatic while both apps are active. The encrypted connection may use n0 discovery and relays." : @"Sincronização automática com os dois apps ativos. A conexão criptografada pode usar descoberta e retransmissão da n0.") :
+            (english ? @"On the same Wi-Fi, paste the PC invitation. Paste this iPhone ID in Settings › Connections › Devices on the PC." : @"No mesmo Wi-Fi, cole o convite do PC. Cole este ID em Ajustes › Conexões › Dispositivos no PC.");
+        NSString *detail = english ? @"Merge the last 16 chats, up to 2 MB. No provider keys." : @"Combinar as 16 últimas conversas, até 2 MB. Sem as chaves dos provedores.";
         NSString *message = [NSString stringWithFormat:@"%@\n\n%@\n\n%@",intro,device,detail];
         UIAlertController *box = [UIAlertController alertControllerWithTitle:english ? @"Sync chats" : @"Sincronizar conversas" message:message preferredStyle:UIAlertControllerStyleAlert];
         if (!pin.length) [box addTextFieldWithConfigurationHandler:^(UITextField *field) {
@@ -109,6 +133,9 @@ void luna_pair(int32_t english) {
             field.autocorrectionType = UITextAutocorrectionTypeNo;
             field.autocapitalizationType = UITextAutocapitalizationTypeNone;
         }];
+        if (!pin.length) [box addAction:[UIAlertAction actionWithTitle:english ? @"Copy iPhone ID" : @"Copiar ID do iPhone" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            UIPasteboard.generalPasteboard.string = device;
+        }]];
         __weak UIAlertController *weakBox = box;
         [box addAction:[UIAlertAction actionWithTitle:english ? @"Cancel" : @"Cancelar" style:UIAlertActionStyleCancel handler:nil]];
         if (pin.length) [box addAction:[UIAlertAction actionWithTitle:english ? @"Forget PC" : @"Esquecer PC" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {

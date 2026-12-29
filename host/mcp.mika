@@ -7,6 +7,7 @@
 
 import {cred_delete, cred_read, cred_write} from crate::providers
 import { SignalBridge } from @uikit
+import {Hash,Hasher} from std::hash
 import {json, Value} from serde_json
 import { HashMap } from @collections
 import { BufRead, BufReader, Write } from @io
@@ -303,13 +304,14 @@ impl Session {
         }
     }
 
-    func Result<(), String> initialize(&mut self) {
+    func Result<(), String> initialize(&mut self,server:&Server) {
         params = json!({
             "protocolVersion": PROTOCOL,
             "capabilities": {},
             "clientInfo": { "name": "MoonFall", "version": env!("CARGO_PKG_VERSION") },
         })
-        self.request("initialize", params, 30)?
+        info = self.request("initialize", params, 30)?
+        cache_mark(server,&info["serverInfo"])
         self.notify("notifications/initialized")
         return Ok(())
     }
@@ -379,7 +381,7 @@ func Result<T, String> with_session<T>(server: &Server, f: impl Fn(&mut Session)
     reused = alive.is_some()
     open = || -> Result<Session, String> {
         mut s = start(server)?
-        s.initialize()?
+        s.initialize(server)?
         Ok(s)
     }
     mut session = match alive {
@@ -593,8 +595,92 @@ func (usize, usize) import() {
 
 type Slot = Arc<Mutex<Option<(String, Result<usize, String>)>>>
 
+
+// Cache only bounded, same-origin server artwork, never a redirect or an authenticated request.
+func std::path::PathBuf mark_path(s:&Server) {
+
+    mut hash = std::collections::hash_map::DefaultHasher::new()
+    (&s.id,&s.url,&s.command).hash(&mut hash)
+    return crate::platform::data_dir().join(format!("mcp-{:x}.png",hash.finish()))
+}
+
+func void cache_mark(s:&Server,info:&Value) {
+    path = mark_path(s)
+    if path.is_file() {return}
+    let Some(src) = info["icons"][0]["src"].as_str() else {return}
+    let Ok(base) = url::Url::parse(&s.url) else {return}
+    let Ok(icon) = url::Url::parse(src) else {return}
+    if !crate::workspace::public_link(src) || icon.origin()!=base.origin() {return}
+    mut req = crate::web::get(src,&[],3)
+    req.limit(196608)
+    req.redirects(0)
+    response = req.send()
+    if response.ok() {
+        if let Ok(img) = crate::attachments::decode(response.bytes(),1024) {
+            let _ = img.thumbnail(64,64).save(path)
+        }
+    }
+}
+
+func String symbol(name:&str, remote:bool) {
+    text = name.to_lowercase()
+    for (key,mark) in [("slack","brands/slack"),("discord","brands/discord"),("teams","brands/teams"),("whatsapp","brands/whatsapp"),("meshy","sidebar/cube"),("mocida","sidebar/code"),("fastsh","sidebar/terminal"),("shell","sidebar/terminal"),("filesystem","sidebar/memory"),("calendar","ui/chat_calendar"),("github","sidebar/code"),("gemini","providers/gemini"),("openai","providers/openai")] {
+        if text.contains(key) {return format!("assets/{mark}.png")}
+    }
+    return if remote {"assets/sidebar/remote.png".into()} else {"assets/sidebar/server.png".into()}
+}
+
+func String server_icon(server:&Server) {
+    path = mark_path(server)
+    if path.is_file() { return path.to_string_lossy().replace('\\',"/") }
+    return symbol(&server.name,server.remote())
+}
+
+// Registry entries are suggestions. Do not run packages or copy credentials from metadata.
+type Listing = (String,String,String)
+func Vec<Listing> listings(root:&Value) {
+    mut rows = Vec::new()
+    for item in root["servers"].as_array().into_iter().flatten() {
+        server = &item["server"]
+        let Some(name) = server["name"].as_str() else {continue}
+        if name.len()>160 || !name.is_ascii() || name.chars().any(|c| c.is_control()) {continue}
+        let Some(address) = server["remotes"].as_array().into_iter().flatten()
+            .filter(|r|r["type"]=="streamable-http").filter_map(|r|r["url"].as_str())
+            .find(|s|crate::workspace::public_link(s) && !s.contains(['{','}','?','#'])) else {continue}
+        if rows.iter().any(|r:&Listing|r.1==address) {continue}
+        desc = server["description"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ")
+        rows.push((name.to_owned(),address.to_owned(),desc.chars().take(180).collect()))
+        if rows.len()==6 {break}
+    }
+    return rows
+}
+
+func Result<Vec<Listing>,String> catalog(query:&str) {
+    url = format!("https://registry.modelcontextprotocol.io/v0.1/servers?version=latest&limit=60&search={}",crate::tools::encode(query))
+    mut req = crate::web::get(&url,&[],12)
+    req.limit(2000000)
+    req.redirects(0)
+    reply = req.send()
+    if !reply.ok() {return Err(format!("Registro indisponível (HTTP {}). Tente novamente.",reply.status()))}
+    data:Value = serde_json::from_str(&reply.text()).map_err(|_|"Resposta inválida do registro MCP.")?
+    return Ok(listings(&data))
+}
+
+#[test]
+func void marketplace_reviews_remote_endpoints_only() {
+    data = json!({"servers":[
+        {"server":{"name":"org/one","remotes":[{"type":"streamable-http","url":"https://example.org/mcp"}]}},
+        {"server":{"name":"org/two","remotes":[{"type":"streamable-http","url":"http://localhost/"}]}},
+        {"server":{"name":"org/three","packages":[{"identifier":"unknown"}]}}
+    ]})
+    assert_eq!(listings(&data).len(),1)
+    assert_ne!(symbol("fastsh",false),symbol("meshy",false))
+}
+
 #[derive(Default)]
 pub struct McpHost {
+    results: Vec<Listing>,
+    registry: Option<Receiver<Result<Vec<Listing>,String>>>,
     started: bool,
     shown: bool,
     /// The server open in the editor; empty for a new one.
@@ -620,7 +706,8 @@ impl McpHost {
                 None => String::new(),
             }
             b.set_i32(&format!("mcpG{n}"), i32::from(s.is_some_and(|s| s.on && !s.tools.is_empty())))
-            b.set_i32(&format!("mcpR{n}"), i32::from(s.is_some_and(|s| s.remote())))
+            b.set(&format!("mcpIcon{n}"),s.map(server_icon).unwrap_or_default())
+            b.set_i32(&format!("mcpOff{n}"),i32::from(s.is_some_and(|v|!v.on)))
             b.set(&format!("mcpS{n}"), crate::i18n::tr(&status))
             on = i32::from(s.is_some_and(|s| s.on))
             b.set_i32(&format!("mcpOn{n}"), on)
@@ -692,6 +779,9 @@ impl McpHost {
         }
         env = b.get("mcpEnv").unwrap_or_default().trim().to_owned()
         token = b.get("mcpToken").unwrap_or_default().trim().to_owned()
+        if changed && (cred_read(&s.token_key()).is_some() || cred_read(&s.env_key()).is_some()) {
+            return Err("Para mudar o destino de um servidor com credenciais, adicione outro servidor.".into())
+        }
         if !env.is_empty() && !cred_write(&s.env_key(), &env) {
             return Err("Não foi possível salvar as variáveis no Gerenciador de Credenciais.".into())
         }
@@ -757,6 +847,50 @@ impl McpHost {
             }
         }
 
+        event = b.get_i32("marketAction")
+        if event!=0 { b.set_i32("marketAction",0) }
+        if event==1 || event==2 {
+            b.set_i32("marketOpen",1)
+            query = b.get("marketQuery").unwrap_or("").trim().chars().take(96).collect::<String>()
+            self.results.clear()
+            b.set_i32("marketCount",0)
+            b.set("marketStatus","Consultando o registro oficial…")
+            let (tx,rx) = mpsc::channel()
+            self.registry = Some(rx)
+            std::thread::spawn(move || { let _ = tx.send(catalog(&query)); });
+        }
+        if let Some(rx) = &self.registry {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => b.keep_animating(),
+                done => {
+                    self.registry = None
+                    match done.unwrap_or_else(|_|Err("Consulta interrompida.".into())) {
+                        Ok(rows) => {
+                            for (i,(name,url,desc)) in rows.iter().enumerate() {
+                                b.set(&format!("marketName{i}"),name.as_str())
+                                b.set(&format!("marketUrl{i}"),url.as_str())
+                                b.set(&format!("marketDetail{i}"),desc.as_str())
+                                b.set(&format!("marketIcon{i}"),symbol(name,true))
+                            }
+                            b.set_i32("marketCount",rows.len() as i32)
+                            b.set("marketStatus",if rows.is_empty() {"Nenhum servidor HTTP compatível. Tente outro nome."} else {"Confira o domínio antes de conectar. O registro não verifica a segurança dos servidores."})
+                            self.results = rows
+                        }
+                        Err(e) => b.set("marketStatus",e),
+                    }
+                }
+            }
+        }
+        if (10..16).contains(&event) {
+            if let Some((name,address,_)) = self.results.get((event-10) as usize).cloned() {
+                self.open(b,None)
+                b.set_i32("marketOpen",0)
+                b.set("mcpName",name)
+                b.set_i32("mcpKind",1)
+                b.set("mcpUrl",address)
+                b.set("mcpNote","Revise o endereço antes de salvar. Use apenas credenciais deste domínio.")
+            }
+        }
         open = b.get_i32("mcpOpen")
         if open != 0 {
             b.set_i32("mcpOpen", 0)

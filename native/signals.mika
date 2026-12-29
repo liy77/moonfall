@@ -1,21 +1,21 @@
-import { Buffer } from @buffer
-
-func void decimal_digits(out: &mut Vec<int>, value: int)
-    requires { value >= 0 }
-{
-    if value > 9 { decimal_digits(out, value / 10) }
-    out.push(value % 10 + 48)
+func str digit(n: int) {
+    if n == 0 { return "0" }
+    if n == 1 { return "1" }
+    if n == 2 { return "2" }
+    if n == 3 { return "3" }
+    if n == 4 { return "4" }
+    if n == 5 { return "5" }
+    if n == 6 { return "6" }
+    if n == 7 { return "7" }
+    if n == 8 { return "8" }
+    return "9"
 }
 
 pub func str decimal(value: int)
     requires { value >= 0 }
 {
-    mut digits = []
-    decimal_digits(&mut digits, value)
-    bytes = Buffer::from_bytes(digits)
-    text = bytes.to_string()
-    bytes.free()
-    return text
+    if value < 10 { return digit(value) }
+    return decimal(value / 10) + digit(value % 10)
 }
 
 pub func void signal_text(key: &str, value: &str) {

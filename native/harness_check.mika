@@ -1,0 +1,22 @@
+// Run the same harness policy as the desktop, directly on the native backend.
+import("../policy/src/bounds.mika")
+import("../policy/src/rules.mika")
+
+func main() {
+    println(context_room(1))
+    println(context_room(3))
+    println(summary_room())
+    println(fullness(200, 100))
+    println(fullness(2, 0))
+    println(recover_wait(9))
+    println(step_budget(1, false))
+    println(step_budget(3, true))
+    println(backoff(8, 0))
+    println(backoff(1, 30000))
+    println(retries_for(429, false, true))
+    println(retries_for(401, false, true))
+    println(calls_left(9, 8))
+    println(goal_stop(0, 3, 0))
+    println(goal_stop(0, 0, goal_messages()))
+    println(desktop_rounds(true, true))
+}

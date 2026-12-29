@@ -69,8 +69,16 @@ mod workspace
 mod browser
 #[path = "../host/peers.mika"]
 mod peers
+#[path = "../host/accounts.mika"]
+mod accounts
 #[path = "../host/chat.mika"]
 mod chat
+#[path = "../host/policy.mika"]
+mod policy
+#[path = "../host/harness.mika"]
+mod harness
+#[path = "../host/goal.mika"]
+mod goal
 #[path = "../host/i18n.mika"]
 mod i18n
 #[path = "../host/journal.mika"]
@@ -88,6 +96,8 @@ mod updates
 #[allow(dead_code)]
 #[path = "../host/report.mika"]
 mod report
+#[path = "../host/model_picker.mika"]
+mod model_picker
 #[path = "../host/models.mika"]
 mod models
 #[path = "../host/notes.mika"]
@@ -213,6 +223,7 @@ func Result<(), String> run() {
     mut demo_host = demo::DemoHost::default()
     mut tray_host = tray::TrayHost::default()
     mut agent_host = agent::AgentHost::default()
+    mut account_host = accounts::Desk::default()
     mut chat_host = chat::Chat::default()
     mut history_host = history::HistoryHost::default()
     mut model_host = models::ModelHost::default()
@@ -237,6 +248,7 @@ func Result<(), String> run() {
         connections_host.tick(b)
         mcp_host.tick(b)
         chat_host.tick(b)
+        account_host.tick(b)
         history_host.tick(b)
         voice_host.tick(b)
         wake_host.tick(b)

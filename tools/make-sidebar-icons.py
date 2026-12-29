@@ -13,6 +13,7 @@ SIZE = 64
 
 ICONS = {
     "providers": "\ue753",  # Cloud
+    "call": "\ue717",  # Call
     "voice": "\ue720",  # Microphone
     "shortcut": "\ue765",  # KeyboardClassic
     "actions": "\ue945",  # LightningBolt
@@ -26,6 +27,14 @@ ICONS = {
     "connections": "\ue71b",  # Link
     "downloads": "\ue896",  # Download
     "server": "\ue968",  # A local MCP server
+    "messages": "\ue8bd",  # Message
+    "devices": "\ue770",  # Devices
+    "rules": "\ue8fd",  # Permissions
+    "blocked": "\ue733",  # Blocked
+    "terminal": "\ue756",  # Command prompt
+    "cube": "\uf158",  # 3D
+    "code": "\ue943",  # Code
+    "market": "\ue719",  # Shop
     "remote": "\ue774",  # A remote MCP server
 }
 

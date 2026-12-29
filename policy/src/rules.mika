@@ -1,0 +1,175 @@
+// Pure decisions of the agent harness. Every function is free of effects and carries
+// the contract that the host relies on.
+
+#[needs()]
+pub func int goal_rounds() {
+    return comptime(40)
+}
+
+#[needs()]
+pub func int goal_messages() {
+    return comptime(500)
+}
+
+#[needs()]
+pub func int goal_batch() {
+    return comptime(25)
+}
+
+#[needs()]
+pub func int repeats() {
+    return comptime(3)
+}
+
+/// Model calls one chat turn may make: more for a hard request and for a goal.
+#[needs()]
+pub func int step_budget(tier: int, goal: bool)
+    requires { tier >= 1 && tier <= 3 }
+    ensures { result >= 4 && result <= 16 }
+{
+    base = 2 + tier * 2
+    chosen = goal ? base + 6 : base
+    return chosen
+}
+
+/// Wait before trying a busy provider again, in milliseconds.
+#[needs()]
+pub func int backoff(attempt: int, asked: int)
+    requires { attempt >= 0 && asked >= 0 }
+    ensures { result >= 0 && result <= 20000 }
+{
+    asked_again = attempt > 0 || asked > 0
+    guard asked_again else {
+        return 0
+    }
+    mut wait = 600
+    mut i = 1
+    while i < attempt && wait < 8000 {
+        wait = wait * 2
+        i += 1
+    }
+    if wait > 8000 {
+        wait = 8000
+    }
+    longer = asked > wait ? asked : wait
+    chosen = longer > 20000 ? 20000 : longer
+    return chosen
+}
+
+/// How many more tries a failed request gets. `last` means no other provider follows.
+#[needs()]
+pub func int retries_for(status: int, timed_out: bool, last: bool)
+    ensures { result >= 0 && result <= 3 }
+{
+    passing = status == 0 || status == 408 || status == 409 || status == 429 || status >= 500
+    guard passing else {
+        return 0
+    }
+    if timed_out {
+        again = last ? 1 : 0
+        return again
+    }
+    chosen = last ? 3 : 1
+    return chosen
+}
+
+/// Percent of the text kept after the provider found a request too long.
+#[needs()]
+pub func int shrink(attempt: int)
+    requires { attempt >= 0 }
+    ensures { result >= 35 && result <= 85 }
+{
+    return match attempt {
+        0 => 85,
+        1 => 70,
+        2 => 50,
+        _ => 35
+    }
+}
+
+/// Characters of one tool result handed to the model, shrinking as a turn goes on.
+#[needs()]
+pub func int tool_room(used: int, window: int)
+    requires { used >= 0 && window >= 4000 }
+    ghost { ceiling = window / 4 }
+    ensures { result >= 600 && result <= ceiling }
+{
+    left = window - used
+    share = left / 3
+    most = window / 4
+    if share >= most {
+        return most
+    }
+    chosen = share < 600 ? 600 : share
+    return chosen
+}
+
+/// Stalls of a goal after one more round.
+#[needs()]
+pub func int stalls(before: int, progressed: bool)
+    requires { before >= 0 }
+    ghost { was = before }
+    ensures { progressed || result == was + 1 }
+    ensures { !progressed || result == 0 }
+{
+    chosen = progressed ? 0 : before + 1
+    return chosen
+}
+
+/// Why a goal must pause, or 0 to go on: 1 rounds spent, 2 stalled, 3 too many messages.
+#[needs()]
+pub func int goal_stop(round: int, stalled: int, sent: int)
+    requires { round >= 0 && stalled >= 0 && sent >= 0 }
+    ensures { result >= 0 && result <= 3 }
+{
+    if round >= goal_rounds() {
+        return 1
+    }
+    if stalled >= 3 {
+        return 2
+    }
+    chosen = sent >= goal_messages() ? 3 : 0
+    return chosen
+}
+
+/// Pause between two messages of a goal, in milliseconds: short ones go quicker.
+#[needs()]
+pub func int pace(characters: int)
+    requires { characters >= 0 }
+    ensures { result >= 350 && result <= 1600 }
+{
+    wait = 350 + characters * 6
+    chosen = wait > 1600 ? 1600 : wait
+    return chosen
+}
+
+/// Tool calls still allowed in one turn.
+#[needs()]
+pub func int calls_left(spent: int, limit: int)
+    requires { spent >= 0 && limit >= 0 }
+    ensures { result >= 0 && result <= limit }
+{
+    guard spent < limit else {
+        return 0
+    }
+    return limit - spent
+}
+
+/// Whether the desktop agent should leave its quick model for the saved one.
+#[needs()]
+pub func bool escalate(round: int, misses: int, misread: int, game: bool)
+    requires { round >= 0 && misses >= 0 && misread >= 0 }
+    ensures { result || misread == 0 }
+{
+    return misread > 0 || misses >= 2 || round >= 4 || (game && (misses > 0 || round >= 2))
+}
+
+/// Rounds of a desktop request. A request that keeps advancing earns a few more.
+#[needs()]
+pub func int desktop_rounds(game: bool, advancing: bool)
+    ensures { result >= 8 && result <= 16 }
+{
+    base = game ? 12 : 8
+    chosen = advancing ? base + 4 : base
+    return chosen
+}

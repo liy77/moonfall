@@ -78,6 +78,8 @@ xcrun strip -x "$app/MoonFall"
 
 cp "$root/ios/Info.plist" "$app/Info.plist"
 cp -R "$root/ios/en.lproj" "$root/ios/pt-BR.lproj" "$app/"
+mkdir -p "$app/i18n"
+cp "$root"/ui/i18n/*.json "$app/i18n/"
 # draw_luna uses three 32-frame moods and eight speech frames.
 frames=()
 for ((i = 0; i < 96; i++)); do

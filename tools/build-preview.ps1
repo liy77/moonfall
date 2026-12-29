@@ -1,7 +1,7 @@
 # Compile the native MUI package and all Mikasa jobs with the direct AOT backend.
 param([string]$Mikasa = $env:MIKASA, [int]$Tab = 0, [switch]$Onboarding)
 $ErrorActionPreference = "Stop"
-if ($Tab -lt 0 -or $Tab -gt 14) { throw "Expected a tab in 0..14" }
+if ($Tab -lt 0 -or $Tab -gt 15) { throw "Expected a tab in 0..15" }
 $root = Split-Path $PSScriptRoot -Parent
 $projects = Join-Path $root "..\Projects"
 if (!$Mikasa) {
@@ -9,7 +9,7 @@ if (!$Mikasa) {
     $Mikasa = if (Test-Path -LiteralPath $local) { (Resolve-Path -LiteralPath $local).Path } else { "mikasa" }
 }
 $stage = Join-Path $root "dist\aot-preview\src"
-$out = Join-Path $root "dist\aot-preview\package"
+$out = Join-Path $root "dist\aot-preview\direct"
 [void][IO.Directory]::CreateDirectory($stage)
 $ui = Join-Path $root "ui"
 [void][IO.Directory]::CreateDirectory($out)
@@ -20,10 +20,13 @@ function Write-MoonFallSource([string]$name, [string]$text) {
     }
 }
 $source = [IO.File]::ReadAllText((Join-Path $ui "moonfall.mui"))
-$source = [regex]::Replace($source, '// @include "([a-z0-9_/]+\.mui)"', {
-    param($match)
-    [IO.File]::ReadAllText((Join-Path $ui $match.Groups[1].Value)).TrimEnd()
-})
+# Expand the shell first, then the shared components inside the screens.
+foreach ($pass in 1..2) {
+    $source = [regex]::Replace($source, '// @include "([a-z0-9_/]+\.mui)"', {
+        param($match)
+        [IO.File]::ReadAllText((Join-Path $ui $match.Groups[1].Value)).TrimEnd()
+    })
+}
 if ($source.Contains("// @include")) { throw "Unresolved MUI source" }
 if (!$Onboarding) { $source = $source.Replace('mut screen = signal(0)', 'mut screen = signal(1)') }
 $source = $source.Replace('mut tab = signal(0)', "mut tab = signal($Tab)")
@@ -34,7 +37,7 @@ $source = $source.Replace('mut speakReplies = signal(0)', 'mut speakReplies = si
 $source = [regex]::Replace($source, '(?m)^\s*Button\("Remover",[^\n]+kokoroAction = 3 [^\n]+$', '')
 Write-MoonFallSource moonfall.mika $source
 foreach ($file in Get-ChildItem "$root\native" -File) {
-    if ($file.Name -notin "engine.mika", "moonfall_host.mika" -and $file.Extension -in ".mika", ".sidecar") { Write-MoonFallSource $file.Name ([IO.File]::ReadAllText($file.FullName)) }
+    if ($file.Name -notin "engine.mika", "moonfall_host.mika", "harness_check.mika" -and $file.Extension -in ".mika", ".sidecar") { Write-MoonFallSource $file.Name ([IO.File]::ReadAllText($file.FullName)) }
 }
 Write-MoonFallSource mascot_frame.mika ([IO.File]::ReadAllText("$root\host\mascot_frame.mika"))
 $assets = "$ui\assets"

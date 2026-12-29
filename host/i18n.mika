@@ -1,5 +1,5 @@
 // Languages (Ajustes › Geral › Idioma). The interface is written in Brazilian Portuguese; the
-// other languages are tables in ui/i18n/<code>.txt, one "source|||translation" per line.
+// other languages are tables in ui/i18n/<code>.json grouped by screen and feature.
 // The .mui is translated once when it loads; changing the language restarts the app. Host
 // messages go through `tr`. A source with `{}` is a template: the pieces it captures are
 // translated too, so "Enviar: “Ok” em Chrome" becomes "Send: “Ok” in Chrome".
@@ -22,13 +22,13 @@ pub const LANGS: [(&str, &str, &str, &str); 8] = [
 
 const TABLES: [&str; 8] = [
     "",
-    include_str!("../ui/i18n/pt-PT.txt"),
-    include_str!("../ui/i18n/en.txt"),
-    include_str!("../ui/i18n/de.txt"),
-    include_str!("../ui/i18n/ru.txt"),
-    include_str!("../ui/i18n/fr.txt"),
-    include_str!("../ui/i18n/ja.txt"),
-    include_str!("../ui/i18n/zh-CN.txt"),
+    include_str!("../ui/i18n/pt-PT.json"),
+    include_str!("../ui/i18n/en.json"),
+    include_str!("../ui/i18n/de.json"),
+    include_str!("../ui/i18n/ru.json"),
+    include_str!("../ui/i18n/fr.json"),
+    include_str!("../ui/i18n/ja.json"),
+    include_str!("../ui/i18n/zh-CN.json"),
 ]
 
 static CURRENT: AtomicUsize = AtomicUsize::new(usize::MAX)
@@ -105,26 +105,23 @@ pub func void save(index: usize) {
 
 /// The language xAI should speak in.
 struct Table {
-    exact: HashMap<&'static str, &'static str>,
+    exact: HashMap<String,String>,
     /// Literal pieces around each `{}`, and the translation; most specific first.
-    templates: Vec<(Vec<&'static str>, &'static str)>,
+    templates: Vec<(Vec<String>,String)>,
 }
 
 func Table parse(text: &'static str) {
     mut exact = HashMap::new()
     mut templates = Vec::new()
-    for line in text.lines() {
-        let Some((source, target)) = line.split_once("|||") else { continue }
-        if source.is_empty() || target.is_empty() || source.starts_with('#') {
-            continue
-        }
-        if source.contains("{}") {
-            templates.push((source.split("{}").collect::<Vec<_>>(), target));
-        } else {
-            exact.insert(source, target);
+    sections:std::collections::BTreeMap<String,std::collections::BTreeMap<String,String>> = serde_json::from_str(text).expect("invalid bundled translation catalog")
+    for (_,entries) in sections {
+        for (source,target) in entries {
+            if source.contains("{}") {
+                templates.push((source.split("{}").map(str::to_owned).collect::<Vec<_>>(),target))
+            } else { exact.insert(source,target); }
         }
     }
-    templates.sort_by_key(|(parts, _): &(Vec<&str>, &str)| std::cmp::Reverse(parts.iter().map(|p| p.len()).sum::<usize>()))
+    templates.sort_by_key(|(parts, _): &(Vec<String>, String)| std::cmp::Reverse(parts.iter().map(|p| p.len()).sum::<usize>()))
     return Table { exact, templates }
 }
 
@@ -134,7 +131,7 @@ func Option<&'static Table> table(index: usize) {
 }
 
 /// Matches `text` against a template's literal pieces; returns the captured pieces.
-func Option<Vec<&'a str>> captures<'a>(parts: &[&str], text: &'a str) {
+func Option<Vec<&'a str>> captures<'a>(parts: &[String], text: &'a str) {
     let (first, rest) = parts.split_first()?
     mut tail = text.strip_prefix(first)?
     mut found = Vec::new()
@@ -256,7 +253,8 @@ pub struct LanguageHost {
 /// Text signals the host modules fill with Portuguese status text. Their values are never
 /// read back by the host, so they can be shown translated. The pill's detail is not here:
 /// it holds the person's request and the model's words.
-const DISPLAY: [&str; 51] = [
+const DISPLAY: [&str; 74] = [
+    "peerStatus","deskHint","deskName","workStatus","modelNote","quotaLabel","marketStatus","billingNote","chatThinking","chatGreeting","chatEffort","mcpK1","mcpK2","mcpK3","mcpK4","mcpK5","mcpK6","mcpS1","mcpS2","mcpS3","mcpS4","mcpS5","mcpS6",
     "pillTitle", "demoNote", "modelName", "effortName", "effortNote", "optTitle", "optNote", "opt1", "opt2", "opt3", "opt4",
     "opt5", "opt6", "opt7", "opt8", "guardNote", "micName", "micStatus", "parakeetStatus", "providerNote",
     "shortcutNote", "ttsNote", "stChatGPT", "stGemini", "stGrok", "stJev", "stOpenCode", "stQuebraGalho", "stXai",
@@ -287,7 +285,9 @@ impl LanguageHost {
     pub func void tick(&mut self, b: &mut SignalBridge<'_>) {
         if !self.initialized {
             self.initialized = true
-            b.set_i32("langIndex", current() as i32);
+            b.set_i32("langIndex", current() as i32)
+            // The Devices button hugs its label in each language.
+            b.set_i32("devicesWidth", [136, 136, 108, 100, 142, 118, 108, 86][current().min(7)]);
         }
         pick = b.get_i32("langPick")
         if pick == 0 {
@@ -308,7 +308,7 @@ mod tests {
     import {*} from super
 
     func Table sample() {
-        return parse("Enviar|||Send\n{}: {} em {}|||{}: {} in {}\nAbrindo {}…|||Opening {}…\nFechar|||Close\n")
+        return parse(r#"{"test":{"Enviar":"Send","{}: {} em {}":"{}: {} in {}","Abrindo {}…":"Opening {}…","Fechar":"Close"}}"#)
     }
 
     #[test]
@@ -335,17 +335,25 @@ mod tests {
     #[test]
     func void every_table_keeps_placeholders() {
         for (i, text) in TABLES.iter().enumerate().skip(1) {
-            for line in text.lines().filter(|l| !l.starts_with('#') && !l.is_empty()) {
-                let (s, t) = line.split_once("|||").unwrap_or_else(|| panic!("{}: no separator in {line:?}", LANGS[i].0))
-                assert_eq!(s.matches("{}").count(), t.matches("{}").count(), "{}: {line:?}", LANGS[i].0)
+            sections: HashMap<String,HashMap<String,String>> = serde_json::from_str(text).unwrap()
+            for (s,t) in sections.values().flat_map(|entries|entries.iter()) {
+                assert_eq!(s.matches("{}").count(), t.matches("{}").count(), "{}: {s:?}", LANGS[i].0)
                 vars = |x: &str| {
                     mut v: Vec<String> = x.match_indices("${").map(|(at, _)| x[at..].split('}').next().unwrap_or("").to_owned()).collect()
                     v.sort()
                     v
                 }
-                assert_eq!(vars(s), vars(t), "{}: {line:?}", LANGS[i].0)
-                assert!(!t.contains('"') || t.contains("\\\""), "{}: raw quote in {line:?}", LANGS[i].0);
+                assert_eq!(vars(s), vars(t), "{}: {s:?}", LANGS[i].0)
+                assert!(!t.contains('"') || t.contains("\\\""), "{}: raw quote in {s:?}", LANGS[i].0);
             }
+        }
+    }
+
+    #[test]
+    func void english_speech_settings() {
+        source = localize_with(&crate::ui::source(), &parse(TABLES[2]))
+        for part in ["Speech recognition", "On-device recognition", "Nemotron transcribes as you speak.", "Parakeet v3 installed"] {
+            assert!(source.contains(part), "{part}");
         }
     }
 

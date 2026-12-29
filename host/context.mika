@@ -74,6 +74,7 @@ const APPS: &[App] = &[
     App { name: "Firefox", spoken: &["firefox"], titles: &[], programs: &["firefox"], web: false },
     App { name: "Brave", spoken: &["brave"], titles: &[], programs: &["brave"], web: false },
     App { name: "Opera", spoken: &["opera"], titles: &[], programs: &["opera"], web: false },
+    App { name: "Dia", spoken: &["navegador dia", "dia browser", "browser dia"], titles: &[], programs: &["dia"], web: false },
     App { name: "LibreOffice Writer", spoken: &["libreoffice writer", "libre office writer", "writer"], titles: &["libreoffice writer"], programs: &["swriter"], web: false },
     App { name: "LibreOffice Calc", spoken: &["libreoffice calc", "libre office calc", "calc do libreoffice"], titles: &["libreoffice calc"], programs: &["scalc"], web: false },
     App { name: "LibreOffice Impress", spoken: &["libreoffice impress", "libre office impress", "impress"], titles: &["libreoffice impress"], programs: &["simpress"], web: false },
@@ -94,7 +95,7 @@ const APPS: &[App] = &[
     App { name: "OBS", spoken: &["obs"], titles: &[], programs: &["obs64", "obs"], web: false },
 ]
 
-const BROWSERS: &[&str] = &["chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "safari", "chromium", "zen"]
+const BROWSERS: &[&str] = &["chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "safari", "chromium", "zen", "dia", "comet", "librewolf", "floorp", "waterfox"]
 
 /// Folded words, with "tik tok" and similar pairs kept as one more entry.
 func Vec<String> words(text: &str) {
@@ -109,7 +110,7 @@ pub func Option<&'static App> mentioned(text: &str) {
     for app in APPS {
         for s in app.spoken {
             if *s == "x" || *s == "face" || *s == "zap" {
-                hit = w.windows(2).any(|p| p[1] == *s && matches!(p[0].as_str(), "no" | "do" | "o" | "pro" | "para" | "pelo" | "na" | "da" | "abre" | "abra" | "rola" | "rolar" | "feed" | "timeline"))
+                hit = w.windows(2).any(|p| p[1] == *s && matches!(p[0].as_str(), "no" | "do" | "o" | "pro" | "para" | "pra" | "pelo" | "na" | "da" | "abre" | "abra" | "abrir" | "abriu" | "abri" | "open" | "rola" | "rolar" | "feed" | "timeline"))
                 if hit {
                     return Some(app)
                 }
@@ -246,6 +247,7 @@ pub func void record_local(request: &str, reply: &str) {
 }
 
 func void remember_exchange(request: &str, reply: &str, can_condense: bool) {
+    crate::chat::heard(request,reply)
     mut long = None
     if let Ok(mut s) = STATE.lock() {
         load(&mut s)
@@ -293,7 +295,8 @@ pub func String recent_user_words() {
 
 /// The conversation block for the planner: the last exchanges, the subject and the apps.
 pub func String block() {
-    let Ok(mut s) = STATE.lock() else { return String::new() }
+    call = crate::chat::call_history()
+    let Ok(mut s) = STATE.lock() else { return call.unwrap_or_default() }
     load(&mut s)
     mut out = String::new()
     if let Some((app, at)) = s.subject.filter(|(_, at)| at.elapsed() < SUBJECT_FOR) {
@@ -301,6 +304,26 @@ pub func String block() {
     }
     if !s.apps.is_empty() {
         out += &format!("Apps opened or brought forward this session, oldest to newest: {}.\n", s.apps.join(", "))
+    }
+    if let Some(history) = call {
+        // The newest exchanges carry a call; older ones stay with the compact summary.
+        past = history.rsplit_once("Current message:\n").map_or(history.as_str(), |(before, _)| before).trim()
+        kept = s.exchanges.iter().rev().take(4).collect::<Vec<_>>()
+        if past.is_empty() || s.exchanges.last().is_some_and(|(r, _, _)| !past.contains(&serde_json::to_string(&r.chars().take(60).collect::<String>()).unwrap_or_default().trim_matches('"').to_owned())) {
+            // A reply recorded just now may not have reached the chat thread yet.
+            now = unix_now()
+            recent: Vec<String> = kept.into_iter().rev().filter(|(_, _, at)| now.saturating_sub(*at) < 900)
+                .map(|(r, a, _)| format!("user: {r}\nluna: {}", short(a, 300))).collect()
+            if !recent.is_empty() {
+                out += &format!("Latest voice exchanges, oldest to newest:\n{}\n", recent.join("\n"))
+            }
+        }
+        if !past.is_empty() {
+            count = past.chars().count()
+            out += &past.chars().skip(count.saturating_sub(5000)).collect::<String>()
+            out.push('\n')
+        }
+        return out
     }
     recent: Vec<String> = s
         .exchanges
@@ -336,6 +359,19 @@ func bool matches(app: &App, w: &Window) {
     return app.programs.iter().any(|p| program == *p)
         || (!app.web && program == safety::fold(app.name))
         || app.titles.iter().any(|t| title.contains(t))
+}
+
+pub func bool in_browser(hwnd: isize) {
+    return windows().iter().any(|w| w.id == hwnd && is_browser(w))
+}
+
+/// The person's words of the exchanges just before this one, newest first.
+pub func Vec<String> recent_requests(seconds: u64) {
+    return STATE.lock().map(|mut s| {
+        load(&mut s)
+        now = unix_now()
+        s.exchanges.iter().rev().take(4).filter(|(_, _, at)| now.saturating_sub(*at) <= seconds).map(|(r, _, _)| r.clone()).collect()
+    }).unwrap_or_default()
 }
 
 func bool is_browser(w: &Window) {

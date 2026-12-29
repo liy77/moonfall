@@ -30,7 +30,7 @@ pub func bool appointment(text: &str) {
 pub func Option<String> query(text: &str, explicit: bool) {
     if text.contains('\n') || text.chars().count() > 300 || text.trim().is_empty() { return None }
     if let Some(q) = tools::web_query(text) { return Some(q) }
-    for prefix in ["pesquise ", "pesquisar ", "busque ", "procure na web ", "search for "] {
+    for prefix in ["pesquise ", "pesquisar ", "busque ", "procure na web ", "procure ", "pesquisa sobre ", "pesquisa ", "busca por ", "encontre ", "procura ", "compare preços de ", "search for "] {
         if let Some(q) = text.to_lowercase().strip_prefix(prefix) {
             if !q.is_empty() { return Some(q.to_owned()) }
         }
@@ -211,12 +211,23 @@ func Result<Page, String> render(address: &str, bytes: &[u8]) {
 
 pub func Result<Page, String> browse(address: &str) {
     if !public_link(address) { return Err("Use um endereço HTTPS público.".into()) }
-    mut req = crate::web::get(address, &["Accept: text/html, text/plain".into()], 10)
-    req.redirects(0);
-    req.limit(2_000_000);
-    page = req.send()
-    if !page.ok() { return Err(format!("Não consegui abrir a página (HTTP {}). Verifique o endereço final.", page.status())) }
-    return render(address, page.bytes())
+    mut here = address.to_owned()
+    // Each hop is checked again, so a redirect never leads into a private network.
+    for _ in 0..5 {
+        mut req = crate::web::get(&here, &["Accept: text/html, text/plain".into(), "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36".into()], 10)
+        req.redirects(0);
+        req.limit(2_000_000);
+        page = req.send()
+        if (300..400).contains(&page.status()) {
+            if let Some(next) = page.header("location").and_then(|to| url::Url::parse(&here).ok()?.join(to).ok()).filter(|to| public_link(to.as_str())) {
+                here = next.to_string()
+                continue
+            }
+        }
+        if !page.ok() { return Err(format!("Não consegui abrir a página (HTTP {}). Verifique o endereço final.", page.status())) }
+        return render(&here, page.bytes())
+    }
+    return Err("A página redirecionou vezes demais.".into())
 }
 
 #[test]

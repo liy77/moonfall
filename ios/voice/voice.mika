@@ -1,0 +1,120 @@
+// MoonFall's phone voice view. UIKit owns scrolling, focus and editing.
+// Only geometry changes when the keyboard or the safe area moves.
+#[link(name="mocida_native",kind="static")]
+extern "C" {
+    func void UINativeApp_Begin(title:str, w:i32, h:i32, flags:i32);
+    func i32 UINativeApp_Add(kind:i32, parent:i32, title:str);
+    func void UINativeApp_Place(id:i32, x:i32, y:i32, w:i32, h:i32);
+    func void UINativeApp_Font(id:i32, size:i32, bold:i32);
+    func void UINativeApp_Value(id:i32, value:i32);
+    func void UINativeApp_Document(id:i32, height:i32);
+    func void UINativeApp_Text(id:i32, text:str);
+    func i32 UINativeApp_Width();
+    func i32 UINativeApp_Height();
+    func i32 UINativeApp_Show();
+    func i32 UINativeApp_Next(timeout:i32);
+    func i32 UINativeApp_EventValue();
+}
+
+#[link(name="moonfall",kind="static")]
+extern "C" {
+    func void MFSetLuna(id:i32, talking:i32);
+    func void MFSaveEdit();
+    func i32 MFSpeak(speed:i32);
+    func void MFStop();
+}
+
+func int width() {
+    w = UINativeApp_Width()
+    if w < 100 { return 390 }
+    return w
+}
+
+func int height() {
+    h = UINativeApp_Height()
+    if h < 1 { return 720 }
+    return h
+}
+
+func void layout(scroll:int, luna:int, title:int, status:int, editor:int, play:int, stop:int, speed:int) {
+    w = width()
+    h = height()
+    mut body = w - 48
+    if body > 560 { body = 560 }
+    x = (w - body) / 2
+    mut top = (h - 514) / 3
+    if top < 12 { top = 12 }
+    mut document = top + 514
+    if document < h { document = h }
+    UINativeApp_Place(scroll, 0, 0, w, h)
+    UINativeApp_Document(scroll, document)
+    UINativeApp_Place(luna, (w - 88) / 2, top, 88, 88)
+    UINativeApp_Place(title, x, top + 96, body, 36)
+    UINativeApp_Place(status, x, top + 134, body, 46)
+    UINativeApp_Place(editor, x, top + 192, body, 176)
+    half = (body - 12) / 2
+    UINativeApp_Place(play, x, top + 384, half, 50)
+    UINativeApp_Place(stop, x + half + 12, top + 384, half, 50)
+    UINativeApp_Place(speed, x, top + 446, body, 48)
+}
+
+func void main() {
+    UINativeApp_Begin("MoonFall", width(), height(), 2)
+    scroll = UINativeApp_Add(9, -1, "")
+    luna = UINativeApp_Add(6, scroll, "Luna")
+    title = UINativeApp_Add(1, scroll, "MoonFall")
+    status = UINativeApp_Add(1, scroll, "Digite ou cole o texto que quer ouvir.")
+    editor = UINativeApp_Add(32, scroll, "")
+    play = UINativeApp_Add(2, scroll, "Ouvir")
+    stop = UINativeApp_Add(2, scroll, "Parar")
+    speed = UINativeApp_Add(2, scroll, "Velocidade normal")
+    UINativeApp_Value(scroll, 2)
+    UINativeApp_Value(title, 1)
+    UINativeApp_Font(title, 28, 1)
+    UINativeApp_Value(status, 5)
+    UINativeApp_Font(status, 15, 0)
+    UINativeApp_Font(editor, 18, 0)
+    UINativeApp_Value(stop, 1)
+    MFSetLuna(luna, 0)
+    layout(scroll, luna, title, status, editor, play, stop, speed)
+    if UINativeApp_Show() == 0 { return }
+    mut rate = 0
+    mut event = UINativeApp_Next(-1)
+    while event != -3 {
+        if event == -2 {
+            layout(scroll, luna, title, status, editor, play, stop, speed)
+        }
+        if event == editor { MFSaveEdit() }
+        if event == speed {
+            rate = (rate + 1) % 3
+            if rate == 0 { UINativeApp_Text(speed, "Velocidade normal") }
+            if rate == 1 { UINativeApp_Text(speed, "Velocidade rápida") }
+            if rate == 2 { UINativeApp_Text(speed, "Velocidade lenta") }
+        }
+        if event == play {
+            if MFSpeak(rate) == 1 {
+                MFSetLuna(luna, 1)
+                UINativeApp_Text(status, "Luna está lendo…")
+                UINativeApp_Value(play, 1)
+                UINativeApp_Value(speed, 1)
+                UINativeApp_Value(stop, 0)
+            } else {
+                UINativeApp_Text(status, "Escreva um texto antes de ouvir.")
+            }
+        }
+        if event == stop { MFStop() }
+        if event == -4 {
+            MFSetLuna(luna, 0)
+            UINativeApp_Value(play, 0)
+            UINativeApp_Value(speed, 0)
+            UINativeApp_Value(stop, 1)
+            if UINativeApp_EventValue() == 1 {
+                UINativeApp_Text(status, "Leitura concluída.")
+            } else {
+                UINativeApp_Text(status, "Leitura interrompida.")
+            }
+        }
+        event = UINativeApp_Next(-1)
+    }
+    MFStop()
+}

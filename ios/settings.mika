@@ -111,12 +111,33 @@ func int effort(index: int) {
 }
 
 func str language_name(index: int) {
-    if index == 1 { return "Português" }
+    if index == 1 { return "Português (Brasil)" }
     if index == 2 { return "English" }
+    if index == 3 { return "Português (Portugal)" }
+    if index == 4 { return "Deutsch" }
+    if index == 5 { return "Русский" }
+    if index == 6 { return "Français" }
+    if index == 7 { return "日本語" }
+    if index == 8 { return "简体中文" }
     return t("O do iPhone", "Same as the iPhone")
 }
 
-func str language_id(index: int) { return if index == 1 { "pt" } else if index == 2 { "en" } else { "" } }
+func str language_id(index: int) {
+    if index == 1 { return "pt" }
+    if index == 2 { return "en" }
+    if index == 3 { return "pt-PT" }
+    if index == 4 { return "de" }
+    if index == 5 { return "ru" }
+    if index == 6 { return "fr" }
+    if index == 7 { return "ja" }
+    if index == 8 { return "zh-CN" }
+    return ""
+}
+
+func int language_index(code: &str) {
+    for i in 1..9 { if language_id(i) == code { return i } }
+    return 0
+}
 
 func str theme_name(index: int) {
     if index == 1 { return t("Escuro", "Dark") }
@@ -358,7 +379,7 @@ func void page_main() {
 
     open_card(t("GERAL", "GENERAL"))
     language = luna_text("language")
-    open_row("globe", BLUE, t("Idioma", "Language"), language_name(if language == "pt" { 1 } else if language == "en" { 2 } else { 0 }), SET_OPEN + PAGE_LANGUAGE)
+    open_row("globe", BLUE, t("Idioma", "Language"), language_name(language_index(&language)), SET_OPEN + PAGE_LANGUAGE)
     open_row("circle.lefthalf.filled", GRAY, t("Aparência", "Appearance"), theme_name(luna_number("theme", 0)), SET_OPEN + PAGE_THEME)
     open_row("hand.raised.fill", GREEN, t("Permissões", "Permissions"), "", SET_PERMISSIONS)
     close_card(t("Microfone, contatos, calendário, lembretes e fotos, nos Ajustes do iPhone.", "Microphone, contacts, calendar, reminders and photos, in the iPhone settings."))
@@ -541,7 +562,7 @@ func void page_voices() {
 func void page_language() {
     chosen = luna_text("language")
     open_card("")
-    for i in 0..3 { choice_row(language_name(i), "", language_id(i) == chosen, SET_CHOICE + i) }
+    for i in 0..9 { choice_row(language_name(i), "", language_id(i) == chosen, SET_CHOICE + i) }
     close_card(t("Vale para a tela, para o que a Luna ouve e para a voz dela.", "For the screen, for what Luna hears and for her voice."))
 }
 
@@ -604,6 +625,28 @@ func int window_size(index: int) {
     return 0
 }
 
+func str context_category(index: int) {
+    if index == 0 { return t("Instruções do sistema", "System prompt") }
+    if index == 1 { return t("Definições de ferramentas", "Tool definitions") }
+    if index == 2 { return t("Regras e memória", "Rules and memory") }
+    if index == 3 { return t("Habilidades", "Skills") }
+    if index == 4 { return t("MCP e ferramentas dinâmicas", "MCP and dynamic tools") }
+    if index == 5 { return t("Ferramentas e resultados", "Tool calls and results") }
+    if index == 6 { return t("Conversa", "Conversation") }
+    return ""
+}
+
+func int context_color(index: int) {
+    if index == 0 { return 0xFFb6b9c6 }
+    if index == 1 { return 0xFFbd9bf8 }
+    if index == 2 { return 0xFFa3d5ab }
+    if index == 3 { return 0xFFf2c675 }
+    if index == 4 { return 0xFFe2a1d9 }
+    if index == 5 { return 0xFF71bdf7 }
+    if index == 6 { return 0xFFfb917b }
+    return accent()
+}
+
 func void page_context() {
     used = luna_context_used()
     window = memory_window()
@@ -612,7 +655,33 @@ func void page_context() {
     line(PAGE_LIST, decimal(part) + "%", 28, 1, ink(), CENTER, ROW_X + ROW_WIDTH / 2 - 60, ROW_Y + 46, 120)
     line(PAGE_LIST, t("cerca de ", "about ") + tokens_name(used) + t(" de ", " of ") + tokens_name(window) + " tokens", 15, 0, muted(), CENTER, ROW_X, ROW_Y + 136, ROW_WIDTH)
     line(PAGE_LIST, memory_model(), 13, 0, muted(), CENTER, ROW_X, ROW_Y + 162, ROW_WIDTH)
-    ROW_Y += 200
+    ROW_Y += 196
+    open_card(t("Estimativa do último pedido", "Last request estimate"))
+    mut total = 0
+    for i in 0..7 { total += luna_context_part(i) }
+    fill(PAGE_LIST, veil(), 4, ROW_X + 15, ROW_Y + 14, ROW_WIDTH - 30, 7)
+    mut progress = 0
+    mut left = 0
+    for i in 0..7 {
+        amount = luna_context_part(i)
+        progress += amount
+        edge = if total == 0 { 0 } else { (ROW_WIDTH - 30) * progress / total }
+        color = context_color(i)
+        if edge > left {
+            mut next = i + 1
+            while next < 7 && luna_context_part(next) == 0 { next += 1 }
+            target = if next < 7 { context_color(next) } else { 0xFFffb58b }
+            strip = fill(PAGE_LIST, color, 0, ROW_X + 15 + left, ROW_Y + 14, edge - left, 7)
+            UINativeApp_Fill(strip, 3, color, target, 0)
+        }
+        left = edge
+        y = ROW_Y + 34 + i * 30
+        fill(PAGE_LIST, color, 3, ROW_X + 15, y + 4, 11, 11)
+        line(PAGE_LIST, context_category(i), 13, 0, ink(), 0, ROW_X + 35, y, ROW_WIDTH - 112)
+        line(PAGE_LIST, tokens_name(amount), 13, 0, muted(), RIGHT, ROW_X + ROW_WIDTH - 75, y, 60)
+    }
+    ROW_Y += 252
+    close_card("")
     status = luna_held(STATUS)
     if COMPACTING > 0 {
         spinner = UINativeApp_Add(SPINNER, PAGE_LIST, t("Compactando a conversa", "Compacting the conversation"))
@@ -846,7 +915,7 @@ func void settings_back() {
         PAGE = PAGE_SKILLS
     } else if PAGE == PAGE_SERVER {
         PAGE = PAGE_SERVERS
-    } else if PAGE == PAGE_MAIN || PAGE == PAGE_RENAME || (FROM_CHAT && (PAGE == PAGE_SKILLS || PAGE == PAGE_CONTEXT || PAGE == PAGE_GOAL || PAGE == PAGE_USAGE)) {
+    } else if PAGE == PAGE_MAIN || PAGE == PAGE_RENAME || (FROM_CHAT && (PAGE == PAGE_SKILLS || PAGE == PAGE_CONTEXT || PAGE == PAGE_GOAL || PAGE == PAGE_USAGE || PAGE == PAGE_MODELS || PAGE == PAGE_EFFORT || PAGE == PAGE_PROVIDERS)) {
         FROM_CHAT = false
         SCREEN = CHAT
         PAGE = PAGE_MAIN

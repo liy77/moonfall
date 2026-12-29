@@ -1,0 +1,320 @@
+// The words this person uses and the recognizer gets wrong: names of apps, sites, people.
+//
+// Kept only on this PC, in personal_words.json, and read when a transcription starts. They say
+// who the person knows and what they use, so they never go to a log.
+
+import fs from @fs
+import js from @json
+import { SignalBridge } from @ui
+import tray from "./tray.mika"
+import safety from "./safety.mika"
+import i18n from "./i18n.mika"
+
+pub const MAXIMUM_COUNT: int = 100
+/// Longer than this is a sentence, not a name.
+pub const MAXIMUM_LENGTH: int = 60
+
+static mut LIST: Option<Vec<str>> = None
+
+func str path() {
+    return fs::join(tray::data_dir(), "personal_words.json")
+}
+
+pub func str cleaned(entry: str) {
+    return entry.split_whitespace().join(" ")
+}
+
+/// Why a cleaned word cannot be in the list, if it cannot.
+pub func Option<str> problem(word: str) {
+    if !word.chars().any(|c| c.is_alphanumeric()) {
+        return Some("Escreva uma palavra com letras.")
+    }
+    if word.char_count() > MAXIMUM_LENGTH {
+        return Some("Palavra longa demais.")
+    }
+    return None
+}
+
+/// Equal for two ways of writing the same word.
+func str key(word: str) {
+    return safety::fold(word)
+}
+
+/// Without spare spaces, empty entries or repetitions (capitals and accents do not make another word).
+pub func Vec<str> tidy(entries: Vec<str>) {
+    seen: Set<str> = Set::new()
+    kept: Vec<str> = []
+    for entry in entries {
+        if kept.len() >= MAXIMUM_COUNT {
+            break
+        }
+        word = cleaned(entry)
+        if problem(word).is_none() {
+            normalized = key(word)
+            if !seen.contains(normalized) {
+                seen.insert(normalized)
+                kept.push(word)
+            }
+        }
+    }
+    return kept
+}
+
+pub func Vec<str> list() {
+    if let Some(words) = LIST {
+        return words.clone()
+    }
+    data = js::parse(fs::read(path()).unwrap_or(""))
+    entries = data.as_array().unwrap_or_default()
+    words = entries.all(|entry| entry.is_str()) ? tidy(entries.map(|entry| entry.str_or(""))) : []
+    LIST = Some(words)
+    return words.clone()
+}
+
+pub func use_for_test(words: Vec<str>) {
+    LIST = Some(tidy(words))
+}
+
+pub func Vec<str> save(words: Vec<str>) {
+    cleaned_words = tidy(words)
+    target = path()
+    if cleaned_words.is_empty() {
+        fs::remove(target)
+    } else {
+        dir = fs::parent(target)
+        if !dir.is_empty() {
+            fs::mkdir(dir)
+        }
+        fs::write(target, js::stringify_pretty(cleaned_words.to_json()))
+    }
+    LIST = Some(cleaned_words.clone())
+    return cleaned_words
+}
+
+/// Adds one word; Err says why it was not added.
+pub func Result<Vec<str>, str> add(entry: str) {
+    word = cleaned(entry)
+    if let Some(why) = problem(word) {
+        return Err(why)
+    }
+    words = list()
+    if words.any(|w| key(w) == key(word)) {
+        return Err("Essa palavra já está na lista.")
+    }
+    if words.len() >= MAXIMUM_COUNT {
+        return Err("A lista já tem 100 palavras.")
+    }
+    words.push(word)
+    return Ok(save(words))
+}
+
+pub func Vec<str> remove(index: int) {
+    words = list()
+    if index >= 0 && index < words.len() {
+        words.remove(index)
+    }
+    return save(words)
+}
+
+/// Lowercase words without accents or punctuation.
+pub func Vec<str> plain_words(text: str) {
+    return key(text).split_where(|c| !c.is_alphanumeric()).filter(|w| !w.is_empty())
+}
+
+const GROUPS: Vec<(str, str)> = [
+    ("sch", "x"),
+    ("sh", "x"),
+    ("ch", "x"),
+    ("ph", "f"),
+    ("th", "t"),
+    ("ck", "k"),
+    ("qu", "k"),
+    ("lh", "li"),
+    ("nh", "ni"),
+    ("ce", "se"),
+    ("ci", "si"),
+    ("cy", "si"),
+    ("ge", "je"),
+    ("gi", "ji"),
+    ("ee", "i"),
+    ("oo", "u"),
+    ("ou", "u"),
+    ("c", "k"),
+    ("q", "k"),
+    ("z", "s"),
+    ("y", "i"),
+    ("w", "u"),
+    ("h", ""),
+]
+
+func bool is_vowel(sound: int) {
+    return sound == "a".code() || sound == "e".code() || sound == "i".code()
+        || sound == "o".code() || sound == "u".code()
+}
+
+func float weight(sound: int) {
+    return is_vowel(sound) ? 0.5 : 1.0
+}
+
+func float swap(a: int, b: int) {
+    if a == b {
+        return 0.0
+    }
+    if is_vowel(a) && is_vowel(b) {
+        return 0.5
+    }
+    pair = |x, y| (a == x.code() && b == y.code()) || (a == y.code() && b == x.code())
+    // One letter, two sounds: the G of "GitHub" and the G of "gente".
+    if pair("g", "j") {
+        return 0.25
+    }
+    near = pair("b", "p")
+        || pair("d", "t")
+        || pair("g", "k")
+        || pair("f", "v")
+        || pair("s", "x")
+        || pair("j", "x")
+        || pair("m", "n")
+        || pair("l", "u")
+        || pair("l", "r")
+        || pair("d", "j")
+    return near ? 0.5 : 1.0
+}
+
+/// How a word sounds, roughly, to someone who reads Portuguese or English: letters that are
+/// often the same sound become one. Only to find what is worth asking the model about; it never
+/// decides alone.
+pub class SoundKey {
+    pub sounds: Vec<int>
+    /// Vowels, which change most from one speaker to another, weigh half.
+    pub weight: float
+
+    SoundKey(text: str) {
+        key = SoundKey::of_words(plain_words(text))
+        self.sounds = key.sounds
+        self.weight = key.weight
+    }
+
+    pub static SoundKey of_words(words: Vec<str>) {
+        letters = Bytes::from_str(words.join("")).to_vec()
+        sounds: Vec<int> = []
+        mut at = 0
+        while at < letters.len() {
+            mut replacement = [letters[at]]
+            mut used = 1
+            for (from, to) in GROUPS {
+                end = at + from.len()
+                if end <= letters.len() && letters.slice(at, end) == Bytes::from_str(from).to_vec() {
+                    replacement = Bytes::from_str(to).to_vec()
+                    used = from.len()
+                    break
+                }
+            }
+            for sound in replacement {
+                if sounds.last() != Some(sound) {
+                    sounds.push(sound)
+                }
+            }
+            at += used
+        }
+        // "tube", "clube": a last E is written more often than said.
+        if sounds.len() > 3 && sounds.last() == Some("e".code()) {
+            sounds.pop()
+        }
+        total = sounds.map(|sound| weight(sound)).sum()
+        return SoundKey { sounds: sounds, weight: total }
+    }
+
+    /// 1 for the same sounds, 0 for nothing in common.
+    pub float similarity(other: SoundKey) {
+        if self.sounds.is_empty() || other.sounds.is_empty() {
+            return 0.0
+        }
+        row = [0.0]
+        for sound in other.sounds {
+            row.push(row[row.len() - 1] + weight(sound))
+        }
+        for mine in self.sounds {
+            w = weight(mine)
+            mut diagonal = row[0]
+            row[0] += w
+            for (j, theirs) in other.sounds.enumerate() {
+                cost = (row[j + 1] + w).min(row[j] + weight(theirs)).min(diagonal + swap(mine, theirs))
+                diagonal = row[j + 1]
+                row[j + 1] = cost
+            }
+        }
+        return (1.0 - row[other.sounds.len()] / self.weight.max(other.weight)).max(0.0)
+    }
+}
+
+/// Chips shown per page in Ajustes › Voz › Palavras pessoais.
+pub const PAGE: int = 12
+
+/// Ajustes › Voz › Palavras pessoais.
+pub class WordsHost {
+    initialized: bool
+    page: int
+
+    void show(mut self, b: SignalBridge, words: Vec<str>) {
+        pages = ((words.len() + PAGE - 1) / PAGE).max(1)
+        self.page = self.page.clamp(0, pages - 1)
+        b.set_i32("wordsCount", words.len())
+        b.set_i32("wordsPages", pages)
+        b.set_i32("wordsPageShown", self.page + 1)
+        first = self.page * PAGE
+        for i in 0..PAGE {
+            b.set("word${i}", words.get(first + i).unwrap_or(""))
+        }
+    }
+
+    pub void tick(mut self, b: SignalBridge) {
+        if !self.initialized {
+            self.initialized = true
+            self.show(b, list())
+        }
+        mut changed: Option<Vec<str>> = None
+        if b.get_i32("wordAdd") == 1 {
+            b.set_i32("wordAdd", 0)
+            entry = b.get("wordNew").unwrap_or("")
+            match add(entry) {
+                Ok(words) => {
+                    b.set("wordNew", "")
+                    b.set("wordNote", "")
+                    self.page = (words.len() - 1) / PAGE
+                    changed = Some(words)
+                }
+                Err(why) => b.set("wordNote", i18n::tr(why)),
+            }
+        }
+        remove_at = b.get_i32("wordDel")
+        if remove_at > 0 {
+            b.set_i32("wordDel", 0)
+            b.set("wordNote", "")
+            changed = Some(remove(self.page * PAGE + remove_at - 1))
+        }
+        step = b.get_i32("wordsStep")
+        if step != 0 {
+            b.set_i32("wordsStep", 0)
+            self.page += step == 1 ? 1 : -1
+            if changed.is_none() {
+                changed = Some(list())
+            }
+        }
+        if let Some(words) = changed {
+            self.show(b, words)
+        }
+    }
+}
+
+test "sounds_alike" {
+    assert(SoundKey::new("GitHub").similarity(SoundKey::new("guitar rub")) > 0.5)
+    assert(SoundKey::new("Zoom").similarity(SoundKey::new("som")) >= 0.6)
+    assert(SoundKey::new("Notion").similarity(SoundKey::new("geladeira")) < 0.4)
+    assert_eq(SoundKey::new("Discord").similarity(SoundKey::new("discord")), 1.0)
+}
+
+test "tidies_the_list" {
+    words = tidy(["  GitHub ", "github", "...", "Ana Clara"])
+    assert_eq(words, ["GitHub", "Ana Clara"])
+}

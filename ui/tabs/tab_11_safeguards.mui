@@ -1,68 +1,140 @@
       if tab == 11 {
         Stack(freeLayout: true, width: Window.width - 200, height: Window.height + 30, animateIn: "slide", transition: 150) {
         if connOpen == 0 {
-          Text("Conexões", x: 24, y: 76, size: 17, weight: bold, color: #f4f7ff)
-          Text("Conecte seus apps para pedir coisas como “manda no Teams que a reunião mudou para as 15h” ou “manda um WhatsApp pra Ana que estou chegando”. O MoonFall sempre mostra a mensagem e pede sua confirmação antes de enviar.",
-               x: 24, y: 98, width: Window.width - 248, size: 12, color: #c6d1e5, wrap: word)
+          Image("assets/sidebar/connections.png", x: 24, y: 79, width: 21, height: 21, fillMode: fit)
+          Text("Conexões", x: 52, y: 76, size: 17, weight: bold, color: #f4f7ff)
+          Stack(freeLayout: true, x: Window.width - 332 - devicesWidth - 86, y: 73, width: devicesWidth + 86, height: 34) {
+            Button("", variant: "glass", x: 0, y: 0, width: 78, height: 34, radius: 17, onClick: { deskOpen = 10 })
+            Image("assets/brands/github.png", x: 13, y: 8, width: 18, height: 18, fillMode: fit)
+            Text("Git", x: 38, y: 7, size: 13, weight: bold, color: #f1f5ff)
+            Button("", variant: "glass", x: 86, y: 0, width: devicesWidth, height: 34, radius: 17, onClick: { connOpen = 6 })
+            Image("assets/sidebar/devices.png", x: 99, y: 8, width: 18, height: 18, fillMode: fit)
+            Text("Dispositivos", x: 124, y: 7, size: 13, weight: bold, color: #f1f5ff)
+          }
+          Text("Conecte uma conta para acompanhar conversas. Use a seta para configurar webhooks, SMTP ou contatos.", x: 24, y: 111, width: Window.width - 248, size: 13, color: #c6d1e5, wrap: word)
           Rectangle(x: 24, y: 150, width: Window.width - 248, height: 44, radius: 12, background: #a3bff30e, borderColor: #b5cdff1a, borderWidth: 1)
-          Button("", variant: "row", x: 24, y: 150, width: Window.width - 248, height: 44, radius: 12, onClick: { connOpen = 1 })
+          Button("", variant: "row", x: 24, y: 150, width: Window.width - 462, height: 44, radius: 12, onClick: { connOpen = 1 })
           Image("assets/brands/slack.png", x: 40, y: 159, width: 26, height: 26, fillMode: fit)
           Text("Slack", x: 80, y: 155, size: 14, weight: bold, color: #ffffff)
-          if slackOn == 1 {
+          if apiSaved1 == 1 {
             Rectangle(x: 80, y: 179, width: 7, height: 7, radius: 4, background: #30d158)
-            Text("${slackStatus}", x: 93, y: 174, width: 640, size: 11, color: #c8d6ff)
+            Text("Credencial salva", x: 93, y: 174, size: 11, color: #b5dfd4)
+            Button("Abrir canal", variant: "glass", tint: #4c5697, tintOpacity: 0.62, size: 13, x: Window.width - 436, y: 156, width: 156, height: 32, radius: 16, onClick: { deskOpen = 1 })
           } else {
-            Text("${slackStatus}", x: 80, y: 174, width: 640, size: 11, color: #abb9d1)
+            if slackOn == 1 {
+              Rectangle(x: 80, y: 179, width: 7, height: 7, radius: 4, background: #30d158)
+              Text("${slackStatus}", x: 93, y: 174, width: Window.width - 536, wrap: ellipsis, size: 11, color: #c8d6ff)
+            } else {
+              Text("${slackStatus}", x: 80, y: 174, width: Window.width - 536, wrap: ellipsis, size: 11, color: #abb9d1)
+            }
+            Button("Conectar Slack", variant: "glass", tint: #4c5697, tintOpacity: 0.62, size: 13, x: Window.width - 436, y: 156, width: 156, height: 32, radius: 16, onClick: { deskOpen = 1 })
           }
-          Button("›", variant: "glass", size: 15, x: Window.width - 268, y: 157, width: 30, height: 30, radius: 15, onClick: { connOpen = 1 })
+          Button("›", variant: "glass", size: 15, x: Window.width - 272, y: 157, width: 30, height: 30, radius: 15, onClick: { connOpen = 1 })
           Rectangle(x: 24, y: 202, width: Window.width - 248, height: 44, radius: 12, background: #a3bff30e, borderColor: #b5cdff1a, borderWidth: 1)
-          Button("", variant: "row", x: 24, y: 202, width: Window.width - 248, height: 44, radius: 12, onClick: { connOpen = 2 })
+          Button("", variant: "row", x: 24, y: 202, width: Window.width - 462, height: 44, radius: 12, onClick: { connOpen = 2 })
           Image("assets/brands/discord.png", x: 40, y: 211, width: 26, height: 26, fillMode: fit)
           Text("Discord", x: 80, y: 207, size: 14, weight: bold, color: #ffffff)
-          if discordOn == 1 {
+          if apiSaved2 == 1 {
             Rectangle(x: 80, y: 231, width: 7, height: 7, radius: 4, background: #30d158)
-            Text("${discordStatus}", x: 93, y: 226, width: 640, size: 11, color: #c8d6ff)
+            Text("Credencial salva", x: 93, y: 226, size: 11, color: #b5dfd4)
+            Button("Abrir canal", variant: "glass", tint: #505ac7, tintOpacity: 0.62, size: 13, x: Window.width - 436, y: 208, width: 156, height: 32, radius: 16, onClick: { deskOpen = 2 })
           } else {
-            Text("${discordStatus}", x: 80, y: 226, width: 640, size: 11, color: #abb9d1)
+            if discordOn == 1 {
+              Rectangle(x: 80, y: 231, width: 7, height: 7, radius: 4, background: #30d158)
+              Text("${discordStatus}", x: 93, y: 226, width: Window.width - 536, wrap: ellipsis, size: 11, color: #c8d6ff)
+            } else {
+              Text("${discordStatus}", x: 80, y: 226, width: Window.width - 536, wrap: ellipsis, size: 11, color: #abb9d1)
+            }
+            Button("Adicionar bot", variant: "glass", tint: #505ac7, tintOpacity: 0.62, size: 13, x: Window.width - 436, y: 208, width: 156, height: 32, radius: 16, onClick: { deskOpen = 2 })
           }
-          Button("›", variant: "glass", size: 15, x: Window.width - 268, y: 209, width: 30, height: 30, radius: 15, onClick: { connOpen = 2 })
+          Button("›", variant: "glass", size: 15, x: Window.width - 272, y: 209, width: 30, height: 30, radius: 15, onClick: { connOpen = 2 })
           Rectangle(x: 24, y: 254, width: Window.width - 248, height: 44, radius: 12, background: #a3bff30e, borderColor: #b5cdff1a, borderWidth: 1)
-          Button("", variant: "row", x: 24, y: 254, width: Window.width - 248, height: 44, radius: 12, onClick: { connOpen = 3 })
+          Button("", variant: "row", x: 24, y: 254, width: Window.width - 462, height: 44, radius: 12, onClick: { connOpen = 3 })
           Image("assets/brands/teams.png", x: 40, y: 263, width: 26, height: 26, fillMode: fit)
           Text("Microsoft Teams", x: 80, y: 259, size: 14, weight: bold, color: #ffffff)
-          if teamsOn == 1 {
+          if apiSaved3 == 1 {
             Rectangle(x: 80, y: 283, width: 7, height: 7, radius: 4, background: #30d158)
-            Text("${teamsStatus}", x: 93, y: 278, width: 640, size: 11, color: #c8d6ff)
+            Text("Credencial salva", x: 93, y: 278, size: 11, color: #b5dfd4)
+            Button("Abrir chat", variant: "glass", tint: #5850a8, tintOpacity: 0.62, size: 13, x: Window.width - 436, y: 260, width: 156, height: 32, radius: 16, onClick: { deskOpen = 3 })
           } else {
-            Text("${teamsStatus}", x: 80, y: 278, width: 640, size: 11, color: #abb9d1)
+            if teamsOn == 1 {
+              Rectangle(x: 80, y: 283, width: 7, height: 7, radius: 4, background: #30d158)
+              Text("${teamsStatus}", x: 93, y: 278, width: Window.width - 536, wrap: ellipsis, size: 11, color: #c8d6ff)
+            } else {
+              Text("${teamsStatus}", x: 80, y: 278, width: Window.width - 536, wrap: ellipsis, size: 11, color: #abb9d1)
+            }
+            Button("Conectar Teams", variant: "glass", tint: #5850a8, tintOpacity: 0.62, size: 13, x: Window.width - 436, y: 260, width: 156, height: 32, radius: 16, onClick: { deskOpen = 3 })
           }
-          Button("›", variant: "glass", size: 15, x: Window.width - 268, y: 261, width: 30, height: 30, radius: 15, onClick: { connOpen = 3 })
+          Button("›", variant: "glass", size: 15, x: Window.width - 272, y: 261, width: 30, height: 30, radius: 15, onClick: { connOpen = 3 })
           Rectangle(x: 24, y: 306, width: Window.width - 248, height: 44, radius: 12, background: #a3bff30e, borderColor: #b5cdff1a, borderWidth: 1)
-          Button("", variant: "row", x: 24, y: 306, width: Window.width - 248, height: 44, radius: 12, onClick: { connOpen = 4 })
+          Button("", variant: "row", x: 24, y: 306, width: Window.width - 462, height: 44, radius: 12, onClick: { connOpen = 4 })
           Image("assets/brands/email.png", x: 40, y: 315, width: 26, height: 26, fillMode: fit)
           Text("E-mail", x: 80, y: 311, size: 14, weight: bold, color: #ffffff)
-          if emailOn == 1 {
+          if apiSaved4 == 1 {
             Rectangle(x: 80, y: 335, width: 7, height: 7, radius: 4, background: #30d158)
-            Text("${emailStatus}", x: 93, y: 330, width: 640, size: 11, color: #c8d6ff)
+            Text("Credencial salva", x: 93, y: 330, size: 11, color: #b5dfd4)
+            Button("Caixa de entrada", variant: "glass", tint: #176abc, tintOpacity: 0.62, size: 13, x: Window.width - 436, y: 312, width: 156, height: 32, radius: 16, onClick: { deskOpen = 4 })
           } else {
-            Text("${emailStatus}", x: 80, y: 330, width: 640, size: 11, color: #abb9d1)
+            if emailOn == 1 {
+              Rectangle(x: 80, y: 335, width: 7, height: 7, radius: 4, background: #30d158)
+              Text("${emailStatus}", x: 93, y: 330, width: Window.width - 536, wrap: ellipsis, size: 11, color: #c8d6ff)
+            } else {
+              Text("${emailStatus}", x: 80, y: 330, width: Window.width - 536, wrap: ellipsis, size: 11, color: #abb9d1)
+            }
+            Button("Conectar Outlook", variant: "glass", tint: #176abc, tintOpacity: 0.62, size: 13, x: Window.width - 436, y: 312, width: 156, height: 32, radius: 16, onClick: { deskOpen = 4 })
           }
-          Button("›", variant: "glass", size: 15, x: Window.width - 268, y: 313, width: 30, height: 30, radius: 15, onClick: { connOpen = 4 })
+          Button("›", variant: "glass", size: 15, x: Window.width - 272, y: 313, width: 30, height: 30, radius: 15, onClick: { connOpen = 4 })
           Rectangle(x: 24, y: 358, width: Window.width - 248, height: 44, radius: 12, background: #a3bff30e, borderColor: #b5cdff1a, borderWidth: 1)
-          Button("", variant: "row", x: 24, y: 358, width: Window.width - 248, height: 44, radius: 12, onClick: { connOpen = 5 })
+          Button("", variant: "row", x: 24, y: 358, width: Window.width - 462, height: 44, radius: 12, onClick: { connOpen = 5 })
           Image("assets/brands/whatsapp.png", x: 40, y: 367, width: 26, height: 26, fillMode: fit)
           Text("WhatsApp", x: 80, y: 363, size: 14, weight: bold, color: #ffffff)
-          if waOn == 1 {
+          if apiSaved5 == 1 {
             Rectangle(x: 80, y: 387, width: 7, height: 7, radius: 4, background: #30d158)
-            Text("${waStatus}", x: 93, y: 382, width: 640, size: 11, color: #c8d6ff)
+            Text("Credencial salva", x: 93, y: 382, size: 11, color: #b5dfd4)
+            Button("Conversar", variant: "glass", tint: #137356, tintOpacity: 0.62, size: 13, x: Window.width - 436, y: 364, width: 156, height: 32, radius: 16, onClick: { deskOpen = 5 })
           } else {
-            Text("${waStatus}", x: 80, y: 382, width: 640, size: 11, color: #abb9d1)
+            if waOn == 1 {
+              Rectangle(x: 80, y: 387, width: 7, height: 7, radius: 4, background: #30d158)
+              Text("${waStatus}", x: 93, y: 382, width: Window.width - 536, wrap: ellipsis, size: 11, color: #c8d6ff)
+            } else {
+              Text("${waStatus}", x: 80, y: 382, width: Window.width - 536, wrap: ellipsis, size: 11, color: #abb9d1)
+            }
+            Button("Vincular Twilio", variant: "glass", tint: #137356, tintOpacity: 0.62, size: 13, x: Window.width - 436, y: 364, width: 156, height: 32, radius: 16, onClick: { deskOpen = 5 })
           }
-          Button("›", variant: "glass", size: 15, x: Window.width - 268, y: 365, width: 30, height: 30, radius: 15, onClick: { connOpen = 5 })
-          Text("Webhooks e logins ficam no cofre de senhas do sistema e nunca aparecem inteiros. Os contatos do WhatsApp ficam só neste PC.",
-               x: 24, y: 418, width: Window.width - 248, size: 11, color: #abb9d1, wrap: word)
+          Button("›", variant: "glass", size: 15, x: Window.width - 272, y: 365, width: 30, height: 30, radius: 15, onClick: { connOpen = 5 })
+          Image("assets/ui/chat_calendar.png", x: 24, y: 428, width: 22, height: 22, fillMode: fit)
+          Text("Calendários", x: 55, y: 425, size: 18, weight: bold, color: #f4f7ff)
+          Button("", variant: "glass", x: 24, y: 464, width: 192, height: 42, radius: 18, onClick: { deskOpen = 6 })
+          Image("assets/brands/google_calendar.png", x: 44, y: 474, width: 22, height: 22, fillMode: fit)
+          Text("Google Agenda", x: 76, y: 474, size: 15, weight: bold, color: #eff6ff)
+          Button("", variant: "glass", x: 228, y: 464, width: 146, height: 42, radius: 18, onClick: { deskOpen = 7 })
+          Image("assets/brands/outlook.png", x: 248, y: 474, width: 22, height: 22, fillMode: fit)
+          Text("Outlook", x: 280, y: 474, size: 15, weight: bold, color: #eff6ff)
+          Text("No chat, experimente “Agende reunião amanhã às 15h” ou “Leia o Slack #geral”.", x: 24, y: 529, width: Window.width - 248, size: 13, color: #b7c7df)
         } else {
           Button("‹  Conexões", variant: "glass", size: 13, x: 24, y: 72, width: 120, height: 32, onClick: { connOpen = 0 })
+          if connOpen == 6 {
+            Image("assets/sidebar/devices.png", x: 25, y: 124, width: 28, height: 28, fillMode: fit)
+            Text("Sincronizar conversas", x: 64, y: 120, size: 22, weight: bold, color: #f4f7ff)
+            Text("Após o pareamento, o MoonFall sincroniza as conversas automaticamente com o iPhone ativo. A conexão criptografada pode usar retransmissão da n0. As chaves de API ficam no aparelho.", x: 25, y: 166, width: Window.width - 252, size: 14, color: #bfcee4, wrap: word)
+            Switch(value: chatRemember, material: "liquid-glass", x: 26, y: 222, width: 40, height: 24)
+            Text("Salvar conversas neste PC", x: 81, y: 222, size: 15, weight: bold, color: #f4f7ff)
+            Text("Desativar apaga a cópia local e pausa a sincronização.", x: 81, y: 246, size: 13, color: #b6c8e4)
+            Rectangle(x: 24, y: 284, width: Window.width - 248, height: 276, radius: 20, background: #8faaff10, borderWidth: 1, borderColor: #b5cdff26)
+            Text("${peerStatus}", x: 46, y: 301, width: Window.width - 298, size: 15, color: #cce7ff, wrap: word)
+            if peerPaired == 1 {
+              Text("iPhone", x: 46, y: 357, size: 18, weight: bold, color: #ffffff)
+              Text("${peerCode}", x: 46, y: 399, width: Window.width - 300, size: 14, color: #c1d1ea, wrap: word)
+              Button("Esquecer aparelho", variant: "glass", tint: #93344c, tintOpacity: 0.45, x: 46, y: 490, width: 192, height: 40, radius: 18, onClick: { peerAction = 89 })
+            } else {
+              TextField(value: peerIdentity, onChange: { |v| peerIdentity = v }, placeholder: "Cole o ID público do iPhone", x: 46, y: 353, width: Window.width - 294, height: 40, radius: 16)
+              Text("${peerCode}", x: 46, y: 407, width: Window.width - 294, size: 13, color: #e2edff, wrap: word)
+              if peerStep == 1 { Button("Gerar convite", variant: "glassProminent", x: 46, y: 490, width: 192, height: 40, radius: 18, onClick: { peerAction = 86 }) }
+              if peerStep == 3 { Button("Copiar convite", variant: "glass", x: 46, y: 490, width: 192, height: 40, radius: 18, onClick: { peerAction = 88 }) }
+              if peerStep == 4 { Button("Autorizar iPhone", variant: "glassProminent", x: 46, y: 490, width: 192, height: 40, radius: 18, onClick: { peerAction = 87 }) }
+              if peerStep > 1 { Button("Cancelar", variant: "glass", x: 251, y: 490, width: 140, height: 40, radius: 18, onClick: { peerAction = 75 }) }
+            }
+          }
           if connOpen == 1 {
             Image("assets/brands/slack.png", x: 24, y: 118, width: 40, height: 40, fillMode: fit)
             Text("Slack", x: 76, y: 116, size: 18, weight: bold, color: #ffffff)

@@ -1,6 +1,8 @@
       if tab == 0 {
         Stack(freeLayout: true, width: Window.width - 200, height: Window.height + 30, animateIn: "slide", transition: 150) {
-        SegmentedControl(material: "liquid-glass", selected: provGroup, x: 24, y: 78, width: 336, height: 38,
+        Image("assets/sidebar/providers.png", x: 24, y: 85, width: 24, height: 24, fillMode: fit)
+        Text("Provedores", x: 56, y: 84, width: 142, size: 19, weight: bold, color: #f4f7ff, wrap: ellipsis)
+        SegmentedControl(material: "liquid-glass", selected: provGroup, x: 206, y: 78, width: 336, height: 38,
                          size: 13, fillColor: #ffffff1c, transition: 320, blur: 5, radius: 19) {
           Segment("Decisão")
           Segment("Texto")
@@ -106,8 +108,8 @@
         if editing == 0 {
           if provGroup == 0 {
             Text("É o que torna o app funcional: entende o pedido, olha a tela e decide o próximo passo.", x: 24, y: 128, width: Window.width - 248, size: 13, color: #c6d1e5, wrap: word)
-            Scroll(x: 24, y: 150, width: Window.width - 248, height: Window.height - 229, fadeEdges: 8) {
-              Stack(freeLayout: true, width: Window.width - 248, height: dCount * 46 + 58) {
+            Scroll(x: 24, y: 150, width: Window.width - 248, height: 226, fadeEdges: 5) {
+              Stack(freeLayout: true, width: Window.width - 248, height: dCount * 46 + 8) {
                 if dCount == 0 {
                   Text("Clique em Adicionar provedor para começar.", x: 8, y: 14, size: 14, color: #aebdd7)
                 }
@@ -122,7 +124,8 @@
                         Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
                       }
                     }
-                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 0, y: 0, width: Window.width - 328, height: 40, radius: 12, background: #ffffff00, hoverBackground: #9ec1ff17, transition: 115)
+                    Text("⠿", x: 11, y: 9, size: 16, color: #bdcde9, hoverScale: 1.18, transition: 120)
                     Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
                     Image("${dI1}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
                     Text("${dN1}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
@@ -136,14 +139,16 @@
                     }
                     if dK1 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                      Text("${dS1}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                      Text("${dS1}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #bdf5dd)
                     } else {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                      Text("${dS1}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                      Text("${dS1}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #ffbd7a)
                     }
+                    Button("", variant: "row", x: Window.width - 322, y: 5, width: 30, height: 30, radius: 15, hoverBackground: #fe607b38, transition: 110, onClick: { rowTrash = 101 })
+                    Image("assets/ui/chat_trash.png", x: Window.width - 314, y: 13, width: 14, height: 14, fillMode: fit)
                     Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 101 })
                     Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
-                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: dDy1, dropSignal: rowDrop)
+                    MouseArea(x: 0, y: 0, width: Window.width - 328, height: 40, dragDySignal: dDy1, dropSignal: rowDrop)
                   }
                 }
                 if dCount >= 2 {
@@ -157,7 +162,8 @@
                         Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
                       }
                     }
-                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 0, y: 0, width: Window.width - 328, height: 40, radius: 12, background: #ffffff00, hoverBackground: #9ec1ff17, transition: 115)
+                    Text("⠿", x: 11, y: 9, size: 16, color: #bdcde9, hoverScale: 1.18, transition: 120)
                     Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
                     Image("${dI2}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
                     Text("${dN2}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
@@ -171,14 +177,16 @@
                     }
                     if dK2 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                      Text("${dS2}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                      Text("${dS2}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #bdf5dd)
                     } else {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                      Text("${dS2}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                      Text("${dS2}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #ffbd7a)
                     }
+                    Button("", variant: "row", x: Window.width - 322, y: 5, width: 30, height: 30, radius: 15, hoverBackground: #fe607b38, transition: 110, onClick: { rowTrash = 102 })
+                    Image("assets/ui/chat_trash.png", x: Window.width - 314, y: 13, width: 14, height: 14, fillMode: fit)
                     Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 102 })
                     Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
-                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: dDy2, dropSignal: rowDrop)
+                    MouseArea(x: 0, y: 0, width: Window.width - 328, height: 40, dragDySignal: dDy2, dropSignal: rowDrop)
                   }
                 }
                 if dCount >= 3 {
@@ -192,7 +200,8 @@
                         Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
                       }
                     }
-                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 0, y: 0, width: Window.width - 328, height: 40, radius: 12, background: #ffffff00, hoverBackground: #9ec1ff17, transition: 115)
+                    Text("⠿", x: 11, y: 9, size: 16, color: #bdcde9, hoverScale: 1.18, transition: 120)
                     Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
                     Image("${dI3}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
                     Text("${dN3}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
@@ -206,14 +215,16 @@
                     }
                     if dK3 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                      Text("${dS3}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                      Text("${dS3}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #bdf5dd)
                     } else {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                      Text("${dS3}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                      Text("${dS3}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #ffbd7a)
                     }
+                    Button("", variant: "row", x: Window.width - 322, y: 5, width: 30, height: 30, radius: 15, hoverBackground: #fe607b38, transition: 110, onClick: { rowTrash = 103 })
+                    Image("assets/ui/chat_trash.png", x: Window.width - 314, y: 13, width: 14, height: 14, fillMode: fit)
                     Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 103 })
                     Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
-                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: dDy3, dropSignal: rowDrop)
+                    MouseArea(x: 0, y: 0, width: Window.width - 328, height: 40, dragDySignal: dDy3, dropSignal: rowDrop)
                   }
                 }
                 if dCount >= 4 {
@@ -227,7 +238,8 @@
                         Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
                       }
                     }
-                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 0, y: 0, width: Window.width - 328, height: 40, radius: 12, background: #ffffff00, hoverBackground: #9ec1ff17, transition: 115)
+                    Text("⠿", x: 11, y: 9, size: 16, color: #bdcde9, hoverScale: 1.18, transition: 120)
                     Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
                     Image("${dI4}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
                     Text("${dN4}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
@@ -241,14 +253,16 @@
                     }
                     if dK4 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                      Text("${dS4}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                      Text("${dS4}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #bdf5dd)
                     } else {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                      Text("${dS4}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                      Text("${dS4}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #ffbd7a)
                     }
+                    Button("", variant: "row", x: Window.width - 322, y: 5, width: 30, height: 30, radius: 15, hoverBackground: #fe607b38, transition: 110, onClick: { rowTrash = 104 })
+                    Image("assets/ui/chat_trash.png", x: Window.width - 314, y: 13, width: 14, height: 14, fillMode: fit)
                     Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 104 })
                     Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
-                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: dDy4, dropSignal: rowDrop)
+                    MouseArea(x: 0, y: 0, width: Window.width - 328, height: 40, dragDySignal: dDy4, dropSignal: rowDrop)
                   }
                 }
                 if dCount >= 5 {
@@ -262,7 +276,8 @@
                         Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
                       }
                     }
-                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 0, y: 0, width: Window.width - 328, height: 40, radius: 12, background: #ffffff00, hoverBackground: #9ec1ff17, transition: 115)
+                    Text("⠿", x: 11, y: 9, size: 16, color: #bdcde9, hoverScale: 1.18, transition: 120)
                     Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
                     Image("${dI5}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
                     Text("${dN5}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
@@ -276,27 +291,32 @@
                     }
                     if dK5 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                      Text("${dS5}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                      Text("${dS5}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #bdf5dd)
                     } else {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                      Text("${dS5}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                      Text("${dS5}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #ffbd7a)
                     }
+                    Button("", variant: "row", x: Window.width - 322, y: 5, width: 30, height: 30, radius: 15, hoverBackground: #fe607b38, transition: 110, onClick: { rowTrash = 105 })
+                    Image("assets/ui/chat_trash.png", x: Window.width - 314, y: 13, width: 14, height: 14, fillMode: fit)
                     Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 105 })
                     Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
-                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: dDy5, dropSignal: rowDrop)
+                    MouseArea(x: 0, y: 0, width: Window.width - 328, height: 40, dragDySignal: dDy5, dropSignal: rowDrop)
                   }
                 }
               }
             }
-            Text("Arraste as linhas para mudar a ordem. O primeiro pronto faz o trabalho; os outros entram se ele falhar.", x: 24, y: 384, width: Window.width - 248, size: 11, color: #c6d1e5, wrap: word)
-            Switch(value: fastPathOnly, material: "liquid-glass", x: 24, y: 412, width: 38, height: 23)
-            Text("Usar apenas o FastPath para decidir", x: 71, y: 414, size: 13, color: #ffffff)
-            Text("A escolha de transcrição e voz é independente.", x: 71, y: 434, size: 11, color: #c6d1e5)
+            Text("Arraste pelo ícone à esquerda para reordenar os provedores.", x: 24, y: 384, width: Window.width - 248, size: 11, color: #c6d1e5, wrap: word)
+            Rectangle(x: 24, y: 408, width: Window.width - 248, height: 58, radius: 15, background: #9ebdff0c, borderColor: #c2d9ff19, borderWidth: 1)
+            Rectangle(x: 37, y: 421, width: 32, height: 32, radius: 11, background: #4b98ff24)
+            Image("assets/ui/bolt-active.png", x: 43, y: 427, width: 20, height: 20, fillMode: fit)
+            Text("Usar apenas o FastPath para decidir", x: 82, y: 418, size: 14, weight: bold, color: #f3f6ff)
+            Text("A transcrição e a voz continuam independentes.", x: 82, y: 439, size: 12, color: #bac9e4)
+            Switch(value: fastPathOnly, material: "liquid-glass", x: Window.width - 278, y: 425, width: 40, height: 24)
           }
           if provGroup == 1 {
             Text("Gera texto em pedidos de vários passos, como escrever e responder.", x: 24, y: 128, width: Window.width - 248, size: 13, color: #c6d1e5, wrap: word)
             Scroll(x: 24, y: 150, width: Window.width - 248, height: Window.height - 215, fadeEdges: 6) {
-              Stack(freeLayout: true, width: Window.width - 248, height: tCount * 46 + 58) {
+              Stack(freeLayout: true, width: Window.width - 248, height: tCount * 46 + 8) {
                 if tCount == 0 {
                   Text("Clique em Adicionar provedor para começar.", x: 8, y: 14, size: 14, color: #aebdd7)
                 }
@@ -311,7 +331,8 @@
                         Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
                       }
                     }
-                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 0, y: 0, width: Window.width - 328, height: 40, radius: 12, background: #ffffff00, hoverBackground: #9ec1ff17, transition: 115)
+                    Text("⠿", x: 11, y: 9, size: 16, color: #bdcde9, hoverScale: 1.18, transition: 120)
                     Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
                     Image("${tI1}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
                     Text("${tN1}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
@@ -325,14 +346,16 @@
                     }
                     if tK1 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                      Text("${tS1}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                      Text("${tS1}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #bdf5dd)
                     } else {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                      Text("${tS1}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                      Text("${tS1}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #ffbd7a)
                     }
+                    Button("", variant: "row", x: Window.width - 322, y: 5, width: 30, height: 30, radius: 15, hoverBackground: #fe607b38, transition: 110, onClick: { rowTrash = 201 })
+                    Image("assets/ui/chat_trash.png", x: Window.width - 314, y: 13, width: 14, height: 14, fillMode: fit)
                     Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 201 })
                     Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
-                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy1, dropSignal: rowDrop)
+                    MouseArea(x: 0, y: 0, width: Window.width - 328, height: 40, dragDySignal: tDy1, dropSignal: rowDrop)
                   }
                 }
                 if tCount >= 2 {
@@ -346,7 +369,8 @@
                         Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
                       }
                     }
-                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 0, y: 0, width: Window.width - 328, height: 40, radius: 12, background: #ffffff00, hoverBackground: #9ec1ff17, transition: 115)
+                    Text("⠿", x: 11, y: 9, size: 16, color: #bdcde9, hoverScale: 1.18, transition: 120)
                     Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
                     Image("${tI2}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
                     Text("${tN2}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
@@ -360,14 +384,16 @@
                     }
                     if tK2 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                      Text("${tS2}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                      Text("${tS2}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #bdf5dd)
                     } else {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                      Text("${tS2}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                      Text("${tS2}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #ffbd7a)
                     }
+                    Button("", variant: "row", x: Window.width - 322, y: 5, width: 30, height: 30, radius: 15, hoverBackground: #fe607b38, transition: 110, onClick: { rowTrash = 202 })
+                    Image("assets/ui/chat_trash.png", x: Window.width - 314, y: 13, width: 14, height: 14, fillMode: fit)
                     Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 202 })
                     Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
-                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy2, dropSignal: rowDrop)
+                    MouseArea(x: 0, y: 0, width: Window.width - 328, height: 40, dragDySignal: tDy2, dropSignal: rowDrop)
                   }
                 }
                 if tCount >= 3 {
@@ -381,7 +407,8 @@
                         Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
                       }
                     }
-                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 0, y: 0, width: Window.width - 328, height: 40, radius: 12, background: #ffffff00, hoverBackground: #9ec1ff17, transition: 115)
+                    Text("⠿", x: 11, y: 9, size: 16, color: #bdcde9, hoverScale: 1.18, transition: 120)
                     Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
                     Image("${tI3}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
                     Text("${tN3}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
@@ -395,14 +422,16 @@
                     }
                     if tK3 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                      Text("${tS3}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                      Text("${tS3}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #bdf5dd)
                     } else {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                      Text("${tS3}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                      Text("${tS3}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #ffbd7a)
                     }
+                    Button("", variant: "row", x: Window.width - 322, y: 5, width: 30, height: 30, radius: 15, hoverBackground: #fe607b38, transition: 110, onClick: { rowTrash = 203 })
+                    Image("assets/ui/chat_trash.png", x: Window.width - 314, y: 13, width: 14, height: 14, fillMode: fit)
                     Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 203 })
                     Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
-                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy3, dropSignal: rowDrop)
+                    MouseArea(x: 0, y: 0, width: Window.width - 328, height: 40, dragDySignal: tDy3, dropSignal: rowDrop)
                   }
                 }
                 if tCount >= 4 {
@@ -416,7 +445,8 @@
                         Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
                       }
                     }
-                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 0, y: 0, width: Window.width - 328, height: 40, radius: 12, background: #ffffff00, hoverBackground: #9ec1ff17, transition: 115)
+                    Text("⠿", x: 11, y: 9, size: 16, color: #bdcde9, hoverScale: 1.18, transition: 120)
                     Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
                     Image("${tI4}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
                     Text("${tN4}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
@@ -430,14 +460,16 @@
                     }
                     if tK4 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                      Text("${tS4}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                      Text("${tS4}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #bdf5dd)
                     } else {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                      Text("${tS4}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                      Text("${tS4}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #ffbd7a)
                     }
+                    Button("", variant: "row", x: Window.width - 322, y: 5, width: 30, height: 30, radius: 15, hoverBackground: #fe607b38, transition: 110, onClick: { rowTrash = 204 })
+                    Image("assets/ui/chat_trash.png", x: Window.width - 314, y: 13, width: 14, height: 14, fillMode: fit)
                     Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 204 })
                     Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
-                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy4, dropSignal: rowDrop)
+                    MouseArea(x: 0, y: 0, width: Window.width - 328, height: 40, dragDySignal: tDy4, dropSignal: rowDrop)
                   }
                 }
                 if tCount >= 5 {
@@ -451,7 +483,8 @@
                         Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
                       }
                     }
-                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 0, y: 0, width: Window.width - 328, height: 40, radius: 12, background: #ffffff00, hoverBackground: #9ec1ff17, transition: 115)
+                    Text("⠿", x: 11, y: 9, size: 16, color: #bdcde9, hoverScale: 1.18, transition: 120)
                     Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
                     Image("${tI5}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
                     Text("${tN5}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
@@ -465,14 +498,16 @@
                     }
                     if tK5 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                      Text("${tS5}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                      Text("${tS5}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #bdf5dd)
                     } else {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                      Text("${tS5}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                      Text("${tS5}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #ffbd7a)
                     }
+                    Button("", variant: "row", x: Window.width - 322, y: 5, width: 30, height: 30, radius: 15, hoverBackground: #fe607b38, transition: 110, onClick: { rowTrash = 205 })
+                    Image("assets/ui/chat_trash.png", x: Window.width - 314, y: 13, width: 14, height: 14, fillMode: fit)
                     Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 205 })
                     Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
-                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy5, dropSignal: rowDrop)
+                    MouseArea(x: 0, y: 0, width: Window.width - 328, height: 40, dragDySignal: tDy5, dropSignal: rowDrop)
                   }
                 }
                 if tCount >= 6 {
@@ -486,7 +521,8 @@
                         Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
                       }
                     }
-                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 0, y: 0, width: Window.width - 328, height: 40, radius: 12, background: #ffffff00, hoverBackground: #9ec1ff17, transition: 115)
+                    Text("⠿", x: 11, y: 9, size: 16, color: #bdcde9, hoverScale: 1.18, transition: 120)
                     Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
                     Image("${tI6}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
                     Text("${tN6}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
@@ -500,14 +536,16 @@
                     }
                     if tK6 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                      Text("${tS6}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                      Text("${tS6}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #bdf5dd)
                     } else {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                      Text("${tS6}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                      Text("${tS6}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #ffbd7a)
                     }
+                    Button("", variant: "row", x: Window.width - 322, y: 5, width: 30, height: 30, radius: 15, hoverBackground: #fe607b38, transition: 110, onClick: { rowTrash = 206 })
+                    Image("assets/ui/chat_trash.png", x: Window.width - 314, y: 13, width: 14, height: 14, fillMode: fit)
                     Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 206 })
                     Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
-                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy6, dropSignal: rowDrop)
+                    MouseArea(x: 0, y: 0, width: Window.width - 328, height: 40, dragDySignal: tDy6, dropSignal: rowDrop)
                   }
                 }
                 if tCount >= 7 {
@@ -521,7 +559,8 @@
                         Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
                       }
                     }
-                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 0, y: 0, width: Window.width - 328, height: 40, radius: 12, background: #ffffff00, hoverBackground: #9ec1ff17, transition: 115)
+                    Text("⠿", x: 11, y: 9, size: 16, color: #bdcde9, hoverScale: 1.18, transition: 120)
                     Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
                     Image("${tI7}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
                     Text("${tN7}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
@@ -535,14 +574,16 @@
                     }
                     if tK7 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                      Text("${tS7}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                      Text("${tS7}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #bdf5dd)
                     } else {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                      Text("${tS7}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                      Text("${tS7}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #ffbd7a)
                     }
+                    Button("", variant: "row", x: Window.width - 322, y: 5, width: 30, height: 30, radius: 15, hoverBackground: #fe607b38, transition: 110, onClick: { rowTrash = 207 })
+                    Image("assets/ui/chat_trash.png", x: Window.width - 314, y: 13, width: 14, height: 14, fillMode: fit)
                     Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 207 })
                     Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
-                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy7, dropSignal: rowDrop)
+                    MouseArea(x: 0, y: 0, width: Window.width - 328, height: 40, dragDySignal: tDy7, dropSignal: rowDrop)
                   }
                 }
                 if tCount >= 8 {
@@ -556,7 +597,8 @@
                         Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
                       }
                     }
-                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 0, y: 0, width: Window.width - 328, height: 40, radius: 12, background: #ffffff00, hoverBackground: #9ec1ff17, transition: 115)
+                    Text("⠿", x: 11, y: 9, size: 16, color: #bdcde9, hoverScale: 1.18, transition: 120)
                     Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
                     Image("${tI8}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
                     Text("${tN8}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
@@ -570,14 +612,16 @@
                     }
                     if tK8 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                      Text("${tS8}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                      Text("${tS8}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #bdf5dd)
                     } else {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                      Text("${tS8}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                      Text("${tS8}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #ffbd7a)
                     }
+                    Button("", variant: "row", x: Window.width - 322, y: 5, width: 30, height: 30, radius: 15, hoverBackground: #fe607b38, transition: 110, onClick: { rowTrash = 208 })
+                    Image("assets/ui/chat_trash.png", x: Window.width - 314, y: 13, width: 14, height: 14, fillMode: fit)
                     Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 208 })
                     Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
-                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy8, dropSignal: rowDrop)
+                    MouseArea(x: 0, y: 0, width: Window.width - 328, height: 40, dragDySignal: tDy8, dropSignal: rowDrop)
                   }
                 }
                 if tCount >= 9 {
@@ -591,7 +635,8 @@
                         Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
                       }
                     }
-                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 0, y: 0, width: Window.width - 328, height: 40, radius: 12, background: #ffffff00, hoverBackground: #9ec1ff17, transition: 115)
+                    Text("⠿", x: 11, y: 9, size: 16, color: #bdcde9, hoverScale: 1.18, transition: 120)
                     Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
                     Image("${tI9}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
                     Text("${tN9}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
@@ -605,14 +650,16 @@
                     }
                     if tK9 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                      Text("${tS9}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                      Text("${tS9}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #bdf5dd)
                     } else {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                      Text("${tS9}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                      Text("${tS9}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #ffbd7a)
                     }
+                    Button("", variant: "row", x: Window.width - 322, y: 5, width: 30, height: 30, radius: 15, hoverBackground: #fe607b38, transition: 110, onClick: { rowTrash = 209 })
+                    Image("assets/ui/chat_trash.png", x: Window.width - 314, y: 13, width: 14, height: 14, fillMode: fit)
                     Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 209 })
                     Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
-                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy9, dropSignal: rowDrop)
+                    MouseArea(x: 0, y: 0, width: Window.width - 328, height: 40, dragDySignal: tDy9, dropSignal: rowDrop)
                   }
                 }
                 if tCount >= 10 {
@@ -626,7 +673,8 @@
                         Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
                       }
                     }
-                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 0, y: 0, width: Window.width - 328, height: 40, radius: 12, background: #ffffff00, hoverBackground: #9ec1ff17, transition: 115)
+                    Text("⠿", x: 11, y: 9, size: 16, color: #bdcde9, hoverScale: 1.18, transition: 120)
                     Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
                     Image("${tI10}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
                     Text("${tN10}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
@@ -640,14 +688,16 @@
                     }
                     if tK10 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                      Text("${tS10}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                      Text("${tS10}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #bdf5dd)
                     } else {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                      Text("${tS10}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                      Text("${tS10}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #ffbd7a)
                     }
+                    Button("", variant: "row", x: Window.width - 322, y: 5, width: 30, height: 30, radius: 15, hoverBackground: #fe607b38, transition: 110, onClick: { rowTrash = 210 })
+                    Image("assets/ui/chat_trash.png", x: Window.width - 314, y: 13, width: 14, height: 14, fillMode: fit)
                     Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 210 })
                     Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
-                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy10, dropSignal: rowDrop)
+                    MouseArea(x: 0, y: 0, width: Window.width - 328, height: 40, dragDySignal: tDy10, dropSignal: rowDrop)
                   }
                 }
                 if tCount >= 11 {
@@ -661,7 +711,8 @@
                         Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
                       }
                     }
-                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 0, y: 0, width: Window.width - 328, height: 40, radius: 12, background: #ffffff00, hoverBackground: #9ec1ff17, transition: 115)
+                    Text("⠿", x: 11, y: 9, size: 16, color: #bdcde9, hoverScale: 1.18, transition: 120)
                     Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
                     Image("${tI11}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
                     Text("${tN11}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
@@ -675,14 +726,16 @@
                     }
                     if tK11 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                      Text("${tS11}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                      Text("${tS11}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #bdf5dd)
                     } else {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                      Text("${tS11}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                      Text("${tS11}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #ffbd7a)
                     }
+                    Button("", variant: "row", x: Window.width - 322, y: 5, width: 30, height: 30, radius: 15, hoverBackground: #fe607b38, transition: 110, onClick: { rowTrash = 211 })
+                    Image("assets/ui/chat_trash.png", x: Window.width - 314, y: 13, width: 14, height: 14, fillMode: fit)
                     Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 211 })
                     Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
-                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy11, dropSignal: rowDrop)
+                    MouseArea(x: 0, y: 0, width: Window.width - 328, height: 40, dragDySignal: tDy11, dropSignal: rowDrop)
                   }
                 }
                 if tCount >= 12 {
@@ -696,7 +749,8 @@
                         Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
                       }
                     }
-                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 0, y: 0, width: Window.width - 328, height: 40, radius: 12, background: #ffffff00, hoverBackground: #9ec1ff17, transition: 115)
+                    Text("⠿", x: 11, y: 9, size: 16, color: #bdcde9, hoverScale: 1.18, transition: 120)
                     Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
                     Image("${tI12}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
                     Text("${tN12}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
@@ -710,14 +764,16 @@
                     }
                     if tK12 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                      Text("${tS12}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                      Text("${tS12}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #bdf5dd)
                     } else {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                      Text("${tS12}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                      Text("${tS12}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #ffbd7a)
                     }
+                    Button("", variant: "row", x: Window.width - 322, y: 5, width: 30, height: 30, radius: 15, hoverBackground: #fe607b38, transition: 110, onClick: { rowTrash = 212 })
+                    Image("assets/ui/chat_trash.png", x: Window.width - 314, y: 13, width: 14, height: 14, fillMode: fit)
                     Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 212 })
                     Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
-                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy12, dropSignal: rowDrop)
+                    MouseArea(x: 0, y: 0, width: Window.width - 328, height: 40, dragDySignal: tDy12, dropSignal: rowDrop)
                   }
                 }
                 if tCount >= 13 {
@@ -731,7 +787,8 @@
                         Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
                       }
                     }
-                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 0, y: 0, width: Window.width - 328, height: 40, radius: 12, background: #ffffff00, hoverBackground: #9ec1ff17, transition: 115)
+                    Text("⠿", x: 11, y: 9, size: 16, color: #bdcde9, hoverScale: 1.18, transition: 120)
                     Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
                     Image("${tI13}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
                     Text("${tN13}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
@@ -745,14 +802,16 @@
                     }
                     if tK13 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                      Text("${tS13}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                      Text("${tS13}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #bdf5dd)
                     } else {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                      Text("${tS13}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                      Text("${tS13}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #ffbd7a)
                     }
+                    Button("", variant: "row", x: Window.width - 322, y: 5, width: 30, height: 30, radius: 15, hoverBackground: #fe607b38, transition: 110, onClick: { rowTrash = 213 })
+                    Image("assets/ui/chat_trash.png", x: Window.width - 314, y: 13, width: 14, height: 14, fillMode: fit)
                     Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 213 })
                     Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
-                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy13, dropSignal: rowDrop)
+                    MouseArea(x: 0, y: 0, width: Window.width - 328, height: 40, dragDySignal: tDy13, dropSignal: rowDrop)
                   }
                 }
                 if tCount >= 14 {
@@ -766,7 +825,8 @@
                         Rectangle(x: 0, y: 0, width: Window.width - 248, height: 40, radius: 13, background: #ffffff0a, borderColor: #ffffff14, borderWidth: 1)
                       }
                     }
-                    Text("⠿", x: 12, y: 10, size: 15, color: #ffffff66)
+                    Rectangle(x: 0, y: 0, width: Window.width - 328, height: 40, radius: 12, background: #ffffff00, hoverBackground: #9ec1ff17, transition: 115)
+                    Text("⠿", x: 11, y: 9, size: 16, color: #bdcde9, hoverScale: 1.18, transition: 120)
                     Rectangle(x: 32, y: 6, width: 28, height: 28, radius: 8, background: #ffffff12)
                     Image("${tI14}", x: 37, y: 11, width: 18, height: 18, fillMode: fit)
                     Text("${tN14}", x: 72, y: 11, size: 14, weight: bold, color: #ffffff)
@@ -780,19 +840,21 @@
                     }
                     if tK14 == 1 {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #4cd38a)
-                      Text("${tS14}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #bdf5dd)
+                      Text("${tS14}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #bdf5dd)
                     } else {
                       Rectangle(x: 470, y: 16, width: 8, height: 8, radius: 4, background: #ff9f43)
-                      Text("${tS14}", x: 486, y: 11, width: 240, size: 12, weight: bold, color: #ffbd7a)
+                      Text("${tS14}", x: 486, y: 11, width: Window.width - 822, wrap: ellipsis, size: 12, weight: bold, color: #ffbd7a)
                     }
+                    Button("", variant: "row", x: Window.width - 322, y: 5, width: 30, height: 30, radius: 15, hoverBackground: #fe607b38, transition: 110, onClick: { rowTrash = 214 })
+                    Image("assets/ui/chat_trash.png", x: Window.width - 314, y: 13, width: 14, height: 14, fillMode: fit)
                     Button("", variant: "glass", tint: #344563, tintOpacity: 0.55, x: Window.width - 286, y: 5, width: 30, height: 30, radius: 15, onClick: { rowOpen = 214 })
                     Image("assets/ui/chevron_down.png", x: Window.width - 278, y: 13, width: 14, height: 14, rotation: 270, fillMode: fit)
-                    MouseArea(x: 0, y: 0, width: 772, height: 40, dragDySignal: tDy14, dropSignal: rowDrop)
+                    MouseArea(x: 0, y: 0, width: Window.width - 328, height: 40, dragDySignal: tDy14, dropSignal: rowDrop)
                   }
                 }
               }
             }
-            Text("Arraste as linhas para mudar a ordem. O primeiro pronto faz o trabalho; os outros entram se ele falhar.", x: 24, y: Window.height - 57, width: Window.width - 248, size: 11, color: #c6d1e5, wrap: word)
+            Text("Arraste pelo ícone à esquerda para reordenar os provedores.", x: 24, y: Window.height - 57, width: Window.width - 248, size: 11, color: #c6d1e5, wrap: word)
           }
           if provGroup == 2 {
             Text("Vozes na nuvem · escolha o serviço para configurar a chave.", x: 24, y: 128, size: 13, color: #c6d1e5)
@@ -802,24 +864,30 @@
               Button("", variant: "row", x: 24, y: 162, width: Window.width - 248, height: 48, radius: 14, hoverBackground: #a9c7ff22, onClick: { rowOpen = 301 })
               Image("${vI1}", x: 36, y: 175, width: 22, height: 22, fillMode: fit)
               Text("${vN1}", x: 70, y: 176, size: 14, weight: bold, color: #f1f5ff)
-              Text("${vS1}", x: 604, y: 177, size: 13, color: #c2d3f6)
-              Button("", variant: "glass", x: 802, y: 171, width: 30, height: 30, radius: 15, onClick: { rowOpen = 301 })
-              Image("assets/ui/chevron_down.png", x: 810, y: 179, width: 14, height: 14, rotation: 270, fillMode: fit)
+              Text("${vS1}", x: 572, y: 177, width: Window.width - 878, wrap: ellipsis, size: 13, color: #c2d3f6)
+              Button("", variant: "row", x: Window.width - 298, y: 171, width: 30, height: 30, radius: 15, hoverBackground: #fe607b38, transition: 110, onClick: { rowTrash = 301 })
+              Image("assets/ui/chat_trash.png", x: Window.width - 290, y: 179, width: 14, height: 14, fillMode: fit)
+              Button("", variant: "glass", x: Window.width - 262, y: 171, width: 30, height: 30, radius: 15, onClick: { rowOpen = 301 })
+              Image("assets/ui/chevron_down.png", x: Window.width - 254, y: 179, width: 14, height: 14, rotation: 270, fillMode: fit)
               if vCount >= 2 {
               Button("", variant: "row", x: 24, y: 216, width: Window.width - 248, height: 48, radius: 14, hoverBackground: #a9c7ff22, onClick: { rowOpen = 302 })
               Image("${vI2}", x: 36, y: 229, width: 22, height: 22, fillMode: fit)
               Text("${vN2}", x: 70, y: 230, size: 14, weight: bold, color: #f1f5ff)
-              Text("${vS2}", x: 604, y: 231, size: 13, color: #c2d3f6)
-              Button("", variant: "glass", x: 802, y: 225, width: 30, height: 30, radius: 15, onClick: { rowOpen = 302 })
-              Image("assets/ui/chevron_down.png", x: 810, y: 233, width: 14, height: 14, rotation: 270, fillMode: fit)
+              Text("${vS2}", x: 572, y: 231, width: Window.width - 878, wrap: ellipsis, size: 13, color: #c2d3f6)
+              Button("", variant: "row", x: Window.width - 298, y: 225, width: 30, height: 30, radius: 15, hoverBackground: #fe607b38, transition: 110, onClick: { rowTrash = 302 })
+              Image("assets/ui/chat_trash.png", x: Window.width - 290, y: 233, width: 14, height: 14, fillMode: fit)
+              Button("", variant: "glass", x: Window.width - 262, y: 225, width: 30, height: 30, radius: 15, onClick: { rowOpen = 302 })
+              Image("assets/ui/chevron_down.png", x: Window.width - 254, y: 233, width: 14, height: 14, rotation: 270, fillMode: fit)
               }
               if vCount >= 3 {
               Button("", variant: "row", x: 24, y: 270, width: Window.width - 248, height: 48, radius: 14, hoverBackground: #a9c7ff22, onClick: { rowOpen = 303 })
               Image("${vI3}", x: 36, y: 283, width: 22, height: 22, fillMode: fit)
               Text("${vN3}", x: 70, y: 284, size: 14, weight: bold, color: #f1f5ff)
-              Text("${vS3}", x: 604, y: 285, size: 13, color: #c2d3f6)
-              Button("", variant: "glass", x: 802, y: 279, width: 30, height: 30, radius: 15, onClick: { rowOpen = 303 })
-              Image("assets/ui/chevron_down.png", x: 810, y: 287, width: 14, height: 14, rotation: 270, fillMode: fit)
+              Text("${vS3}", x: 572, y: 285, width: Window.width - 878, wrap: ellipsis, size: 13, color: #c2d3f6)
+              Button("", variant: "row", x: Window.width - 298, y: 279, width: 30, height: 30, radius: 15, hoverBackground: #fe607b38, transition: 110, onClick: { rowTrash = 303 })
+              Image("assets/ui/chat_trash.png", x: Window.width - 290, y: 287, width: 14, height: 14, fillMode: fit)
+              Button("", variant: "glass", x: Window.width - 262, y: 279, width: 30, height: 30, radius: 15, onClick: { rowOpen = 303 })
+              Image("assets/ui/chevron_down.png", x: Window.width - 254, y: 287, width: 14, height: 14, rotation: 270, fillMode: fit)
               }
             }
           }
@@ -1076,6 +1144,15 @@
               Button("Conectar", variant: "glassProminent", tint: #295caf, tintOpacity: 0.9, x: 316, y: 258, width: 134, height: 40, radius: 20, size: 14, onClick: { billingAction = 1 })
             }
           }
+          if comboOpen == 1 {
+            Button("", variant: "row", modal: true, x: -200, y: 0, width: Window.width, height: Window.height + 36, onClick: { comboTap = 1 }, onEscape: { comboTap = 1 })
+            Stack(freeLayout: true, x: 12, y: 60, width: 382, height: 354, animateIn: "menu", animateOrigin: "bottom", transition: 160) {
+// @include "components/model_picker.mui"
+            }
+          }
+        }
+        }
+        Text("Provedores de decisão e geração podem receber seu comando, textos e imagens da tela.", x: 24, y: Window.height - 9, width: 656, size: 13, color: #c6d1e5, wrap: word)
           if confirmRemove == 1 {
             Rectangle(x: -200, y: 0, width: Window.width, height: Window.height + 36, background: #04081770)
             Button("", variant: "row", modal: true, x: -200, y: 0, width: Window.width, height: Window.height + 36, onClick: { confirmRemove = 0 }, onEscape: { confirmRemove = 0 })
@@ -1087,114 +1164,8 @@
               Text("Remover da lista?", x: 56, y: 21, size: 19, weight: bold, color: #ffffff)
               Text("${editName} sairá apenas desta categoria. As credenciais serão mantidas.", x: 24, y: 60, width: 356, size: 14, color: #cfdef8, wrap: word)
               Button("Cancelar", variant: "glass", x: 22, y: 124, width: 174, height: 40, radius: 20, size: 14, onClick: { confirmRemove = 0 })
-              Button("Remover", variant: "glassProminent", tint: #9c3048, tintOpacity: 0.9, x: 208, y: 124, width: 174, height: 40, radius: 20, size: 14, onClick: { confirmRemove = 0; serviceRemove = 1 })
+              Button("Remover", variant: "glassProminent", tint: #9c3048, tintOpacity: 0.9, x: 208, y: 124, width: 174, height: 40, radius: 20, size: 14, onClick: { serviceRemove = 1 })
             }
           }
-          if comboOpen == 1 {
-            Button("", variant: "row", modal: true, x: -200, y: 0, width: Window.width, height: Window.height + 36, onClick: { comboTap = 1 }, onEscape: { comboTap = 1 })
-            Glass(x: 12, y: optMenuY, width: 416, height: optMenuH, radius: 20, effect: "liquid-glass", glassStyle: "regular", glassAppearance: "dark", blur: 18, tint: #202a43, tintOpacity: 0.83, refraction: 0.4, bevel: 8, animateIn: "menu", animateOrigin: "bottom", shadow: "0 10 24 #00000062")
-            Rectangle(x: 12, y: optMenuY, width: 416, height: optMenuH, radius: 20, background: #17203870, borderColor: #99bafa4a, borderWidth: 1)
-            Rectangle(x: 68, y: 396, width: 14, height: 14, radius: 3, rotation: 45, background: #222c44)
-            Button("", variant: "row", x: 12, y: optMenuY, width: 416, height: optMenuH + 10, onClick: { comboTap = 0 })
-            VStack(x: 24, y: optRowsY, width: 392, spacing: 0, animateIn: "menu", animateOrigin: "bottom") {
-              Stack(freeLayout: true, width: 392, height: 30) {
-                Text("${optTitle}", x: 12, y: 7, size: 12, weight: bold, color: #ffffff8c)
-                if optPages > 1 {
-                  Button("", variant: "row", size: 15, x: 296, y: 2, width: 28, height: 26, radius: 13, onClick: { optPage = 2 })
-                  Image("assets/ui/chevron_down.png", x: 303, y: 8, width: 14, height: 14, rotation: 90, fillMode: fit)
-                  Text("${optPageText}", x: 324, y: 8, width: 40, size: 11, color: #ffffffb3, align: center)
-                  Button("", variant: "row", size: 15, x: 364, y: 2, width: 28, height: 26, radius: 13, onClick: { optPage = 1 })
-                  Image("assets/ui/chevron_down.png", x: 371, y: 8, width: 14, height: 14, rotation: 270, fillMode: fit)
-                }
-              }
-              Rectangle(width: 392, height: 1, background: #ffffff1a)
-              if optCount >= 1 {
-                Stack(freeLayout: true, width: 392, height: 32) {
-                  if optSel == 1 {
-                    Button("      ${opt1}", variant: "row", checked: true, size: 13, x: 0, y: 0, width: 392, height: 32, radius: 10, onClick: { optPick = 1 })
-                  } else {
-                    Button("      ${opt1}", variant: "row", size: 13, x: 0, y: 0, width: 392, height: 32, radius: 10, onClick: { optPick = 1 })
-                  }
-                  if optIcon1 != "" { Image("${optIcon1}", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                }
-              }
-              if optCount >= 2 {
-                Stack(freeLayout: true, width: 392, height: 32) {
-                  if optSel == 2 {
-                    Button("      ${opt2}", variant: "row", checked: true, size: 13, x: 0, y: 0, width: 392, height: 32, radius: 10, onClick: { optPick = 2 })
-                  } else {
-                    Button("      ${opt2}", variant: "row", size: 13, x: 0, y: 0, width: 392, height: 32, radius: 10, onClick: { optPick = 2 })
-                  }
-                  if optIcon2 != "" { Image("${optIcon2}", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                }
-              }
-              if optCount >= 3 {
-                Stack(freeLayout: true, width: 392, height: 32) {
-                  if optSel == 3 {
-                    Button("      ${opt3}", variant: "row", checked: true, size: 13, x: 0, y: 0, width: 392, height: 32, radius: 10, onClick: { optPick = 3 })
-                  } else {
-                    Button("      ${opt3}", variant: "row", size: 13, x: 0, y: 0, width: 392, height: 32, radius: 10, onClick: { optPick = 3 })
-                  }
-                  if optIcon3 != "" { Image("${optIcon3}", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                }
-              }
-              if optCount >= 4 {
-                Stack(freeLayout: true, width: 392, height: 32) {
-                  if optSel == 4 {
-                    Button("      ${opt4}", variant: "row", checked: true, size: 13, x: 0, y: 0, width: 392, height: 32, radius: 10, onClick: { optPick = 4 })
-                  } else {
-                    Button("      ${opt4}", variant: "row", size: 13, x: 0, y: 0, width: 392, height: 32, radius: 10, onClick: { optPick = 4 })
-                  }
-                  if optIcon4 != "" { Image("${optIcon4}", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                }
-              }
-              if optCount >= 5 {
-                Stack(freeLayout: true, width: 392, height: 32) {
-                  if optSel == 5 {
-                    Button("      ${opt5}", variant: "row", checked: true, size: 13, x: 0, y: 0, width: 392, height: 32, radius: 10, onClick: { optPick = 5 })
-                  } else {
-                    Button("      ${opt5}", variant: "row", size: 13, x: 0, y: 0, width: 392, height: 32, radius: 10, onClick: { optPick = 5 })
-                  }
-                  if optIcon5 != "" { Image("${optIcon5}", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                }
-              }
-              if optCount >= 6 {
-                Stack(freeLayout: true, width: 392, height: 32) {
-                  if optSel == 6 {
-                    Button("      ${opt6}", variant: "row", checked: true, size: 13, x: 0, y: 0, width: 392, height: 32, radius: 10, onClick: { optPick = 6 })
-                  } else {
-                    Button("      ${opt6}", variant: "row", size: 13, x: 0, y: 0, width: 392, height: 32, radius: 10, onClick: { optPick = 6 })
-                  }
-                  if optIcon6 != "" { Image("${optIcon6}", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                }
-              }
-              if optCount >= 7 {
-                Stack(freeLayout: true, width: 392, height: 32) {
-                  if optSel == 7 {
-                    Button("      ${opt7}", variant: "row", checked: true, size: 13, x: 0, y: 0, width: 392, height: 32, radius: 10, onClick: { optPick = 7 })
-                  } else {
-                    Button("      ${opt7}", variant: "row", size: 13, x: 0, y: 0, width: 392, height: 32, radius: 10, onClick: { optPick = 7 })
-                  }
-                  if optIcon7 != "" { Image("${optIcon7}", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                }
-              }
-              if optCount >= 8 {
-                Stack(freeLayout: true, width: 392, height: 32) {
-                  if optSel == 8 {
-                    Button("      ${opt8}", variant: "row", checked: true, size: 13, x: 0, y: 0, width: 392, height: 32, radius: 10, onClick: { optPick = 8 })
-                  } else {
-                    Button("      ${opt8}", variant: "row", size: 13, x: 0, y: 0, width: 392, height: 32, radius: 10, onClick: { optPick = 8 })
-                  }
-                  if optIcon8 != "" { Image("${optIcon8}", x: 30, y: 8, width: 16, height: 16, fillMode: fit) }
-                }
-              }
-              if optNote != "" {
-                Text("${optNote}", width: 392, height: 22, paddingLeft: 12, paddingTop: 4, size: 11, color: #ffbd7a)
-              }
-            }
-          }
-        }
-        }
-        Text("Provedores de decisão e geração podem receber seu comando, textos e imagens da tela.", x: 24, y: Window.height - 9, width: 656, size: 13, color: #c6d1e5, wrap: word)
         }
       }

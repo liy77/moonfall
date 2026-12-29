@@ -46,6 +46,8 @@ impl Game {
         }
         return match kind {
             "rings" => Some(Game::Rings(keys)),
+            "osu" | "osu!" if keys.is_empty() => Some(Game::Rings(vec!["z".into(), "x".into()])),
+            "osu" | "osu!" => Some(Game::Rings(keys)),
             "lanes" if keys.len() >= 2 => Some(Game::Lanes(keys)),
             _ => None,
         }
@@ -87,6 +89,13 @@ pub func bool active() {
     return ACTIVE.load(Ordering::SeqCst)
 }
 
+static SEEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0)
+
+/// Notes found since the game started.
+pub func usize seen() {
+    return SEEN.load(Ordering::Relaxed)
+}
+
 pub func void stop() {
     STOP.store(true, Ordering::SeqCst);
 }
@@ -110,6 +119,7 @@ pub func Result<(), &'static str> start(hwnd: isize, game: Game) {
         return Err("Já estou jogando.")
     }
     STOP.store(false, Ordering::SeqCst)
+    SEEN.store(0, Ordering::Relaxed)
     started = std::thread::Builder::new().name("moonfall-play".into()).spawn(move || {
         // Left free again even if the game loop breaks.
         struct Free;
@@ -504,6 +514,7 @@ func (usize, Ended) play_rings(mut eyes: fast::Eyes, hands: Hands, mut watch: Wa
         p.side = (area.2 - area.0).min(area.3 - area.1) as f32
         p.rings.feed(t, &g)
         p.follow(t, &g)
+        if p.notes > 0 { SEEN.store(p.notes, Ordering::Relaxed) }
         if p.rings.next().is_some() || p.rings.spin.is_some_and(|s| t < s.2) {
             quiet = t
         } else if t - asked > 0.5 {
@@ -558,6 +569,7 @@ func (usize, Ended) play_lanes(mut eyes: fast::Eyes, mut hands: Hands, mut watch
             until[n.lane] = Some((n.id, now + 0.045))
             lanes.pressed(n.id)
             notes += 1
+            SEEN.store(notes, Ordering::Relaxed)
         }
         let now = clock()
         if let Some(why) = watch.over(now) {

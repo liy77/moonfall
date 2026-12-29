@@ -21,7 +21,7 @@ const FOLLOW_UP_RANGE: (i32, i32) = (10, 300)
 const MAXIMUM_LEAD_INS: usize = 2
 /// The pause that ends what was said, and the longest stretch heard at once.
 const END_PAUSE: Duration = Duration::from_millis(720)
-const TURN_PAUSE: Duration = Duration::from_millis(280)
+const TURN_PAUSE: Duration = Duration::from_millis(450)
 const LONGEST: Duration = Duration::from_secs(10)
 /// Through the voice DSP a quiet microphone speaks at 30–37 on the meter, under the request
 /// threshold, so the name listener counts speech from just above the room's own noise.
@@ -714,6 +714,11 @@ pub mod called {
         if content.len() < 2 || !content.iter().any(|w| w.chars().count() >= 3) {
             return None
         }
+        // Hurrying her or thinking aloud asks for nothing new: going on beats starting over.
+        const IMPATIENT: &[&str] = &["demorou", "demorando", "devagar", "lento", "lenta", "slow"]
+        if content.len() <= 5 && content.iter().any(|w| IMPATIENT.contains(w)) {
+            return None
+        }
         return Some(Spoken::Correct(text.trim().to_owned()))
     }
 }
@@ -1066,6 +1071,10 @@ func void listen(running: &AtomicBool, settings: &Mutex<Settings>) {
                 continue
             }
             if let Some(spoken) = called::during_turn(&said) {
+                // The pill hears it whole; a piece cut here would become a second request.
+                if spoken != called::Spoken::Stop && !crate::agent::BUSY.load(Ordering::SeqCst) && crate::voice::CAPTURING.load(Ordering::SeqCst) {
+                    continue
+                }
                 if spoken == called::Spoken::Stop {
                     crate::fastpath::stop_scrolling()
                     crate::speech::stop()

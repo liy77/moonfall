@@ -6,7 +6,9 @@ $root = Split-Path $PSScriptRoot -Parent
 $app = Join-Path $root "app"
 
 if (-not $Mikasa) {
-    $local = Join-Path $root "..\Projects\mikasa\target\release\mikasa.exe"
+    # The host still uses Precise syntax, so builds prefer the pinned compiler in .toolchain.
+    $local = Join-Path $root ".toolchain\mikasa.exe"
+    if (-not (Test-Path $local)) { $local = Join-Path $root "..\Projects\mikasa\target\release\mikasa.exe" }
     $Mikasa = if (Test-Path $local) { $local } else { "mikasa" }
 }
 
@@ -14,6 +16,7 @@ if (-not $Check -and -not $SkipIcon) { & "$PSScriptRoot\make-icon.ps1" | Out-Nul
 
 # Compile and evaluate the pure plans at build time. No service or child process at startup.
 & "$PSScriptRoot\build-plans.ps1" -Mikasa $Mikasa
+& "$PSScriptRoot\build-policy.ps1" -Mikasa $Mikasa
 
 # Embedded files: everything under ui\assets, addressed as the .mui refers to them.
 $ui = Join-Path $root "ui"

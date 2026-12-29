@@ -32,6 +32,8 @@ extern "C" {
 
 #[link(name = "luna", kind = "static")]
 extern "C" {
+    func str luna_locale();
+    func str luna_translate(source: str, fallback: str);
     func i32 luna_language();
     func i32 luna_date();
     func i32 luna_minute();
@@ -103,6 +105,7 @@ extern "C" {
     func void luna_ask(provider: str, wire: i32, base: str, model: str, effort: str, system: str);
     func void luna_ask_stop();
     func i32 luna_asking();
+    func i32 luna_context_part(index: i32);
     func i32 luna_context_used();
     func i32 luna_window(provider: str, model: str);
     func i32 luna_compact(provider: str, wire: i32, base: str, model: str);
@@ -127,6 +130,7 @@ extern "C" {
     func str luna_problem();
     func void luna_hold(place: i32, text: str);
     func str luna_held(place: i32);
+    func i32 luna_save_document(name: str, text: str);
     func void luna_copy(text: str);
     func void luna_share(text: str);
     func void luna_permissions();
