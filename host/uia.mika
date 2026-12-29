@@ -315,7 +315,7 @@ impl Observer {
     }
 
     // Browser tools must never walk up to the owner window.
-    pub func Result<String,String> dock_document(&self, hwnd:isize, link:Option<&str>) {
+    pub func Result<String,String> dock_document(&self, hwnd:isize, link:Option<&str>, point:&dyn Fn(i32,i32)) {
         unsafe {
             window=self.automation.ElementFromHandle(HWND(hwnd as *mut _)).map_err(|e|e.to_string())?
             condition=self.automation.CreatePropertyCondition(UIA_ControlTypePropertyId,&VARIANT::from(UIA_DocumentControlTypeId.0)).map_err(|e|e.to_string())?
@@ -329,6 +329,9 @@ impl Observer {
                 item=items.GetElement(0).map_err(|e|e.to_string())?
                 if item.CurrentIsOffscreen().map_or(true,|v|v.as_bool()) {return Err("O link está fora da área visível.".into())}
                 action:IUIAutomationInvokePattern=item.GetCurrentPatternAs(UIA_InvokePatternId).map_err(|e|e.to_string())?
+                let bounds=item.CurrentBoundingRectangle().map_err(|e|e.to_string())?
+                if bounds.right<=bounds.left || bounds.bottom<=bounds.top {return Err("O link não tem uma posição visível.".into())}
+                point(bounds.left+(bounds.right-bounds.left)/2,bounds.top+(bounds.bottom-bounds.top)/2)
                 action.Invoke().map_err(|e|e.to_string())?
                 return Ok("Link acionado no navegador do MoonFall.".into())
             }

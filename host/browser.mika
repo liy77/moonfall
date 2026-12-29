@@ -1,7 +1,7 @@
 // MoonFall's own browser. A bundled Gecko engine only draws pages: its chrome is hidden and
 // MoonFall drives its tabs over a private local socket (host/gecko.js).
 
-static READER: std::sync::Mutex<Option<(isize,u32)>> = std::sync::Mutex::new(None)
+static READER: std::sync::Mutex<Option<(isize,u32,std::sync::mpsc::Sender<String>)>> = std::sync::Mutex::new(None)
 pub static READING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false)
 
 pub func bool can_read() { return READER.lock().ok().is_some_and(|slot|slot.is_some()) }
@@ -529,7 +529,7 @@ mod win {
             if !self.ours() { return Err("Navegador fechado.".into()) }
             unsafe {
                 if let Ok(mut slot)=super::READER.lock() {
-                    *slot=if hidden || site_menu {None} else {Some((self.window,self.owner))}
+                    *slot=if hidden || site_menu {None} else {Some((self.window,self.owner,self.commands.clone()))}
                 }
                 if hidden || site_menu {
                     if self.rect.2 != -1 || IsWindowVisible(self.window) != 0 {
@@ -583,14 +583,21 @@ mod win {
     }
 
     pub func Result<String,String> read_active(link:Option<&str>) {
-        let (handle,owner)=super::READER.lock().ok().and_then(|slot|*slot).ok_or("Abra uma guia no navegador do MoonFall.")?
+        let (handle,owner,commands)=super::READER.lock().ok().and_then(|slot|slot.clone()).ok_or("Abra uma guia no navegador do MoonFall.")?
         mut pid=0
         unsafe {GetWindowThreadProcessId(handle,&mut pid);}
         if pid!=owner || pid==0 || unsafe {GetParent(handle)}!=crate::tray::main_window() {
             return Err("A guia já foi fechada.".into())
         }
         super::READING.store(true,std::sync::atomic::Ordering::Relaxed)
-        let result=crate::uia::Observer::new().and_then(|observer|observer.dock_document(handle,link))
+        let result=crate::uia::Observer::new().and_then(|observer|observer.dock_document(handle,link,&|x,y| {
+            let mut bounds=Rect::default()
+            if unsafe {GetWindowRect(handle,&mut bounds)}!=0 && x>=bounds.l && x<bounds.r && y>=bounds.t && y<bounds.b {
+                let fx=f64::from(x-bounds.l)/f64::from(bounds.r-bounds.l)
+                let fy=f64::from(y-bounds.t)/f64::from(bounds.b-bounds.t)
+                let _=commands.send(json!({"do":"agent-pointer","x":fx,"y":fy}).to_string()+"\n");
+            }
+        }))
         super::READING.store(false,std::sync::atomic::Ordering::Relaxed)
         return result.map(|text|crate::safety::redact(&text))
     }

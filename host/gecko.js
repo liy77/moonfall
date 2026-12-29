@@ -190,6 +190,23 @@
         // Gecko supplies the certificate and origin data for the selected tab.
         win.BrowserCommands.pageInfo(null, m.do === "site-permissions" ? "permTab" : "securityTab", null, browser.browsingContext, browser);
         break;
+      case "agent-pointer": {
+        if (![m.x, m.y].every(v => Number.isFinite(v) && v >= 0 && v < 1)) break;
+        const x = win.innerWidth * m.x, y = win.innerHeight * m.y;
+        const page = browser.getBoundingClientRect();
+        if (x < page.left || x >= page.right || y < page.top || y >= page.bottom) break;
+        const doc = win.document;
+        doc.getElementById("moonfall-agent-pointer")?.remove();
+        const marker = doc.createElementNS("http://www.w3.org/1999/xhtml", "span");
+        marker.id = "moonfall-agent-pointer";
+        marker.textContent = "➤";
+        marker.style.cssText = "position:fixed;z-index:2147483647;pointer-events:none;color:#95caff;"
+          + "text-shadow:0 1px 4px #101423;font:24px system-ui;transform:rotate(-116deg);"
+          + "left:" + x + "px;top:" + y + "px;";
+        doc.documentElement.appendChild(marker);
+        win.setTimeout(() => marker.remove(), 850);
+        break;
+      }
       case "stop": gone(); break;
     }
     report();
