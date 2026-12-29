@@ -7,3 +7,11 @@ The draft bridge stores values in memory. Connect it to live window signals befo
 
 - `word_signals` uses named signals from `@uikit`. Provide the live window when constructing its bridge.
 - `report` requires `os::arch() -> str` for the target architecture alongside `os::platform()`.
+
+## Windows x64 generator
+
+The local compiler draft includes the changes recorded in `tools/managed-entry.patch`. Apply it only to a matching clean draft after `managed-runtime.patch`. The patch depends on the unpublished managed crate. It is not a standalone compiler distribution.
+
+Build from the Mikasa checkout with `cargo build -p mikasa-managed --features scalar`. Run `./aot/tools/test-managed.ps1 -Compiler <path-to-mikasa-managed.exe>` from MoonFall. This compiles each suite to a separate executable and checks the test count, process return value, preconditions and postconditions.
+
+The scalar generator handles free functions. The default generator still needs class bodies, global initialization and closure lowering. Both profiles share `cc/entry.rs` for main and tests. Keep entry emission before the function loop since tests register additional functions.

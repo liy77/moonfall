@@ -6,3 +6,10 @@ pub func str data_dir() {
     root = os::data_dir()
     return fs::join(root.is_empty() ? os::temp_dir() : root, "MoonFall")
 }
+
+test "desktop storage follows the per-user data root" {
+    root = os::data_dir()
+    expected = root.is_empty() ? os::temp_dir() : root
+    assert_eq(data_dir(), fs::join(expected, "MoonFall"))
+    assert(data_dir().ends_with("MoonFall"))
+}

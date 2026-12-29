@@ -1,0 +1,793 @@
+--- /dev/null
++++ b/crates/mikasa-managed/src/cc/entry.rs
+@@ -0,0 +1,168 @@
++//! Windows x64 entry points. R15 holds Context for the lifetime of the call.
++use super::*;
++
++fn invoke_zero(asm: &mut Asm, target: L) {
++    asm.imm(RCX, NULL);
++    asm.imm(RDX, 0);
++    asm.imm(R8, 0);
++    asm.call(target);
++}
++
++pub(super) fn emit(c: &mut Compiler, root: usize, start: L, tests: bool) -> Res<()> {
++    c.asm.bind(start);
++    // 32 bytes of caller home space plus 8 for 16-byte call alignment.
++    c.asm.sub_imm(RSP, 40);
++    if tests {
++        let mut cases = Vec::new();
++        for item in &c.modules[root].items {
++            let Item::Test {
++                name, seed, body, ..
++            } = item
++            else {
++                continue;
++            };
++            if seed.is_some() {
++                return Err(format!(
++                    "seeded managed test requires a case generator: {name}"
++                ));
++            }
++            let label = c.asm.label();
++            c.funcs.push(Func {
++                name: format!("test {name}"),
++                module: root,
++                params: vec![],
++                ret: Ty::Unit,
++                body: body.clone(),
++                owner: None,
++                method: false,
++                ctor: false,
++                label,
++            });
++            cases.push((name.clone(), label));
++        }
++        if cases.is_empty() {
++            return Err("no tests in the entry module".into());
++        }
++        for (name, label) in cases {
++            let id = c.const_id(Const::Str(name));
++            let offset = i32::try_from(u64::from(id) * 8).map_err(|_| "constant pool too large")?;
++            c.asm.load(RDX, R(15), 16); // Context.consts
++            c.asm.load(RDX, RDX, offset);
++            c.asm.imm(RCX, op::TEST_BEGIN);
++            c.asm.call_mem(R(15), 0);
++            invoke_zero(&mut c.asm, label);
++            c.asm.imm(RCX, op::TEST_END);
++            c.asm.call_mem(R(15), 0);
++        }
++        c.asm.imm(RAX, small(0).unwrap());
++    } else {
++        let Some(&Sym::Func(id)) = c.modules[root].scope.get("main") else {
++            return Err("managed entry module needs a main function".into());
++        };
++        let f = &c.funcs[id];
++        if f.module != root || !f.params.is_empty() {
++            return Err("expected a local main with no parameters".into());
++        }
++        invoke_zero(&mut c.asm, f.label);
++    }
++    c.asm.add_imm(RSP, 40);
++    c.asm.ret();
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn module(source: &str) -> Compiler {
++        let p = mikasa_syntax::program::parse_managed_program(source);
++        assert!(p.errors.is_empty(), "{:?}", p.errors);
++        let mut c = Compiler::new();
++        c.modules.push(Module {
++            path: "entry.mika".into(),
++            source: source.into(),
++            items: p.items,
++            scope: HashMap::new(),
++        });
++        c.declare(&HashMap::new()).unwrap();
++        c
++    }
++
++    #[test]
++    fn reject_missing_entry_and_empty_test_suite() {
++        for tests in [false, true] {
++            let mut c = module("func void helper() {}");
++            let start = c.asm.label();
++            assert!(emit(&mut c, 0, start, tests).is_err());
++        }
++    }
++
++    #[test]
++    fn main_returns_callee_status() {
++        let mut c = module("func int main() { return 37 }");
++        let start = c.asm.label();
++        emit(&mut c, 0, start, false).unwrap();
++        c.asm.bind(c.funcs[0].label);
++        c.asm.imm(RAX, small(37).unwrap());
++        c.asm.ret();
++        let bytes = c.asm.finish();
++        assert_eq!(&bytes[..7], &[0x48, 0x81, 0xec, 40, 0, 0, 0]);
++        #[cfg(all(windows, target_arch = "x86_64"))]
++        run_child("main_returns_callee_status", bytes, c.meta, 37);
++    }
++
++    // A managed runtime owns process-global state. Give each image a fresh process.
++    #[cfg(all(windows, target_arch = "x86_64"))]
++    fn run_child(test: &str, bytes: Vec<u8>, meta: Meta, status: i32) {
++        if std::env::var_os("MIKASA_ENTRY_CHILD").is_some() {
++            assert_eq!(crate::rt::run(&bytes, meta), status);
++            return;
++        }
++        let output = std::process::Command::new(std::env::current_exe().unwrap())
++            .arg(format!("cc::entry::tests::{test}"))
++            .args(["--exact", "--nocapture"])
++            .env("MIKASA_ENTRY_CHILD", "1")
++            .output()
++            .unwrap();
++        let log = String::from_utf8_lossy(&output.stdout);
++        assert!(
++            output.status.success() && log.contains("1 passed"),
++            "{log} {:?}",
++            output.status
++        );
++        if status == 0 {
++            assert!(
++                log.replace("\r", "")
++                    .contains("ok  one\nok  two\n2 tests passed"),
++                "{log}"
++            );
++        }
++    }
++
++    #[test]
++    fn tests_are_registered_in_source_order() {
++        let mut c = module("test \"one\" {}\ntest \"two\" {}");
++        let start = c.asm.label();
++        emit(&mut c, 0, start, true).unwrap();
++        assert_eq!(c.funcs.len(), 2);
++        for (i, name) in ["one", "two"].into_iter().enumerate() {
++            assert!(matches!(&c.meta.consts[i], Const::Str(s) if s == name));
++            assert_eq!(c.funcs[i].name, format!("test {name}"));
++            c.asm.bind(c.funcs[i].label);
++            c.asm.ret();
++        }
++        let bytes = c.asm.finish();
++        assert_eq!(
++            bytes
++                .windows(3)
++                .filter(|w| *w == [0x41, 0xff, 0x97])
++                .count(),
++            4
++        );
++        #[cfg(all(windows, target_arch = "x86_64"))]
++        {
++            c.meta.tests = true;
++            run_child("tests_are_registered_in_source_order", bytes, c.meta, 0);
++        }
++    }
++}
+--- /dev/null
++++ b/crates/mikasa-managed/src/cc/scalar.rs
+@@ -0,0 +1,452 @@
++//! Direct code generation for scalar free functions and their contracts.
++use super::*;
++use mikasa_syntax::contracts::{Clause, ClauseKind};
++use mikasa_syntax::expr::{BinOp, ExprKind as E, Literal, Stmt, UnOp};
++
++struct Frame<'a> {
++    c: &'a mut Compiler,
++    module: usize,
++    locals: HashMap<String, i32>,
++    slots: i32,
++    peak: i32,
++    exit: L,
++}
++
++pub(super) fn function(c: &mut Compiler, i: usize) -> Res<()> {
++    let f = &c.funcs[i];
++    if f.owner.is_some() {
++        return Err("expected a free function".into());
++    }
++    let body = f.body.clone();
++    let params = f.params.clone();
++    let module = f.module;
++    let label = f.label;
++    let exit = c.asm.label();
++    c.asm.align();
++    c.asm.bind(label);
++    c.asm.push(RBP);
++    c.asm.mov(RBP, RSP);
++    let reserve = c.asm.reserve();
++    let mut g = Frame {
++        c,
++        module,
++        locals: HashMap::new(),
++        slots: 0,
++        peak: 0,
++        exit,
++    };
++    for (index, p) in params.iter().enumerate() {
++        g.c.asm.load(RAX, R8, index as i32 * 8);
++        g.bind(&p.name);
++    }
++    let mut checks = Vec::new();
++    for stmt in &body.stmts {
++        if let Stmt::Contracts { clauses, .. } = stmt {
++            for clause in clauses {
++                match &clause.kind {
++                    ClauseKind::Ensures => checks.push(clause),
++                    ClauseKind::Ghost(name) => {
++                        g.expr(&clause.expr)?;
++                        g.bind(name);
++                    }
++                    ClauseKind::Requires => g.check(clause)?,
++                }
++            }
++        } else {
++            g.stmt(stmt)?;
++        }
++    }
++    g.value(body.tail.as_deref())?;
++    g.c.asm.bind(exit);
++    if !checks.is_empty() {
++        let result = g.bind("result");
++        for check in checks {
++            g.check(check)?;
++        }
++        g.c.asm.load(RAX, RBP, result);
++    }
++    let bytes = 32 + (g.peak * 8 + 15) / 16 * 16;
++    if bytes >= 4096 {
++        return Err("scalar frame needs stack probing".into());
++    }
++    g.c.asm.patch(reserve, bytes);
++    g.c.asm.mov(RSP, RBP);
++    g.c.asm.pop(RBP);
++    g.c.asm.ret();
++    Ok(())
++}
++
++impl Frame<'_> {
++    fn slots(&mut self, n: i32) -> i32 {
++        self.slots += n;
++        self.peak = self.peak.max(self.slots);
++        -8 * self.slots
++    }
++    fn bind(&mut self, name: &str) -> i32 {
++        let pos = self.slots(1);
++        self.locals.insert(name.into(), pos);
++        self.c.asm.store(RBP, pos, RAX);
++        pos
++    }
++    fn dispatch(&mut self, code: u64) {
++        self.c.asm.imm(RCX, code);
++        self.c.asm.call_mem(R(15), 0);
++    }
++    fn unary(&mut self, code: u64) {
++        self.c.asm.mov(RDX, RAX);
++        self.dispatch(code);
++    }
++    fn check(&mut self, clause: &Clause) -> Res<()> {
++        let pass = self.c.asm.label();
++        self.branch(&clause.expr, pass, true)?;
++        let id = self.c.const_id(Const::Str(format!(
++            "{:?} at byte {}",
++            clause.kind, clause.span.start
++        )));
++        self.c.asm.load(RDX, R(15), 16);
++        self.c.asm.load(RDX, RDX, id as i32 * 8);
++        self.dispatch(op::CONTRACT);
++        self.c.asm.bind(pass);
++        Ok(())
++    }
++    fn value(&mut self, e: Option<&Expr>) -> Res<()> {
++        if let Some(e) = e {
++            self.expr(e)?;
++        } else {
++            self.c.asm.imm(RAX, NULL);
++        }
++        Ok(())
++    }
++    fn branch(&mut self, e: &Expr, target: L, yes: bool) -> Res<()> {
++        self.expr(e)?;
++        self.unary(op::TRUTH);
++        self.c.asm.cmp_imm(RAX, 0);
++        self.c.asm.jcc(if yes { JNE } else { JE }, target);
++        Ok(())
++    }
++    fn block(&mut self, b: &Block) -> Res<()> {
++        let saved = self.locals.clone();
++        let n = self.slots;
++        for st in &b.stmts {
++            self.stmt(st)?;
++        }
++        if let Some(e) = &b.tail {
++            self.expr(e)?;
++        }
++        self.slots = n;
++        self.locals = saved;
++        Ok(())
++    }
++    fn stmt(&mut self, s: &Stmt) -> Res<()> {
++        match s {
++            Stmt::Return { value, .. } => {
++                self.value(value.as_ref())?;
++                self.c.asm.jmp(self.exit);
++            }
++            Stmt::Let {
++                name,
++                value: Some(v),
++                ..
++            } => {
++                self.expr(v)?;
++                self.bind(name);
++            }
++            Stmt::Expr(e) => self.expr(e)?,
++            Stmt::BlockStmt(b) => self.block(b)?,
++            Stmt::While {
++                cond,
++                let_pattern: None,
++                body,
++                ..
++            } => {
++                let top = self.c.asm.label();
++                let end = self.c.asm.label();
++                self.c.asm.bind(top);
++                self.branch(cond, end, false)?;
++                self.block(body)?;
++                self.dispatch(op::SAFEPOINT);
++                self.c.asm.jmp(top);
++                self.c.asm.bind(end);
++            }
++            Stmt::If {
++                cond,
++                let_pattern: None,
++                then,
++                els,
++                ..
++            } => {
++                let no = self.c.asm.label();
++                let end = self.c.asm.label();
++                self.branch(cond, no, false)?;
++                self.block(then)?;
++                self.c.asm.jmp(end);
++                self.c.asm.bind(no);
++                if let Some(st) = els {
++                    self.stmt(st)?;
++                }
++                self.c.asm.bind(end);
++            }
++            _ => return Err(format!("unsupported scalar statement: {s:?}")),
++        }
++        Ok(())
++    }
++    fn expr(&mut self, e: &Expr) -> Res<()> {
++        let saved = self.slots;
++        match &e.kind {
++            E::Literal(Literal::Int(v)) => {
++                if let Some(n) = small(*v) {
++                    self.c.asm.imm(RAX, n);
++                } else {
++                    let k = self.c.const_id(Const::Int(*v));
++                    self.c.asm.load(RAX, R(15), 16);
++                    self.c.asm.load(RAX, RAX, k as i32 * 8);
++                }
++            }
++            E::Literal(Literal::Str(template)) => {
++                use mikasa_syntax::expr::StrPart;
++                let n = template.parts.len();
++                let pos = self.slots(n.max(1) as i32);
++                for (i, part) in template.parts.iter().enumerate() {
++                    match part {
++                        StrPart::Lit(s) => {
++                            let k = self.c.const_id(Const::Str(s.clone()));
++                            self.c.asm.load(RAX, R(15), 16);
++                            self.c.asm.load(RAX, RAX, k as i32 * 8);
++                        }
++                        StrPart::Expr(e) => self.expr(e)?,
++                    }
++                    self.c.asm.store(RBP, pos + 8 * i as i32, RAX);
++                }
++                if n != 1 || !matches!(template.parts.first(), Some(StrPart::Lit(_))) {
++                    self.c.asm.lea(RDX, RBP, pos);
++                    self.c.asm.imm(R8, n as u64);
++                    self.dispatch(op::CONCAT);
++                }
++            }
++            E::Literal(Literal::Bool(v)) => self.c.asm.imm(RAX, boolean(*v)),
++            E::Ident(n) if n == "None" => self.c.asm.imm(RAX, NULL),
++            E::Path { segments } if segments.len() == 2 => {
++                let Some(Sym::Enum(i)) = self.c.modules[self.module].scope.get(&segments[0]) else {
++                    return Err("unknown enum".into());
++                };
++                let v = *self.c.enums[*i]
++                    .variants
++                    .get(&segments[1])
++                    .ok_or("missing variant")?;
++                if self.c.meta.variants[v as usize].arity != 0 {
++                    return Err("variant needs data".into());
++                }
++                let id = self.c.const_id(Const::Variant(v));
++                self.c.asm.load(RAX, R(15), 16);
++                self.c.asm.load(RAX, RAX, id as i32 * 8);
++            }
++            E::Assign {
++                target,
++                op: kind,
++                value,
++            } => {
++                use mikasa_syntax::expr::AssignOp;
++                let E::Ident(name) = &target.kind else {
++                    return Err("expected local".into());
++                };
++                let pos = *self.locals.get(name).ok_or("unknown local")?;
++                self.expr(value)?;
++                if *kind != AssignOp::Plain {
++                    self.c.asm.mov(R8, RAX);
++                    self.c.asm.load(RDX, RBP, pos);
++                    self.dispatch(match kind {
++                        AssignOp::Add => op::ADD,
++                        AssignOp::Mul => op::MUL,
++                        AssignOp::Sub => op::SUB,
++                        _ => return Err("compound assignment".into()),
++                    });
++                }
++                self.c.asm.store(RBP, pos, RAX);
++            }
++            E::Match { scrutinee, arms } => {
++                use mikasa_syntax::expr::Pattern;
++                let end = self.c.asm.label();
++                self.expr(scrutinee)?;
++                let pos = self.slots(1);
++                self.c.asm.store(RBP, pos, RAX);
++                for arm in arms {
++                    let next = self.c.asm.label();
++                    match &arm.pattern {
++                        Pattern::Wildcard => {}
++                        Pattern::Literal(lit) => {
++                            self.expr(&Expr::new(E::Literal(lit.clone()), arm.span))?;
++                            self.c.asm.mov(R8, RAX);
++                            self.c.asm.load(RDX, RBP, pos);
++                            self.dispatch(op::EQ);
++                            self.c.asm.cmp_imm(RAX, TRUE as i32);
++                            self.c.asm.jcc(JNE, next);
++                        }
++                        _ => return Err("unsupported pattern".into()),
++                    }
++                    if let Some(guard) = &arm.guard {
++                        self.branch(guard, next, false)?;
++                    }
++                    self.expr(&arm.body)?;
++                    self.c.asm.jmp(end);
++                    self.c.asm.bind(next);
++                }
++                self.c.asm.load(RDX, RBP, pos);
++                self.dispatch(op::NO_MATCH);
++                self.c.asm.bind(end);
++            }
++            E::Ident(name) => {
++                let pos = *self
++                    .locals
++                    .get(name)
++                    .ok_or_else(|| format!("unknown local {name}"))?;
++                self.c.asm.load(RAX, RBP, pos);
++            }
++            E::Unary { op, expr } => {
++                self.expr(expr)?;
++                self.unary(match op {
++                    UnOp::Neg => op::NEG,
++                    UnOp::Not => op::NOT,
++                    _ => return Err("reference in scalar function".into()),
++                });
++            }
++            E::Binary {
++                op: kind @ (BinOp::And | BinOp::Or),
++                lhs,
++                rhs,
++            } => {
++                let done = self.c.asm.label();
++                let skip = self.c.asm.label();
++                let yes = *kind == BinOp::Or;
++                self.branch(lhs, skip, yes)?;
++                self.branch(rhs, skip, yes)?;
++                self.c.asm.imm(RAX, boolean(!yes));
++                self.c.asm.jmp(done);
++                self.c.asm.bind(skip);
++                self.c.asm.imm(RAX, boolean(yes));
++                self.c.asm.bind(done);
++            }
++            E::Binary { op, lhs, rhs } => {
++                self.expr(lhs)?;
++                let slot = self.slots(1);
++                self.c.asm.store(RBP, slot, RAX);
++                self.expr(rhs)?;
++                self.c.asm.mov(R8, RAX);
++                self.c.asm.load(RDX, RBP, slot);
++                use BinOp::*;
++                self.dispatch(match op {
++                    Add => op::ADD,
++                    Sub => op::SUB,
++                    Mul => op::MUL,
++                    Div => op::DIV,
++                    Rem => op::REM,
++                    Eq => op::EQ,
++                    Ne => op::NE,
++                    Lt => op::LT,
++                    Le => op::LE,
++                    Gt => op::GT,
++                    Ge => op::GE,
++                    BitAnd => op::BAND,
++                    BitOr => op::BOR,
++                    BitXor => op::BXOR,
++                    Shl => op::SHL,
++                    Shr => op::SHR,
++                    And | Or => unreachable!(),
++                });
++            }
++            E::Ternary { cond, then, els } => {
++                let no = self.c.asm.label();
++                let end = self.c.asm.label();
++                self.branch(cond, no, false)?;
++                self.expr(then)?;
++                self.c.asm.jmp(end);
++                self.c.asm.bind(no);
++                self.expr(els)?;
++                self.c.asm.bind(end);
++            }
++            E::Call { callee, args, .. }
++                if matches!(&callee.kind,E::Ident(n) if n=="Some") && args.len() == 1 =>
++            {
++                self.expr(&args[0])?
++            }
++            E::Call { callee, args, .. }
++                if matches!(
++                    &callee.kind,
++                    E::Member {
++                        optional: false,
++                        ..
++                    }
++                ) =>
++            {
++                let E::Member { base, field, .. } = &callee.kind else {
++                    unreachable!()
++                };
++                let n = args.len() + 1;
++                let pos = self.slots(n as i32);
++                for (i, arg) in std::iter::once(base.as_ref()).chain(args).enumerate() {
++                    self.expr(arg)?;
++                    self.c.asm.store(RBP, pos + 8 * i as i32, RAX);
++                }
++                let id = self.c.name_id(field);
++                self.c.asm.imm(RDX, id as u64);
++                self.c.asm.lea(R8, RBP, pos);
++                self.c.asm.imm(R9, n as u64);
++                self.dispatch(op::METHOD);
++            }
++            E::Call { callee, args, .. } => {
++                let (name, symbol) = match &callee.kind {
++                    E::Ident(n) => (n.clone(), self.c.modules[self.module].scope.get(n).cloned()),
++                    E::Path { segments } if segments.len() == 2 => {
++                        let name = &segments[1];
++                        match self.c.modules[self.module].scope.get(&segments[0]) {
++                            Some(Sym::Lib(lib)) => (format!("{lib}::{name}"), None),
++                            Some(Sym::Module(m)) => (
++                                name.clone(),
++                                Some(
++                                    self.c.modules[*m]
++                                        .scope
++                                        .get(name)
++                                        .cloned()
++                                        .ok_or("missing module function")?,
++                                ),
++                            ),
++                            _ => return Err("unknown call path".into()),
++                        }
++                    }
++                    _ => return Err("expected named call".into()),
++                };
++                let n = args.len();
++                let base = self.slots(n.max(1) as i32);
++                for (i, arg) in args.iter().enumerate() {
++                    self.expr(arg)?;
++                    self.c.asm.store(RBP, base + 8 * i as i32, RAX);
++                }
++                self.c.asm.lea(R8, RBP, base);
++                if let Some(Sym::Func(i)) = &symbol {
++                    let f = &self.c.funcs[*i];
++                    if f.params.len() != n {
++                        return Err(format!("wrong arity for {name}"));
++                    }
++                    self.c.asm.imm(RCX, NULL);
++                    self.c.asm.imm(RDX, n as u64);
++                    self.c.asm.call(f.label);
++                } else {
++                    let name = match symbol {
++                        None => name,
++                        Some(Sym::LibItem(n)) => n,
++                        _ => return Err(format!("{name} is not callable")),
++                    };
++                    let id = self
++                        .c
++                        .builtin_id(&name)
++                        .ok_or_else(|| format!("unknown builtin {name}"))?;
++                    self.c.asm.imm(RDX, id as u64);
++                    self.c.asm.imm(R9, n as u64);
++                    self.dispatch(op::BUILTIN);
++                }
++            }
++            _ => return Err(format!("unsupported scalar expression {:?}", e.kind)),
++        }
++        self.slots = saved;
++        Ok(())
++    }
++}
+--- /dev/null
++++ b/crates/mikasa-managed/src/lib.rs
+@@ -0,0 +1,3 @@
++pub mod abi;
++pub mod cc;
++pub mod rt;
+--- /dev/null
++++ b/crates/mikasa-managed/src/main.rs
+@@ -0,0 +1,41 @@
++use mikasa_managed::{abi, cc, rt};
++use std::{env, fs, path::Path, process};
++
++fn main() {
++    match run() {
++        Ok(status) => process::exit(status),
++        Err(e) => {
++            eprintln!("{e}");
++            process::exit(1);
++        }
++    }
++}
++
++fn run() -> Result<i32, Box<dyn std::error::Error>> {
++    if !cfg!(all(windows, target_arch = "x86_64")) {
++        return Err("managed code currently requires Windows x64".into());
++    }
++    let image = fs::read(env::current_exe()?)?;
++    if let Some((code, meta)) = abi::unpack(&image) {
++        return Ok(rt::run(code, meta));
++    }
++    let args: Vec<_> = env::args_os().skip(1).collect();
++    let (source, output, tests) = match args.as_slice() {
++        [cmd, source] if cmd == "test" => (source, None, true),
++        [cmd, source] if cmd == "run" => (source, None, false),
++        [cmd, source, out] if cmd == "build" => (source, Some(out), false),
++        [cmd, source, out] if cmd == "build-tests" => (source, Some(out), true),
++        _ => return Err("usage: mikasa-managed (test|run) SOURCE or (build|build-tests) SOURCE OUTPUT.exe".into()),
++    };
++    let (code, meta) = cc::compile(Path::new(source), tests)?;
++    if let Some(out) = output {
++        let path = Path::new(out);
++        if path.extension().is_none_or(|ext| !ext.eq_ignore_ascii_case("exe")) {
++            return Err("expected an .exe output".into());
++        }
++        fs::write(path, abi::pack(&image, &code, &meta))?;
++        Ok(0)
++    } else {
++        Ok(rt::run(&code, meta))
++    }
++}
+--- a/crates/mikasa-managed/src/cc/mod.rs
++++ b/crates/mikasa-managed/src/cc/mod.rs
+@@ -2,5 +2,9 @@
+
+ mod asm;
++mod entry;
++#[cfg(not(feature = "scalar"))]
+ mod gen;
++#[cfg(feature = "scalar")]
++mod scalar;
+ mod prep;
+ mod ty;
+@@ -86,4 +90,5 @@
+     pub builtins: HashMap<String, u32>,
+     pub consts: HashMap<String, u32>,
++    #[cfg(not(feature = "scalar"))]
+     pub pending: Vec<gen::Lifted>,
+     pub aliases: HashMap<String, Type>,
+@@ -139,4 +144,5 @@
+             builtins: HashMap::new(),
+             consts: HashMap::new(),
++            #[cfg(not(feature = "scalar"))]
+             pending: Vec::new(),
+             aliases: HashMap::new(),
+@@ -267,4 +273,5 @@
+                     | Item::GenericFunction { name, params, return_type, body, .. } => {
+                         let ret = self.ty(m, return_type.as_ref().unwrap_or(&Type::Unit));
++                        let label = self.asm.label();
+                         let id = self.add_func(Func {
+                             name: name.clone(),
+@@ -276,5 +283,5 @@
+                             method: false,
+                             ctor: false,
+-                            label: self.asm.label(),
++                            label,
+                         });
+                         self.modules[m].scope.insert(name, Sym::Func(id));
+@@ -296,4 +303,5 @@
+                                 }
+                                 ClassMember::Constructor { params, body, .. } => {
++                                    let label = self.asm.label();
+                                     let id = self.add_func(Func {
+                                         name: format!("{name}::new"),
+@@ -305,5 +313,5 @@
+                                         method: false,
+                                         ctor: true,
+-                                        label: self.asm.label(),
++                                        label,
+                                     });
+                                     self.classes[c].ctor = Some(id);
+@@ -314,4 +322,5 @@
+                                     let mn = mn.trim_start_matches("__static_").to_owned();
+                                     let params: Vec<Param> = params.into_iter().filter(|p| p.name != "self").collect();
++                                    let label = self.asm.label();
+                                     let id = self.add_func(Func {
+                                         name: format!("{name}::{mn}"),
+@@ -323,5 +332,5 @@
+                                         method: !is_static,
+                                         ctor: false,
+-                                        label: self.asm.label(),
++                                        label,
+                                     });
+                                     if is_static {
+@@ -426,11 +435,20 @@
+     c.declare(&seen)?;
+     let start = c.asm.label();
+-    gen::entry(&mut c, root, start, tests)?;
++    entry::emit(&mut c, root, start, tests)?;
+     for f in 0..c.funcs.len() {
++        #[cfg(feature = "scalar")]
++        scalar::function(&mut c, f)?;
++        #[cfg(not(feature = "scalar"))]
+         gen::function(&mut c, f)?;
+     }
++    #[cfg(feature = "scalar")]
++    if !c.globals.is_empty() || !c.classes.is_empty() {
++        return Err("scalar AOT does not support globals or classes".into());
++    }
++    #[cfg(not(feature = "scalar"))]
+     for g in 0..c.globals.len() {
+         gen::global(&mut c, g)?;
+     }
++    #[cfg(not(feature = "scalar"))]
+     while let Some(l) = c.pending.pop() {
+         gen::lifted(&mut c, l)?;
+--- a/crates/mikasa-managed/src/rt/sys.rs
++++ b/crates/mikasa-managed/src/rt/sys.rs
+@@ -570,7 +570,7 @@
+ // ---- ffi ----
+
+-static ALLOCS: std::sync::LazyLock<Mutex<HashMap<usize, usize>>> = std::sync::LazyLock::new(Default::default);
+-static LIBS: std::sync::LazyLock<Mutex<HashMap<String, libloading::Library>>> = std::sync::LazyLock::new(Default::default);
+-static SYMS: std::sync::LazyLock<Mutex<HashMap<(String, String), usize>>> = std::sync::LazyLock::new(Default::default);
++static ALLOCS: std::sync::LazyLock<Mutex<HashMap<usize, usize>>> = std::sync::LazyLock::new(Mutex::default);
++static LIBS: std::sync::LazyLock<Mutex<HashMap<String, libloading::Library>>> = std::sync::LazyLock::new(Mutex::default);
++static SYMS: std::sync::LazyLock<Mutex<HashMap<(String, String), usize>>> = std::sync::LazyLock::new(Mutex::default);
+
+ fn symbol(dll: &str, name: &str) -> Option<usize> {
+--- a/crates/mikasa-managed/src/rt/mod.rs
++++ b/crates/mikasa-managed/src/rt/mod.rs
+@@ -423,5 +423,5 @@
+     if is_ptr(a) && is_ptr(b) {
+         if let (Obj::Variant(i, x), Obj::Variant(j, y)) = (obj(a), obj(b)) {
+-            return i.cmp(j).then_with(|| {
++            return (*i).cmp(&*j).then_with(|| {
+                 x.iter()
+                     .zip(y.iter())
+--- a/crates/mikasa-managed/Cargo.toml
++++ b/crates/mikasa-managed/Cargo.toml
+@@ -13,4 +13,7 @@
+ path = "src/main.rs"
+
++[features]
++scalar = []
++
+ [dependencies]
+ mikasa-syntax = { path = "../mikasa-syntax" }
