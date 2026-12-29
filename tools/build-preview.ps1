@@ -5,8 +5,10 @@ if ($Tab -lt 0 -or $Tab -gt 15) { throw "Expected a tab in 0..15" }
 $root = Split-Path $PSScriptRoot -Parent
 $projects = Join-Path $root "..\Projects"
 if (!$Mikasa) {
-    $local = Join-Path $projects "mikasa\target\release\mikasa.exe"
-    $Mikasa = if (Test-Path -LiteralPath $local) { (Resolve-Path -LiteralPath $local).Path } else { "mikasa" }
+    # A stale release binary can predate native_stdin_ready during the port.
+    $local = Get-ChildItem -Path "$projects\mikasa\target\release\mikasa.exe", "$projects\mikasa\target\debug\mikasa.exe" -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+    $Mikasa = if ($local) { $local.FullName } else { "mikasa" }
 }
 $stage = Join-Path $root "dist\aot-preview\src"
 $out = Join-Path $root "dist\aot-preview\direct"
@@ -58,6 +60,13 @@ try {
     }
     & $Mikasa build --backend native moonfall.mika -o "$out\MoonFall.exe"
     if ($LASTEXITCODE) { throw "Mikasa native failed ($LASTEXITCODE)" }
+    # A rebuild from an older preview may still contain the hosted jobs.
+    foreach ($job in 'providers', 'luna') {
+        if (!(Test-Path -LiteralPath "$out/runtime/$job.exe")) { throw "Missing native $job worker" }
+        if (Test-Path -LiteralPath "$out/runtime/$job.mkp") {
+            Remove-Item -LiteralPath "$out/runtime/$job.mkp"
+        }
+    }
 } finally {
     $env:MUI_NATIVE_BIN = $previousHost
     Pop-Location

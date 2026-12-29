@@ -2,29 +2,22 @@ import("motion.mika")
 import("signals.mika")
 import("mascot_frame.mika")
 import("inputs.mika")
-import { stdin_read_into, stdin_pending } from @io
 import { sleep_ms } from @time
 
-struct Expression {
-    @Clamped(0, 16)
-    index: int
-}
-
-
 func void main() {
-    chunk = Buffer::alloc(256)
-    mut face = Expression { index: 0 }
+    mut face = 0
     mut visible = false
     mut tick = 0
     mut inbox = []
     while true {
-        if !visible || stdin_pending() > 0 {
-            size = stdin_read_into(chunk)
+        // Hidden windows block on input. Visible ones sample the pipe once
+        // per animation tick and stop promptly when the parent closes it.
+        if !visible || native_stdin_ready() != 0 {
+            size = native_read(0, 4096)
             if size <= 0 { break }
-            data = chunk.to_bytes()
             mut cursor = 0
             while cursor < size {
-                push_byte(&mut inbox, data[cursor])
+                push_byte(&mut inbox, native_byte_get(cursor))
                 cursor = cursor + 1
                 if !at_boundary(&inbox) { continue }
                 mut values = []
@@ -32,17 +25,17 @@ func void main() {
                 inbox.clear()
                 if values.len() != 3 { continue }
                 visible = values[0] == 14 && values[1] == 1
-                face.index = values[2]
+                face = if values[2] < 0 { 0 } else if values[2] > 16 { 16 } else { values[2] }
                 tick = 0
-                if visible && face.index >= 7 {
-                    signal_text("lunaImage", "assets/luna/" + decimal(face.index - 7) + ".png")
+                if visible && face >= 7 {
+                    signal_text("lunaImage", "assets/luna/" + decimal(face - 7) + ".png")
                     visible = false
                 }
             }
         }
         if visible {
-            frame = mascot_frame(true, face.index == 6, face.index, tick, false, 0, 0)
-            if face.index == 6 {
+            frame = mascot_frame(true, face == 6, face, tick, false, 0, 0)
+            if face == 6 {
                 signal_text("lunaImage", "assets/luna/talk-" + decimal(frame - 217) + ".png")
             } else {
                 signal_text("lunaImage", motion_asset(frame))
@@ -51,5 +44,4 @@ func void main() {
             tick = (tick + 1) % 32
         }
     }
-    chunk.free()
 }

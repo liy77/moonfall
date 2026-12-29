@@ -14,7 +14,9 @@ for image in [package / "MoonFall.exe", RUNTIME / "mikasa-rt.exe"]:
         assert f.read(2) == b"MZ", image
 assert (RUNTIME / "providers.exe").read_bytes()[:2] == b"MZ"
 assert not (RUNTIME / "providers.mkp").exists()
-for name in ["appearance", "luna", "preview"]:
+assert (RUNTIME / "luna.exe").read_bytes()[:2] == b"MZ"
+assert not (RUNTIME / "luna.mkp").exists()
+for name in ["appearance", "preview"]:
     job = (RUNTIME / f"{name}.mkp").read_bytes()
     assert job[:8] == b"MIKAPKG1" and len(job) > 40, name
     assert hashlib.sha256(job[40:]).digest() == job[8:40], name
@@ -23,7 +25,7 @@ for name in ["appearance", "luna", "preview"]:
 def exchange(job, frames):
     data = "".join("".join(f"{k}={v}\n" for k, v in frame.items()) + "\n" for frame in frames)
     run = subprocess.run(
-        [RUNTIME / "providers.exe"] if job == "providers" else
+        [RUNTIME / f"{job}.exe"] if job in ("providers", "luna") else
         [RUNTIME / "mikasa-rt.exe", "--timeout-seconds", "5", RUNTIME / f"{job}.mkp"],
         input=data.encode(), capture_output=True, timeout=12, check=True,
     )
@@ -69,6 +71,24 @@ frames.append(dict(tab=1, screen=1, demoFace=16))
 lines = exchange("luna", frames)
 assert lines == [f"SET lunaImage assets/luna/{i}.png" for i in range(10)], lines
 print("Native Luna passed all stills and stops on tab change")
+
+# Keep stdin open while waiting for two frames. A blocking second read would hang.
+import threading
+with subprocess.Popen([RUNTIME / "luna.exe"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as luna:
+    watchdog = threading.Timer(8, luna.kill)
+    watchdog.start()
+    try:
+        luna.stdin.write(b"tab=14\nscreen=1\ndemoFace=0\n\n")
+        luna.stdin.flush()
+        for number in range(2):
+            assert luna.stdout.readline().strip() == f"SET lunaImage assets/luna/motion-{number:03}.png".encode()
+        luna.stdin.close()
+        assert luna.wait(timeout=3) == 0
+    finally:
+        watchdog.cancel()
+        if luna.poll() is None:
+            luna.kill()
+print("Luna animates without input and exits on EOF")
 
 frames = [
     dict(pillTheme=2, pillScreen=9, pillPos=1, uiTheme=2, tab=5),

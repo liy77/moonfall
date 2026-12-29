@@ -131,7 +131,8 @@ impl Chrome {
         b.set_i32("webForward", i32::from(state.forward))
         b.set_i32("webBusy", i32::from(state.loading || !state.ready))
         asked = crate::i18n::tr("Perguntar").chars().map(|c: char| if c as u32 > 0x2e80 { 13 } else { 7 }).sum::<i32>()
-        b.set_i32("webAskW", if width >= 560 { asked + 46 } else { 32 })
+        ask_width = if width >= 560 { (asked + 46).min(width - 260) } else { 32 }
+        b.set_i32("webAskW", ask_width)
         if let Some(tab) = state.current() {
             now = (tab.id, tab.url.clone())
             if now != self.page && !tab.url.is_empty() {
@@ -141,7 +142,8 @@ impl Chrome {
             }
         }
         active = state.tabs.iter().position(|t| t.active).unwrap_or(0)
-        room = (width - 132).max(60)
+        // Tab origin + new tab + gap + Ask + separator and window actions.
+        room = (width - 154 - ask_width).max(60)
         fits = ((room / 64) as usize).clamp(1, SLOTS).min(state.tabs.len())
         first = if active >= fits { active + 1 - fits } else { 0 }
         each = if fits == 0 { 0 } else { (room / fits as i32).min(190) }

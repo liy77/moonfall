@@ -1,5 +1,6 @@
 # AOT needs
 
-## Checker gaps
+## Managed runtime dependencies
 
-- `words` uses `@ui` for `SignalBridge` as specified in CONVENTIONS.md. The standalone checker rejects `@ui` as unknown.
+- `word_signals` uses named signals from `@uikit`. Provide the live window when constructing its bridge.
+- `report` requires `os::arch() -> str` for the target architecture alongside `os::platform()`.

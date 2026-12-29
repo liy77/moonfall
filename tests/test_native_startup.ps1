@@ -14,10 +14,10 @@ try {
         $children = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id)"
         if ($children.Name -contains 'mikasa.exe') { throw "Application started the compiler" }
         $jobs = $children | Where-Object Name -eq 'mikasa-rt.exe'
-        $pending = @('luna', 'appearance') | Where-Object {
+        $pending = @('appearance') | Where-Object {
             -not ($jobs.CommandLine -match "runtime[/\\]$($_)\.mkp")
         }
-        if (!$pending -and $children.Name -contains 'providers.exe') {
+        if (!$pending -and $children.Name -contains 'providers.exe' -and $children.Name -contains 'luna.exe') {
             Write-Host "Native window started all three resident AOT jobs"
             return
         }

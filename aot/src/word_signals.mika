@@ -1,0 +1,32 @@
+// The managed word editor uses named signals on the live Mocida window.
+import { Window, SignalRead, SignalText } from @uikit
+
+pub class SignalBridge {
+    window: Window
+
+    SignalBridge(window: Window) {
+        self.window = window
+    }
+
+    pub int get_i32(name: str) {
+        read = self.window.get_named_i32(name)
+        if !read.ok() { return 0 }
+        return read.value()
+    }
+
+    pub Option<str> get(name: str) {
+        read = self.window.get_named_string(name)
+        if !read.ok() { return None }
+        text = read.text()
+        read.close()
+        return Some(text)
+    }
+
+    pub void set_i32(name: str, value: int) {
+        self.window.set_named_i32(name, value)
+    }
+
+    pub void set(name: str, value: str) {
+        self.window.set_named_string(name, value)
+    }
+}

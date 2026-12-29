@@ -1,0 +1,93 @@
+// Check the release feed only on request. Never send account data.
+import js from @json
+import { HttpRequest } from @http
+
+pub const CURRENT_VERSION: str = "0.3.0"
+const LATEST_RELEASE_URL: str = "https://api.github.com/repos/liy77/moonfall/releases/latest"
+
+func Option<int> component(text: str) {
+    if text.is_empty() { return None }
+    mut value = 0
+    for byte in text.bytes() {
+        if byte < 48 || byte > 57 { return None }
+        value = value * 10 + byte - 48
+        if value > 4294967295 { return None }
+    }
+    return Some(value)
+}
+
+pub class Version {
+    major: int
+    minor: int
+    patch: int
+
+    pub static Option<Version> parse(raw: str) {
+        mut s = raw.trim()
+        while s.starts_with("v") || s.starts_with("V") { s = s.slice(1, s.len()) }
+        core = s.split("-")[0].split("+")[0]
+        parts = core.split(".")
+        major = component(parts[0])?
+        minor = component(parts.get(1).unwrap_or("0"))?
+        patch = component(parts.get(2).unwrap_or("0"))?
+        return Some(Version { major: major, minor: minor, patch: patch })
+    }
+}
+
+pub class Release {
+    version: Version
+    tag: str
+    url: str
+}
+
+pub func Option<Release> parse_release_json(body: str) {
+    data = js::parse(body)
+    tag = data["tag_name"].as_str()?.trim()
+    version = Version::parse(tag)?
+    mut url = data["html_url"].str_or("")
+    if !url.starts_with("https://") { url = "https://github.com/liy77/moonfall/releases" }
+    return Some(Release { version: version, tag: tag, url: url })
+}
+
+pub func bool is_newer(candidate: Version) {
+    if let Some(current) = Version::parse(CURRENT_VERSION) {
+        if candidate.major != current.major { return candidate.major > current.major }
+        if candidate.minor != current.minor { return candidate.minor > current.minor }
+        return candidate.patch > current.patch
+    }
+    return false
+}
+
+pub func Result<Option<Release>, str> check_latest() {
+    request = HttpRequest::get(LATEST_RELEASE_URL)
+    request.header("Accept", "application/vnd.github+json")
+    request.header("User-Agent", "MoonFall")
+    request.timeout(10000)
+    reply = request.send()
+    if !reply.ok() { return Err("Não consegui verificar atualizações agora.") }
+    if let Some(release) = parse_release_json(reply.text()) {
+        if is_newer(release.version) { return Ok(Some(release)) }
+    }
+    return Ok(None)
+}
+
+test "version parsing and ordering" {
+    assert_eq(Version::parse("v1.2.3"), Some(Version { major: 1, minor: 2, patch: 3 }))
+    assert_eq(Version::parse("0.2.0-beta.1"), Some(Version { major: 0, minor: 2, patch: 0 }))
+    assert(is_newer(Version::parse("99").unwrap()))
+    assert(!is_newer(Version::parse("0.2.9").unwrap()))
+    assert(Version::parse("4294967296").is_none())
+}
+
+test "release JSON and fallback link" {
+    release = parse_release_json("{\"tag_name\":\"v0.4.1\",\"html_url\":\"https://github.com/liy77/moonfall/releases/tag/v0.4.1\"}").unwrap()
+    assert_eq(release.version, Version { major: 0, minor: 4, patch: 1 })
+    assert_eq(release.tag, "v0.4.1")
+    assert(release.url.starts_with("https://github.com/"))
+    assert_eq(parse_release_json("{\"tag_name\":\"1\"}").unwrap().url, "https://github.com/liy77/moonfall/releases")
+}
+
+test "one version everywhere" {
+    for file in [include_str!("../../properties.kson"), include_str!("../../app/moonfall.rc"), include_str!("../../ui/tabs/tab_07_connections.mui")] {
+        assert(file.contains(CURRENT_VERSION))
+    }
+}

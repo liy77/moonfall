@@ -1,0 +1,48 @@
+// Shared by the Precise host and Astra AOT. tick is nonnegative; gaze is
+// sampled by the caller whenever Luna is not speaking. Gaze frames: 192..216
+// for the calm face, then 256 + 25 * (mood - 1) for moods 1..=5 (pill only).
+pub func int mascot_frame(pill: bool, speaking: bool, mood: int, tick: int, has_gaze: bool, gx: int, gy: int)
+    requires { tick >= 0 }
+    ghost { talking = pill && speaking }
+    ensures { result >= 0 && result <= 380 && (result <= 224 || result >= 256) }
+    ensures { !talking || (result >= 217 && result <= 224) }
+{
+    if pill && speaking {
+        return 217 + tick % 8
+    }
+    if has_gaze {
+        cell = (gaze_axis(gy) + 2) * 5 + (gaze_axis(gx) + 2)
+        if mood == 0 {
+            return 192 + cell
+        }
+        if pill && mood >= 1 && mood <= 5 {
+            return 231 + mood * 25 + cell
+        }
+    }
+    if mood <= 0 {
+        return tick % 32
+    }
+    if mood > 5 {
+        return 160 + tick % 32
+    }
+    return mood * 32 + tick % 32
+}
+
+func int gaze_axis(value: int)
+    ensures { result >= -2 && result <= 2 }
+{
+    if value < -2 { return -2 }
+    if value > 2 { return 2 }
+    return value
+}
+
+test "speaking takes priority over gaze" {
+    assert_eq(mascot_frame(true, true, 2, 7, true, 2, 2), 224)
+    assert_eq(mascot_frame(true, true, 2, 8, true, 2, 2), 217)
+}
+
+test "clamp gaze and wrap motion" {
+    assert_eq(mascot_frame(false, false, 0, 0, true, -10, -3), 192)
+    assert_eq(mascot_frame(true, false, 5, 0, true, 3, 10), 380)
+    assert_eq(mascot_frame(false, false, 5, 33, true, 2, 2), 161)
+}
