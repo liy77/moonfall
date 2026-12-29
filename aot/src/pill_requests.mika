@@ -1,0 +1,100 @@
+// Completed requests from the pill. Never dispatch a microphone hypothesis.
+import { Signals } from "./word_signals.mika"
+import { Outcome } from "./fastpath.mika"
+import { Ending } from "./journal.mika"
+import { trim } from @std
+import context from "./context.mika"
+import controls from "./controls.mika"
+import cursor from "./cursor.mika"
+import fastpath from "./fastpath.mika"
+import i18n from "./i18n.mika"
+import journal from "./journal.mika"
+import selfconfig from "./selfconfig.mika"
+import speech from "./speech.mika"
+import text from "./text.mika"
+import tray from "./tray.mika"
+import turn from "./turn.mika"
+
+func Outcome local_action(value: string) {
+    if fastpath.touches_secrets(value.to_lowercase()) {
+        return Outcome::Refused("Senhas, cartões e CPF eu não toco.")
+    }
+    if let Some(done) = selfconfig.run(value) {
+        match done {
+            selfconfig.Outcome::Opened(name) => { return Outcome::Opened(name) },
+            selfconfig.Outcome::Done(reply) => { return Outcome::Done(reply) },
+        }
+    }
+    return fastpath.run(value)
+}
+
+func string brief(name: string) {
+    if text.first_chars(name, 28) == name { return name }
+    return text.first_chars(name, 27) + "…"
+}
+
+pub func void route(b: Signals, request: string) {
+    b.set_i32("pillQuick", 0)
+    value = trim(selfconfig.without_name(request))
+    if value.is_empty() { return }
+    if let Some(control) = controls.command(value) {
+        controls.dispatch(b, control)
+        return
+    }
+    match local_action(value) {
+        Outcome::Opened(app) => {
+            journal.record(request, Ending::Done, "Abriu " + app)
+            said = i18n.tr("Abrindo") + " " + app + "…"
+            context.note_app(app)
+            context.record_local(request, said)
+            speech.speak_launch(said)
+            cursor.note(said)
+            b.set_i32("pillQuick", 2)
+            b.set("pillDetail", said)
+            b.set_i32("pillAgent", 3)
+            b.set("pillText", "")
+        },
+        Outcome::NotFound(app) => {
+            journal.record(request, Ending::Failed, "")
+            name = brief(app)
+            said = i18n.tr("Não achei “" + name + "” neste computador.")
+            context.record_local(request, said)
+            speech.speak_launch(said)
+            b.set("pillDetail", said)
+            b.set_i32("pillAgent", 3)
+        },
+        Outcome::Done(said) => {
+            journal.record(request, Ending::Done, said)
+            context.record(request, said)
+            speech.speak(said)
+            b.set("pillDetail", said)
+            b.set_i32("pillAgent", 3)
+            b.set("pillText", "")
+        },
+        Outcome::Refused(reason) => {
+            reply = i18n.tr(reason)
+            // Never write the refused sensitive text to history.
+            journal.record("", Ending::Failed, reply)
+            speech.speak(reply)
+            tray.notice(b, reply)
+        },
+        Outcome::Unsupported => { turn.submit(value) },
+    }
+}
+
+pub func void tick(b: Signals) {
+    if let Some(request) = tray.take_submitted() { route(b, request) }
+}
+
+test "short labels preserve Unicode characters" {
+    assert brief("ação") == "ação"
+    assert brief("12345678901234567890123456界xx") == "12345678901234567890123456界…"
+}
+
+test "sensitive requests stop before local actions" {
+    if let Outcome::Refused(reason) = local_action("mostre minha senha") {
+        assert !reason.is_empty()
+        return
+    }
+    assert false
+}

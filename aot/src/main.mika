@@ -31,6 +31,9 @@ import tray from "./tray.mika"
 import { TrayHost } from "./tray.mika"
 import ui from "./ui.mika"
 import util from "./util.mika"
+import { AgentHost } from "./agent.mika"
+import pill_requests from "./pill_requests.mika"
+import { WakeHost } from "./wake.mika"
 import { VoiceHost } from "./voice.mika"
 import win32 from "./win32.mika"
 import { Signals } from "./word_signals.mika"
@@ -117,6 +120,8 @@ func Result<string, string> run(given: Vec<string>) {
     mut demo = DemoHost::new()
     mut resident = TrayHost::new()
     mut dictation = VoiceHost::new()
+    mut listener = WakeHost::new()
+    mut agent = AgentHost::new()
     mut motion = Motion::new()
     limit = to_int(after(given, "--ticks")) ?? 0
     mut ticks = 0
@@ -145,6 +150,9 @@ func Result<string, string> run(given: Vec<string>) {
         resident.tick(b)
         dictation.tick(b)
         controls.tick(b)
+        listener.tick(b)
+        pill_requests.tick(b)
+        agent.tick(b)
         selfconfig.apply(b)
         motion.tick(b)
         mark_onboarded(b)
