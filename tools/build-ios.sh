@@ -63,7 +63,9 @@ swift "${triple/ios16.0/ios16.2}" -application-extension -module-name LunaIsland
   -framework SwiftUI -framework WidgetKit -Xlinker -e -Xlinker _NSExtensionMain -Xlinker -dead_strip -o "$island/LunaIsland"
 xcrun strip -x "$island/LunaIsland"
 cp "$root/ios/island/Info.plist" "$island/Info.plist"
-frameworks=()
+# The iOS network interface lookup in libmikasa_quic uses res_9_*.
+# Link the resolver in both the app and the simulator bridge test.
+frameworks=(-lresolv)
 for name in AVFoundation Contacts CoreGraphics CoreText EventKit Foundation SystemConfiguration Network ImageIO MessageUI Photos \
             QuartzCore SafariServices Security Speech UIKit UserNotifications Vision; do
   frameworks+=(-framework "$name")
