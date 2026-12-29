@@ -1312,6 +1312,7 @@ impl Chat {
         }
         self.browser = None
         self.page_text=None
+        b.set_i32("webSiteMenu",0)
         self.edit = None
         self.reader = None
         self.links.clear()
@@ -1603,7 +1604,7 @@ impl Chat {
         if !active && self.browser.is_some() { self.close_panel(b); }
         if let Some(browser) = &mut self.browser {
             let hidden=b.get_i32("dockOpen")!=1 || b.get_i32("chatPanel")!=0 || b.get_i32("deskOpen")!=0 || b.get_i32("confirmPriority")!=0
-            match browser.tick(hidden) {
+            match browser.tick(hidden, b.get_i32("webSiteMenu") == 1) {
                 Ok(width) => {
                     if width!=b.get_i32("dockWidth") {
                         b.set_i32("dockWidth",width)

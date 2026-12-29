@@ -185,9 +185,10 @@
         g.removeTab(t, { animate: false, skipPermitUnload: true });
         focus(); break;
       }
+      case "site-permissions":
       case "site-info":
         // Gecko supplies the certificate and origin data for the selected tab.
-        win.BrowserCommands.pageInfo(null, "securityTab", null, browser.browsingContext, browser);
+        win.BrowserCommands.pageInfo(null, m.do === "site-permissions" ? "permTab" : "securityTab", null, browser.browsingContext, browser);
         break;
       case "stop": gone(); break;
     }

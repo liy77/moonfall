@@ -4,14 +4,12 @@
             Rectangle(x: 8, y: 142, width: dockWidth - 28, height: Window.height - 162, background: #0c0e1466)
             Rectangle(x: 10, y: 98, width: 102, height: 34, radius: 17, background: #11182755, borderColor: #c4d3ff20, borderWidth: 1)
             Rectangle(x: dockWidth - 94, y: 65, width: 1, height: 18, background: #d3e2ff28)
-            // The address field comes before every changing control so it keeps the keyboard.
-            TextField(value: webField, onChange: { |v| webField = v }, placeholder: "Pesquisar no Google ou digitar um endereço", material: "liquid-glass", x: 174, y: 97, width: dockWidth - 198, height: 36, size: 14, radius: 18, onSubmit: { browserAction = 1 }, onEscape: { browserAction = 6 })
-
-            Button("", variant: "glass", x: 118, y: 97, width: 28, height: 36, radius: 14, onClick: { browserAction = 7 })
-            Image("assets/ui/chat_config.png", x: 124, y: 107, width: 16, height: 16, fillMode: fit)
-            Rectangle(x: 148, y: 97, width: 28, height: 36, radius: 14, background: #8094bc26)
-            Image("assets/ui/chat_search.png", x: 155, y: 107, width: 16, height: 16, fillMode: fit)
-            Button("", variant: "row", x: 148, y: 97, width: 26, height: 36, onClick: { browserAction = 1 })
+            Rectangle(x: 118, y: 97, width: dockWidth - 142, height: 36, radius: 18, background: #53617e55, borderColor: #b6cfff3b, borderWidth: 1)
+            TextField(value: webField, onChange: { |v| webField = v }, placeholder: "Pesquisar ou digitar um endereço", variant: "plain", background: #00000000, x: 148, y: 98, width: dockWidth - 202, height: 34, size: 13, align: center, onSubmit: { webSiteMenu = 0; browserAction = 1 }, onEscape: { webSiteMenu = 0; browserAction = 6 })
+            Button("", variant: "row", hoverBackground: #c8d9ff22, x: 119, y: 98, width: 29, height: 34, radius: 15, onClick: { webSiteMenu = 1 - webSiteMenu })
+            Image("assets/ui/chat_config.png", x: 125, y: 107, width: 16, height: 16, fillMode: fit)
+            Button("", variant: "row", hoverBackground: #c8d9ff22, x: dockWidth - 54, y: 98, width: 29, height: 34, radius: 15, onClick: { webSiteMenu = 0; browserAction = 1 })
+            Image("assets/ui/chat_search.png", x: dockWidth - 48, y: 107, width: 16, height: 16, fillMode: fit)
             Button("", variant: "row", hoverBackground: #c8d9ff22, transition: 110, x: 10, y: 99, width: 32, height: 32, radius: 16, onClick: { browserAction = 3 })
             if webBack == 1 {
               Image("assets/ui/chat_back.png", x: 18, y: 107, width: 16, height: 16, fillMode: fit)
@@ -204,5 +202,19 @@
             if webReady == 0 {
               Image("assets/ui/chat_reload.png", x: dockWidth / 2 - 18, y: Window.height / 2 + 40, width: 24, height: 24, fillMode: fit, spin: 360)
 
+            }
+            if webSiteMenu == 1 {
+              Button("", variant: "row", x: 0, y: 139, width: dockWidth - 12, height: Window.height - 151, onClick: { webSiteMenu = 0 })
+              Stack(freeLayout: true, x: 12, y: 139, width: dockWidth - 33, height: 185) {
+                Rectangle(x: 0, y: 0, width: dockWidth - 33, height: 185, radius: 16, background: #202a3d, borderColor: #aac4ff35, borderWidth: 1)
+                Text("Informações do site", x: 15, y: 13, size: 15, weight: bold, color: #f1f5ff)
+                Button("×", variant: "row", x: dockWidth - 73, y: 6, width: 32, height: 32, radius: 15, onClick: { webSiteMenu = 0 })
+                Button("Segurança da conexão", variant: "row", x: 36, y: 44, width: dockWidth - 80, height: 38, onClick: { webSiteMenu = 0; browserAction = 7 })
+                Image("assets/sidebar/safeguards.png", x: 14, y: 55, width: 16, height: 16, fillMode: fit)
+                Button("Cookies e dados do site", variant: "row", x: 36, y: 88, width: dockWidth - 80, height: 38, onClick: { webSiteMenu = 0; browserAction = 7 })
+                Image("assets/sidebar/privacy.png", x: 14, y: 99, width: 16, height: 16, fillMode: fit)
+                Button("Permissões do site", variant: "row", x: 36, y: 132, width: dockWidth - 80, height: 38, onClick: { webSiteMenu = 0; browserAction = 8 })
+                Image("assets/ui/chat_config.png", x: 14, y: 143, width: 16, height: 16, fillMode: fit)
+              }
             }
           }

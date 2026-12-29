@@ -126,6 +126,7 @@ impl Chrome {
                 4 if state.forward => browser.step("forward"),
                 5 => browser.step("reload"),
                 7 => browser.step("site-info"),
+                8 => browser.step("site-permissions"),
                 6 => { shown_now = state.current().map(|t| shown(&t.url)).unwrap_or_default(); self.write(b, shown_now) }
                 10 if tab != 0 => browser.select(tab),
                 11 if tab != 0 => browser.close(tab),
@@ -496,7 +497,7 @@ mod win {
             return inbox
         }
 
-        pub func Result<i32,String> tick(&mut self, hidden: bool) {
+        pub func Result<i32,String> tick(&mut self, hidden: bool, site_menu: bool) {
             parent = crate::tray::main_window()
             if parent == 0 { return Err("Janela principal indisponível.".into()) }
             mut r = Rect::default()
@@ -527,14 +528,14 @@ mod win {
             if !self.ours() { return Err("Navegador fechado.".into()) }
             unsafe {
                 if let Ok(mut slot)=super::READER.lock() {
-                    *slot=if hidden {None} else {Some((self.window,self.owner))}
+                    *slot=if hidden || site_menu {None} else {Some((self.window,self.owner))}
                 }
-                if hidden {
+                if hidden || site_menu {
                     if self.rect.2 != -1 || IsWindowVisible(self.window) != 0 {
                         SetWindowPos(self.window,0,0,0,0,0,0x97);
                         self.rect = (0,0,-1,0)
                     }
-                    return Ok(0)
+                    return Ok(if hidden {0} else {dock})
                 }
                 mut point=Point::default()
                 left_now = r.r-px(dock)
@@ -645,7 +646,7 @@ impl Browser {
         return Err("Não consegui abrir a página.".into())
     }
     pub func std::sync::mpsc::Receiver<String> page(&self) {return std::sync::mpsc::channel().1}
-    pub func Result<i32,String> tick(&mut self, _hidden:bool) { return Ok(0) }
+    pub func Result<i32,String> tick(&mut self, _hidden:bool, _site_menu:bool) { return Ok(0) }
     pub func State state(&self) { return State::default() }
     pub func void go(&self, _url: &str) {}
     pub func void add(&self, _url: &str) {}
