@@ -143,7 +143,7 @@ impl Chrome {
         }
         active = state.tabs.iter().position(|t| t.active).unwrap_or(0)
         // Tab origin + new tab + gap + Ask + separator and window actions.
-        room = (width - 154 - ask_width).max(60)
+        room = (width - 162 - ask_width).max(60)
         fits = ((room / 64) as usize).clamp(1, SLOTS).min(state.tabs.len())
         first = if active >= fits { active + 1 - fits } else { 0 }
         each = if fits == 0 { 0 } else { (room / fits as i32).min(190) }
@@ -430,7 +430,6 @@ mod win {
             profile = crate::platform::data_dir().join("web-profile")
             std::fs::create_dir_all(&profile).map_err(failed)?;
             clear_leftovers(&root.join("firefox.exe"))
-            let _ = std::fs::remove_file(profile.join("xulstore.json"))
             listener = TcpListener::bind(("127.0.0.1", 0)).map_err(failed)?
             port = listener.local_addr().map_err(failed)?.port()
             mut bytes = [0u8; 24]
