@@ -170,6 +170,68 @@
     if (doc.location.href !== m.url || Date.now() > m.expires || content !== content.top)
       return { error: "Page changed" };
     if (m.op === "read") return { text: (doc.body?.innerText || "").slice(0, 6000) };
+    if (m.op === "scroll") {
+      const y = content.scrollY, h = Math.round(content.innerHeight * .8);
+      const top = {up:y-h, down:y+h, top:0, bottom:doc.scrollingElement.scrollHeight}[m.name];
+      if (!Number.isFinite(top)) return {error:"Invalid scroll direction"};
+      content.scrollTo({top, behavior:"instant"});
+      return {result:content.scrollY === y ? "Limite da página." : "Página rolada · " + Math.round(content.scrollY) + " px"};
+    }
+    if (m.op === "identify" || m.action) {
+      const action = m.action || m.target;
+      const fill = action === "fill";
+      if (!fill && action !== "press") return {error:"Invalid action"};
+      const norm = s => s.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+      const wanted = norm(m.name);
+      if (!wanted) return {error:"Indique o nome do controle."};
+      const list = doc.querySelectorAll(fill ? "input,textarea" :
+        "button,[role=button],input[type=button],input[type=submit],input[type=checkbox],input[type=radio]");
+      const hits = [];
+      let index = 0;
+      for (const el of list) {
+        index++;
+        if (el.matches(":disabled") || el.closest('[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"],[contenteditable]') ||
+            !el.checkVisibility({opacityProperty:true,visibilityProperty:true})) continue;
+        const type = el.type || "";
+        if (fill && (el.readOnly || !["text","email","search","url","textarea","tel"].includes(type))) continue;
+        if (!fill && (el.closest("a[href]") || el.formTarget && el.formTarget !== "_self" ||
+            el.form?.target && el.form.target !== "_self" || el.type === "reset" || (el.localName === "input" && !["button","submit","checkbox","radio"].includes(type)))) continue;
+        const names = [el.getAttribute("aria-label"),
+          (el.getAttribute("aria-labelledby") || "").split(/\s+/).map(id => doc.getElementById(id)?.innerText).join(" "),
+          ...Array.from(el.labels || [], l => l.innerText), el.innerText, el.placeholder, el.title,
+          !fill && el.localName === "input" && ["button","submit"].includes(type) ? el.value : "",el.name]
+          .filter(Boolean).map(s => s.trim().replace(/\s+/g," ")).filter(Boolean);
+        if (fill && /password|senha|secret|token|one.time|cc-|credit|cartao|cvv|cvc|otp|pin\b|cpf|security.code/i.test(
+            [el.id,el.autocomplete,...names].join(" ").normalize("NFD").replace(/[\u0300-\u036f]/g,""))) continue;
+        const score = Math.max(0,...names.map(n => norm(n) === wanted ? 2 :
+          wanted.length >= 3 && (" "+norm(n)+" ").includes(" "+wanted+" ") ? 1 : 0));
+        if (score) hits.push({el,score,index,label:names[0]});
+      }
+      hits.sort((a,b)=>b.score-a.score);
+      if (!hits.length || hits[0].score === hits[1]?.score) return {error:"Não encontrei um único controle com esse nome."};
+      const {el,index:i,label} = hits[0];
+      const document = String(content.performance.timeOrigin);
+      const token = JSON.stringify([i,el.localName,el.type,el.id,el.name,label,el.form?.action,el.formAction,el.checked]);
+      if (m.op === "identify") {
+        el.scrollIntoView({block:"center",behavior:"instant"});
+        return {document,token,label};
+      }
+      const target = JSON.parse(m.target);
+      if (target.token !== token || document !== m.document) return {error:"O controle mudou."};
+      const r = el.getBoundingClientRect(), x = r.x+r.width/2, y = r.y+r.height/2;
+      if (!r.width || !r.height || !el.contains(doc.elementFromPoint(x,y))) return {error:"Controle encoberto."};
+      if (m.op === "point") return {x:x/content.innerWidth,y:y/content.innerHeight};
+      if (m.op !== action) return {error:"Invalid action"};
+      if (!fill) {
+        el.click();
+        return {result:"Cliquei em " + label};
+      }
+      if (!target.value || (el.maxLength >= 0 && target.value.length > el.maxLength)) return {error:"Valor inválido."};
+      el.value = target.value;
+      el.dispatchEvent(new content.Event("input",{bubbles:true}));
+      el.dispatchEvent(new content.Event("change",{bubbles:true}));
+      return el.value === target.value ? {result:"Preenchi " + label} : {error:"O campo recusou o valor."};
+    }
     const matches = [];
     for (const a of doc.querySelectorAll("a[href]")) {
       if (a.hasAttribute("download") || a.closest('[hidden],[inert],[aria-hidden="true"]')) continue;
@@ -197,6 +259,7 @@
   let generation = 0;
   const dock = (browser, m) => {
     const started = generation;
+    if (m.op === "press" || m.op === "fill") m.action = m.op;
     const current = browser.browsingContext.currentWindowGlobal;
     const same = () => generation === started && current && current === browser.browsingContext.currentWindowGlobal && win.gBrowser.selectedBrowser === browser && id(win.gBrowser.selectedTab) === m.tab &&
       browser.currentURI.spec === m.url && !browser.webProgress.isLoadingDocument && Date.now() <= m.expires;
@@ -214,7 +277,7 @@
           const r = browser.getBoundingClientRect();
           const x = (r.left + data.x*r.width)/win.innerWidth, y = (r.top + data.y*r.height)/win.innerHeight;
           if (!act({do:"agent-pointer",x,y})) return send({dock:m.id,error:"Outside viewport"});
-          win.setTimeout(() => step("click"), 180);
+          win.setTimeout(() => step(m.op), 180);
           return;
         }
         send({dock:m.id,...data});
@@ -226,7 +289,7 @@
       win.setTimeout(() => reply({data:{error:"Page timed out"}}), 2400);
       manager.loadFrameScript("data:application/javascript;charset=utf-8," + encodeURIComponent(source), false);
     };
-    step(m.op === "click" ? "point" : m.op);
+    step(m.action || m.op === "click" ? "point" : m.op);
   };
 
   let closing = false;

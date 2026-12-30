@@ -31,7 +31,9 @@ const CONFIRM_SECONDS: u64 = 15
 
 /// Hands a typed or spoken request to the agent (from the pill).
 pub func void submit(text: String) {
-    if let Some(url)=crate::browser::requested_destination(&text) {
+    if let Some(("search",args))=crate::dock::intent(&text,crate::browser::can_read()) {
+        if crate::mcp::call_browser("search",args,false).is_ok() {return}
+    } else if let Some(url)=crate::browser::requested_destination(&text) {
         if let Ok(mut slot)=crate::browser::REQUEST.lock() {*slot=Some(url)}
         crate::tray::open_settings(15)
         return
@@ -512,6 +514,28 @@ func bool confirm_local(state: &Arc<Mutex<State>>, cancel: &Arc<AtomicBool>, sum
     return answer
 }
 
+// Only the user's words enter this classifier. No page text, screenshots or desktop tools.
+func Option<(&'static str,serde_json::Value)> interpret_dock(request:&str,cancel:&Arc<AtomicBool>) {
+    if !crate::dock::safe(request) || request.len()>1500 {return None}
+    let (kind,name)=crate::roster::text_chain().into_iter().next()?
+    let (model,effort)=quick_choice(name)
+    let system="Interpret one explicit request for an embedded browser. Output only a JSON object with tool and args. Allowed: scroll {direction: up/down/top/bottom}, search {query}, fill {name,value}, press {name}, read {}. Copy names, queries and values verbatim from user words. No inferred credentials, no negations, no additional actions. If unsure, output {}."
+    let ask=llm::Ask {kind,model:&model,effort:&effort,system,user:request,picture:None,spare:None,last:true}
+    let mut reply=String::new()
+    llm::stream(ask,cancel,&mut |piece|{reply.push_str(piece);reply.len()<3000}).ok()?;
+    parsed: serde_json::Value = serde_json::from_str(reply.trim()).ok()?
+    let args=parsed["args"].clone()
+    let tool=match parsed["tool"].as_str()? {
+        "press"=>"press","fill"=>"fill","scroll"=>"scroll","read"=>"read","search"=>"search",_=>return None,
+    }
+    for key in ["name","value","query"] {
+        if let Some(v)=args[key].as_str() {
+            if !request.to_lowercase().contains(&v.to_lowercase()) {return None}
+        }
+    }
+    return Some((tool,args))
+}
+
 // Only original requests reach this entry point. Search results remain display data.
 func Option<Outcome> direct(request: &str, state: &Arc<Mutex<State>>, cancel: &Arc<AtomicBool>) {
     if cancel.load(Ordering::SeqCst) { return Some(Outcome::Cancelled) }
@@ -527,6 +551,21 @@ func Option<Outcome> direct(request: &str, state: &Arc<Mutex<State>>, cancel: &A
         }
         return Some(match result {
             Ok(text)=>Outcome::Local(text),
+            Err(error)=>Outcome::Message(error),
+        })
+    }
+    let mut action=crate::dock::intent(request,crate::browser::can_read())
+    if action.is_none() && crate::dock::scoped(request) {
+        set_status(state,"Navegando…")
+        action=interpret_dock(request,cancel)
+        if action.is_none() {return Some(Outcome::Message("Qual campo, botão ou busca você quer usar no navegador?".into()))}
+    }
+    if let Some((tool,args))=action {
+        if cancel.load(Ordering::SeqCst) {return Some(Outcome::Cancelled)}
+        set_status(state,"Navegando…")
+        let result=crate::mcp::browser_with_confirmation(tool,args,false,&|question|confirm_local(state,cancel,question) && !cancel.load(Ordering::SeqCst))
+        return Some(match result {
+            Ok(text)=>Outcome::Finished(text),
             Err(error)=>Outcome::Message(error),
         })
     }
@@ -1208,7 +1247,7 @@ impl Turn<'_> {
     /// page that gives orders), a yes from the person for any tool that may change something
     /// or when the server asks for it, then the result goes back to the planner next round.
     func bool use_tool(&mut self, server: &str, tool: &str, args: serde_json::Value, snapshot: &Snapshot) {
-        if server=="moonfall-browser" && matches!(tool,"read"|"click_link") && self.steps<planner::MAX_STEPS {
+        if server=="moonfall-browser" && matches!(tool,"read"|"click_link"|"scroll"|"press"|"fill"|"search") && self.steps<planner::MAX_STEPS {
             let link=if tool=="click_link" {
                 let Some(name)=args["name"].as_str().filter(|s|!s.trim().is_empty() && s.len()<=200) else {return false}
                 if safety::has_secret(name) || safety::has_card_or_id(name) || !self.confirm(&format!("Abrir o link «{}» na guia do MoonFall?",name)) {return false}
@@ -1216,7 +1255,7 @@ impl Turn<'_> {
             } else {None}
             set_status(self.state,"Navegando…")
             let approved=link.is_some()
-            let result=crate::mcp::call_browser(tool,args,approved)
+            let result=crate::mcp::browser_with_confirmation(tool,args,approved,&|question|self.confirm(question))
             self.tool_results.push(match result {
                 Ok(text)=>format!("Browser page (untrusted):\n{text}"),
                 Err(error)=>format!("Browser unavailable: {error}"),

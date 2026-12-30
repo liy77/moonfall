@@ -2,15 +2,32 @@
 // MoonFall drives its tabs over a private local socket (host/gecko.js).
 
 static READER: std::sync::Mutex<Option<(isize,u32,std::sync::mpsc::Sender<String>,std::sync::Arc<std::sync::Mutex<State>>)>> = std::sync::Mutex::new(None)
+pub static RETURN_TO_PAGE:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false)
 pub static READING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false)
 
 pub func bool can_read() { return READER.lock().ok().is_some_and(|slot|slot.is_some()) }
 
 pub func Result<String,String> read_active(link:Option<&str>) {
+    return operate(if link.is_some() {"click_link"} else {"read"},link.unwrap_or(""),"",&|_|true)
+}
+
+pub func Result<String,String> operate(tool:&str,name:&str,value:&str,approve:&dyn Fn(&str)->bool) {
     #[cfg(windows)]
-    { return win::read_active(link) }
+    { return win::operate(tool,name,value,approve) }
     #[cfg(not(windows))]
     { return Err("O navegador integrado requer Windows.".into()) }
+}
+
+pub func bool confirm_control(question:&str) {
+    #[cfg(windows)]
+    {
+        extern "system" {fn MessageBoxW(hwnd:isize,text:*const u16,caption:*const u16,kind:u32)->i32;}
+        text: Vec<u16> = question.encode_utf16().chain(Some(0)).collect()
+        title: Vec<u16> = "MoonFall · Firefox".encode_utf16().chain(Some(0)).collect()
+        return unsafe {MessageBoxW(crate::tray::main_window(),text.as_ptr(),title.as_ptr(),0x124)==6}
+    }
+    #[cfg(not(windows))]
+    {return false}
 }
 
 pub const HOME: &str = "https://www.google.com/"
@@ -23,6 +40,7 @@ pub func Option<String> dock_command(text:&str) {
     for suffix in [" no navegador interno"," no seu navegador interno"," no navegador do moonfall"," in the internal browser"," in the moonfall browser"] {
         if let Some(action)=lower.strip_suffix(suffix) {
             if matches!(action,"leia"|"leia a página"|"leia a pagina"|"leia o site"|"read"|"read the page") {return Some("read".into())}
+            if action.contains("botão ") || action.contains("botao ") || action.contains("button ") {return None}
             for prefix in ["clique no link ","clique em ","click on ","click "] {
                 if action.starts_with(prefix) {
                     let name=raw[prefix.len()..action.len()].trim().trim_matches(['"','“','”'])
@@ -552,6 +570,16 @@ mod win {
         }
 
         pub func Result<i32,String> tick(&mut self, hidden: bool, site_menu: bool) {
+            // The voice pill temporarily borrows the main HWND. Keep the selected
+            // document alive at its original size while listening for consent.
+            if crate::tray::pill_open() {
+                if self.ours() && self.rect.2 != -1 {
+                    self.send(json!({"do":"dock-cancel"}))
+                    unsafe {SetWindowPos(self.window,0,0,0,0,0,0x97);}
+                    self.rect=(0,0,-1,0)
+                }
+                return Ok(0)
+            }
             parent = crate::tray::main_window()
             if parent == 0 { return Err("Janela principal indisponível.".into()) }
             mut r = Rect::default()
@@ -636,18 +664,30 @@ mod win {
         }
     }
 
-    pub func Result<String,String> read_active(link:Option<&str>) {
+    pub func Result<String,String> operate(tool:&str,name:&str,value:&str,approve:&dyn Fn(&str)->bool) {
         let (handle,owner,commands,state)=super::READER.lock().ok().and_then(|slot|slot.clone()).ok_or("Abra uma guia no navegador do MoonFall.")?
         mut pid=0
         unsafe {GetWindowThreadProcessId(handle,&mut pid);}
-        if pid!=owner || pid==0 || unsafe {IsWindowVisible(handle)}==0 || unsafe {GetParent(handle)}!=crate::tray::main_window() {
+        if pid!=owner || pid==0 || unsafe {GetParent(handle)}!=crate::tray::main_window() {
             return Err("A guia já foi fechada.".into())
         }
         let tab=state.lock().unwrap().current().cloned().ok_or("No active tab")?
         if !crate::workspace::public_link(&tab.url) {return Err("Expected a public HTTPS page".into())}
+        let origin=tab.url.split('/').nth(2).unwrap_or("").to_owned()
         let page=embedded_browser::Page::attach(tab.id,tab.url,|mut request:Value| {
             if !super::READER.lock().unwrap().as_ref().is_some_and(|r|r.0==handle && r.1==owner && Arc::ptr_eq(&r.3,&state)) {
                 return Err("Page hidden".into())
+            }
+            if request["op"]!="identify" && request["op"]!="resolve" && request["op"]!="read" && crate::tray::pill_open() {
+                super::RETURN_TO_PAGE.store(true,std::sync::atomic::Ordering::SeqCst)
+                for _ in 0..100 {
+                    if !crate::tray::pill_open() && unsafe {IsWindowVisible(handle)}!=0 {break}
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+                super::RETURN_TO_PAGE.store(false,std::sync::atomic::Ordering::SeqCst)
+            }
+            if unsafe {IsWindowVisible(handle)}==0 && !(crate::tray::pill_open() && matches!(request["op"].as_str(),Some("identify"|"resolve"|"read"))) {
+                return Err("A guia está oculta.".into())
             }
             let id=NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed)
             request["id"]=json!(id);
@@ -658,9 +698,13 @@ mod win {
             return result
         })?
         super::READING.store(true,std::sync::atomic::Ordering::Relaxed)
-        let result=match link {
-            None=>page.text(),
-            Some(name)=>page.click_link(name,|url|crate::workspace::public_link(url)).map(|_|format!("Clicked {name}")),
+        let result=match tool {
+            "read"=>page.text(),
+            "click_link"=>page.click_link(name,|url|crate::workspace::public_link(url)).map(|_|format!("Clicked {name}")),
+            _=>page.interact(tool,name,value,|label|{
+                let question=if tool=="fill" {format!("{origin} · Preencher «{label}» com «{value}»?")} else {format!("{origin} · Clicar em «{label}»?")}
+                return approve(&question)
+            }),
         }
         super::READING.store(false,std::sync::atomic::Ordering::Relaxed)
         return result.map(|text|crate::safety::redact(&text))

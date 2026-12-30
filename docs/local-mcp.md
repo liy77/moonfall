@@ -60,3 +60,30 @@ To smoke-test, open https://example.org/ in the panel, read the documentation
 notice, then click Learn more and check that the same panel reaches IANA.
 Check obscured and duplicate links with `node tests/browser-dock.cjs`. Build
 against a sibling Mikasa checkout containing `std/embedded_browser.rs`.
+
+### Spoken requests in the Windows app
+
+Open a Firefox panel in MoonFall or mention it in the request. Common phrases
+are interpreted locally. For other explicit internal browser requests the
+configured text model can classify the user's words into one action. The
+classifier receives no screenshot or document content.
+
+| Example | Operation |
+| --- | --- |
+| Luna, pode pesquisar por flores azuis no seu navegador? | `search` with `query` opens Google in the panel |
+| Desce um pouco a página | `scroll` with `direction` up, down, top or bottom |
+| Pode apertar o botão Adicionar? | `press` with `name` |
+| Coloca Ana no campo Nome | `fill` with `name` and `value` |
+
+For buttons and fields Luna asks for confirmation after identifying the
+site and control. The voice pill temporarily hides the panel and gives it back
+before acting. The panel checks the document and control again after approval.
+Match a label, accessible name or placeholder. Ambiguous matches are refused.
+Only ordinary text, search, URL, email, telephone and multiline controls in
+the top document are supported. Passwords and file pickers are excluded.
+Filling dispatches input and change events, so a site can autosave the value.
+It does not press Enter or submit the form.
+
+Run `node tests/browser-dock.cjs` for DOM checks. With the local Kokoro and
+Parakeet models installed, the ignored `dock::audio_requests` test exercises
+synthesis, transcription and intent recognition.

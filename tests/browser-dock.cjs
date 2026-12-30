@@ -38,3 +38,42 @@ assert.equal(clicks,0);
 assert.equal(inspect(click).clicked,true);
 assert.equal(clicks,1);
 console.log("Gecko page, link, expiry and hit testing passed");
+
+const events = [];
+const field = {
+  localName:"input", type:"text", placeholder:"Cidade", value:"", maxLength:80,
+  getAttribute:()=>null, matches:()=>false, closest:()=>null, checkVisibility:()=>true,
+  scrollIntoView(){}, contains:node=>node===field, getBoundingClientRect:link.getBoundingClientRect,
+  dispatchEvent:e=>events.push(e.type)
+};
+const doc = content.document;
+doc.querySelectorAll = () => [field];
+doc.getElementById = () => null;
+doc.elementFromPoint = () => field;
+content.Event = class {constructor(type){this.type=type}};
+const query = {...request,op:"identify",target:"fill",name:"cidade"};
+const identity = inspect(query);
+assert.equal(identity.label,"Cidade");
+const fill = {...query,op:"fill",action:"fill",document:identity.document,
+  target:JSON.stringify({token:identity.token,value:"São Paulo"})};
+field.id = "changed";
+assert.ok(inspect(fill).error);
+delete field.id;
+for(const type of ["password","hidden","file"]) {
+  field.type=type;
+  assert.ok(inspect(query).error);
+}
+field.type="text";
+field.autocomplete="cc-number";
+assert.ok(inspect(query).error);
+field.autocomplete="";
+assert.equal(field.value,"");
+assert.ok(inspect(fill).result);
+assert.equal(field.value,"São Paulo");
+assert.deepEqual(events,["input","change"]);
+content.scrollY=0;
+content.scrollTo=({top})=>content.scrollY=top;
+doc.scrollingElement={scrollHeight:800};
+assert.ok(inspect({...request,op:"scroll",name:"down"}).result);
+assert.equal(content.scrollY,88);
+console.log("Control identity, sensitive fields, input events and scrolling passed");

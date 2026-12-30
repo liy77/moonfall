@@ -496,11 +496,15 @@ pub func Vec<(Server, Tool)> available() {
 func Value browser_catalog() {
     return json!({"tools":[
         {"name":"read","description":"Read the current page of the MoonFall Firefox dock.","inputSchema":{"type":"object","additionalProperties":false},"annotations":{"readOnlyHint":true}},
+        {"name":"search","description":"Search in MoonFall Firefox.","inputSchema":{"type":"object","required":["query"],"properties":{"query":{"type":"string","maxLength":300}},"additionalProperties":false}},
+        {"name":"scroll","description":"Scroll the selected page.","inputSchema":{"type":"object","required":["direction"],"properties":{"direction":{"enum":["up","down","top","bottom"]}},"additionalProperties":false}},
+        {"name":"press","description":"Click one named button after approval.","inputSchema":{"type":"object","required":["name"],"properties":{"name":{"type":"string"}},"additionalProperties":false}},
+        {"name":"fill","description":"Fill one non-sensitive text field without submitting.","inputSchema":{"type":"object","required":["name","value"],"properties":{"name":{"type":"string"},"value":{"type":"string"}},"additionalProperties":false}},
         {"name":"click_link","description":"Activate a single visible link by its exact accessible name after confirmation.","inputSchema":{"type":"object","required":["name"],"properties":{"name":{"type":"string","maxLength":200}},"additionalProperties":false}}
     ]})
 }
 
-func Value browser_rpc(request:&Value, approved:bool) {
+func Value browser_rpc(request:&Value, approved:bool,confirm:&dyn Fn(&str)->bool) {
     let id=request["id"].clone()
     let payload=match request["method"].as_str() {
         Some("initialize") => json!({"protocolVersion":PROTOCOL,"capabilities":{"tools":{}},"serverInfo":{"name":"moonfall-browser","version":"1"}}),
@@ -509,6 +513,25 @@ func Value browser_rpc(request:&Value, approved:bool) {
             let params=&request["params"]
             let args=&params["arguments"]
             let answer=match params["name"].as_str() {
+                Some(tool @ ("search"|"scroll"|"press"|"fill")) => {
+                    let key=match tool {"search"=>"query","scroll"=>"direction",_=>"name"}
+                    let name=args[key].as_str().unwrap_or("").trim()
+                    let value=args["value"].as_str().unwrap_or("")
+                    let count=if tool=="fill" {2} else {1}
+                    if !args.as_object().is_some_and(|o|o.len()==count) || !crate::dock::safe(name) || (tool=="fill" && !crate::dock::safe(value)) {
+                        Err("Dados inválidos ou sensíveis.".into())
+                    } else if tool=="search" {
+                        if name.chars().count()>300 {Err("Busca muito longa.".into())}
+                        else {
+                            let url=format!("{}{}",crate::browser::SEARCH,crate::tools::encode(name))
+                            if let Ok(mut slot)=crate::browser::REQUEST.lock() {*slot=Some(url)}
+                            crate::tray::open_settings(15)
+                            Ok("Abrindo a pesquisa no navegador interno.".into())
+                        }
+                    } else {
+                        crate::browser::operate(tool,name,value,confirm)
+                    }
+                }
                 Some("read") if args.as_object().is_some_and(|o|o.is_empty()) => crate::browser::read_active(None),
                 Some("click_link") if approved => {
                     match args.as_object().filter(|o|o.len()==1).and_then(|o|o.get("name")).and_then(Value::as_str).filter(|s|!s.trim().is_empty() && s.len()<=200) {
@@ -529,7 +552,11 @@ func Value browser_rpc(request:&Value, approved:bool) {
 }
 
 pub func Result<String,String> call_browser(tool:&str,args:Value,approved:bool) {
-    let response=browser_rpc(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"arguments":args}}),approved)
+    return browser_with_confirmation(tool,args,approved,&|_|false)
+}
+
+pub func Result<String,String> browser_with_confirmation(tool:&str,args:Value,approved:bool,confirm:&dyn Fn(&str)->bool) {
+    let response=browser_rpc(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"arguments":args}}),approved,confirm)
     let result=&response["result"]
     let response_text=result["content"][0]["text"].as_str().unwrap_or("O navegador não retornou dados.").to_owned()
     if result["isError"]==true {return Err(response_text)}
@@ -539,10 +566,10 @@ pub func Result<String,String> call_browser(tool:&str,args:Value,approved:bool) 
 #[test]
 func void browser_rpc_requires_click_approval() {
     let request=json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"click_link","arguments":{"name":"Example Domain"}}})
-    let response=browser_rpc(&request,false)
+    let response=browser_rpc(&request,false,&|_|false)
     assert_eq!(response["id"],7)
     assert_eq!(response["result"]["isError"],true)
-    assert_eq!(browser_catalog()["tools"].as_array().unwrap().len(),2)
+    assert_eq!(browser_catalog()["tools"].as_array().unwrap().len(),6)
 }
 
 /// The planner's list: "- github.create_issue: Create an issue (args: repo: string, title: string)".
@@ -562,7 +589,7 @@ pub func String prompt_list() {
         .collect::<Vec<_>>()
         .join("\n")
     if crate::browser::can_read() {
-        listed.push_str("\n- moonfall-browser.read: Read the current page in the existing MoonFall Firefox dock (args: {})\n- moonfall-browser.click_link: Activate one visible link by exact name after confirmation (args: {\"name\":\"Link\"})")
+        listed.push_str("\n- moonfall-browser.search: Search in the dock (args: query)\n- moonfall-browser.scroll: Scroll the dock (args: direction up/down/top/bottom)\n- moonfall-browser.press: Click a named button (args: name)\n- moonfall-browser.fill: Fill a text field (args: name, value)\n- moonfall-browser.read: Read the current page in the existing MoonFall Firefox dock (args: {})\n- moonfall-browser.click_link: Activate one visible link by exact name after confirmation (args: {\"name\":\"Link\"})")
     }
     return listed
 }

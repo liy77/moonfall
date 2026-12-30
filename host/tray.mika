@@ -3328,6 +3328,10 @@ func void route_request(b: &mut mui_runtime::native::SignalBridge<'_>, text: &st
     import {fastpath} from crate
     b.set_i32("pillQuick", 0)
     routed = crate::selfconfig::without_name(text)
+    if crate::dock::scoped(&routed) || crate::dock::intent(&routed,crate::browser::can_read()).is_some() {
+        crate::agent::submit(routed)
+        return
+    }
     if let Some(control) = crate::controls::command(&routed) {
         crate::controls::dispatch(b, control)
         return

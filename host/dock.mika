@@ -1,0 +1,115 @@
+// Route spoken requests before the global desktop shortcuts. Keep the original
+// spelling of field values and search terms, including accents.
+import {json,Value} from serde_json
+
+pub func bool scoped(text:&str) {
+    let s=crate::safety::fold(text)
+    return ["navegador interno","seu navegador","seu firefox","firefox do moonfall","navegador do moonfall","internal browser","moonfall browser"].iter().any(|p|s.contains(p))
+}
+
+pub func bool safe(text:&str) {
+    return !text.is_empty() && !text.chars().any(char::is_control) && !crate::safety::has_secret(text) && !crate::safety::has_card_or_id(text)
+}
+
+pub func Option<(&'static str,Value)> intent(text:&str,active:bool) {
+    if text.len()>1500 || (!active && !scoped(text)) {return None}
+    static PATTERNS:std::sync::OnceLock<Vec<regex::Regex>>=std::sync::OnceLock::new()
+    let patterns=PATTERNS.get_or_init(|| [
+        r"(?i)(?:\b(?:no|pelo|usando o|dentro do|com o|in the|on the)\s+)?(?:seu navegador(?: interno)?|navegador (?:interno|do moonfall)|seu firefox|firefox do moonfall|internal browser|moonfall browser)\b",
+        r"(?i)^(?:(?:oi|ei|luna|por favor|agora|voc[eê] (?:pode|consegue|poderia)|pode|poderia|quero que voc[eê]|preciso que voc[eê]|please|can you|me|a[ií])[\s,:]+)+",
+        r"(?i)[,\s]+(?:por favor|pra mim|para mim|please|a[ií])$",
+        r"(?i)^(?:pesquis[ae]|pesquisar|busc[ae]|buscar|busque|procure|procura|procurar|fa[çc]a uma (?:busca|pesquisa)|faz uma (?:busca|pesquisa)|search|look up)(?: pra mim| para mim)?(?: no google)?(?: por| sobre| for)?\s+(.+)$",
+        r"(?i)^(rol[ae]|rolar|des[çc]a|desce|descer|suba|sobe|subir|v[aá]|vai|volte|volta|scroll)\b(.*)$",
+        r"(?i)^(?:clique|clica|clicar|aperte|apertar?|pression[ae]|pressionar|toque|tocar?|marque|marcar|click|press|tap)(?:\s+(?:no|na|em|o|a|nesse|neste|on|the))*(?:\s+(?:bot[aã]o|op[çc][aã]o|button|caixa))?(?: chamado| de)?\s+(.+)$",
+        r"(?i)^(?:preench[ae]|preencher|complete|completar?|fill)(?: o| the)?(?: campo| field)?\s+(.+?)\s+(?:com|with|usando|como)\s+(.+)$",
+        r"(?i)^(?:coloque|colocar?|ponha|digite|digitar?|escrev[ae]|escrever|insira|inserir|botar?|type|put)\s+(.+?)\s+(?:no|na|em|in|into)(?: o| the)?(?: campo| caixa| field)?\s+(.+)$"
+    ].iter().map(|p|regex::Regex::new(p).unwrap()).collect())
+    let raw=patterns[0].replace_all(text," ")
+    let clean=raw.trim_matches(|c:char|c.is_whitespace() || ",.!?:".contains(c))
+    let first=patterns[1].replace(clean,"")
+    let body=patterns[2].replace(&first,"")
+    let body=body.trim().trim_end_matches([',','.','!','?']).trim()
+    let unquote=|s:&str|s.trim().trim_matches(['"','“','”']).to_owned()
+    if let Some(c)=patterns[3].captures(body) {
+        return Some(("search",json!({"query":unquote(&c[1])})))
+    }
+    if let Some(c)=patterns[4].captures(body) {
+        let rest=crate::safety::fold(&c[2])
+        let verb=crate::safety::fold(&c[1])
+        let direction=if ["fim","final","bottom"].iter().any(|v|rest.contains(v)) {"bottom"}
+            else if ["topo","inicio","comeco","top"].iter().any(|v|rest.contains(v)) {"top"}
+            else if verb.starts_with("sub") || verb=="sobe" || rest.contains("cima") || rest.contains("up") {"up"}
+            else if rest.contains("baixo") || rest.contains("down") || verb.starts_with("des") || verb.starts_with("rol") {"down"}
+            else {return None}
+        return Some(("scroll",json!({"direction":direction})))
+    }
+    if let Some(c)=patterns[5].captures(body) {
+        if !body.to_lowercase().contains("link ") {
+            return Some(("press",json!({"name":unquote(&c[1])})))
+        }
+    }
+    for i in [6usize,7] {
+        if let Some(c)=patterns[i].captures(body) {
+            let (label,value)=if i==6 {(&c[1],&c[2])} else {(&c[2],&c[1])}
+            // ASR sometimes drops the nasal consonant in "campo" and pluralizes
+            // a label. Only correct known field phrases, never the dictated value.
+            let original=unquote(label)
+            let field=match crate::safety::fold(&original).as_str() {
+                "capo nome"|"capo nomes"|"campo nomes"|"nomes"=>"Nome".to_owned(),
+                "capo cidade"|"capo cidades"=>"Cidade".to_owned(),
+                "capo email"|"capo e mail"=>"Email".to_owned(),
+                _=>original,
+            }
+            return Some(("fill",json!({"name":field,"value":unquote(value)})))
+        }
+    }
+    return None
+}
+
+#[test]
+func void spoken_requests() {
+    assert_eq!(intent("Luna, pode pesquisar por flores azuis no seu navegador?",false).unwrap().1["query"],"flores azuis")
+    assert_eq!(intent("Por favor, desce um pouco",true).unwrap().1["direction"],"down")
+    assert_eq!(intent("Clique no botão Confirmar.",true).unwrap().1["name"],"Confirmar")
+    assert_eq!(intent("Coloca José da Silva no campo Nome.",true).unwrap().1["value"],"José da Silva")
+    assert_eq!(intent("Preencha o campo Cidade com São Paulo",true).unwrap().1["name"],"Cidade")
+    assert_eq!(intent("Pode apertar o botão Default checkbox?",true).unwrap().1["name"],"Default checkbox")
+    assert!(intent("Clique no botão Confirmar",false).is_none())
+    assert_eq!(intent("Coloca Ana no Capo Nomes.",true).unwrap().1,json!({"name":"Nome","value":"Ana"}))
+    assert!(intent("Não clique em comprar",true).is_none())
+}
+
+/// Local integration test for the same 16 kHz recognizer used by the voice pill.
+#[test]
+#[ignore]
+func void audio_requests() {
+    for (tool,phrase) in [
+        ("search","Luna, pode pesquisar por flores azuis no seu navegador?"),
+        ("scroll","Desce um pouco a página."),
+        ("fill","Coloca Ana no campo nome."),
+        ("press","Aperte o botão adicionar."),
+    ] {
+        mut samples=Vec::new()
+        for ids in crate::kokoro::chunks(phrase) {
+            samples.extend(crate::kokoro::synthesize(&ids).unwrap());
+        }
+        mut pcm:Vec<i16> = vec![0;3200]
+        for frame in samples.chunks_exact(3) {
+            pcm.push((frame[0]*30000.0) as i16);
+            pcm.push(((frame[1]+frame[2])*15000.0) as i16);
+        }
+        pcm.extend(std::iter::repeat(0).take(3200));
+        let heard=crate::voice::transcribe_now(&pcm).unwrap()
+        let result=intent(&heard,true)
+        println!("{phrase} => {heard} => {result:?}");
+        let (actual,args)=result.unwrap()
+        assert_eq!(actual,tool)
+        let expected=match tool {
+            "search"=>json!({"query":"flores azuis"}),
+            "scroll"=>json!({"direction":"down"}),
+            "fill"=>json!({"name":"Nome","value":"Ana"}),
+            _=>json!({"name":"adicionar"}),
+        }
+        assert_eq!(args.to_string().to_lowercase(),expected.to_string().to_lowercase())
+    }
+}

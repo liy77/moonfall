@@ -1605,7 +1605,11 @@ impl Chat {
             b.set("dockUrl","")
             self.navigate(b,destination)
         }
-        if !active && self.browser.is_some() { self.close_panel(b); }
+        let listening=b.get_i32("screen")==2 && b.get_i32("tab")==15
+        if listening && crate::browser::RETURN_TO_PAGE.swap(false,Ordering::SeqCst) {
+            crate::tray::open_settings(15)
+        }
+        if !active && !listening && self.browser.is_some() { self.close_panel(b); }
         if let Some(browser) = &mut self.browser {
             let hidden=b.get_i32("dockOpen")!=1 || b.get_i32("chatPanel")!=0 || b.get_i32("deskOpen")!=0 || b.get_i32("confirmPriority")!=0
             match browser.tick(hidden, b.get_i32("webSiteMenu") == 1) {
@@ -1848,6 +1852,23 @@ impl Chat {
                         let lower=text.to_lowercase()
                         if let Some(cmd)=crate::browser::dock_command(&text) {
                             self.command(b,"browser",&cmd)
+                            return
+                        }
+                        if let Some((tool,args))=crate::dock::intent(&text,crate::browser::can_read()) {
+                            if self.page_text.is_some() {return}
+                            self.threads[self.active].draft.clear()
+                            b.set("chatDraft","")
+                            if tool=="search" {
+                                if let Err(e)=crate::mcp::call_browser(tool,args,false) {self.notice(b,&e)}
+                            } else {
+                                let (dock_sender,dock_inbox)=mpsc::channel()
+                                self.page_text=Some(dock_inbox)
+                                std::thread::spawn(move || {
+                                    let result=crate::mcp::browser_with_confirmation(tool,args,false,&crate::browser::confirm_control)
+                                    let _=dock_sender.send(result.unwrap_or_else(|e|e));
+                                });
+                            }
+                            b.keep_animating()
                             return
                         }
                         if let Some(url)=crate::browser::requested_destination(&text) {
