@@ -170,6 +170,55 @@
     try { body = (content.document.body ? content.document.body.innerText : "").slice(0, 2800); } catch (e) {}
     sendAsyncMessage("MoonFall:Page", body);
   `);
+  // Agent requests stay pinned to the same selected public page. Resolution
+  // and execution are separate so the user sees the destination before acting.
+  function inspectDock(doc, name) {
+    if (!name) return (doc.body?.innerText || "").slice(0, 2800);
+    let found = "";
+    for (const a of doc.querySelectorAll("a[href]")) {
+      if (a.hasAttribute("download") || a.closest('[hidden],[inert],[aria-hidden="true"]')) continue;
+      if ((a.getAttribute("aria-label") || a.innerText || "").trim() !== name) continue;
+      const r = a.getBoundingClientRect();
+      if (!r.width || !r.height || !a.contains(doc.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))) continue;
+      if (found || !a.href.startsWith("https://")) return "";
+      found = a.href;
+    }
+    return found;
+  }
+  const dock = (b, m) => {
+    const channel = "MoonFall:Dock:" + m.id;
+    const same = () => Date.now() <= m.expires && win.gBrowser.selectedBrowser === b && id(win.gBrowser.selectedTab) === m.tab &&
+      b.currentURI.spec === m.url && !b.webProgress.isLoadingDocument;
+    let manager, ended = false;
+    const finish = (body) => {
+      if (ended) return;
+      ended = true;
+      try { manager.removeMessageListener(channel, heard); } catch (_) {}
+      send({ dock: m.id, body });
+    };
+    const heard = ({ data }) => {
+      if (ended) return;
+      try {
+        if (!same() || typeof data !== "string" || !data) return finish("");
+        if (m.target) {
+          if (!m.name || m.target !== data || !data.startsWith("https://")) return finish("");
+          go(data);
+          return finish("ok");
+        }
+        finish(data);
+      } catch (_) { finish(""); }
+    };
+    try {
+      if (!same()) return finish("");
+      manager = b.messageManager;
+      manager.addMessageListener(channel, heard);
+      const source = "sendAsyncMessage(" + JSON.stringify(channel) + ",(" + inspectDock.toString() +
+        ")(content.document," + JSON.stringify(m.name) + "));";
+      manager.loadFrameScript("data:application/javascript;charset=utf-8," + encodeURIComponent(source), false);
+      win.setTimeout(() => finish(""), 2500);
+    } catch (_) { finish(""); }
+  };
+
   const page = (browser, id) => {
     let done = false;
     const finish = (body) => {
@@ -210,6 +259,7 @@
         g.removeTab(t, { animate: false, skipPermitUnload: true });
         focus(); break;
       }
+      case "dock": dock(browser, m); break;
       case "page": page(browser, m.id); break;
       case "stop": gone(); break;
     }

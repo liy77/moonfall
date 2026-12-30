@@ -25,6 +25,8 @@ import history from "./history.mika"
 import i18n from "./i18n.mika"
 import { Game, Place, game_text } from "./intent.mika"
 import live from "./live.mika"
+import browser from "./browser.mika"
+import links from "./links.mika"
 import mcp from "./mcp.mika"
 import { Server, Tool } from "./mcp.mika"
 import notes from "./notes.mika"
@@ -1057,6 +1059,36 @@ pub class Turn {
     /// page that gives orders), a yes from the person for any tool that may change something
     /// or when the server asks for it, then the result goes back to the planner next round.
     bool use_tool(mut self, server_id: string, tool_name: string, args: json, snapshot: Snapshot) {
+        if server_id == "moonfall-browser" {
+            guard let Some(name) = mcp.dock_argument(tool_name, args) else { return self.stop("Invalid browser arguments.") }
+            if self.steps >= planner.MAX_STEPS { return self.stop(too_many()) }
+            if st.secret(name) { return self.stop(safety.CARD_OR_ID) }
+            if st.orders(name) || self.leaks([name], snapshot) { return self.stop(safety.SUSPICIOUS_PAGE) }
+            guard let Some(tab) = browser.active_page() else { return self.stop("Open a page in the MoonFall browser.") }
+            if let Some(reason) = safety.observation_block("firefox", tab.title + " " + tab.url) { return self.stop(reason) }
+            if !links.allowed(tab.url) { return self.stop("Blocked by browser safeguards.") }
+            mut result = browser.dock_request(tab, name, "", self.cancel)
+            if !name.is_empty() {
+                guard let Ok(target) = result else { return self.stop("No unique visible link matched.") }
+                if st.secret(target) || st.orders(target) || !links.allowed(target) || safety.redact(target) != target { return self.stop("Blocked by browser safeguards.") }
+                if !self.confirm("Open “" + name + "” at " + target + "?") { return self.refuse("Link not opened.") }
+                if self.cancelled() { return self.end(Outcome::Cancelled) }
+                result = browser.dock_request(tab, name, target, self.cancel)
+            }
+            key = "moonfall-browser." + tool_name
+            self.history.push("mcp " + key + failed_mark(result))
+            match result {
+                Ok(out) => {
+                    if st.orders(out) { return self.stop(safety.SUSPICIOUS_PAGE) }
+                    self.tainted = true
+                    self.tool_results.push(key + " returned: " + safety.redact(out))
+                },
+                Err(e) => { self.tool_results.push(key + " failed: " + e) },
+            }
+            self.steps += 1
+            self.round_actions += 1
+            return self.next_round()
+        }
         for pair in mcp.available() {
             if pair.0.id == server_id && pair.1.name == tool_name { return self.run_tool(pair.0, pair.1, args, snapshot) }
         }

@@ -9,6 +9,7 @@ import { Path } from @path
 import { env, join, split, split_once, strip_prefix, trim } from @std
 import { mono_ms, sleep_ms } from @time
 import { sha256 } from @crypto
+import browser from "./browser.mika"
 import child from "./child.mika"
 import { Child } from "./child.mika"
 import { cred_read, cred_write } from "./credentials.mika"
@@ -595,8 +596,31 @@ pub func Vec<(Server, Tool)> available() {
 }
 
 /// The planner's list: "- github.create_issue: Create an issue (args: repo: string, title: string)".
+pub func Option<string> dock_argument(tool: string, args: json) {
+    if !js.is_object(args) { return None }
+    n = js.keys_of(args).len()
+    if tool == "read" && n == 0 { return Some("") }
+    if tool != "click_link" || n != 1 { return None }
+    name = trim(fields(args).str_of("name"))
+    if name.is_empty() || name.byte_len() > 200 { return None }
+    for c in name.chars() { if txt.is_control(c) { return None } }
+    return Some(name)
+}
+
+test "browser tools accept only an empty read or a single link name" {
+    assert dock_argument("read", js.parse("{}")) == Some("")
+    assert dock_argument("click_link", json { "name": "Docs" }) == Some("Docs")
+    assert dock_argument("click_link", json { "name": "Docs", "approved": true }).is_none()
+    assert dock_argument("click_link", json { "name": " " }).is_none()
+    assert dock_argument("read", json { "url": "https://example.org" }).is_none()
+}
+
 pub func string prompt_list() {
     mut lines: Vec<string> = []
+    if browser.active_page().is_some() {
+        lines.push("- moonfall-browser.read: Read the active dock page (args: none)")
+        lines.push("- moonfall-browser.click_link: Follow a unique visible HTTPS link after confirmation (args: name: string)")
+    }
     for pair in available() {
         t = pair.1
         mut line = "- ${pair.0.id}.${t.name}"

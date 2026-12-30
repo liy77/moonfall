@@ -4,6 +4,7 @@ import { Outcome } from "./fastpath.mika"
 import { Ending } from "./journal.mika"
 import { trim } from @std
 import call from "./call.mika"
+import browser from "./browser.mika"
 import context from "./context.mika"
 import controls from "./controls.mika"
 import cursor from "./cursor.mika"
@@ -41,6 +42,14 @@ pub func void route(b: Signals, request: string) {
     if let Some(control) = controls.command(value) {
         controls.dispatch(b, control)
         return
+    }
+    if !fastpath.touches_secrets(value.to_lowercase()) {
+        if let Some(url) = browser.requested_destination(value) {
+            b.set("dockUrl", url)
+            b.set("pillText", "")
+            tray.open_settings(15)
+            return
+        }
     }
     match local_action(value) {
         Outcome::Opened(app) => {

@@ -7,10 +7,10 @@ import { Fs, read_text_bounded } from @fs
 import js from @json
 import { TcpServer, TcpSocket } from @net
 import { Path } from @path
-import { join, split, split_once, strip_prefix, strip_suffix, trim } from @std
+import { join, split_words, split, split_once, strip_prefix, strip_suffix, trim } from @std
 import { spawn_with } from @sync
 import { System } from @system
-import { mono_ms, sleep_ms } from @time
+import { mono_ms, now_ms, sleep_ms } from @time
 import { max, min } from @cmp
 import attachments from "./attachments.mika"
 import child from "./child.mika"
@@ -81,6 +81,37 @@ extern "system" {
 }
 
 /// Where words typed in the address bar lead: the site they name, or a Google search for them.
+// Only explicit dock commands take precedence over ordinary web search.
+// Slice the original query by character count so case folding cannot break UTF-8.
+pub func Option<string> requested_destination(request: string) {
+    value = trim(request)
+    lower = value.to_lowercase()
+    for label in ["navegador interno", "navegador do moonfall", "internal browser", "moonfall browser"] {
+        if !lower.contains(label) { continue }
+        for prefix in ["pesquise por ", "pesquise ", "procure por ", "procure ", "busque por ", "busque ", "search for ", "search ", "look up "] {
+            if !lower.starts_with(prefix) { continue }
+            for prep in [" no ", " no seu ", " in the ", " in "] {
+                suffix = prep + label
+                if !lower.ends_with(suffix) { continue }
+                count = value.len() - prefix.len() - suffix.len()
+                if count <= 0 { return None }
+                query = trim(txt.chars_from(value, prefix.len(), count))
+                if query.is_empty() { return None }
+                return Some(SEARCH + tools.encode(query))
+            }
+        }
+        for verb in ["abra ", "abrir ", "open ", "use ", "usar "] {
+            if !lower.starts_with(verb) { continue }
+            for part in split_words(value) {
+                if public_link(part) { return Some(part) }
+                if part.contains("://") { return None }
+            }
+            return Some(HOME)
+        }
+    }
+    return None
+}
+
 pub func string destination(typed: string) {
     value = trim(typed)
     if value.is_empty() { return HOME }
@@ -191,6 +222,37 @@ class Link {
 }
 
 mut LINK: Option<Link> = None
+static mut DOCK_JOB: int = 0
+
+pub func Option<Tab> active_page() {
+    guard let Some(link) = LINK else { return None }
+    if !link.trusted || link.state.ended || link.state.loading { return None }
+    guard let Some(tab) = link.state.current() else { return None }
+    if !public_link(tab.url) { return None }
+    return Some(tab)
+}
+
+// Only the UI pump reads the socket. An agent can wait on its own request id.
+pub func Result<string, string> dock_request(tab: Tab, name: string, target: string, cancel: int) {
+    if work.cancelled(cancel) || DOCK_JOB != 0 { return Err("Browser unavailable") }
+    guard let Some(now) = active_page() else { return Err("No active page") }
+    if now.id != tab.id || now.url != tab.url { return Err("Page changed") }
+    if !target.is_empty() && (name.is_empty() || !public_link(target)) { return Err("Invalid destination") }
+    guard let Some(link) = LINK else { return Err("Browser closed") }
+    mut current = link
+    id = work.open()
+    DOCK_JOB = id
+    defer { DOCK_JOB = 0; work.close(id) }
+    expires = now_ms() + 3500
+    packet = json { "do":"dock", "expires":expires, "id":id, "tab":tab.id, "url":tab.url, "name":name, "target":target }
+    current.outbox += js.stringify(packet) + "\n"
+    end = mono_ms() + 4000
+    while !work.finished(id) {
+        if mono_ms() >= end || work.cancelled(cancel) { return Err("Browser request interrupted") }
+        sleep_ms(10)
+    }
+    return work.result(id)
+}
 
 func void command(data: json) {
     guard let Some(current) = LINK else { return }
@@ -246,6 +308,14 @@ func void serve() {
             _s = link.server.close()
             continue
         }
+        if f.holds("dock") {
+            if DOCK_JOB != 0 && f.num("dock", 0) == DOCK_JOB {
+                reply = f.str_of("body")
+                if reply.is_empty() { work.finish(DOCK_JOB, "No unique visible result", true) }
+                else { work.finish(DOCK_JOB, reply, false) }
+            }
+            continue
+        }
         if f.holds("page") {
             if link.page != 0 && f.num("page", 0) == link.page {
                 body = f.str_of("body")
@@ -281,6 +351,7 @@ func void serve() {
 }
 
 func void drop_link() {
+    if DOCK_JOB != 0 { work.finish(DOCK_JOB, "Browser closed", true) }
     guard let Some(link) = LINK else { return }
     if link.socket.valid() { _c = link.socket.close() }
     if link.server.valid() { _s = link.server.close() }
@@ -838,4 +909,13 @@ test "the engine link checks its key" {
     data.free()
     _c = client.close()
     drop_link()
+}
+
+test "explicit dock navigation preserves the search text" {
+    assert requested_destination("Pesquise por ação Lua no navegador interno") == Some(SEARCH + tools.encode("ação Lua"))
+    assert requested_destination("Search for MoonFall in the internal browser") == Some(SEARCH + "MoonFall")
+    assert requested_destination("Open https://example.org in the MoonFall browser") == Some("https://example.org")
+    assert requested_destination("Open file:///local in the internal browser").is_none()
+    assert requested_destination("Explain the internal browser").is_none()
+    assert requested_destination("Search for MoonFall").is_none()
 }
