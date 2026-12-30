@@ -1,0 +1,348 @@
+// Windows voice capture DSP. A worker owns all COM objects and hands the
+// consumer copies of the completed 16 kHz mono blocks.
+import { CMemory } from @c
+import { sleep_ms } from @time
+import { spawn_with } from @sync
+import com from "./com.mika"
+import wave from "./wave_input.mika"
+import native from "./native.mika"
+
+#[link(name = "ole32")]
+extern "system" {
+    func i32 CoInitializeEx(reserved: *mut void, mode: u32);
+    func void CoUninitialize();
+    func void CoTaskMemFree(p: *mut void);
+    func i32 PropVariantClear(p: *mut void);
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    func i32 lstrlenW(value: *const u16);
+}
+
+#[link(name = "mfplat")]
+extern "system" {
+    func i32 MFStartup(version: u32, flags: u32);
+    func i32 MFShutdown();
+    func i32 MFCreateMemoryBuffer(size: u32, result: *mut isize);
+    func i32 MFCreateLegacyMediaBufferOnMFMediaBuffer(sample: isize, buffer: isize, offset: u32, result: *mut isize);
+}
+
+func int enumerator() {
+    return com.create("bcde0395e52f467c8e3dc4579291692e", "a95664d296144f35a746de8db63617e6")
+}
+
+func string endpoint_id(device: int) {
+    if device == 0 { return "" }
+    id = com.get(device, 5)
+    if id == 0 { return "" }
+    defer { CoTaskMemFree(id) }
+    return CMemory::trusted(id).get_utf16(0, lstrlenW(id))
+}
+
+func string friendly_name(device: int) {
+    properties = com.get1(device, 4, 0)
+    if properties == 0 { return "" }
+    defer { com.release(properties) }
+    id = com.guid("a45c254edf1c4efd802067d146a850e0")
+    key = CMemory::alloc(20)
+    value = CMemory::alloc(24)
+    defer { key.free(); value.free(); id.free() }
+    native.copy(id.address(), key.address(), 16)
+    key.set_u32(16, 14)
+    if com.call2(properties, 5, key.address(), value.address()) < 0 { return "" }
+    defer { PropVariantClear(value.address()) }
+    if value.get_u16(0) != 31 || value.get_ptr(8) == 0 { return "" }
+    return CMemory::trusted(value.get_ptr(8)).get_utf16(0, lstrlenW(value.get_ptr(8)))
+}
+
+func int endpoint(devices: int, flow: int, name: string) {
+    collection = com.get2(devices, 3, flow, 1)
+    if collection == 0 { return -1 }
+    defer { com.release(collection) }
+    current = com.get2(devices, 4, flow, 0)
+    defer { com.release(current) }
+    wanted = endpoint_id(current)
+    count = com.number(collection, 3) ?? 0
+    mut fallback = -1
+    for i in 0..count {
+        device = com.get1(collection, 4, i)
+        if device == 0 { continue }
+        if !wanted.is_empty() && endpoint_id(device) == wanted { fallback = i }
+        other = name.is_empty() ? "" : friendly_name(device)
+        com.release(device)
+        if !other.is_empty() && (other.starts_with(name) || name.starts_with(other)) { return i }
+    }
+    return fallback
+}
+
+func int activate(device: int, iid: string) {
+    g = com.guid(iid)
+    defer { g.free() }
+    return com.get3(device, 3, g.address(), 23, 0)
+}
+
+func void preserve_volume(devices: int, flow: int, role: int) {
+    device = com.get2(devices, 4, flow, role)
+    if device == 0 { return }
+    defer { com.release(device) }
+    manager = activate(device, "77aa99a01bd6484f8bc72c654c9a9b6f")
+    if manager == 0 { return }
+    defer { com.release(manager) }
+    control = com.get2(manager, 3, 0, 0)
+    if control == 0 { return }
+    defer { com.release(control) }
+    session = com.query(control, "bfb7ff8872394fc98fa207c950be9c6d")
+    if session != 0 {
+        _set = com.call1(session, 16, 1)
+        com.release(session)
+    }
+}
+
+// The DSP requires an active render stream for its loopback reference.
+class Silence {
+    client: int
+    render: int
+    frames: int
+
+    static Option<Silence> start(devices: int) {
+        device = com.get2(devices, 4, 0, 0)
+        if device == 0 { return None }
+        defer { com.release(device) }
+        client = activate(device, "1cb9ad4cdbfa4c32b178c2f568a703b2")
+        if client == 0 { return None }
+        mut keep = false
+        defer { if !keep { com.release(client) } }
+        mix = com.get(client, 8)
+        if mix == 0 { return None }
+        init = com.call(client, 3, [0, 0, 2000000, 0, mix, 0])
+        CoTaskMemFree(mix)
+        if init < 0 { return None }
+        frames = com.number(client, 4) ?? 0
+        if frames <= 0 { return None }
+        iid = com.guid("f294acfc31464483a7bfaddca7c260e2")
+        render = com.get1(client, 14, iid.address())
+        iid.free()
+        if render == 0 { return None }
+        stream = Silence { client: client, render: render, frames: frames }
+        stream.feed()
+        if com.call0(client, 10) < 0 { com.release(render); return None }
+        keep = true
+        return Some(stream)
+    }
+
+    void feed() {
+        free = self.frames - (com.number(self.client, 6) ?? self.frames)
+        if free > 0 && com.get1(self.render, 3, free) != 0 {
+            _done = com.call2(self.render, 4, free, 2)
+        }
+    }
+
+    void close() {
+        _stop = com.call0(self.client, 11)
+        com.release(self.render)
+        com.release(self.client)
+    }
+}
+
+func int buffer() {
+    cell = CMemory::alloc(8)
+    defer { cell.free() }
+    if MFCreateMemoryBuffer(32000, cell.address()) < 0 { return 0 }
+    media = cell.get_ptr(0)
+    defer { com.release(media) }
+    if MFCreateLegacyMediaBufferOnMFMediaBuffer(0, media, 0, cell.address()) < 0 { return 0 }
+    return cell.get_ptr(0)
+}
+
+func void set_guid(data: CMemory, offset: int, iid: string) {
+    guid = com.guid(iid)
+    native.copy(guid.address(), data.address() + offset, 16)
+    guid.free()
+}
+
+func bool configure(dsp: int, capture: int, render: int, noise: bool) {
+    props = com.query(dsp, "886d8eeb8cf244468d02cdba1dbdcf99")
+    if props == 0 { return false }
+    defer { com.release(props) }
+    key = CMemory::alloc(20)
+    value = CMemory::alloc(24)
+    defer { key.free(); value.free() }
+    set_guid(key, 0, "6f52c56703604bd29617ccbf1421c939")
+    indices = render * 65536 + capture
+    for item in [(2, 3, 0), (3, 11, -1), (4, 3, indices), (5, 11, -1), (8, 3, noise ? 1 : 0), (9, 11, 0)] {
+        key.set_u32(16, item.0)
+        value.set_u16(0, item.1)
+        value.set_i32(8, item.2)
+        if com.call2(props, 6, key.address(), value.address()) < 0 { return false }
+    }
+    media = CMemory::alloc(88)
+    format = wave.format()
+    defer { media.free(); format.free() }
+    set_guid(media, 0, "7364756100000010800000aa00389b71")
+    set_guid(media, 16, "0000000100000010800000aa00389b71")
+    set_guid(media, 44, "05589f81c35611cebf0100aa0055595a")
+    media.set_i32(32, 1)
+    media.set_u32(72, 18)
+    media.set_ptr(80, format.address())
+    return com.call3(dsp, 9, 0, media.address(), 0) >= 0
+}
+
+func int processor() {
+    return com.create("745057c7f3534f2da7ee58434477730e", "d8ad0f585494410297c5ec798e59bcf4")
+}
+
+test "Windows DSP accepts the capture format without starting a stream" {
+    init = CoInitializeEx(0, 0)
+    defer { if init >= 0 { CoUninitialize() } }
+    assert MFStartup(131184, 1) >= 0
+    defer { MFShutdown() }
+    devices = enumerator()
+    assert devices != 0
+    defer { com.release(devices) }
+    for flow in [0, 1] {
+        current = com.get2(devices, 4, flow, 0)
+        if current != 0 {
+            assert !endpoint_id(current).is_empty()
+            assert endpoint(devices, flow, "") >= 0
+            _label = friendly_name(current)
+            com.release(current)
+        }
+    }
+    data = buffer()
+    assert data != 0, "Legacy buffer"
+    defer { com.release(data) }
+    assert com.number(data, 4) == Some(32000)
+    assert com.call1(data, 3, 640) >= 0
+    cell = CMemory::alloc(16)
+    defer { cell.free() }
+    assert com.call2(data, 5, cell.address(), cell.address() + 8) >= 0
+    assert cell.get_u32(8) == 640 && cell.get_ptr(0) != 0
+    dsp = processor()
+    assert dsp != 0, "Voice DSP"
+    defer { com.release(dsp) }
+    assert configure(dsp, 0, 0, true), "DSP format"
+}
+
+pub class Capture {
+    microphone: string
+    noise: bool
+    keep: bool
+    running: bool
+    finished: bool
+    fallback: bool
+    failed: bool
+    smooth: float
+    queue: Vec<(CMemory, int)>
+
+    pub static Capture start(microphone: string, noise: bool, keep: bool) {
+        state = Capture { microphone: microphone, noise: noise, keep: keep, running: true,
+            finished: false, fallback: false, failed: false, smooth: 0.0, queue: [] }
+        _thread = spawn_with(state, worker)
+        return state
+    }
+
+    void publish(mut self, address: int, count: int) {
+        if count <= 0 || count > 16000 || address == 0 { return }
+        self.smooth = wave.meter(self.smooth, CMemory::trusted(address), count)
+        if self.keep {
+            data = CMemory::alloc(count * 2)
+            native.copy(address, data.address(), count * 2)
+            self.queue.push((data, count))
+        }
+    }
+
+    pub Option<(CMemory, int)> take(mut self) {
+        if self.queue.is_empty() { return None }
+        return Some(self.queue.remove(0))
+    }
+
+    pub void stop(mut self) {
+        self.running = false
+        while !self.finished { sleep_ms(2) }
+    }
+}
+
+func bool capture(given: Capture) {
+    mut state = given
+    devices = enumerator()
+    if devices == 0 { return false }
+    defer { com.release(devices) }
+    mic = endpoint(devices, 1, state.microphone)
+    speakers = endpoint(devices, 0, "")
+    if mic < 0 || speakers < 0 { return false }
+    dsp = processor()
+    if dsp == 0 { return false }
+    defer { com.release(dsp) }
+    if !configure(dsp, mic, speakers, state.noise) { return false }
+    data = buffer()
+    if data == 0 { return false }
+    defer { com.release(data) }
+    for flow in [1, 0] {
+        for role in [0, 2] { preserve_volume(devices, flow, role) }
+    }
+    if !state.running || com.call0(dsp, 18) < 0 { return false }
+    defer { _free = com.call0(dsp, 19) }
+    silence = Silence::start(devices)
+    defer { if let Some(s) = silence { s.close() } }
+    output = CMemory::alloc(32)
+    cell = CMemory::alloc(16)
+    defer { output.free(); cell.free() }
+    output.set_ptr(0, data)
+    mut failures = 0
+    while state.running {
+        sleep_ms(10)
+        if let Some(s) = silence { s.feed() }
+        while state.running {
+            output.set_u32(8, 0)
+            if com.call(dsp, 22, [0, 1, output.address(), cell.address()]) < 0 {
+                failures += 1
+                if failures > 300 { return true }
+                break
+            }
+            failures = 0
+            if com.call2(data, 5, cell.address(), cell.address() + 8) >= 0 {
+                state.publish(cell.get_ptr(0), cell.get_u32(8) / 2)
+            }
+            _reset = com.call1(data, 3, 0)
+            if (output.get_u32(8) & 16777216) == 0 { break }
+        }
+    }
+    return true
+}
+
+func void worker(given: Capture) {
+    mut state = given
+    defer { state.finished = true }
+    init = CoInitializeEx(0, 0)
+    defer { if init >= 0 { CoUninitialize() } }
+    if MFStartup(131184, 1) < 0 { state.fallback = true; return }
+    defer { MFShutdown() }
+    mut started = false
+    while state.running {
+        if !capture(state) {
+            state.failed = started
+            state.fallback = !started
+            return
+        }
+        started = true
+    }
+}
+
+test "echo capture queues owned copies and keeps meter-only audio private" {
+    data = CMemory::alloc(640)
+    defer { data.free() }
+    mut state = Capture { microphone: "", noise: false, keep: false, running: false,
+        finished: true, fallback: false, failed: false, smooth: 0.0, queue: [] }
+    data.set_i16(0, 2048)
+    state.publish(data.address(), 320)
+    assert state.take().is_none()
+    state.keep = true
+    state.publish(data.address(), 320)
+    data.set_i16(0, 0)
+    item = state.take().unwrap()
+    assert item.1 == 320 && item.0.get_i16(0) == 2048
+    item.0.free()
+    assert state.take().is_none()
+    state.stop()
+}

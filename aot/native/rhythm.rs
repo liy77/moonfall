@@ -313,7 +313,7 @@ impl Scan {
             return out
         }
         if self.turn.is_empty() {
-            self.turn = (0..ANGLES).map(|a| (a as f32 / ANGLES as f32 * TAU)).map(|a| (a.cos(), a.sin())).collect();
+            self.turn = (0..ANGLES).map(|a| a as f32 / ANGLES as f32 * TAU).map(|a| (a.cos(), a.sin())).collect();
         }
         self.p.clear();
         self.p.resize(ANGLES * count, -1);

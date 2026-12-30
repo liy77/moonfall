@@ -789,12 +789,15 @@ pub class VoiceHost {
             tray.notice(b, "Não ouvi nada. Tente de novo.")
             return
         }
+        // A manual release can drain another partial waveIn buffer. An earlier
+        // offline pass cannot stand in for samples it has never processed.
+        final_needed = !paused && clip.length > recorded ? clip.length : needed
         mut running: Option<Pass> = None
         if let Some(p) = d.inflight {
-            if p.length >= needed { running = Some(p) }
+            if p.length >= final_needed { running = Some(p) }
         }
         if let Some(stream) = d.stream {
-            if let Some(value) = refined {
+            if let Some(value) = fresh(d.refined, final_needed) {
                 d.drop_stream()
                 clip.close()
                 self.transcribing = Some(Pass::ready(value))
@@ -803,7 +806,7 @@ pub class VoiceHost {
             self.transcribing = Some(finish_stream(stream, clip, running))
             return
         }
-        if let Some(value) = fresh(d.done, needed) {
+        if let Some(value) = fresh(d.done, final_needed) {
             // The live pass already heard everything that was said.
             clip.close()
             self.transcribing = Some(Pass::ready(value))

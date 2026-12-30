@@ -7,7 +7,8 @@ import { min, max } from @cmp
 import speech_ops from "./speech_ops.mika"
 import native from "./native.mika"
 import { Input } from "./wave_input.mika"
-import { Call, Tensor } from "./native.mika"
+import { Capture } from "./aec.mika"
+import { Tensor } from "./native.mika"
 
 import com from "./com.mika"
 
@@ -372,20 +373,22 @@ pub func Option<bool> sound_playing() {
 pub class Mic {
     input: Option<Input>
     choice: int
-    handle: int
+    echo: Option<Capture>
     capture: Option<Pcm>
     level: int
     error: Option<string>
 
     /// `choice` 0 is the Windows default; `k` opens waveIn device `k - 1`.
     pub static Mic start(choice: int, capture: Option<Pcm>, cancel_echo: bool, reduce_noise: bool) {
-        mut flags = 0
-        if cancel_echo { flags |= 1 }
-        if reduce_noise { flags |= 2 }
-        if !capture.is_none() { flags |= 4 }
-        handle = cancel_echo ? native.call(12, choice, flags, 0) : 0
-        mut mic = Mic { handle: handle, choice: choice, input: None, capture: capture, level: 0, error: None }
-        if handle == 0 { mic.open_plain() }
+        mut mic = Mic { echo: None, choice: choice, input: None, capture: capture, level: 0, error: None }
+        if cancel_echo {
+            mut name = ""
+            if choice > 0 {
+                names = microphones()
+                if choice < names.len() { name = names[choice] }
+            }
+            mic.echo = Some(Capture::start(name, reduce_noise, capture.is_some()))
+        } else { mic.open_plain() }
         return mic
     }
 
@@ -420,37 +423,36 @@ pub class Mic {
             self.drain(input, false)
             return self.level
         }
-        if self.handle == 0 { return 0 }
-        k = Call::new()
-        defer { k.close() }
-        k.put(0, self.handle)
-        self.level = k.run(14)
-        code = k.get(1)
-        if code == 4 {
-            _closed = native.call(13, self.handle, 0, 0)
-            self.handle = 0
-            self.open_plain()
-            return 0
-        }
-        waiting = k.get(2)
-        if code == 1 { self.error = Some("Nenhum microfone encontrado neste PC.") }
-        if code == 2 { self.error = Some("Não foi possível abrir o microfone. Verifique as Configurações do sistema.") }
-        if code == 3 { self.error = Some("A captura do microfone foi interrompida.") }
-        if waiting > 0 {
-            if let Some(given) = self.capture {
-                mut p = given
-                p.reserve(waiting)
-                got = native.call(15, self.handle, p.address() + p.length * 2, waiting)
-                p.length += got
+        if let Some(worker) = self.echo {
+            self.collect(worker)
+            if worker.failed { self.error = Some("A captura do microfone foi interrompida.") }
+            if worker.finished && worker.fallback {
+                self.echo = None
+                self.open_plain()
             }
         }
         return self.level
     }
 
+    void collect(mut self, given: Capture) {
+        mut worker = given
+        self.level = worker.smooth.round() as int
+        loop {
+            guard let Some(block) = worker.take() else { break }
+            if let Some(buffer) = self.capture {
+                mut pcm = buffer
+                pcm.append(block.0.address(), block.1)
+            }
+            block.0.free()
+        }
+    }
+
     pub void stop(mut self) {
-        if self.handle != 0 {
-            _level = self.poll()
-            if self.handle != 0 { _done = native.call(13, self.handle, 0, 0) }
+        if let Some(given) = self.echo {
+            mut worker = given
+            worker.stop()
+            self.collect(worker)
+            self.echo = None
         }
         if let Some(given) = self.input {
             mut input = given
@@ -458,7 +460,6 @@ pub class Mic {
             input.close()
             self.input = None
         }
-        self.handle = 0
         self.level = 0
     }
 }
@@ -515,6 +516,7 @@ test "PCM saturation, resampling and short final speech frame" {
 }
 
 test "waveIn enumeration keeps the default input first" {
+    _speaker = sound_playing()
     names = microphones()
     assert names.len() >= 1 && names[0] == DEFAULT_MIC
 }
