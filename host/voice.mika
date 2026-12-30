@@ -1297,8 +1297,7 @@ impl VoiceHost {
             })
             b.set("pillText", "")
             b.set("pillTitle", "Ouvindo… fale seu pedido")
-            if !self.converse {
-                crate::chat::begin_call(String::new())
+            if !self.converse && crate::chat::call_history().is_some() {
                 self.converse = true
                 b.set_i32("pillConverse", 1);
             }

@@ -16,6 +16,29 @@ pub func Result<String,String> read_active(link:Option<&str>) {
 pub const HOME: &str = "https://www.google.com/"
 pub const SEARCH: &str = "https://www.google.com/search?q="
 
+/// Explicit requests to use this browser stay in the dock.
+pub func Option<String> requested_destination(text:&str) {
+    let lower=text.to_lowercase()
+    let internal=["navegador interno","navegador do moonfall","internal browser","moonfall browser"].iter().any(|part|lower.contains(part))
+    if !internal {return None}
+    if let Some(url)=text.split_whitespace().find(|word|crate::workspace::public_link(word)) {
+        return Some(url.to_owned())
+    }
+    for prefix in ["pesquise por ","pesquise ","procure por ","procure ","busque por ","busque ","search for ","search ","look up "] {
+        if let Some(rest)=lower.strip_prefix(prefix) {
+            let end=rest.find(" no navegador").or_else(||rest.find(" no seu navegador")).or_else(||rest.find(" in the ")).unwrap_or(rest.len())
+            let query=text.get(prefix.len()..prefix.len()+end).unwrap_or(rest).trim()
+            if !query.is_empty() {return Some(destination(query))}
+        }
+    }
+    if ["abra ","abrir ","open ","use ","usar "].iter().any(|part|lower.starts_with(part)) {
+        return Some(HOME.into())
+    }
+    return None
+}
+
+pub static REQUEST:std::sync::Mutex<Option<String>>=std::sync::Mutex::new(None)
+
 /// Where words typed in the address bar lead: the site they name, or a Google search for them.
 pub func String destination(typed: &str) {
     text = typed.trim()
@@ -531,16 +554,16 @@ mod win {
                 if let Ok(mut slot)=super::READER.lock() {
                     *slot=if hidden || site_menu {None} else {Some((self.window,self.owner,self.commands.clone()))}
                 }
-                if hidden || site_menu {
+                if hidden {
                     if self.rect.2 != -1 || IsWindowVisible(self.window) != 0 {
                         SetWindowPos(self.window,0,0,0,0,0,0x97);
                         self.rect = (0,0,-1,0)
                     }
-                    return Ok(if hidden {0} else {dock})
+                    return Ok(0)
                 }
                 mut point=Point::default()
                 left_now = r.r-px(dock)
-                top = px(TOP)
+                top = px(if site_menu { 329 } else { TOP })
                 pressed=GetAsyncKeyState(1)<0 && GetForegroundWindow()==parent
                 if pressed && GetCursorPos(&mut point)!=0 && ScreenToClient(parent,&mut point)!=0 {
                     pointer=logical-point.x*96/dpi
@@ -690,4 +713,11 @@ mod tests {
         s.read(&serde_json::json!({"end":true}))
         assert!(s.ended)
     }
+}
+
+#[test]
+func void explicit_browser_search_stays_in_dock() {
+    assert_eq!(requested_destination("Pesquise por Lua Azul no seu navegador interno"),Some(destination("Lua Azul")))
+    assert!(requested_destination("Pesquise por Lua Azul").is_none())
+    assert_eq!(requested_destination("Abra https://example.org/ no navegador interno").as_deref(),Some("https://example.org/"))
 }

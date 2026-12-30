@@ -31,6 +31,11 @@ const CONFIRM_SECONDS: u64 = 15
 
 /// Hands a typed or spoken request to the agent (from the pill).
 pub func void submit(text: String) {
+    if let Some(url)=crate::browser::requested_destination(&text) {
+        if let Ok(mut slot)=crate::browser::REQUEST.lock() {*slot=Some(url)}
+        crate::tray::open_settings(15)
+        return
+    }
     if let Ok(mut slot) = REQUEST.lock() {
         *slot = Some(text)
     }

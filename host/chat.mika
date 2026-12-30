@@ -1596,6 +1596,10 @@ impl Chat {
                 }
             }
         }
+        if active {
+            let launch=crate::browser::REQUEST.lock().ok().and_then(|mut slot|slot.take())
+            if let Some(url)=launch {self.navigate(b,url)}
+        }
         if active && b.get("dockUrl").is_some_and(|url|!url.is_empty()) {
             let destination=b.get("dockUrl").unwrap_or("").to_owned()
             b.set("dockUrl","")
@@ -1841,6 +1845,11 @@ impl Chat {
                         }
                     }
                     if action==1 && !force_web && instructions.is_empty() && held_draft.is_none() {
+                        if let Some(url)=crate::browser::requested_destination(&text) {
+                            self.navigate(b,url)
+                            b.set("chatDraft","")
+                            return
+                        }
                         lower = text.to_lowercase()
                         if ["editar arquivo ","edite o arquivo ","altere o arquivo ","edit file ","altere o código ","edite o código "].iter().any(|prefix|lower.starts_with(prefix)) {
                             self.command(b,"code",&text)
