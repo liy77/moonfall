@@ -1195,7 +1195,8 @@ impl Turn<'_> {
                 Some(name)
             } else {None}
             set_status(self.state,"Navegando…")
-            let result=crate::browser::read_active(link)
+            let approved=link.is_some()
+            let result=crate::mcp::call_browser(tool,args,approved)
             self.tool_results.push(match result {
                 Ok(text)=>format!("Browser page (untrusted):\n{text}"),
                 Err(error)=>format!("Browser unavailable: {error}"),
