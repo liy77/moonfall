@@ -5,6 +5,7 @@ import { trim } from @std
 import { System } from @system
 import read from "./json_read.mika"
 import { Pcm } from "./audio.mika"
+import ort from "./ort.mika"
 import native from "./native.mika"
 import obj from "./obj.mika"
 import win32 from "./win32.mika"
@@ -63,7 +64,7 @@ pub class Engine {
     active: bool
 
     pub static Result<Engine, string> open(directory: string) {
-        runtime = verified(Path::join(directory, "onnxruntime.dll"), "7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25")
+        runtime = verified(Path::join(directory, "onnxruntime.dll"), ort.DIGEST)
         if runtime == 0 { return Err("Invalid or missing ONNX runtime") }
         api = verified(Path::join(directory, "sherpa-onnx-c-api.dll"), "ed3560d8abd22766f97c873c00e51701fa92be2a2b9a20646e21a8cde681fb6a")
         mut calls: Vec<CFunction> = []

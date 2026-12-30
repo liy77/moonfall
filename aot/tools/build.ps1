@@ -46,7 +46,15 @@ if (-not $SkipRenderer) {
     }
 }
 
+# Parakeet needs IR 10. The Windows inbox runtime can be limited to IR 9.
+$runtime = $env:MOONFALL_ONNX_RUNTIME
+if (!$runtime) { $runtime = Join-Path $env:LOCALAPPDATA "MoonFall/models/nemotron-3.5-streaming-160ms/onnxruntime.dll" }
+$pin = [regex]::Match((Get-Content -Raw -LiteralPath "$aot/src/ort.mika"), 'DIGEST: string = "([a-f0-9]{64})"').Groups[1].Value
+if (!$pin -or !(Test-Path -LiteralPath $runtime -PathType Leaf) -or (Get-FileHash -LiteralPath $runtime -Algorithm SHA256).Hash -ne $pin) {
+    throw "Set MOONFALL_ONNX_RUNTIME to the pinned x64 onnxruntime.dll (SHA-256 $pin)"
+}
 New-Item -ItemType Directory -Force $out | Out-Null
+Copy-Item -LiteralPath $runtime -Destination (Join-Path $out "onnxruntime.dll") -Force
 $exe = Join-Path $out "MoonFall.exe"
 $mode = if ($Console) { "build" } else { "build-gui" }
 & $compiler $mode (Join-Path $aot "src\main.mika") $exe

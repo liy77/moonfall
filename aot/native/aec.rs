@@ -14,7 +14,6 @@ use ::std::sync::atomic:: { AtomicBool, Ordering }  ;
 use windows::core:: {implement, Interface, GUID, PWSTR};
 use windows::Win32::Devices::FunctionDiscovery:: {PKEY_Device_FriendlyName};
 use windows::Win32::Foundation:: {PROPERTYKEY, VARIANT_BOOL};
-use windows::Win32::Media::Audio::Endpoints:: {IAudioMeterInformation};
 use windows::Win32::Media::Audio:: {
     eCapture, eCommunications, eConsole, eRender, EDataFlow, ERole, IAudioClient, IAudioRenderClient, IAudioSessionControl2,
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, IAudioSessionManager2, IMMDevice,
@@ -209,16 +208,6 @@ impl Drop for Silence {
     }
 }
 
-/// Whether anything is coming out of the default speakers now; None when Windows cannot say.
-pub fn sound_playing() -> Option<bool> {
-    unsafe {
-        let e = enumerator().ok()?;
-        let device = e.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
-        let meter = device.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None).ok()?;
-        Some(meter.GetPeakValue().ok()? > 0.002)
-    }
-}
-
 /// Captures until `running` is false, handing 16 kHz mono samples to `on_audio`. `microphone`
 /// is the waveIn name of the chosen device (None for the default). Err only when the DSP could
 /// not start, before any audio: the caller falls back to the plain microphone.
@@ -305,4 +294,4 @@ pub fn run(microphone: Option<&str>, reduce_noise: bool, running: &AtomicBool, o
 }
 
 }
-pub use win::{run, sound_playing};
+pub use win::run;

@@ -1,0 +1,131 @@
+// WaveIn uses 48-byte WAVEHDR on Windows x64. Never release queued memory
+// before reset has returned the headers to this process.
+import { CMemory } from @c
+import { min } from @cmp
+
+#[link(name = "winmm")]
+extern "system" {
+    func u32 waveInOpen(out: *mut isize, device: u32, format: *const void, callback: usize, instance: usize, flags: u32);
+    func u32 waveInPrepareHeader(handle: isize, header: *mut void, size: u32);
+    func u32 waveInUnprepareHeader(handle: isize, header: *mut void, size: u32);
+    func u32 waveInAddBuffer(handle: isize, header: *mut void, size: u32);
+    func u32 waveInStart(handle: isize);
+    func u32 waveInReset(handle: isize);
+    func u32 waveInClose(handle: isize);
+}
+
+const BYTES: int = 640
+const SLOTS: int = 16
+const HEADER: int = 48
+
+func CMemory format() {
+    f = CMemory::alloc(18)
+    f.set_u16(0, 1)
+    f.set_u16(2, 1)
+    f.set_u32(4, 16000)
+    f.set_u32(8, 32000)
+    f.set_u16(12, 2)
+    f.set_u16(14, 16)
+    return f
+}
+
+func float meter(previous: float, data: CMemory, count: int) {
+    if count <= 0 { return previous }
+    mut sum = 0
+    for i in 0..count {
+        v = data.get_i16(i * 2)
+        sum += v * v
+    }
+    power = (sum as f64) / (count as f64) / 1073741824.0
+    db = power > 0.000000000001 ? 10.0 * power.log10() : -90.0
+    level = db <= -55.0 ? 0.0 : (db >= -6.0 ? 100.0 : (db + 55.0) * 100.0 / 49.0)
+    // Three 20 ms blocks have the same envelope as the old 60 ms meter.
+    decay = level > previous ? 0.704729873 : 0.896280949
+    return previous * decay + level * (1.0 - decay)
+}
+
+pub class Input {
+    handle: int
+    slots: Vec<CMemory>
+    next: int
+    smooth: float
+
+    pub static Result<Input, string> open(choice: int) {
+        f = format()
+        defer { f.free() }
+        cell = CMemory::alloc(8)
+        defer { cell.free() }
+        device = choice <= 0 ? 0xffffffff : choice - 1
+        code = waveInOpen(cell.address(), device, f.address(), 0, 0, 0)
+        if code == 2 { return Err("Nenhum microfone encontrado neste PC.") }
+        if code != 0 { return Err("Não foi possível abrir o microfone. Verifique as Configurações do sistema.") }
+        handle = cell.get_ptr(0)
+        mut input = Input { handle: handle, slots: [], next: 0, smooth: 0.0 }
+        repeat SLOTS {
+            slot = CMemory::alloc(HEADER + BYTES)
+            slot.set_ptr(0, slot.address() + HEADER)
+            slot.set_u32(8, BYTES)
+            if waveInPrepareHeader(handle, slot.address(), HEADER) != 0 {
+                slot.free()
+                input.close()
+                return Err("Não foi possível iniciar o microfone.")
+            }
+            input.slots.push(slot)
+            if waveInAddBuffer(handle, slot.address(), HEADER) != 0 {
+                input.close()
+                return Err("Não foi possível iniciar o microfone.")
+            }
+        }
+        if waveInStart(handle) != 0 {
+            input.close()
+            return Err("Não foi possível iniciar o microfone.")
+        }
+        return Ok(input)
+    }
+
+    pub int available() {
+        if self.handle == 0 { return -1 }
+        h = self.slots[self.next]
+        if (h.get_u32(24) & 1) == 0 { return -1 }
+        return min(h.get_u32(12), BYTES) / 2
+    }
+
+    pub int address() { return self.slots[self.next].address() + HEADER }
+
+    pub void flush() {
+        if self.handle != 0 { _reset = waveInReset(self.handle) }
+    }
+
+    pub bool consume(mut self, count: int, stopping: bool) {
+        h = self.slots[self.next]
+        self.smooth = meter(self.smooth, CMemory::trusted(self.address()), count)
+        h.set_u32(12, 0)
+        h.set_u32(24, h.get_u32(24) & -2)
+        if !stopping && waveInAddBuffer(self.handle, h.address(), HEADER) != 0 { return false }
+        self.next = (self.next + 1) % SLOTS
+        return true
+    }
+
+    pub void close(mut self) {
+        if self.handle == 0 { return }
+        _reset = waveInReset(self.handle)
+        for h in self.slots {
+            if waveInUnprepareHeader(self.handle, h.address(), HEADER) == 0 { h.free() }
+        }
+        _closed = waveInClose(self.handle)
+        self.handle = 0
+    }
+}
+
+test "wave input format and envelope without opening a device" {
+    f = format()
+    defer { f.free() }
+    assert f.get_u32(4) == 16000 && f.get_u16(14) == 16
+    data = CMemory::alloc(BYTES)
+    defer { data.free() }
+    assert meter(0.0, data, 320) == 0.0
+    for i in 0..320 { data.set_i16(i * 2, -32768) }
+    mut level = 0.0
+    repeat 3 { level = meter(level, data, 320) }
+    assert level > 64.9 && level < 65.1
+}

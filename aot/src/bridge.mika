@@ -16,7 +16,7 @@ import links from "./links.mika"
 import llm from "./llm.mika"
 import { Ask, Sink } from "./llm.mika"
 import models from "./models.mika"
-import native from "./native.mika"
+import audio from "./audio.mika"
 import obj from "./obj.mika"
 import roster from "./roster.mika"
 import speech from "./speech.mika"
@@ -286,9 +286,7 @@ func void speech_bench(cloud: bool) {
         start = mono_ms()
         guard let Some(given) = spoken(phrase, cloud) else { return }
         mut source = given
-        n = source.length / 3 * 2
-        mut samples = Pcm::silence(n + 6400)
-        _done = native.call(30, source.address(), samples.address() + 6400, source.length)
+        mut samples = audio.from_24k(source, 3200)
         source.close()
         tts = mono_ms() - start
         mut heard = ""

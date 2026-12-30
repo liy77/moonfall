@@ -1,0 +1,146 @@
+// Small in-memory ONNX graphs, built once. Keep bulk arithmetic on the same
+// vectorized CPU execution provider as speech inference. No model files written.
+import { Session, Tensor } from "./native.mika"
+import { CMemory } from @c
+
+// Protobuf fields used by ModelProto, GraphProto, NodeProto and ValueInfoProto.
+class Message {
+    bytes: Vec<int>
+    Message() { self.bytes = [] }
+
+    void number(mut self, value: int) {
+        mut n = value
+        while n >= 128 { self.bytes.push(128 + n % 128); n = n / 128 }
+        self.bytes.push(n)
+    }
+    void integer(mut self, tag: int, value: int) {
+        self.number(tag * 8)
+        self.number(value)
+    }
+    void text(mut self, tag: int, value: string) {
+        self.number(tag * 8 + 2)
+        self.number(value.byte_len())
+        for i in 0..value.byte_len() { self.bytes.push(value.byte_at(i)) }
+    }
+    void field(mut self, tag: int, child: Message) {
+        self.number(tag * 8 + 2)
+        self.number(child.bytes.len())
+        for v in child.bytes { self.bytes.push(v) }
+    }
+}
+
+func Message port(name: string, kind: int, fixed: bool) {
+    mut dim = Message::new()
+    if fixed { dim.integer(1, 1) } else { dim.text(2, "N") }
+    mut shape = Message::new()
+    shape.field(1, dim)
+    mut tensor = Message::new()
+    tensor.integer(1, kind)
+    tensor.field(2, shape)
+    mut ty = Message::new()
+    ty.field(1, tensor)
+    mut info = Message::new()
+    info.text(1, name)
+    info.field(2, ty)
+    return info
+}
+
+func Message op(kind: string, names: Vec<string>, output: string, cast: int) {
+    mut node = Message::new()
+    for name in names { node.text(1, name) }
+    node.text(2, output)
+    node.text(4, kind)
+    if cast > 0 {
+        mut attr = Message::new()
+        attr.text(1, "to")
+        attr.integer(3, cast)
+        attr.integer(20, 2)
+        node.field(5, attr)
+    }
+    return node
+}
+
+func Message constant(name: string, value: float) {
+    mut t = Message::new()
+    t.integer(2, 1)
+    t.text(8, name)
+    cell = CMemory::alloc(4)
+    defer { cell.free() }
+    cell.set_f32(0, value)
+    t.number(74)
+    t.number(4)
+    for i in 0..4 { t.bytes.push(cell.get_u8(i)) }
+    return t
+}
+
+func Vec<int> graph(kind: int) {
+    mut g = Message::new()
+    g.text(2, "moonfall")
+    g.field(11, port("x", kind == 0 ? 5 : 1, false))
+    if kind == 0 {
+        g.field(5, constant("scale", 32768.0))
+        g.field(1, op("Cast", ["x"], "float", 1))
+        g.field(1, op("Div", ["float", "scale"], "y", 0))
+    } else if kind == 1 {
+        g.field(5, constant("low", -1.0))
+        g.field(5, constant("high", 1.0))
+        g.field(5, constant("scale", 32767.0))
+        g.field(1, op("Clip", ["x", "low", "high"], "clipped", 0))
+        g.field(1, op("Mul", ["clipped", "scale"], "scaled", 0))
+        g.field(1, op("Cast", ["scaled"], "y", 5))
+    } else {
+        g.field(1, op("LogSoftmax", ["x"], "y", 0))
+        g.field(1, op("ArgMax", ["x"], "best", 0))
+        g.field(12, port("best", 7, true))
+    }
+    g.field(12, port("y", kind == 1 ? 5 : 1, false))
+    mut opset = Message::new()
+    opset.integer(2, 13)
+    mut model = Message::new()
+    model.integer(1, 8)
+    model.field(7, g)
+    model.field(8, opset)
+    return model.bytes
+}
+
+mut SESSIONS: Option<Vec<Option<Session>>> = None
+
+pub func Result<int, string> apply(kind: int, source: CMemory, count: int, target: CMemory, offset: int) {
+    if count <= 0 || kind < 0 || kind > 2 { return Err("Invalid speech operation") }
+    mut cache: Vec<Option<Session>> = SESSIONS ?? [None, None, None]
+    if cache[kind].is_none() {
+        session = Session::load("", 1, graph(kind))?
+        cache[kind] = Some(session)
+        SESSIONS = Some(cache)
+    }
+    active = cache[kind].unwrap()
+    input = Tensor { kind: kind == 0 ? 5 : 1, memory: source, shape: [count], count: count }
+    result = active.run(["x"], [input])?
+    defer { result.close() }
+    y = result.need("y")?
+    defer { y.close() }
+    if y.count != count || y.kind != (kind == 1 ? 5 : 1) { return Err("Invalid output shape") }
+    mut best = 0
+    if kind == 2 {
+        index = result.need("best")?
+        best = index.int_at(0)
+        index.close()
+    }
+    native.copy(y.address(), target.address() + offset, y.size())
+    return Ok(best)
+}
+
+import native from "./native.mika"
+
+test "vector speech operations preserve scale and vocabulary boundaries" {
+    data = CMemory::alloc(24)
+    defer { data.free() }
+    data.set_i16(0, -32768)
+    data.set_i16(2, 16384)
+    assert apply(0, data, 2, data, 0).unwrap() == 0
+    assert data.get_f32(0) == -1.0 && data.get_f32(4) == 0.5
+    assert apply(1, data, 2, data, 8).unwrap() == 0
+    assert data.get_i16(8) == -32767 && data.get_i16(10) == 16383
+    assert apply(2, data, 2, data, 0).unwrap() == 1
+    assert data.get_f32(4) < 0.0 && data.get_f32(4) > -0.21
+}

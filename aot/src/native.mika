@@ -1,10 +1,19 @@
-// moonfall_native.dll: ONNX inference and the sample-level work on audio.
+// Model sessions use ONNX Runtime directly. The native helper handles mic input and rhythm.
 import { Buffer } from @buffer
 import { CFunction, CLibrary, CMemory } from @c
 import { Fs } from @fs
 import { Path } from @path
 import { env } from @std
 import { System } from @system
+
+import ort from "./ort.mika"
+import win32 from "./win32.mika"
+import model_io from "./model_io.mika"
+
+#[link(name = "msvcrt")]
+extern "C" {
+    func isize memmove(target: *mut void, source: *const void, count: usize);
+}
 
 mut ENTRY: Option<CFunction> = None
 
@@ -56,7 +65,7 @@ pub func int call(op: int, a: int, b: int, c: int) {
 }
 
 pub func void copy(source: int, target: int, size: int) {
-    if size > 0 { _done = call(26, source, target, size) }
+    if size > 0 { _done = memmove(target, source, size) }
 }
 
 /// `value` as UTF-8 in C memory, followed by a zero.
@@ -80,38 +89,12 @@ pub func string text_at(address: int, size: int) {
     return out
 }
 
-pub func string error() {
-    block = CMemory::alloc(1024)
-    size = call(0, block.address(), 1024, 0)
-    out = text_at(block.address(), size)
-    block.free()
-    return out.is_empty() ? "MoonFall nativo indisponível." : out
-}
-
-/// Reads up to `size` bytes of a file from `offset` into `address`. Returns how many, or -1.
 pub func int read_file(path: string, address: int, size: int, offset: int) {
-    if !ready() { return -1 }
-    name = utf8(path)
-    defer { name.free() }
-    k = Call::new()
-    defer { k.close() }
-    k.put(0, name.address())
-    k.put(1, path.byte_len())
-    k.put(2, address)
-    k.put(3, size)
-    k.put(4, offset)
-    return k.run(27)
+    return model_io.read_file(path, address, size, offset)
 }
 
-/// The SHA-256 of a file in lowercase hex, or empty.
 pub func string file_hash(path: string) {
-    if !ready() { return "" }
-    name = utf8(path)
-    defer { name.free() }
-    out = CMemory::alloc(64)
-    defer { out.free() }
-    size = call(28, name.address(), path.byte_len(), out.address())
-    return text_at(out.address(), size)
+    return model_io.file_hash(path)
 }
 
 pub const F32: int = 1
@@ -119,7 +102,7 @@ pub const I32: int = 6
 pub const I64: int = 7
 
 pub func int width(kind: int) {
-    return kind == I64 ? 8 : 4
+    return kind == I64 ? 8 : (kind == 5 ? 2 : 4)
 }
 
 /// A tensor in C memory of its own.
@@ -182,100 +165,236 @@ pub class Tensor {
     }
 }
 
-const DESCRIPTOR: int = 88
+// Session owns its environment and allocator metadata. Each invocation keeps
+// borrowed inputs alive until Run returns, then hands its outputs to the caller.
+func Result<bool, string> checked(status: int) {
+    if status == 0 { return Ok(true) }
+    defer { ort.release(93, status) }
+    f = ort.bind(2, "ptr(ptr)")
+    defer { f.close() }
+    p = f.call1(status)
+    return Err(text_at(p, ort.length(p)))
+}
+
+func Result<int, string> query(index: int, obj: int) {
+    cell = CMemory::alloc(8)
+    defer { cell.free() }
+    f = ort.bind(index, "ptr(ptr,ptr)")
+    defer { f.close() }
+    _ok = checked(f.call2(obj, cell.address()))?
+    return Ok(cell.get_i64(0))
+}
+
+func Result<int, string> create(index: int) {
+    cell = CMemory::alloc(8)
+    defer { cell.free() }
+    f = ort.bind(index, "ptr(ptr)")
+    defer { f.close() }
+    _ok = checked(f.call1(cell.address()))?
+    return Ok(cell.get_ptr(0))
+}
+
+func Result<int, string> input_kind(session: int, i: int) {
+    cell = CMemory::alloc(8)
+    defer { cell.free() }
+    f = ort.bind(33, "ptr(ptr,i64,ptr)")
+    defer { f.close() }
+    _ok = checked(f.call3(session, i, cell.address()))?
+    info = cell.get_ptr(0)
+    defer { ort.release(98, info) }
+    tensor = query(55, info)?
+    if tensor == 0 { return Err("Non-tensor input") }
+    return query(60, tensor)
+}
+
+func Result<Vec<string>, string> port_names(session: int, output: bool) {
+    count = query(output ? 31 : 30, session)?
+    allocator = create(78)?
+    f = ort.bind(output ? 37 : 36, "ptr(ptr,i64,ptr,ptr)")
+    defer { f.close() }
+    free = ort.bind(76, "ptr(ptr,ptr)")
+    defer { free.close() }
+    cell = CMemory::alloc(8)
+    defer { cell.free() }
+    mut names: Vec<string> = []
+    for i in 0..count {
+        f.push(session, i, allocator)
+        _ok = checked(f.call1(cell.address()))?
+        p = cell.get_ptr(0)
+        names.push(text_at(p, ort.length(p)))
+        _freed = checked(free.call2(allocator, p))?
+    }
+    return Ok(names)
+}
+
+func void release_values(values: CMemory, count: int) {
+    for i in 0..count { ort.release(96, values.get_ptr(i * 8)) }
+    values.free()
+}
+
+func Result<Tensor, string> tensor_copy(value: int) {
+    info = query(65, value)?
+    defer { ort.release(99, info) }
+    kind = query(60, info)?
+    if kind != F32 && kind != I32 && kind != I64 && kind != 5 { return Err("Unsupported output type") }
+    rank = query(61, info)?
+    if rank < 0 || rank > 32 { return Err("Invalid tensor rank") }
+    dims = CMemory::alloc(8 * (rank + 1))
+    defer { dims.free() }
+    f = ort.bind(62, "ptr(ptr,ptr,i64)")
+    defer { f.close() }
+    _ok = checked(f.call3(info, dims.address(), rank))?
+    mut shape: Vec<int> = []
+    for i in 0..rank { shape.push(dims.get_i64(i * 8)) }
+    size = query(64, info)?
+    if size < 0 || size > 2147483647 / width(kind) { return Err("Invalid tensor size") }
+    p = query(51, value)?
+    if size > 0 && p == 0 { return Err("Empty tensor storage") }
+    result = Tensor::new(kind, shape)
+    copy(p, result.address(), result.size())
+    return Ok(result)
+}
 
 pub class Outputs {
-    handle: int
+    values: CMemory
+    names: Vec<string>
 
-    /// A copy of the output named `name`, or of the first one when `name` is empty.
     pub Option<Tensor> take(name: string) {
-        d = CMemory::alloc(DESCRIPTOR)
-        defer { d.free() }
-        key = utf8(name)
-        defer { key.free() }
-        k = Call::new()
-        defer { k.close() }
-        k.put(0, self.handle)
-        k.put(1, key.address())
-        k.put(2, name.byte_len())
-        k.put(3, d.address())
-        if k.run(4) == 0 { return None }
-        mut shape: Vec<int> = []
-        for i in 0..d.get_i64(32) { shape.push(d.get_i64(40 + i * 8)) }
-        t = Tensor::new(d.get_i64(16), shape)
-        copy(d.get_i64(24), t.address(), d.get_i64(0))
-        return Some(t)
+        if let Ok(t) = self.need(name) { return Some(t) }
+        return None
     }
 
     pub Result<Tensor, string> need(name: string) {
-        guard let Some(t) = self.take(name) else { return Err("missing output ${name}") }
-        return Ok(t)
+        for i in 0..self.names.len() {
+            if name.is_empty() || self.names[i] == name { return tensor_copy(self.values.get_ptr(i * 8)) }
+        }
+        return Err("Missing output " + name)
     }
 
-    pub void close() {
-        _done = call(5, self.handle, 0, 0)
+    pub void close() { release_values(self.values, self.names.len()) }
+}
+
+func Result<int, string> open_session(environment: int, path: string, threads: int, graph: Vec<int>) {
+    options = create(10)?
+    defer { ort.release(100, options) }
+    optimize = ort.bind(23, "ptr(ptr,i32)")
+    defer { optimize.close() }
+    _set = checked(optimize.call2(options, 99))?
+    parallel = ort.bind(24, "ptr(ptr,i32)")
+    defer { parallel.close() }
+    _threads = checked(parallel.call2(options, threads > 0 ? threads : 1))?
+    file = win32.wide(path)
+    defer { file.free() }
+    cell = CMemory::alloc(8)
+    defer { cell.free() }
+    if !graph.is_empty() {
+        bytes = CMemory::alloc(graph.len())
+        defer { bytes.free() }
+        for i in 0..graph.len() { bytes.set_u8(i, graph[i]) }
+        from_array = ort.bind(8, "ptr(ptr,ptr,i64,ptr,ptr)")
+        defer { from_array.close() }
+        from_array.push(environment, bytes.address(), graph.len())
+        _loaded = checked(from_array.call2(options, cell.address()))?
+        return Ok(cell.get_ptr(0))
     }
+    f = ort.bind(7, "ptr(ptr,ptr,ptr,ptr)")
+    defer { f.close() }
+    f.push(environment, file.address(), options)
+    _opened = checked(f.call1(cell.address()))?
+    return Ok(cell.get_ptr(0))
 }
 
 pub class Session {
     handle: int
+    environment: int
+    memory_info: int
+    outputs: Vec<string>
 
     pub static Result<Session, string> open(path: string, threads: int) {
-        if !ready() { return Err("MoonFall nativo indisponível.") }
-        name = utf8(path)
+        return Session::load(path, threads, [])
+    }
+
+    pub static Result<Session, string> load(path: string, threads: int, graph: Vec<int>) {
+        if !ort.available() { return Err("ONNX Runtime unavailable") }
+        cell = CMemory::alloc(8)
+        defer { cell.free() }
+        name = utf8("moonfall")
         defer { name.free() }
-        handle = call(1, name.address(), path.byte_len(), threads)
-        if handle == 0 { return Err(error()) }
-        return Ok(Session { handle: handle })
+        env_fn = ort.bind(3, "ptr(i32,ptr,ptr)")
+        defer { env_fn.close() }
+        _env = checked(env_fn.call3(3, name.address(), cell.address()))?
+        environment = cell.get_ptr(0)
+        mut keep = false
+        defer { if !keep { ort.release(92, environment) } }
+        handle = open_session(environment, path, threads, graph)?
+        defer { if !keep { ort.release(95, handle) } }
+        outputs = port_names(handle, true)?
+        cpu = ort.bind(69, "ptr(i32,i32,ptr)")
+        defer { cpu.close() }
+        _cpu = checked(cpu.call3(1, 0, cell.address()))?
+        keep = true
+        return Ok(Session { handle: handle, environment: environment, memory_info: cell.get_ptr(0), outputs: outputs })
     }
 
-    pub Result<Outputs, string> run(names: Vec<string>, inputs: Vec<Tensor>) {
-        n = names.len()
-        block = CMemory::alloc(DESCRIPTOR * n)
-        defer { block.free() }
-        mut keys: Vec<CMemory> = []
-        for i in 0..n {
-            at = i * DESCRIPTOR
-            key = utf8(names[i])
-            keys.push(key)
-            t = inputs[i]
-            block.set_i64(at, key.address())
-            block.set_i64(at + 8, names[i].byte_len())
-            block.set_i64(at + 16, t.kind)
-            block.set_i64(at + 24, t.address())
-            block.set_i64(at + 32, t.shape.len())
-            for j in 0..t.shape.len() { block.set_i64(at + 40 + j * 8, t.shape[j]) }
-        }
-        handle = call(3, self.handle, block.address(), n)
-        for key in keys { key.free() }
-        if handle == 0 { return Err(error()) }
-        return Ok(Outputs { handle: handle })
-    }
-
-    /// The names and kinds of the model's inputs.
     pub Vec<(string, int)> inputs() {
         mut out: Vec<(string, int)> = []
-        block = CMemory::alloc(256)
-        defer { block.free() }
-        k = Call::new()
-        defer { k.close() }
-        mut i = 0
-        loop {
-            k.put(0, self.handle)
-            k.put(1, i)
-            k.put(2, block.address())
-            k.put(3, 256)
-            size = k.run(6)
-            if size < 0 { break }
-            out.push((text_at(block.address(), size), k.get(4)))
-            i += 1
+        if let Ok(names) = port_names(self.handle, false) {
+            for i in 0..names.len() {
+                if let Ok(kind) = input_kind(self.handle, i) { out.push((names[i], kind)) }
+            }
         }
         return out
     }
 
     pub void close() {
-        _done = call(2, self.handle, 0, 0)
+        ort.release(94, self.memory_info)
+        ort.release(95, self.handle)
+        ort.release(92, self.environment)
     }
+
+    pub Result<Outputs, string> run(names: Vec<string>, inputs: Vec<Tensor>) {
+        n = names.len()
+        m = self.outputs.len()
+        if inputs.len() != n || m == 0 { return Err("Invalid ONNX inputs") }
+        keys = CMemory::alloc((n + m) * 8)
+        defer { keys.free() }
+        mut labels: Vec<CMemory> = []
+        defer { for label in labels { label.free() } }
+        for i in 0..n + m {
+            key = utf8(i < n ? names[i] : self.outputs[i - n])
+            labels.push(key)
+            keys.set_ptr(8 * i, key.address())
+        }
+        values = CMemory::alloc((n + 1) * 8)
+        defer { release_values(values, n) }
+        tensor = ort.bind(49, "ptr(ptr,ptr,i64,ptr,i64,i32,ptr)")
+        defer { tensor.close() }
+        for i in 0..n {
+            t = inputs[i]
+            rank = t.shape.len()
+            dims = CMemory::alloc((rank + 1) * 8)
+            for j in 0..rank { dims.set_i64(j * 8, t.shape[j]) }
+            tensor.push(self.memory_info, t.address(), t.size())
+            tensor.push(dims.address(), rank, t.kind)
+            status = tensor.call1(values.address() + 8 * i)
+            dims.free()
+            _ok = checked(status)?
+        }
+        output = CMemory::alloc(m * 8)
+        f = ort.bind(9, "ptr(ptr,ptr,ptr,ptr,i64,ptr,i64,ptr)")
+        defer { f.close() }
+        f.push(self.handle, 0, keys.address())
+        f.push(values.address(), n, keys.address() + n * 8)
+        if let Err(reason) = checked(f.call2(m, output.address())) {
+            release_values(output, m)
+            return Err(reason)
+        }
+        return Ok(Outputs { names: self.outputs, values: output })
+    }
+}
+
+test "invalid model paths report an ONNX error" {
+    assert Session::open("missing-moonfall-model.onnx", 1).is_err()
 }
 
 test "text crosses into native memory" {

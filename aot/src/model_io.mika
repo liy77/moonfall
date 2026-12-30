@@ -1,0 +1,82 @@
+// Read large model files in bounded chunks. The caller owns the destination.
+import { CMemory } from @c
+import { min } from @cmp
+import win32 from "./win32.mika"
+
+#[link(name = "kernel32")]
+extern "system" {
+    func isize CreateFileW(name: *const u16, access: u32, share: u32, security: *mut void, disposition: u32, flags: u32, template: isize);
+    func i32 SetFilePointerEx(file: isize, offset: i64, position: *mut i64, origin: u32);
+    func i32 ReadFile(file: isize, data: *mut void, size: u32, read: *mut u32, overlapped: *mut void);
+    func i32 CloseHandle(handle: isize);
+}
+
+#[link(name = "bcrypt")]
+extern "system" {
+    func i32 BCryptCreateHash(alg: isize, hash: *mut isize, object: *mut u8, size: u32, secret: *const u8, secret_size: u32, flags: u32);
+    func i32 BCryptHashData(hash: isize, data: *const u8, size: u32, flags: u32);
+    func i32 BCryptFinishHash(hash: isize, out: *mut u8, size: u32, flags: u32);
+    func i32 BCryptDestroyHash(hash: isize);
+}
+
+const BLOCK: int = 1048576
+
+func int open_model(path: string) {
+    name = win32.wide(path)
+    defer { name.free() }
+    return CreateFileW(name.address(), 0x80000000, 1, 0, 3, 0x08000000, 0)
+}
+
+pub func int read_file(path: string, address: int, size: int, offset: int) {
+    if size < 0 || offset < 0 || (size > 0 && address == 0) { return -1 }
+    file = open_model(path)
+    if file == -1 { return -1 }
+    defer { CloseHandle(file) }
+    if offset > 0 && SetFilePointerEx(file, offset, 0, 0) == 0 { return -1 }
+    cell = CMemory::alloc(4)
+    defer { cell.free() }
+    mut done = 0
+    while done < size {
+        if ReadFile(file, address + done, min(BLOCK, size - done), cell.address(), 0) == 0 { return -1 }
+        count = cell.get_u32(0)
+        if count == 0 { break }
+        done += count
+    }
+    return done
+}
+
+// Windows CNG SHA-256 pseudo-handle. Never expose a digest for a partial read.
+pub func string file_hash(path: string) {
+    file = open_model(path)
+    if file == -1 { return "" }
+    defer { CloseHandle(file) }
+    cell = CMemory::alloc(8)
+    defer { cell.free() }
+    if BCryptCreateHash(0x41, cell.address(), 0, 0, 0, 0, 0) != 0 { return "" }
+    hash = cell.get_i64(0)
+    defer { BCryptDestroyHash(hash) }
+    data = CMemory::alloc(BLOCK)
+    defer { data.free() }
+    loop {
+        if ReadFile(file, data.address(), BLOCK, cell.address(), 0) == 0 { return "" }
+        n = cell.get_u32(0)
+        if n == 0 { break }
+        if BCryptHashData(hash, data.address(), n, 0) != 0 { return "" }
+    }
+    if BCryptFinishHash(hash, data.address(), 32, 0) != 0 { return "" }
+    digits = "0123456789abcdef"
+    mut out = ""
+    for i in 0..32 {
+        v = data.get_u8(i)
+        hi = v / 16
+        lo = v % 16
+        out += digits.slice(hi, hi + 1) + digits.slice(lo, lo + 1)
+    }
+    return out
+}
+
+test "missing models do not yield a digest or bytes" {
+    assert file_hash("") == ""
+    assert read_file("", 0, 0, 0) == -1
+    assert read_file("", 0, 4, 0) == -1
+}

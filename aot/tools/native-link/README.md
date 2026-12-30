@@ -19,3 +19,5 @@ To package a release using the same linker with the existing packaging script, r
 ```
 
 Each linked package goes into a fresh directory under dist/aot-native. Pass -Debug for a debug runtime, and -SkipRenderer only when both release DLLs already exist under dist/rust/target/release. The default packaging path remains available while the full application is being ported. The renderer is a separate native DLL. Building a GUI executable does not establish feature parity with the desktop host.
+
+For speech, packaging also copies the x64 ONNX Runtime pinned in aot/src/ort.mika. Set MOONFALL_ONNX_RUNTIME to the matching DLL or install the Nemotron streaming model locally. The app checks the digest before loading the library. The inbox Windows version may be too old for the Parakeet model.

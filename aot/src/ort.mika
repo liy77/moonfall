@@ -1,0 +1,82 @@
+// Windows x64 ONNX Runtime C ABI. Ordinals index the versioned OrtApi table,
+// not DLL exports. Prefer the pinned model runtime to older OS builds.
+import { CFunction, CMemory } from @c
+import { Path } from @path
+import { System } from @system
+import { env } from @std
+import model_io from "./model_io.mika"
+import win32 from "./win32.mika"
+
+#[link(name = "kernel32")]
+extern "system" {
+    func isize LoadLibraryExW(name: *const u16, file: isize, flags: u32);
+    func isize GetProcAddress(lib: isize, name: *const u8);
+    func i32 FreeLibrary(lib: isize);
+    func i32 lstrlenA(text: *const u8);
+}
+
+pub const DIGEST: string = "7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25"
+
+mut TABLE: int = 0
+
+pub func bool available() {
+    if TABLE != 0 { return true }
+    mut module = 0
+    for path in [Path::join(Path::parent(System::executable_path()), "onnxruntime.dll"), Path::join(env("LOCALAPPDATA"), "MoonFall/models/nemotron-3.5-streaming-160ms/onnxruntime.dll")] {
+        if model_io.file_hash(path) == DIGEST {
+            local = win32.wide(path)
+            module = LoadLibraryExW(local.address(), 0, 2304)
+            local.free()
+            if module != 0 { break }
+        }
+    }
+    if module == 0 {
+        name = win32.wide("onnxruntime.dll")
+        module = LoadLibraryExW(name.address(), 0, 2048)
+        name.free()
+    }
+    if module == 0 { return false }
+    symbol = CMemory::alloc(16)
+    defer { symbol.free() }
+    win32.put_utf8(symbol, 0, "OrtGetApiBase")
+    entry = GetProcAddress(module, symbol.address())
+    if entry == 0 { FreeLibrary(module); return false }
+    base = CFunction::at(entry, "ptr()")
+    defer { base.close() }
+    api = base.call0()
+    if api == 0 { FreeLibrary(module); return false }
+    get = CFunction::at(CMemory::trusted(api).get_ptr(0), "ptr(i32)")
+    defer { get.close() }
+    table = get.call1(16)
+    if table == 0 { FreeLibrary(module); return false }
+    TABLE = table
+    return true
+}
+
+pub func CFunction bind(index: int, signature: string) {
+    return CFunction::at(CMemory::trusted(TABLE).get_ptr(index * 8), signature)
+}
+
+pub func void release(index: int, value: int) {
+    if value != 0 {
+        f = bind(index, "void(ptr)")
+        _done = f.call1(value)
+        f.close()
+    }
+}
+
+pub func int length(address: int) {
+    return address == 0 ? 0 : lstrlenA(address)
+}
+
+test "ONNX Runtime exports a usable options handle" {
+    assert available()
+    f = bind(10, "ptr(ptr)")
+    defer { f.close() }
+    cell = CMemory::alloc(8)
+    defer { cell.free() }
+    assert f.call1(cell.address()) == 0
+    options = cell.get_ptr(0)
+    assert options != 0
+    release(100, options)
+}

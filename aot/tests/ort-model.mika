@@ -1,0 +1,25 @@
+// Local model integration. No microphone, playback or remote services.
+import { Session, Tensor, I64, F32 } from "../src/native.mika"
+import { Path } from @path
+import { env } from @std
+
+test "the Parakeet frontend accepts borrowed tensors across consecutive runs" {
+    path = Path::join(env("LOCALAPPDATA"), "MoonFall/models/parakeet-tdt-0.6b-v3-onnx/nemo128.onnx")
+    session = Session::open(path, 2).unwrap()
+    defer { session.close() }
+    names = session.inputs()
+    assert names.len() == 2
+    wave = Tensor::new(F32, [1, 16000])
+    defer { wave.close() }
+    length = Tensor::ints(I64, [1], [16000])
+    defer { length.close() }
+    for i in 0..2 {
+        result = session.run(["waveforms", "waveforms_lens"], [wave, length]).unwrap()
+        features = result.need("features").unwrap()
+        lens = result.need("features_lens").unwrap()
+        result.close()
+        assert features.shape[1] == 128 && lens.int_at(0) > 0
+        features.close()
+        lens.close()
+    }
+}

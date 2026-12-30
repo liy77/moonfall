@@ -12,11 +12,12 @@ import { join, split_words, to_int, trim } from @std
 import { spawn, spawn_with } from @sync
 import { System } from @system
 import { mono_ms, sleep_ms } from @time
+import speech_ops from "./speech_ops.mika"
 import audio from "./audio.mika"
 import { Pcm } from "./audio.mika"
 import called from "./called.mika"
 import native from "./native.mika"
-import { Call, Session, Tensor } from "./native.mika"
+import { Session, Tensor } from "./native.mika"
 import { Index } from "./table.mika"
 import text from "./text.mika"
 import util from "./util.mika"
@@ -306,7 +307,32 @@ class Answer {
     next: DecState
 }
 
-/// The encoder output of one dictation, frame by frame, and every tensor made while reading it.
+func int largest(values: Tensor, start: int, end: int) {
+    mut best = start
+    mut top = values.memory.get_f32(start * 4)
+    for i in start + 1..end {
+        v = values.memory.get_f32(i * 4)
+        if v > top { best = i; top = v }
+    }
+    return best
+}
+
+// The duration head follows the vocabulary and must not affect log probabilities.
+func int normalize(values: Tensor, count: int) {
+    if count >= 320 {
+        if let Ok(token) = speech_ops.apply(2, values.memory, count, values.memory, 0) { return token }
+    }
+    best = largest(values, 0, count)
+    top = values.memory.get_f32(best * 4)
+    mut total = 0.0
+    for i in 0..count { total += (values.memory.get_f32(i * 4) - top).exp() }
+    shift = total.ln() + top
+    for i in 0..count {
+        values.memory.set_f32(i * 4, values.memory.get_f32(i * 4) - shift)
+    }
+    return best
+}
+
 class Reading {
     m: Models
     data: Tensor
@@ -317,7 +343,6 @@ class Reading {
     target: Tensor
     length: Tensor
     kept: Vec<Tensor>
-    call: Call
 
     Tensor keep(t: Tensor) {
         self.kept.push(t)
@@ -329,13 +354,10 @@ class Reading {
     }
 
     Result<Answer, string> ask(t: int, state: DecState) {
-        k = self.call
-        k.put(0, self.data.address())
-        k.put(1, self.frame.address())
-        k.put(2, self.dim)
-        k.put(3, self.total)
-        k.put(4, t)
-        _copied = k.run(25)
+        if t < 0 || t >= self.total { return Err("invalid encoder frame") }
+        for d in 0..self.dim {
+            self.frame.memory.set_f32(d * 4, self.data.memory.get_f32((d * self.total + t) * 4))
+        }
         self.target.put(0, state.last)
         outputs = self.m.decoder.run(
             ["encoder_outputs", "targets", "target_length", "input_states_1", "input_states_2"],
@@ -345,8 +367,8 @@ class Reading {
         logits = self.keep(outputs.need("outputs")?)
         v = self.m.vocab.len()
         if logits.count <= v { return Err("unexpected decoder output") }
-        duration = native.call(24, logits.address() + v * 4, logits.count - v, 0)
-        token = native.call(23, logits.address(), v, 0)
+        duration = largest(logits, v, logits.count) - v
+        token = normalize(logits, v)
         s1 = self.keep(outputs.need("output_states_1")?)
         s2 = self.keep(outputs.need("output_states_2")?)
         return Ok(Answer { token: token, duration: duration, logs: logits, next: DecState { s1: s1, s2: s2, last: state.last } })
@@ -358,7 +380,6 @@ class Reading {
         self.frame.close()
         self.target.close()
         self.length.close()
-        self.call.close()
     }
 }
 
@@ -404,7 +425,7 @@ func Result<Reading, string> encode(m: Models, samples: Pcm) {
     return Ok(Reading {
         m: m, data: data, dim: dim, total: total, frames: util.between(lens.int_at(0), 0, total),
         frame: Tensor::new(native.F32, [1, dim, 1]), target: Tensor::new(native.I32, [1, 1]),
-        length: Tensor::ints(native.I32, [1], [1]), kept: none, call: Call::new(),
+        length: Tensor::ints(native.I32, [1], [1]), kept: none,
     })
 }
 
@@ -813,4 +834,14 @@ test "vocabulary and alternate stop spellings" {
     assert paths.named.is_empty() && paths.urgent.is_empty()
     assert pieces.spell("Pare") == Some([0, 1])
     assert pieces.spell("Xyz").is_none()
+}
+
+test "TDT separates duration and normalizes tied high logits without overflow" {
+    t = Tensor::floats([5], [999.0, 1000.0, 1000.0, 2000.0, 2001.0])
+    defer { t.close() }
+    assert largest(t, 3, 5) == 4
+    assert normalize(t, 3) == 1
+    assert t.float_at(3) == 2000.0 && t.float_at(4) == 2001.0
+    sum = t.float_at(0).exp() + t.float_at(1).exp() + t.float_at(2).exp()
+    assert sum > 0.9999 && sum < 1.0001
 }

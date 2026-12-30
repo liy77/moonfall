@@ -644,8 +644,7 @@ pub class VoiceHost {
             })
             b.set("pillText", "")
             b.set("pillTitle", "Ouvindo… fale seu pedido")
-            if !self.converse {
-                _id = call.begin("")
+            if !self.converse && call.history().is_some() {
                 self.converse = true
                 b.set_i32("pillConverse", 1)
             }

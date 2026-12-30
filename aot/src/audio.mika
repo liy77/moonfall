@@ -4,8 +4,25 @@ import { Fs } from @fs
 import { HttpResponse } from @http
 import { CMemory } from @c
 import { min, max } from @cmp
+import speech_ops from "./speech_ops.mika"
 import native from "./native.mika"
+import { Input } from "./wave_input.mika"
 import { Call, Tensor } from "./native.mika"
+
+import com from "./com.mika"
+
+#[link(name = "ole32")]
+extern "system" {
+    func i32 CoInitializeEx(reserved: *mut void, mode: u32);
+    func void CoUninitialize();
+}
+
+#[link(name = "winmm")]
+extern "system" {
+    func i32 PlaySoundW(sound: *const u8, module: isize, flags: u32);
+    func u32 waveInGetNumDevs();
+    func u32 waveInGetDevCapsW(device: usize, caps: *mut void, size: u32);
+}
 
 /// 16-bit mono samples.
 pub class Pcm {
@@ -82,7 +99,8 @@ pub class Pcm {
 
     pub Tensor floats() {
         t = Tensor::new(native.F32, [1, self.length])
-        if self.length > 0 { _done = native.call(20, self.address(), t.address(), self.length) }
+        if self.length >= 320 && !speech_ops.apply(0, self.memory, self.length, t.memory, 0).is_err() { return t }
+        for i in 0..self.length { t.memory.set_f32(i * 4, (self.memory.get_i16(i * 2) as f64) / 32768.0) }
         return t
     }
 
@@ -121,7 +139,7 @@ pub class Floats {
 
     pub Wav wav(rate: int) {
         w = wav_of(self.length, rate)
-        if self.length > 0 { _done = native.call(21, self.memory.address(), w.address() + 44, self.length) }
+        write_pcm(self.memory, w, self.length)
         return w
     }
 
@@ -207,20 +225,44 @@ pub func Wav wav_of(count: int, rate: int) {
     return Wav { memory: m, size: 44 + data }
 }
 
+func void write_pcm(source: CMemory, wav: Wav, count: int) {
+    if count >= 320 && !speech_ops.apply(1, source, count, wav.memory, 44).is_err() { return }
+    for i in 0..count {
+        v = source.get_f32(i * 4)
+        sample = v < -1.0 ? -32767 : (v > 1.0 ? 32767 : ((v * 32767.0) as int))
+        wav.memory.set_i16(44 + 2 * i, sample)
+    }
+}
+
+pub func Pcm from_24k(source: Pcm, pad: int) {
+    groups = source.length / 3
+    margin = max(0, pad)
+    result = Pcm::silence(groups * 2 + margin * 2)
+    for i in 0..groups {
+        x = source.memory.get_i16(i * 6)
+        y = source.memory.get_i16(i * 6 + 2)
+        z = source.memory.get_i16(i * 6 + 4)
+        at = margin * 2 + i * 4
+        result.memory.set_i16(at, (2 * x + y) / 3)
+        result.memory.set_i16(at + 2, (y + 2 * z) / 3)
+    }
+    return result
+}
+
 pub func Wav wav_from(t: Tensor, rate: int) {
     w = wav_of(t.count, rate)
-    if t.count > 0 { _done = native.call(21, t.address(), w.address() + 44, t.count) }
+    write_pcm(t.memory, w, t.count)
     return w
 }
 
 /// Plays a whole WAV and waits for its end. False when it could not play.
 pub func bool play(wav: Wav) {
-    return native.call(29, wav.address(), 0, 0) == 1
+    return wav.fix() && PlaySoundW(wav.address(), 0, 6) != 0
 }
 
 /// Ends whatever `play` is playing.
 pub func void silence() {
-    _stopped = native.call(29, 0, 0, 0)
+    _stopped = PlaySoundW(0, 0, 0)
 }
 
 /// A WAV file read whole from disk.
@@ -260,14 +302,34 @@ pub func Option<Wav> wav_body(reply: HttpResponse) {
 
 /// The span of `samples` that holds speech, with a short margin.
 pub func (int, int) speech_span(samples: Pcm, margin: int) {
-    if samples.length == 0 { return (0, 0) }
-    k = Call::new()
-    defer { k.close() }
-    k.put(0, samples.address())
-    k.put(1, samples.length)
-    k.put(2, margin)
-    start = k.run(22)
-    return (start, k.get(3))
+    // Compare mean squares, avoiding a square root for each 20 ms frame.
+    mut power: Vec<int> = []
+    mut peak = 0
+    mut start = 0
+    while start < samples.length {
+        end = min(start + 320, samples.length)
+        mut sum = 0
+        for i in start..end {
+            v = samples.memory.get_i16(i * 2)
+            sum += v * v
+        }
+        mean = sum / (end - start)
+        peak = max(peak, mean)
+        power.push(mean)
+        start = end
+    }
+    threshold = max(14400, (peak * 36 + 9999) / 10000)
+    mut first = -1
+    mut last = 0
+    for i in 0..power.len() {
+        if power[i] >= threshold {
+            if first < 0 { first = i }
+            last = i
+        }
+    }
+    if first < 0 { return (0, samples.length) }
+    pad = max(0, margin)
+    return (max(0, first * 320 - pad), min(samples.length, (last + 1) * 320 + pad))
 }
 
 pub const DEFAULT_MIC: string = "Padrão do sistema"
@@ -275,26 +337,41 @@ pub const DEFAULT_MIC: string = "Padrão do sistema"
 /// Capture devices in waveIn order. Index 0 of the result is the system default.
 pub func Vec<string> microphones() {
     mut names = [DEFAULT_MIC]
-    if !native.ready() { return names }
-    block = CMemory::alloc(256)
-    defer { block.free() }
-    count = native.call(10, 0, 0, 0)
+    // WAVEINCAPSW has a 32-character UTF-16 name starting at byte 8.
+    caps = CMemory::alloc(80)
+    defer { caps.free() }
+    count = waveInGetNumDevs()
     for id in 0..count {
-        size = native.call(11, id, block.address(), 256)
-        names.push(native.text_at(block.address(), size))
+        ok = waveInGetDevCapsW(id, caps.address(), 80) == 0
+        name = ok ? caps.get_utf16(8, 32) : ""
+        number = id + 1
+        names.push(name.is_empty() ? "Microfone ${number}" : name)
     }
     return names
 }
 
 /// Whether anything is coming out of the default speakers now; None when Windows cannot say.
 pub func Option<bool> sound_playing() {
-    if !native.ready() { return None }
-    on = native.call(16, 0, 0, 0)
-    if on < 0 { return None }
-    return Some(on == 1)
+    init = CoInitializeEx(0, 0)
+    defer { if init >= 0 { CoUninitialize() } }
+    devices = com.create("bcde0395e52f467c8e3dc4579291692e", "a95664d296144f35a746de8db63617e6")
+    if devices == 0 { return None }
+    defer { com.release(devices) }
+    device = com.get2(devices, 4, 0, 0)
+    if device == 0 { return None }
+    defer { com.release(device) }
+    iid = com.guid("c02216f68c674b5b9d00d008e73e0064")
+    defer { iid.free() }
+    meter = com.get3(device, 3, iid.address(), 23, 0)
+    if meter == 0 { return None }
+    defer { com.release(meter) }
+    guard let Some(peak) = com.real32(meter, 3) else { return None }
+    return Some(peak > 0.002)
 }
 
 pub class Mic {
+    input: Option<Input>
+    choice: int
     handle: int
     capture: Option<Pcm>
     level: int
@@ -306,20 +383,55 @@ pub class Mic {
         if cancel_echo { flags |= 1 }
         if reduce_noise { flags |= 2 }
         if !capture.is_none() { flags |= 4 }
-        handle = native.call(12, choice, flags, 0)
-        mut error: Option<string> = None
-        if handle == 0 { error = Some("Não foi possível abrir o microfone. Verifique as Configurações do sistema.") }
-        return Mic { handle: handle, capture: capture, level: 0, error: error }
+        handle = cancel_echo ? native.call(12, choice, flags, 0) : 0
+        mut mic = Mic { handle: handle, choice: choice, input: None, capture: capture, level: 0, error: None }
+        if handle == 0 { mic.open_plain() }
+        return mic
     }
 
-    /// Brings what was heard since the last look into `capture`.
+    void open_plain(mut self) {
+        match Input::open(self.choice) {
+            Ok(input) => { self.input = Some(input) },
+            Err(why) => { self.error = Some(why) },
+        }
+    }
+
+    /// Drain the ring in capture order, including the last partial block on stop.
+    void drain(mut self, given: Input, stopping: bool) {
+        mut input = given
+        if stopping { input.flush() }
+        repeat 16 {
+            count = input.available()
+            if count < 0 { break }
+            if let Some(buffer) = self.capture {
+                mut pcm = buffer
+                pcm.append(input.address(), count)
+            }
+            if !input.consume(count, stopping) {
+                self.error = Some("A captura do microfone foi interrompida.")
+                break
+            }
+        }
+        self.level = input.smooth.round() as int
+    }
+
     pub int poll(mut self) {
+        if let Some(input) = self.input {
+            self.drain(input, false)
+            return self.level
+        }
         if self.handle == 0 { return 0 }
         k = Call::new()
         defer { k.close() }
         k.put(0, self.handle)
         self.level = k.run(14)
         code = k.get(1)
+        if code == 4 {
+            _closed = native.call(13, self.handle, 0, 0)
+            self.handle = 0
+            self.open_plain()
+            return 0
+        }
         waiting = k.get(2)
         if code == 1 { self.error = Some("Nenhum microfone encontrado neste PC.") }
         if code == 2 { self.error = Some("Não foi possível abrir o microfone. Verifique as Configurações do sistema.") }
@@ -336,9 +448,16 @@ pub class Mic {
     }
 
     pub void stop(mut self) {
-        if self.handle == 0 { return }
-        _level = self.poll()
-        _done = native.call(13, self.handle, 0, 0)
+        if self.handle != 0 {
+            _level = self.poll()
+            if self.handle != 0 { _done = native.call(13, self.handle, 0, 0) }
+        }
+        if let Some(given) = self.input {
+            mut input = given
+            self.drain(input, true)
+            input.close()
+            self.input = None
+        }
         self.handle = 0
         self.level = 0
     }
@@ -372,4 +491,30 @@ test "samples and wav headers" {
     p.close()
     loud.close()
     quiet.close()
+}
+
+test "PCM saturation, resampling and short final speech frame" {
+    t = Tensor::floats([5], [-1.5, -0.5, 0.0, 0.5, 1.5])
+    defer { t.close() }
+    w = wav_from(t, 24000)
+    defer { w.close() }
+    mut pcm = w.pcm()
+    defer { pcm.close() }
+    assert pcm.length == 5 && pcm.memory.get_i16(0) == -32767 && pcm.memory.get_i16(8) == 32767
+    converted = pcm.floats()
+    defer { converted.close() }
+    assert converted.memory.get_f32(8) == 0.0
+    mut p = Pcm::silence(641)
+    defer { p.close() }
+    p.memory.set_i16(1280, -32768)
+    assert speech_span(p, 0) == (640, 641)
+    p.fill(0, 3, -1200)
+    mut r = from_24k(p, 2)
+    defer { r.close() }
+    assert r.length == 430 && r.memory.get_i16(0) == 0 && r.memory.get_i16(4) == -1200
+}
+
+test "waveIn enumeration keeps the default input first" {
+    names = microphones()
+    assert names.len() >= 1 && names[0] == DEFAULT_MIC
 }
