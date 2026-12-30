@@ -179,6 +179,14 @@ func string host_of(url: string) {
 
 /// Only a plain "abre X" for an app that exists is handled here; anything else (more steps,
 /// a site, an app it can't find) goes to the planner, like the macOS FastPath.
+/// Whether `run` would leave this request to the agent. Runs nothing.
+pub func bool for_agent(value: string) {
+    lower = value.to_lowercase()
+    if touches_secrets(lower) || !links.address(value).is_none() || scrolling() { return false }
+    if !tools.web_query(value).is_none() || !crafting.parse(value).is_none() { return false }
+    return parse(value).is_none() && close_app_name(lower).is_none() && app_name(lower).is_none()
+}
+
 pub func Outcome run(value: string) {
     lower = value.to_lowercase()
     if touches_secrets(lower) { return Outcome::Refused("Senhas, cartões e CPF eu não toco.") }

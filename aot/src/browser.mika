@@ -2,6 +2,7 @@
 // MoonFall drives its tabs over a private local socket (gecko.js).
 import { Buffer } from @buffer
 import { CMemory } from @c
+import { Image } from @image
 import { Crypto } from @data
 import { Fs, read_text_bounded } from @fs
 import js from @json
@@ -36,8 +37,13 @@ pub const SEARCH: string = "https://www.google.com/search?q="
 /// The page area inside the glass panel, below MoonFall's tab strip and toolbar.
 /// The margins keep the window's own resize edges free.
 pub const TOP: int = 142
-pub const INSET: int = 8
-pub const EDGE: int = 20
+pub const INSET: int = 0
+pub const EDGE: int = 0
+/// Site card drawn over the page. The page window is clipped to this card, not moved.
+pub const SITE_X: int = 14
+pub const SITE_Y: int = 152
+pub const SITE_W: int = 292
+pub const SITE_H: int = 268
 
 const SLOTS: int = 12
 const GLOBE: string = "assets/ui/chat_globe.png"
@@ -78,14 +84,63 @@ extern "system" {
     func i32 IsZoomed(window: isize);
     func i32 IsIconic(window: isize);
     func i32 ShowWindow(window: isize, how: i32);
+    func i32 SetWindowRgn(window: isize, region: isize, redraw: i32);
+    func i32 GetWindowRect(window: isize, rect: *mut i32);
+    func isize GetDC(window: isize);
+    func isize GetWindowDC(window: isize);
+    func i32 ReleaseDC(window: isize, dc: isize);
+    func isize WindowFromPoint(pt: i64);
+    func isize GetAncestor(window: isize, flags: u32);
+}
+
+#[link(name = "gdi32")]
+extern "system" {
+    func isize CreateRectRgn(left: i32, top: i32, right: i32, bottom: i32);
+    func isize CreateRoundRectRgn(left: i32, top: i32, right: i32, bottom: i32, ellipse_w: i32, ellipse_h: i32);
+    func i32 CombineRgn(dest: isize, src1: isize, src2: isize, mode: i32);
+    func i32 DeleteObject(object: isize);
+    func isize CreateCompatibleDC(dc: isize);
+    func i32 DeleteDC(dc: isize);
+    func isize CreateCompatibleBitmap(dc: isize, w: i32, h: i32);
+    func isize SelectObject(dc: isize, object: isize);
+    func i32 StretchBlt(dst: isize, x: i32, y: i32, w: i32, h: i32, src: isize, sx: i32, sy: i32, sw: i32, sh: i32, rop: u32);
+    func i32 GetDIBits(dc: isize, bitmap: isize, start: u32, lines: u32, bits: *mut void, info: *mut void, usage: u32);
 }
 
 /// Where words typed in the address bar lead: the site they name, or a Google search for them.
+func bool plain_text(value: string) {
+    for c in value.chars() {
+        if txt.is_control(c) { return false }
+    }
+    return true
+}
+
+/// Only explicit, scoped commands. Preserve the original link spelling.
+pub func Option<string> dock_command(request: string) {
+    raw = trim(util.trim_end_of(trim(request), ".!?"))
+    lower = raw.to_lowercase()
+    if lower == "read the internal browser page" { return Some("read") }
+    for suffix in [" no navegador interno", " no seu navegador interno", " no navegador do moonfall", " in the internal browser", " in the moonfall browser"] {
+        guard let Some(action) = strip_suffix(lower, suffix) else { continue }
+        if txt.contains(["leia", "leia a página", "leia a pagina", "leia o site", "read", "read the page"], action) { return Some("read") }
+        if action.contains("botão ") || action.contains("botao ") || action.contains("button ") { return None }
+        for prefix in ["clique no link ", "clique em ", "click on ", "click "] {
+            if !action.starts_with(prefix) { continue }
+            count = raw.len() - prefix.len() - suffix.len()
+            if count <= 0 { return None }
+            name = util.trim_end_of(util.trim_start_of(trim(txt.chars_from(raw, prefix.len(), count)), "\"“”"), "\"“”")
+            if !name.is_empty() && name.byte_len() <= 200 && plain_text(name) && !safety.has_secret(name) && !safety.has_card_or_id(name) { return Some("click " + name) }
+        }
+    }
+    return None
+}
+
 // Only explicit dock commands take precedence over ordinary web search.
 // Slice the original query by character count so case folding cannot break UTF-8.
 pub func Option<string> requested_destination(request: string) {
     value = trim(request)
     lower = value.to_lowercase()
+    if !dock_command(value).is_none() { return None }
     for label in ["navegador interno", "navegador do moonfall", "internal browser", "moonfall browser"] {
         if !lower.contains(label) { continue }
         for prefix in ["pesquise por ", "pesquise ", "procure por ", "procure ", "busque por ", "busque ", "search for ", "search ", "look up "] {
@@ -219,6 +274,7 @@ class Link {
     state: State
     page: int
     heading: string
+    site: string
 }
 
 mut LINK: Option<Link> = None
@@ -232,26 +288,76 @@ pub func Option<Tab> active_page() {
     return Some(tab)
 }
 
+/// The engine window while its page is the one the person sees.
+static mut SHOWN: int = 0
+/// The voice pill borrowed the window; the page stays selected behind it.
+static mut LISTENING: int = 0
+static mut RETURNING: int = 0
+/// The agent job that closed the pill to show the page it acts on.
+static mut HANDED: int = 0
+mut WANTED: Option<string> = None
+
+pub func bool can_read() {
+    return SHOWN != 0 && !active_page().is_none()
+}
+
+/// Whether the voice pill is over the chat while the page waits behind it.
+pub func void listening(on: bool) { LISTENING = util.bit(on) }
+
+/// True once when an action needs the page back on screen.
+pub func bool take_return() {
+    asked = RETURNING == 1
+    RETURNING = 0
+    return asked
+}
+
+/// Keeps `job` running after the pill gives way to the page.
+pub func void hand_over(job: int) { HANDED = job }
+
+pub func bool handed_over(job: int) { return job != 0 && HANDED == job }
+
+/// Opens `url` in the dock from any thread.
+pub func void want(url: string) { WANTED = Some(url) }
+
+pub func Option<string> take_wanted() {
+    out = WANTED
+    WANTED = None
+    return out
+}
+
 // Only the UI pump reads the socket. An agent can wait on its own request id.
-pub func Result<string, string> dock_request(tab: Tab, name: string, target: string, cancel: int) {
+pub func Result<json, string> dock_request(tab: Tab, op: string, name: string, target: string, document: string, cancel: int) {
     if work.cancelled(cancel) || DOCK_JOB != 0 { return Err("Browser unavailable") }
     guard let Some(now) = active_page() else { return Err("No active page") }
     if now.id != tab.id || now.url != tab.url { return Err("Page changed") }
-    if !target.is_empty() && (name.is_empty() || !public_link(target)) { return Err("Invalid destination") }
+    window = SHOWN
+    if window == 0 { return Err("A guia está oculta.") }
+    looking = txt.contains(["identify", "resolve", "read"], op)
+    if !looking && LISTENING == 1 {
+        hand_over(cancel)
+        RETURNING = 1
+        for _ in 0..100 {
+            if LISTENING == 0 && IsWindowVisible(window) != 0 { break }
+            if work.cancelled(cancel) { break }
+            sleep_ms(15)
+        }
+        RETURNING = 0
+    }
+    if IsWindowVisible(window) == 0 && !(LISTENING == 1 && looking) { return Err("A guia está oculta.") }
     guard let Some(link) = LINK else { return Err("Browser closed") }
     mut current = link
     id = work.open()
     DOCK_JOB = id
     defer { DOCK_JOB = 0; work.close(id) }
-    expires = now_ms() + 3500
-    packet = json { "do":"dock", "expires":expires, "id":id, "tab":tab.id, "url":tab.url, "name":name, "target":target }
+    expires = now_ms() + 3000
+    packet = json { "do": "dock", "op": op, "expires": expires, "id": id, "tab": tab.id, "url": tab.url, "name": name, "target": target, "document": document }
     current.outbox += js.stringify(packet) + "\n"
-    end = mono_ms() + 4000
+    end = mono_ms() + 3500
     while !work.finished(id) {
         if mono_ms() >= end || work.cancelled(cancel) { return Err("Browser request interrupted") }
         sleep_ms(10)
     }
-    return work.result(id)
+    return Ok(js.parse(work.result(id)?))
 }
 
 func void command(data: json) {
@@ -310,9 +416,8 @@ func void serve() {
         }
         if f.holds("dock") {
             if DOCK_JOB != 0 && f.num("dock", 0) == DOCK_JOB {
-                reply = f.str_of("body")
-                if reply.is_empty() { work.finish(DOCK_JOB, "No unique visible result", true) }
-                else { work.finish(DOCK_JOB, reply, false) }
+                if f.holds("error") { work.finish(DOCK_JOB, f.str_of("error"), true) }
+                else { work.finish(DOCK_JOB, line, false) }
             }
             continue
         }
@@ -322,6 +427,14 @@ func void serve() {
                 work.finish(link.page, safety.redact("${link.heading}\n${body}"), false)
                 link.page = 0
             }
+            continue
+        }
+        if f.holds("site") {
+            secure = f.on("secure", false) ? "Conexão segura" : "Conexão sem HTTPS"
+            address = f.str_of("url")
+            cookies = f.num("cookies", 0)
+            logins = f.num("logins", 0)
+            link.site = "${address}\n${secure}\nCookies: ${cookies}\nLogins salvos: ${logins}"
             continue
         }
         link.state.read(f.data)
@@ -351,6 +464,7 @@ func void serve() {
 }
 
 func void drop_link() {
+    SHOWN = 0
     if DOCK_JOB != 0 { work.finish(DOCK_JOB, "Browser closed", true) }
     guard let Some(link) = LINK else { return }
     if link.socket.valid() { _c = link.socket.close() }
@@ -449,6 +563,20 @@ func int content_dpi(parent: int, width: int, height: int) {
     return out
 }
 
+/// Logical size of the MoonFall window, after DPI and content zoom.
+pub func (int, int) logical_size() {
+    parent = live.main_window()
+    if parent == 0 { return (0, 0) }
+    cell = CMemory::alloc(16)
+    defer { cell.free() }
+    GetClientRect(parent, cell.address())
+    width = cell.get_i32(8)
+    height = cell.get_i32(12)
+    if live.lent() { return (0, 0) }
+    dpi = content_dpi(parent, width, height)
+    return (width * 96 / max(dpi, 1), height * 96 / max(dpi, 1))
+}
+
 /// Keeps the engine a plain child of MoonFall.
 func bool embed(window: int, parent: int) {
     if IsZoomed(window) != 0 || IsIconic(window) != 0 { ShowWindow(window, 9) }
@@ -464,22 +592,20 @@ func bool embed(window: int, parent: int) {
 
 /// The renderer owns the window on another thread, so focus moves through its input queue.
 func void focus_on(owner: int, target: int) {
-    thread = GetWindowThreadProcessId(owner, 0)
-    me = GetCurrentThreadId()
-    if thread == 0 { return }
-    joined = thread != me && AttachThreadInput(me, thread, 1) != 0
-    SetFocus(target)
-    if joined { AttachThreadInput(me, thread, 0) }
+    // SetFocus on the Firefox child waits for that process and freezes the MoonFall thread.
+    slot = CMemory::alloc(4)
+    defer { slot.free() }
+    thread = GetWindowThreadProcessId(target, slot.address())
+    if thread != 0 && thread == GetCurrentThreadId() { SetFocus(target) }
 }
 
 func void give_back(parent: int, window: int) {
-    thread = GetWindowThreadProcessId(parent, 0)
-    me = GetCurrentThreadId()
-    if thread == 0 { return }
-    joined = thread != me && AttachThreadInput(me, thread, 1) != 0
+    slot = CMemory::alloc(4)
+    defer { slot.free() }
+    thread = GetWindowThreadProcessId(parent, slot.address())
+    if thread == 0 || thread != GetCurrentThreadId() { return }
     held = GetFocus()
     if held != 0 && (held == window || IsChild(window, held) != 0) { SetFocus(parent) }
-    if joined { AttachThreadInput(me, thread, 0) }
 }
 
 /// Only the engine that comes with MoonFall: an installed Firefox is never changed.
@@ -526,6 +652,11 @@ pub class Browser {
     preferred: int
     dragging: bool
     pressed: bool
+    clipped: bool
+    clip: (int, int, int, int)
+    /// Page pixels captured under the site card, so the glass can blur the page.
+    shot: string
+    rounded: bool
 
     pub static Result<Browser, string> start(url: string) {
         root = engine()
@@ -534,6 +665,8 @@ pub class Browser {
         if code.is_empty() || !place(Path::join(root, "moonfall.cfg"), code) || !place(Path::join(root, "defaults/pref/moonfall.js"), LOADER) { return Err(UNPREPARED) }
         profile = storage.file("web-profile").replace("/", "\\")
         if Fs::mkdir(profile, true) != 0 { return Err(UNPREPARED) }
+        // Keep cookies, cache and saved logins in this profile across launches.
+        if !place(Path::join(profile, "user.js"), "user_pref(\"signon.rememberSignons\", true);\nuser_pref(\"signon.autofillForms\", true);\nuser_pref(\"browser.cache.disk.enable\", true);\nuser_pref(\"browser.cache.memory.enable\", true);\nuser_pref(\"network.cookie.lifetimePolicy\", 0);\nuser_pref(\"privacy.sanitize.sanitizeOnShutdown\", false);\nuser_pref(\"places.history.enabled\", true);\n") { return Err(UNPREPARED) }
         exe = Path::join(root, "firefox.exe").replace("/", "\\")
         clear_leftovers(exe)
         drop_link()
@@ -558,8 +691,8 @@ pub class Browser {
             _c = server.close()
             return Err("Falha ao iniciar o navegador interno.")
         }
-        LINK = Some(Link { server: server, socket: TcpSocket { handle: -1 }, key: key, trusted: false, since: mono_ms(), inbox: "", outbox: "", sent: 0, state: State::new(), page: 0, heading: "" })
-        return Ok(Browser { launcher: launcher, started: mono_ms(), check: -1000, owner: 0, window: 0, rect: (0, 0, 0, 0), preferred: 0, dragging: false, pressed: false })
+        LINK = Some(Link { server: server, socket: TcpSocket { handle: -1 }, key: key, trusted: false, since: mono_ms(), inbox: "", outbox: "", sent: 0, state: State::new(), page: 0, heading: "", site: "" })
+        return Ok(Browser { launcher: launcher, started: mono_ms(), check: -1000, owner: 0, window: 0, rect: (0, 0, 0, 0), preferred: 0, dragging: false, pressed: false, clipped: false, clip: (0, 0, 0, 0), shot: "", rounded: false })
     }
 
     pub State state() {
@@ -591,6 +724,43 @@ pub class Browser {
     pub void step(what: string) {
         self.focus()
         command(json { "do": what })
+    }
+
+    pub void ask_site() {
+        if let Some(current) = LINK {
+            mut link = current
+            link.site = ""
+            LINK = Some(link)
+        }
+        command(json { "do": "site" })
+    }
+
+    pub string site_note() {
+        guard let Some(link) = LINK else { return "" }
+        return link.site
+    }
+
+    pub string site_shot() { return self.shot }
+
+    /// Captures the page under the card and opens the hole in the same frame the menu appears.
+    pub void reveal_site(mut self, dock: int) {
+        if self.window == 0 || self.rect.2 < 8 { return }
+        parent = live.main_window()
+        if parent == 0 { return }
+        cell = CMemory::alloc(16)
+        defer { cell.free() }
+        GetClientRect(parent, cell.address())
+        width = cell.get_i32(8)
+        height = cell.get_i32(12)
+        dpi = content_dpi(parent, width, height)
+        hole = site_hole(self.rect, width, dock, dpi)
+        if self.shot.is_empty() { self.shot = snap_page(self.window, hole) }
+        if self.clipped && self.clip == hole { return }
+        punch(self.window, hole, self.rect.2, self.rect.3, dpi, IsZoomed(parent) != 0)
+        view = compositor(self.window)
+        if view != 0 { punch(view, hole, self.rect.2, self.rect.3, dpi, IsZoomed(parent) != 0) }
+        self.clipped = true
+        self.clip = hole
     }
 
     void focus() {
@@ -631,8 +801,22 @@ pub class Browser {
         _thread = spawn_with(ids, reap)
     }
 
-    pub Result<int, string> tick(mut self, hidden: bool) {
+    void park(mut self) {
+        if self.ours() && self.rect.2 != -1 {
+            command(json { "do": "dock-cancel" })
+            SetWindowPos(self.window, 0, 0, 0, 0, 0, 0x97)
+            self.rect = (0, 0, -1, 0)
+        }
+    }
+
+    pub Result<int, string> tick(mut self, hidden: bool, site_menu: bool) {
         serve()
+        // The voice pill temporarily borrows the main window. Keep the selected document alive
+        // at its original size while listening for consent.
+        if LISTENING == 1 || live.lent() {
+            self.park()
+            return Ok(0)
+        }
         parent = live.main_window()
         if parent == 0 { return Err("Janela principal indisponível.") }
         cell = CMemory::alloc(32)
@@ -640,6 +824,11 @@ pub class Browser {
         GetClientRect(parent, cell.address())
         width = cell.get_i32(8)
         height = cell.get_i32(12)
+        // The pill can take the window between the check above and this measure.
+        if live.lent() {
+            self.park()
+            return Ok(0)
+        }
         dpi = content_dpi(parent, width, height)
         logical = width * 96 / dpi
         max_width = max(logical - 714, 1)
@@ -663,7 +852,10 @@ pub class Browser {
             self.owner = found.1
         }
         if !self.ours() { return Err("Navegador fechado.") }
+        if (hidden || site_menu) && SHOWN != 0 { command(json { "do": "dock-cancel" }) }
+        SHOWN = hidden || site_menu ? 0 : self.window
         if hidden {
+            if self.clipped { self.unclip(96) }
             if self.rect.2 != -1 || IsWindowVisible(self.window) != 0 {
                 SetWindowPos(self.window, 0, 0, 0, 0, 0, 0x97)
                 self.rect = (0, 0, -1, 0)
@@ -671,6 +863,7 @@ pub class Browser {
             return Ok(0)
         }
         left_now = width - dock * dpi / 96
+        // The page stays put. The site card is drawn by MoonFall above a hole in the page window.
         top = TOP * dpi / 96
         pressed = win32.key_down(1) && win32.foreground() == parent
         at = cell.address() + 16
@@ -681,7 +874,7 @@ pub class Browser {
             if !self.pressed {
                 // A click on MoonFall itself takes the keyboard back from the page.
                 if x < left_now || y < top { give_back(parent, self.window) }
-                if pointer >= dock && pointer <= dock + 12 && y >= 48 * dpi / 96 && y < height - 12 * dpi / 96 { self.dragging = true }
+                if pointer >= dock && pointer <= dock + 12 && y >= 48 * dpi / 96 && y < height { self.dragging = true }
             }
             if self.dragging {
                 dock = util.between(pointer - 4, least, max_width)
@@ -704,12 +897,200 @@ pub class Browser {
             self.rect = (0, 0, 0, 0)
         }
         visible = (GetWindowLongW(self.window, -16) & 0x10000000) != 0
-        if self.rect != rect || placed != rect || !visible {
+        moved = self.rect != rect || placed != rect || !visible
+        if moved {
             SetWindowPos(self.window, 0, rect.0, rect.1, rect.2, rect.3, 0x0070)
             self.rect = rect
+            self.rounded = false
+        }
+        if !self.clipped && (!self.rounded || moved) { self.round_page(dpi) }
+        if site_menu {
+            hole = site_hole(self.rect, width, dock, dpi)
+            if self.clipped && (self.clip.2 != hole.2 || self.clip.3 != hole.3) {
+                self.unclip(dpi)
+            }
+            if !self.clipped || self.clip != hole || moved { self.clip_to(hole, dpi) }
+        } else if self.clipped {
+            self.unclip(dpi)
         }
         return Ok(dock)
     }
+
+
+    void clip_to(mut self, hole: (int, int, int, int), dpi: int) {
+        // Capture the page before the hole opens, otherwise the glass only sees the dark backdrop.
+        if self.shot.is_empty() { self.shot = snap_page(self.window, hole) }
+        parent = live.main_window()
+        punch(self.window, hole, self.rect.2, self.rect.3, dpi, parent != 0 && IsZoomed(parent) != 0)
+        view = compositor(self.window)
+        if view != 0 { punch(view, hole, self.rect.2, self.rect.3, dpi, parent != 0 && IsZoomed(parent) != 0) }
+        self.clipped = true
+        self.clip = hole
+    }
+
+    void unclip(mut self, dpi: int) {
+        self.clipped = false
+        self.clip = (0, 0, 0, 0)
+        self.shot = ""
+        self.rounded = false
+        if self.rect.2 > 0 { self.round_page(dpi) }
+    }
+
+    void round_page(mut self, dpi: int) {
+        if self.window == 0 || self.rect.2 < 8 || self.rect.3 < 8 { return }
+        parent = live.main_window()
+        zoomed = parent != 0 && IsZoomed(parent) != 0
+        apply_round(self.window, self.rect.2, self.rect.3, dpi, zoomed)
+        view = compositor(self.window)
+        if view != 0 { apply_round(view, self.rect.2, self.rect.3, dpi, zoomed) }
+        self.rounded = true
+    }
+}
+
+/// Card rectangle in the page window, in physical pixels.
+func (int, int, int, int) site_hole(page: (int, int, int, int), width: int, dock: int, dpi: int) {
+    card_x = width - dock * dpi / 96 + SITE_X * dpi / 96
+    card_y = SITE_Y * dpi / 96
+    card_w = max(SITE_W * dpi / 96, 1)
+    card_h = SITE_H * dpi / 96
+    return (card_x - page.0, card_y - page.1, card_w, card_h)
+}
+
+func int compositor(window: int) {
+    name = win32.wide("MozillaCompositorWindowClass")
+    defer { name.free() }
+    return FindWindowExW(window, 0, name.address(), 0)
+}
+
+/// Copies the page pixels under the site card. The card is clipped out of Firefox, so this
+/// picture is what the liquid glass blurs.
+func string snap_page(page: int, hole: (int, int, int, int)) {
+    if page == 0 || hole.2 < 8 || hole.3 < 8 || hole.2 > 1600 || hole.3 > 900 { return "" }
+    bounds = CMemory::alloc(16)
+    defer { bounds.free() }
+    if GetWindowRect(page, bounds.address()) == 0 { return "" }
+    pw = bounds.get_i32(8) - bounds.get_i32(0)
+    ph = bounds.get_i32(12) - bounds.get_i32(4)
+    w = hole.2
+    h = hole.3
+    if pw < w || ph < h || hole.0 < 0 || hole.1 < 0 { return "" }
+    sx = bounds.get_i32(0) + hole.0
+    sy = bounds.get_i32(4) + hole.1
+    packed = (sx + w / 2) as i64 | (((sy + h / 2) as i64) << 32)
+    under = WindowFromPoint(packed)
+    visible = under == page || GetAncestor(under, 2) == page || IsChild(page, under) != 0
+    // A covered window must not copy the app sitting on top of MoonFall.
+    screen = visible ? GetDC(0) : GetWindowDC(page)
+    if screen == 0 { return "" }
+    dc = CreateCompatibleDC(screen)
+    bitmap = CreateCompatibleBitmap(screen, w, h)
+    if dc == 0 || bitmap == 0 {
+        if bitmap != 0 { _a = DeleteObject(bitmap) }
+        if dc != 0 { _b = DeleteDC(dc) }
+        _c = ReleaseDC(visible ? 0 : page, screen)
+        return ""
+    }
+    old = SelectObject(dc, bitmap)
+    copied = visible ? StretchBlt(dc, 0, 0, w, h, screen, sx, sy, w, h, 0x00CC0020) != 0 : StretchBlt(dc, 0, 0, w, h, screen, hole.0, hole.1, w, h, 0x00CC0020) != 0
+    _d = SelectObject(dc, old)
+    info = CMemory::alloc(44)
+    pixels = CMemory::alloc(w * h * 4)
+    info.set_u32(0, 40)
+    info.set_i32(4, w)
+    info.set_i32(8, -h)
+    info.set_u16(12, 1)
+    info.set_u16(14, 32)
+    read = copied && GetDIBits(dc, bitmap, 0, h, pixels.address(), info.address(), 0) == h
+    info.free()
+    _e = DeleteObject(bitmap)
+    _f = DeleteDC(dc)
+    _g = ReleaseDC(visible ? 0 : page, screen)
+    if !read {
+        pixels.free()
+        return ""
+    }
+    raw = Buffer::alloc(w * h * 4)
+    if !raw.valid() {
+        pixels.free()
+        return ""
+    }
+    for i in 0..w * h {
+        at = i * 4
+        raw.set(at, pixels.get_u8(at + 2))
+        raw.set(at + 1, pixels.get_u8(at + 1))
+        raw.set(at + 2, pixels.get_u8(at))
+        raw.set(at + 3, 255)
+    }
+    pixels.free()
+    image = Image::from_rgba(w, h, raw)
+    raw.free()
+    if !image.valid() { return "" }
+    // The view only loads images that sit inside its own folder, by relative path.
+    path = Path::join(Path::join(Path::parent(System::executable_path()), "ui"), "site-card.png")
+    saved = image.save_png(path) == 0
+    image.close()
+    return saved ? path.replace("\\", "/") : ""
+}
+
+/// Cuts the card out of a page window so MoonFall can draw above the page.
+func void cut_corner(full: int, left: int, top: int, radius: int, right_side: bool) {
+    if radius < 2 || full == 0 { return }
+    square = CreateRectRgn(left, top, left + radius, top + radius)
+    disc = 0
+    if right_side {
+        disc = CreateRoundRectRgn(left - radius, top - radius, left + radius + 1, top + radius + 1, radius * 2, radius * 2)
+    } else {
+        disc = CreateRoundRectRgn(left, top - radius, left + radius * 2 + 1, top + radius + 1, radius * 2, radius * 2)
+    }
+    if square == 0 || disc == 0 {
+        if square != 0 { _a = DeleteObject(square) }
+        if disc != 0 { _b = DeleteObject(disc) }
+        return
+    }
+    inside = CreateRectRgn(0, 0, 0, 0)
+    cut = CreateRectRgn(0, 0, 0, 0)
+    if inside != 0 && cut != 0 {
+        _c = CombineRgn(inside, square, disc, 1)
+        _d = CombineRgn(cut, square, inside, 4)
+        _e = CombineRgn(full, full, cut, 4)
+    }
+    if inside != 0 { _f = DeleteObject(inside) }
+    if cut != 0 { _g = DeleteObject(cut) }
+    _h = DeleteObject(square)
+    _i = DeleteObject(disc)
+}
+
+func isize bottom_region(width: int, height: int, dpi: int, zoomed: bool) {
+    full = CreateRectRgn(0, 0, width, height)
+    if full == 0 { return 0 }
+    scale = max(dpi, 96)
+    // CreateRoundRectRgn cuts two pixels short of the radius it is given.
+    left_r = max(22 * scale / 96, 8) + 2
+    right_r = zoomed ? 0 : max(8 * scale / 96, 4) + 2
+    cut_corner(full, 0, height - left_r, left_r, false)
+    cut_corner(full, width - right_r, height - right_r, right_r, true)
+    return full
+}
+
+func void apply_round(window: int, width: int, height: int, dpi: int, zoomed: bool) {
+    region = bottom_region(width, height, dpi, zoomed)
+    if region == 0 { return }
+    if SetWindowRgn(window, region, 1) == 0 { _e = DeleteObject(region) }
+}
+
+func void punch(window: int, hole: (int, int, int, int), width: int, height: int, dpi: int, zoomed: bool) {
+    if width < 1 || height < 1 { return }
+    full = bottom_region(width, height, dpi, zoomed)
+    if full == 0 { full = CreateRectRgn(0, 0, width, height) }
+    cut = CreateRectRgn(hole.0, hole.1, hole.0 + hole.2, hole.1 + hole.3)
+    if full == 0 || cut == 0 {
+        if full != 0 { _a = DeleteObject(full) }
+        if cut != 0 { _b = DeleteObject(cut) }
+        return
+    }
+    _c = CombineRgn(full, full, cut, 4)
+    _d = DeleteObject(cut)
+    if SetWindowRgn(window, full, 1) == 0 { _e = DeleteObject(full) }
 }
 
 func void fetch_icon(job: (int, string, string)) {
@@ -784,9 +1165,49 @@ pub class Chrome {
                     if let Some(t) = state.current() { now = shown(t.url) }
                     self.write(b, now)
                 },
+                7 | 8 => {
+                    b.set_i32("webSiteMenu", 1)
+                    b.set("webSiteUrl", "")
+                    b.set("webSiteSecure", i18n.tr("Lendo o site…"))
+                    b.set("webSiteCookies", "")
+                    b.set("webSiteLogins", "")
+                    browser.ask_site()
+                },
+                9 => {
+                    b.set_i32("webSiteMenu", 1 - b.get_i32("webSiteMenu"))
+                    if b.get_i32("webSiteMenu") == 0 {
+                        b.set("webSiteUrl", "")
+                        b.set("webSiteSecure", "")
+                        b.set("webSiteCookies", "")
+                        b.set("webSiteLogins", "")
+                    } else {
+                        b.set("webSiteUrl", "")
+                        b.set("webSiteSecure", i18n.tr("Lendo o site…"))
+                        b.set("webSiteCookies", "")
+                        b.set("webSiteLogins", "")
+                        browser.ask_site()
+                    }
+                },
                 10 => { if tab != 0 { browser.select(tab) } },
                 11 => { if tab != 0 { browser.close(tab) } },
                 _ => {},
+            }
+        }
+        if b.get_i32("webSiteMenu") == 1 { browser.reveal_site(width) }
+        b.set("webSiteShot", b.get_i32("webSiteMenu") == 1 ? browser.site_shot() : "")
+        if b.get_i32("webSiteMenu") == 1 {
+            note = browser.site_note()
+            lines = split(note, "\n")
+            if lines.len() >= 4 {
+                saved = i18n.tr("Logins salvos")
+                count = lines[3]
+                if let Some(found) = strip_prefix(lines[3], "Logins salvos: ") { count = found }
+                secure = i18n.tr(lines[1])
+                cookies = lines[2]
+                b.set("webSiteUrl", lines[0])
+                b.set("webSiteSecure", secure)
+                b.set("webSiteCookies", cookies)
+                b.set("webSiteLogins", "${saved}: ${count}")
             }
         }
         mut fresh = false
@@ -861,6 +1282,14 @@ pub class Chrome {
     }
 }
 
+test "only the job that showed the page outlives the pill" {
+    assert !handed_over(0)
+    hand_over(7)
+    assert handed_over(7) && !handed_over(8)
+    hand_over(0)
+    assert !handed_over(7)
+}
+
 test "typed_words_search_google" {
     assert destination("") == HOME
     assert destination("github.com") == "https://github.com"
@@ -888,7 +1317,7 @@ test "the engine link checks its key" {
     server = TcpServer::listen("127.0.0.1:0")
     _n = server.nonblocking(1)
     address = server.address()
-    LINK = Some(Link { server: server, socket: TcpSocket { handle: -1 }, key: "k", trusted: false, since: mono_ms(), inbox: "", outbox: "", sent: 0, state: State::new(), page: 0, heading: "" })
+    LINK = Some(Link { server: server, socket: TcpSocket { handle: -1 }, key: "k", trusted: false, since: mono_ms(), inbox: "", outbox: "", sent: 0, state: State::new(), page: 0, heading: "", site: "" })
     client = TcpSocket::connect(address, 1000)
     _w = client.write_text("{\"hello\":\"k\"}\n{\"tabs\":[{\"id\":3,\"active\":true}]}\n")
     command(json { "do": "reload" })
@@ -909,6 +1338,14 @@ test "the engine link checks its key" {
     data.free()
     _c = client.close()
     drop_link()
+}
+
+test "dock commands require their scope" {
+    assert dock_command("Clique em Learn more no navegador interno.") == Some("click Learn more")
+    assert dock_command("Leia a página no seu navegador interno") == Some("read")
+    assert dock_command("Click Learn more").is_none()
+    assert dock_command("Click A in the internal browser and close it").is_none()
+    assert requested_destination("Leia a página no navegador interno").is_none()
 }
 
 test "explicit dock navigation preserves the search text" {

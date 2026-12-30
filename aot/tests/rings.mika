@@ -1,0 +1,140 @@
+import { mono_ms } from @time
+import { Grey, Rings } from "../src/rhythm.mika"
+import v from "../src/vision.mika"
+import block from "../src/block.mika"
+
+class Random {
+    seed: int
+
+    Random(seed: int) { self.seed = seed }
+
+    float next(mut self) {
+        self.seed = (self.seed * 1103515245 + 12345) % 2147483648
+        return (self.seed as f64) / 2147483648.0
+    }
+}
+
+func void scenery(g: Grey, rnd: Random) {
+    mut r = rnd
+    v.scenery(g.at(), g.w, g.h)
+    for i in 0..14 {
+        x = r.next() * (g.w as f64)
+        y = r.next() * (g.h as f64)
+        size = 20.0 + r.next() * 60.0
+        shade = 40 + ((r.next() * 45.0) as int)
+        v.disc(g.at(), g.w, g.h, x, y, 0.0, size, shade)
+    }
+}
+
+/// Plays a random map drawn frame by frame and returns the share of notes hit.
+func float play(ring: float, beat: float, r: float, fps: float) {
+    mut rnd = Random::new(7)
+    w = 960
+    h = 540
+    mut ground = Grey::new()
+    ground.blank(w, h, 2)
+    scenery(ground, rnd)
+    mut g = Grey::new()
+    g.blank(w, h, 2)
+    mut map: Vec<(float, float, float)> = []
+    mut gone: Vec<bool> = []
+    mut t = 2.0
+    while t < 14.0 {
+        map.push((t, 2.0 * r + rnd.next() * ((w as f64) - 4.0 * r), 2.0 * r + rnd.next() * ((h as f64) - 4.0 * r)))
+        gone.push(false)
+        t += beat * (rnd.next() > 0.75 ? 2.0 : 1.0)
+    }
+    mut eyes = Rings::new(None)
+    defer {
+        eyes.close()
+        g.close()
+        ground.close()
+    }
+    mut hits = 0
+    mut error = 0.0
+    mut spent = 0
+    mut frames = 0
+    mut now = 0.0
+    while now < 15.0 {
+        block.copy(ground.at(), g.at(), g.size())
+        mut i = map.len()
+        while i > 0 {
+            i -= 1
+            n = map[i]
+            if gone[i] || now < n.0 - ring || now > n.0 + 0.05 { continue }
+            v.disc(g.at(), w, h, n.1, n.2, 0.0, r, 190)
+            v.disc(g.at(), w, h, n.1, n.2, r * 0.86, r, 255)
+            v.disc(g.at(), w, h, n.1, n.2, r * 0.15, r * 0.3, 255)
+            left = n.0 - now
+            far = r * (1.0 + 3.0 * ((left > 0.0 ? left : 0.0) / ring))
+            v.disc(g.at(), w, h, n.1, n.2, far - 1.0, far + 1.0, 235)
+        }
+        begin = mono_ms()
+        eyes.feed(now, g)
+        spent += mono_ms() - begin
+        frames += 1
+        next = now + 1.0 / fps
+        for n in eyes.coming() {
+            if n.due >= next { break }
+            eyes.pressed(n.id, n.due)
+            for j in 0..map.len() {
+                m = map[j]
+                dx = n.x / 2.0 - m.1
+                dy = n.y / 2.0 - m.2
+                d = n.due - m.0
+                if !gone[j] && d > -0.12 && d < 0.12 && dx * dx + dy * dy < r * r {
+                    gone[j] = true
+                    hits += 1
+                    error += d * 1000.0
+                    break
+                }
+            }
+        }
+        now = next
+    }
+    mean = hits > 0 ? error / (hits as f64) : 0.0
+    println("rings ${ring} ${fps}: ${hits}/${map.len()}, mean ${mean} ms, ${(spent as f64) / (frames as f64)} ms a frame")
+    assert mean > -12.0 && mean < 12.0
+    return (hits as f64) / (map.len() as f64)
+}
+
+/// The large ring in the middle closes in over the length of the spinner.
+func void wheel(size: int, wide: float, last: float) {
+    w = 640 * size
+    h = 348 * size
+    k0 = size as f64
+    mut rings = Rings::new(Some((23.0 * k0, 114.0 * k0)))
+    mut g = Grey::new()
+    at = g.blank(w, h, 2)
+    defer {
+        rings.close()
+        g.close()
+    }
+    mut seen = 0.0
+    frames = (last * 60.0) as int
+    for k in 0..frames {
+        t = 1.0 + (k as f64) / 60.0
+        block.fill(at, 22, w * h)
+        r = 126.0 * k0 * (1.0 - (k as f64) / (last * 60.0))
+        from = r - wide / 2.0
+        v.disc(at, w, h, 320.0 * k0, 174.0 * k0, from > 0.0 ? from : 0.0, r + wide / 2.0, 200)
+        rings.feed(t, g)
+        if let Some(s) = rings.spin {
+            if t < s.2 { seen += 1.0 }
+        }
+    }
+    println("wheel ${size} ${wide} ${last}: ${seen / last / 0.6} %")
+    assert seen > 0.75 * last * 60.0
+}
+
+test "sees a wheel" {
+    wheel(1, 4.0, 3.5)
+    wheel(1, 2.0, 2.0)
+    wheel(2, 4.0, 2.0)
+}
+
+test "plays rings" {
+    assert play(1.3, 0.62, 26.0, 60.0) >= 0.93
+    assert play(0.6, 0.28, 19.0, 60.0) >= 0.9
+    assert play(0.45, 0.17, 18.0, 144.0) >= 0.85
+}

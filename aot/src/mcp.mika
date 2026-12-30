@@ -596,30 +596,15 @@ pub func Vec<(Server, Tool)> available() {
 }
 
 /// The planner's list: "- github.create_issue: Create an issue (args: repo: string, title: string)".
-pub func Option<string> dock_argument(tool: string, args: json) {
-    if !js.is_object(args) { return None }
-    n = js.keys_of(args).len()
-    if tool == "read" && n == 0 { return Some("") }
-    if tool != "click_link" || n != 1 { return None }
-    name = trim(fields(args).str_of("name"))
-    if name.is_empty() || name.byte_len() > 200 { return None }
-    for c in name.chars() { if txt.is_control(c) { return None } }
-    return Some(name)
-}
-
-test "browser tools accept only an empty read or a single link name" {
-    assert dock_argument("read", js.parse("{}")) == Some("")
-    assert dock_argument("click_link", json { "name": "Docs" }) == Some("Docs")
-    assert dock_argument("click_link", json { "name": "Docs", "approved": true }).is_none()
-    assert dock_argument("click_link", json { "name": " " }).is_none()
-    assert dock_argument("read", json { "url": "https://example.org" }).is_none()
-}
-
 pub func string prompt_list() {
     mut lines: Vec<string> = []
-    if browser.active_page().is_some() {
-        lines.push("- moonfall-browser.read: Read the active dock page (args: none)")
-        lines.push("- moonfall-browser.click_link: Follow a unique visible HTTPS link after confirmation (args: name: string)")
+    if browser.can_read() {
+        lines.push("- moonfall-browser.read: Read the text of the page open in MoonFall's built-in browser (args: none)")
+        lines.push("- moonfall-browser.click_link: Follow a unique visible HTTPS link in the built-in browser after confirmation (args: name: string)")
+        lines.push("- moonfall-browser.search: Search the web in the built-in browser (args: query: string)")
+        lines.push("- moonfall-browser.scroll: Scroll the built-in browser (args: direction: up/down/top/bottom)")
+        lines.push("- moonfall-browser.press: Click a named button in the built-in browser after confirmation (args: name: string)")
+        lines.push("- moonfall-browser.fill: Fill a text field in the built-in browser after confirmation (args: name: string, value: string)")
     }
     for pair in available() {
         t = pair.1

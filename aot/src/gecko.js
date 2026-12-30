@@ -48,7 +48,22 @@
     "app.update.checkInstallTime": false,
     "browser.promo.pin.enabled": false,
     "identity.fxaccounts.enabled": false,
-    "signon.rememberSignons": false,
+    "signon.rememberSignons": true,
+    "signon.autofillForms": true,
+    "signon.generation.enabled": true,
+    "signon.management.page.breach-alerts.enabled": false,
+    "browser.cache.disk.enable": true,
+    "browser.cache.memory.enable": true,
+    "browser.cache.disk.smart_size.enabled": true,
+    "browser.cache.disk_cache_ssl": true,
+    "network.cookie.cookieBehavior": 0,
+    "network.cookie.lifetimePolicy": 0,
+    "privacy.sanitize.sanitizeOnShutdown": false,
+    "privacy.clearOnShutdown.cookies": false,
+    "privacy.clearOnShutdown.cache": false,
+    "privacy.clearOnShutdown.offlineApps": false,
+    "privacy.clearOnShutdown.sessions": false,
+    "places.history.enabled": true,
     "browser.download.autohideButton": true,
     "browser.download.alwaysOpenPanel": false,
     "devtools.policy.disabled": true,
@@ -98,7 +113,11 @@
       }
       #sidebar-box, #sidebar-splitter, #sidebar-main, #sidebar-container,
       .titlebar-buttonbox-container, .titlebar-spacer, #browser-border-start,
-      #browser-border-end, #statuspanel, #a11y-announcement, notification-message-bar { display: none !important; }
+      #browser-border-end, #statuspanel, #a11y-announcement { display: none !important; }
+      /* Password, permission and cookie prompts live in the hidden toolbar. Keep them on the page. */
+      #notification-popup, .popup-notification-panel, panel[type="arrow"] {
+        position: fixed !important; top: 12px !important; left: 12px !important;
+      }
       :root { min-width: 0 !important; min-height: 0 !important; background: #11141e !important; }
       #browser, #tabbrowser-tabbox, #tabbrowser-tabpanels, .browserContainer, .browserStack, browser {
         margin: 0 !important; padding: 0 !important; border: 0 !important; border-radius: 0 !important;
@@ -164,61 +183,140 @@
     try { win.gBrowser.selectedBrowser.focus(); } catch (e) {}
   };
 
+  // Runs in the selected document. The host never supplies executable code.
+  function inspectPage(m) {
+    const doc = content.document;
+    if (doc.location.href !== m.url || Date.now() > m.expires || content !== content.top)
+      return { error: "Page changed" };
+    if (m.op === "read") return { text: (doc.body?.innerText || "").slice(0, 6000) };
+    if (m.op === "scroll") {
+      const y = content.scrollY, h = Math.round(content.innerHeight * .8);
+      const top = {up:y-h, down:y+h, top:0, bottom:doc.scrollingElement.scrollHeight}[m.name];
+      if (!Number.isFinite(top)) return {error:"Invalid scroll direction"};
+      content.scrollTo({top, behavior:"instant"});
+      return {result:content.scrollY === y ? "Limite da página." : "Página rolada · " + Math.round(content.scrollY) + " px"};
+    }
+    if (m.op === "identify" || m.action) {
+      const action = m.action || m.target;
+      const fill = action === "fill";
+      if (!fill && action !== "press") return {error:"Invalid action"};
+      const norm = s => s.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+      const wanted = norm(m.name);
+      if (!wanted) return {error:"Indique o nome do controle."};
+      const list = doc.querySelectorAll(fill ? "input,textarea" :
+        "button,[role=button],input[type=button],input[type=submit],input[type=checkbox],input[type=radio]");
+      const hits = [];
+      let index = 0;
+      for (const el of list) {
+        index++;
+        if (el.matches(":disabled") || el.closest('[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"],[contenteditable]') ||
+            !el.checkVisibility({opacityProperty:true,visibilityProperty:true})) continue;
+        const type = el.type || "";
+        if (fill && (el.readOnly || !["text","email","search","url","textarea","tel"].includes(type))) continue;
+        if (!fill && (el.closest("a[href]") || el.formTarget && el.formTarget !== "_self" ||
+            el.form?.target && el.form.target !== "_self" || el.type === "reset" || (el.localName === "input" && !["button","submit","checkbox","radio"].includes(type)))) continue;
+        const names = [el.getAttribute("aria-label"),
+          (el.getAttribute("aria-labelledby") || "").split(/\s+/).map(id => doc.getElementById(id)?.innerText).join(" "),
+          ...Array.from(el.labels || [], l => l.innerText), el.innerText, el.placeholder, el.title,
+          !fill && el.localName === "input" && ["button","submit"].includes(type) ? el.value : "",el.name]
+          .filter(Boolean).map(s => s.trim().replace(/\s+/g," ")).filter(Boolean);
+        if (fill && /password|senha|secret|token|one.time|cc-|credit|cartao|cvv|cvc|otp|pin\b|cpf|security.code/i.test(
+            [el.id,el.autocomplete,...names].join(" ").normalize("NFD").replace(/[\u0300-\u036f]/g,""))) continue;
+        const score = Math.max(0,...names.map(n => norm(n) === wanted ? 2 :
+          wanted.length >= 3 && (" "+norm(n)+" ").includes(" "+wanted+" ") ? 1 : 0));
+        if (score) hits.push({el,score,index,label:names[0]});
+      }
+      hits.sort((a,b)=>b.score-a.score);
+      if (!hits.length || hits[0].score === hits[1]?.score) return {error:"Não encontrei um único controle com esse nome."};
+      const {el,index:i,label} = hits[0];
+      const document = String(content.performance.timeOrigin);
+      const token = JSON.stringify([i,el.localName,el.type,el.id,el.name,label,el.form?.action,el.formAction,el.checked]);
+      if (m.op === "identify") {
+        el.scrollIntoView({block:"center",behavior:"instant"});
+        return {document,token,label};
+      }
+      const target = JSON.parse(m.target);
+      if (target.token !== token || document !== m.document) return {error:"O controle mudou."};
+      const r = el.getBoundingClientRect(), x = r.x+r.width/2, y = r.y+r.height/2;
+      if (!r.width || !r.height || !el.contains(doc.elementFromPoint(x,y))) return {error:"Controle encoberto."};
+      if (m.op === "point") return {x:x/content.innerWidth,y:y/content.innerHeight};
+      if (m.op !== action) return {error:"Invalid action"};
+      if (!fill) {
+        el.click();
+        return {result:"Cliquei em " + label};
+      }
+      if (!target.value || (el.maxLength >= 0 && target.value.length > el.maxLength)) return {error:"Valor inválido."};
+      el.value = target.value;
+      el.dispatchEvent(new content.Event("input",{bubbles:true}));
+      el.dispatchEvent(new content.Event("change",{bubbles:true}));
+      return el.value === target.value ? {result:"Preenchi " + label} : {error:"O campo recusou o valor."};
+    }
+    const matches = [];
+    for (const a of doc.querySelectorAll("a[href]")) {
+      if (a.hasAttribute("download") || a.closest('[hidden],[inert],[aria-hidden="true"]')) continue;
+      if ((a.getAttribute("aria-label") || a.innerText || "").trim() !== m.name) continue;
+      if (!a.checkVisibility({opacityProperty:true,visibilityProperty:true})) continue;
+      matches.push(a);
+    }
+    if (matches.length !== 1) return {error:"Expected one visible link"};
+    const a = matches[0];
+    if (m.op === "resolve") a.scrollIntoView({block:"nearest", behavior:"instant"});
+    const r = a.getBoundingClientRect();
+    const x = r.x + r.width / 2, y = r.y + r.height / 2;
+    if (!r.width || !r.height || !a.contains(doc.elementFromPoint(x, y))) return {error:"Link obscured"};
+    const document = String(content.performance.timeOrigin);
+    if (a.protocol !== "https:" || a.username || a.password || (a.target && a.target !== "_self") ||
+        doc.querySelector("base[target]")) return {error:"Expected an HTTPS link in this tab"};
+    if (m.op === "resolve") return {href:a.href, document};
+    if (m.document !== document || a.href !== m.target) return {error:"Link changed"};
+    if (m.op === "point") return {x:x/content.innerWidth, y:y/content.innerHeight};
+    if (m.op !== "click") return {error:"Unknown command"};
+    a.click();
+    return {clicked:true};
+  }
+
+  let generation = 0;
+  const dock = (browser, m) => {
+    const started = generation;
+    if (m.op === "press" || m.op === "fill") m.action = m.op;
+    const current = browser.browsingContext.currentWindowGlobal;
+    const same = () => generation === started && current && current === browser.browsingContext.currentWindowGlobal && win.gBrowser.selectedBrowser === browser && id(win.gBrowser.selectedTab) === m.tab &&
+      browser.currentURI.spec === m.url && !browser.webProgress.isLoadingDocument && Date.now() <= m.expires;
+    const step = (op) => {
+      if (!same()) return send({dock:m.id,error:"Page changed"});
+      const channel = "MoonFall:Dock:" + m.id + ":" + op;
+      const manager = browser.messageManager;
+      let finished = false;
+      const reply = ({data}) => {
+        if (finished) return;
+        finished = true;
+        manager.removeMessageListener(channel, reply);
+        if (op === "point" && !data.error) {
+          if (!same()) return send({dock:m.id,error:"Page changed"});
+          const r = browser.getBoundingClientRect();
+          const x = (r.left + data.x*r.width)/win.innerWidth, y = (r.top + data.y*r.height)/win.innerHeight;
+          if (!act({do:"agent-pointer",x,y})) return send({dock:m.id,error:"Outside viewport"});
+          win.setTimeout(() => step(m.op), 180);
+          return;
+        }
+        send({dock:m.id,...data});
+      };
+      manager.addMessageListener(channel, reply);
+      const source = "(()=>{let result;try{result=(" + inspectPage.toString() + ")(" +
+        JSON.stringify({...m,op}) + ")}catch(e){result={error:String(e)}}sendAsyncMessage(" +
+        JSON.stringify(channel) + ",result)})()";
+      win.setTimeout(() => reply({data:{error:"Page timed out"}}), 2400);
+      manager.loadFrameScript("data:application/javascript;charset=utf-8," + encodeURIComponent(source), false);
+    };
+    step(m.action || m.op === "click" ? "point" : m.op);
+  };
+
   // The visible text of the page, read inside the page's own process.
   const reader = "data:application/javascript;charset=utf-8," + encodeURIComponent(`
     let body = "";
     try { body = (content.document.body ? content.document.body.innerText : "").slice(0, 2800); } catch (e) {}
     sendAsyncMessage("MoonFall:Page", body);
   `);
-  // Agent requests stay pinned to the same selected public page. Resolution
-  // and execution are separate so the user sees the destination before acting.
-  function inspectDock(doc, name) {
-    if (!name) return (doc.body?.innerText || "").slice(0, 2800);
-    let found = "";
-    for (const a of doc.querySelectorAll("a[href]")) {
-      if (a.hasAttribute("download") || a.closest('[hidden],[inert],[aria-hidden="true"]')) continue;
-      if ((a.getAttribute("aria-label") || a.innerText || "").trim() !== name) continue;
-      const r = a.getBoundingClientRect();
-      if (!r.width || !r.height || !a.contains(doc.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))) continue;
-      if (found || !a.href.startsWith("https://")) return "";
-      found = a.href;
-    }
-    return found;
-  }
-  const dock = (b, m) => {
-    const channel = "MoonFall:Dock:" + m.id;
-    const same = () => Date.now() <= m.expires && win.gBrowser.selectedBrowser === b && id(win.gBrowser.selectedTab) === m.tab &&
-      b.currentURI.spec === m.url && !b.webProgress.isLoadingDocument;
-    let manager, ended = false;
-    const finish = (body) => {
-      if (ended) return;
-      ended = true;
-      try { manager.removeMessageListener(channel, heard); } catch (_) {}
-      send({ dock: m.id, body });
-    };
-    const heard = ({ data }) => {
-      if (ended) return;
-      try {
-        if (!same() || typeof data !== "string" || !data) return finish("");
-        if (m.target) {
-          if (!m.name || m.target !== data || !data.startsWith("https://")) return finish("");
-          go(data);
-          return finish("ok");
-        }
-        finish(data);
-      } catch (_) { finish(""); }
-    };
-    try {
-      if (!same()) return finish("");
-      manager = b.messageManager;
-      manager.addMessageListener(channel, heard);
-      const source = "sendAsyncMessage(" + JSON.stringify(channel) + ",(" + inspectDock.toString() +
-        ")(content.document," + JSON.stringify(m.name) + "));";
-      manager.loadFrameScript("data:application/javascript;charset=utf-8," + encodeURIComponent(source), false);
-      win.setTimeout(() => finish(""), 2500);
-    } catch (_) { finish(""); }
-  };
-
   const page = (browser, id) => {
     let done = false;
     const finish = (body) => {
@@ -259,8 +357,52 @@
         g.removeTab(t, { animate: false, skipPermitUnload: true });
         focus(); break;
       }
-      case "dock": dock(browser, m); break;
+      case "site":
+      case "site-permissions":
+      case "site-info": {
+        const uri = browser.currentURI;
+        const url = uri && uri.spec ? uri.spec : "";
+        let host = "";
+        try { host = uri.host; } catch (e) {}
+        let cookies = 0;
+        try {
+          const bare = host.replace(/^www\./, "");
+          for (const cookie of Services.cookies.cookies) {
+            const cookieHost = (cookie.host || "").replace(/^\./, "");
+            if (cookieHost === host || cookieHost === bare || cookieHost.endsWith("." + bare)) cookies++;
+          }
+        } catch (e) {}
+        let logins = 0;
+        try {
+          const found = Services.logins.getAllLogins();
+          if (found && found.length) logins = found.filter((login) => (login.hostname || "").includes(host)).length;
+        } catch (e) {}
+        send({ site: 1, url: url.slice(0, 300), secure: url.startsWith("https://"), cookies, logins });
+        break;
+      }
+      case "dock-cancel":
+        generation++;
+        win.document.getElementById("moonfall-agent-pointer")?.remove();
+        break;
+      case "dock": dock(browser,m); break;
       case "page": page(browser, m.id); break;
+      case "agent-pointer": {
+        if (![m.x, m.y].every(v => Number.isFinite(v) && v >= 0 && v < 1)) break;
+        const x = win.innerWidth * m.x, y = win.innerHeight * m.y;
+        const page = browser.getBoundingClientRect();
+        if (x < page.left || x >= page.right || y < page.top || y >= page.bottom) break;
+        const doc = win.document;
+        doc.getElementById("moonfall-agent-pointer")?.remove();
+        const marker = doc.createElementNS("http://www.w3.org/1999/xhtml", "span");
+        marker.id = "moonfall-agent-pointer";
+        marker.textContent = "➤";
+        marker.style.cssText = "position:fixed;z-index:2147483647;pointer-events:none;color:#95caff;"
+          + "text-shadow:0 1px 4px #101423;font:24px system-ui;transform:rotate(-116deg);"
+          + "left:" + x + "px;top:" + y + "px;";
+        doc.documentElement.appendChild(marker);
+        win.setTimeout(() => marker.remove(), 850);
+        return true;
+      }
       case "stop": gone(); break;
     }
     report();

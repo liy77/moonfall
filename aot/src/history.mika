@@ -9,7 +9,8 @@ import { Path } from @path
 import { System } from @system
 import { env, split, split_once, join } from @std
 import win32 from "./win32.mika"
-import { mono_ms } from @time
+import { spawn_with } from @sync
+import { mono_ms, sleep_ms } from @time
 import { max } from @cmp
 import safety from "./safety.mika"
 import storage from "./storage.mika"
@@ -51,7 +52,9 @@ class Sites {
 static mut ALLOWED: int = 0
 static mut BUILT_AT: int = -1
 mut STATE: Option<Sites> = None
-mut BUILD: Option<Build> = None
+static mut BUILDING: int = 0
+/// Grows each time the index is dropped, so a build begun before that is discarded.
+static mut GENERATION: int = 0
 
 func bool chosen() {
     return !Fs::stat(storage.file(OFF_FILE)).is_file()
@@ -60,7 +63,7 @@ func bool chosen() {
 func bool allowed() {
     if ALLOWED == 1 && Fs::stat(storage.file("onboarded")).is_file() { return true }
     STATE = None
-    BUILD = None
+    GENERATION += 1
     BUILT_AT = -1
     return false
 }
@@ -377,54 +380,37 @@ func Vec<(string, int)> visits(file: string) {
     return rows
 }
 
-/// An index rebuild spread over several UI ticks.
-class Build {
-    pending: Vec<string>
-    found: Vec<string>
-    files: Vec<string>
-    reading: bool
-    entries: Vec<(string, int)>
-
-    /// Works for about `budget` milliseconds. True when the index is ready.
-    bool advance(mut self, budget: int) {
-        end = mono_ms() + budget
-        while !self.reading {
-            guard let Some(vendor) = self.pending.pop() else {
-                self.files = unique(self.found)
-                self.reading = true
-                break
-            }
-            for f in histories_in(vendor) { self.found.push(f) }
-            if mono_ms() >= end { return false }
-        }
-        while true {
-            guard let Some(file) = self.files.pop() else { break }
-            for row in visits(file) { self.entries.push(row) }
-            if mono_ms() >= end { return false }
-        }
-        STATE = Some(build_index(self.entries))
-        BUILT_AT = mono_ms()
-        return true
+/// Reads the histories away from the interface: copying and reading one database can take
+/// far longer than a frame.
+func void build(generation: int) {
+    mut found: Vec<string> = []
+    for vendor in vendors() {
+        if generation != GENERATION { break }
+        for f in histories_in(vendor) { found.push(f) }
     }
+    mut entries: Vec<(string, int)> = []
+    for file in unique(found) {
+        if generation != GENERATION { break }
+        for row in visits(file) { entries.push(row) }
+    }
+    if generation == GENERATION {
+        sites = build_index(entries)
+        if generation == GENERATION {
+            STATE = Some(sites)
+            BUILT_AT = mono_ms()
+        }
+    }
+    BUILDING = 0
+    // Turned off and on again meanwhile.
+    if generation != GENERATION { refresh_if_stale() }
 }
 
-func void step_build(budget: int) {
-    guard let Some(current) = BUILD else { return }
-    mut build = current
-    if build.advance(budget) {
-        BUILD = None
-    } else {
-        BUILD = Some(build)
-    }
-}
-
-/// Starts a rebuild when the index is missing or older than ten minutes; HistoryHost carries it on.
+/// Starts a rebuild on its own thread when the index is missing or older than ten minutes.
 pub func void refresh_if_stale() {
-    if !allowed() || !BUILD.is_none() { return }
+    if !allowed() || BUILDING == 1 { return }
     if BUILT_AT >= 0 && mono_ms() - BUILT_AT < REFRESH_MS { return }
-    none: Vec<string> = []
-    empty: Vec<(string, int)> = []
-    BUILD = Some(Build { pending: vendors(), found: none, files: text.copy(none), reading: false, entries: empty })
+    BUILDING = 1
+    _thread = spawn_with(GENERATION, build)
 }
 
 /// The home page of the site the histories know by `name` ("x", "mercado livre"), or None.
@@ -434,7 +420,8 @@ pub func Option<string> site(name: string) {
     guard let Some(key) = spoken_key(name) else { return None }
     if BUILT_AT < 0 {
         refresh_if_stale()
-        step_build(600)
+        end = mono_ms() + 600
+        while BUILDING == 1 && BUILT_AT < 0 && mono_ms() < end { sleep_ms(10) }
     }
     guard let Some(sites) = STATE else { return None }
     guard let Some(found) = lookup(sites, key) else { return None }
@@ -461,7 +448,6 @@ pub class HistoryHost {
             refresh_if_stale()
             return
         }
-        if !BUILD.is_none() { step_build(4) }
         value = b.get_i32("browserHistory")
         if value == self.shown { return }
         self.shown = value

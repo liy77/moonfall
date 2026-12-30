@@ -1,0 +1,655 @@
+// Composites the command pill: the canvas, its text fields and the listening waves over
+// Mocida's Liquid Glass of the desktop, presented as a per-pixel alpha layer.
+import { CFunction, CMemory } from @c
+import { callback } from @sync
+import { mono_ms } from @time
+import { HostGlass } from @uikit
+import block from "./block.mika"
+import { Block } from "./block.mika"
+import o from "./overlay.mika"
+import { Canvas } from "./overlay.mika"
+import paint from "./paint.mika"
+import win32 from "./win32.mika"
+
+#[link(name = "user32")]
+extern "system" {
+    func u32 RegisterWindowMessageW(name: *const u16);
+    func i32 PostMessageW(window: isize, msg: u32, wparam: usize, lparam: isize);
+    func isize SendMessageW(window: isize, msg: u32, wparam: usize, lparam: isize);
+    func isize CallWindowProcW(proc: isize, window: isize, msg: u32, wparam: usize, lparam: isize);
+    func i32 GetWindowTextLengthW(window: isize);
+    func isize GetDlgItem(window: isize, id: i32);
+    func i32 IsWindowVisible(window: isize);
+    func i32 IsZoomed(window: isize);
+    func isize GetForegroundWindow();
+    func isize GetWindowLongPtrW(window: isize, index: i32);
+    func isize SetWindowLongPtrW(window: isize, index: i32, value: isize);
+    func i32 ScreenToClient(window: isize, point: *mut i32);
+    func i32 GetWindowRect(window: isize, rect: *mut i32);
+    func i32 GetClientRect(window: isize, rect: *mut i32);
+    func isize GetWindow(window: isize, command: u32);
+    func u32 GetDpiForWindow(window: isize);
+    func isize GetDC(window: isize);
+    func i32 ReleaseDC(window: isize, dc: isize);
+    func usize SetTimer(window: isize, id: usize, ms: u32, proc: usize);
+    func i32 KillTimer(window: isize, id: usize);
+    func i32 UpdateLayeredWindow(window: isize, dst_dc: isize, dst: *const void, size: *const void, src_dc: isize, src: *const void, key: u32, blend: *const void, flags: u32);
+    func i32 EnumChildWindows(parent: isize, proc: isize, data: isize);
+    func i32 GetClassNameW(window: isize, name: *mut u16, max: i32);
+    func isize GetFocus();
+    func i32 GetGUIThreadInfo(thread: u32, info: *mut void);
+    func u32 GetCaretBlinkTime();
+    func i32 MapWindowPoints(source: isize, target: isize, points: *mut void, count: u32);
+    func i32 DrawIconEx(dc: isize, x: i32, y: i32, icon: isize, cx: i32, cy: i32, step: u32, brush: isize, flags: u32);
+    func i32 DestroyIcon(icon: isize);
+    func u32 PrivateExtractIconsW(file: *const u16, index: i32, cx: i32, cy: i32, icons: *mut isize, ids: *mut u32, count: u32, flags: u32);
+}
+
+#[link(name = "gdi32")]
+extern "system" {
+    func i32 SetViewportOrgEx(dc: isize, x: i32, y: i32, old: *mut void);
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    func u32 GetCurrentThreadId();
+    func u32 GetTickCount();
+    func isize LoadLibraryW(name: *const u16);
+    func isize GetProcAddress(module: isize, name: isize);
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    func usize SHGetFileInfoW(path: *const u16, attrs: u32, info: *mut void, size: u32, flags: u32);
+}
+
+const WM_ACTIVATE: int = 0x0006
+const WM_PAINT: int = 0x000F
+const WM_CLOSE: int = 0x0010
+const WM_GETMINMAXINFO: int = 0x0024
+const WM_NCHITTEST: int = 0x0084
+const WM_TIMER: int = 0x0113
+const WM_PRINTCLIENT: int = 0x0318
+const EM_GETSEL: int = 0x00B0
+const GWL_EXSTYLE: int = -20
+const WS_EX_TOOLWINDOW: int = 0x80
+const WS_EX_LAYERED: int = 0x00080000
+const FRAME_TIMER: int = 0x7e11
+const CANVAS_SUB: int = 0x7e12
+const DRAG_SUB: int = 0x7e13
+const BACKDROP_TIMER: int = 0x7e14
+const CANVAS_ID: int = 100
+const ICON: int = 64
+
+class State {
+    main: int
+    handler: int
+    set_sub: CFunction
+    def_sub: int
+    canvas_proc: int
+    drag_proc: int
+    collect: int
+    hook: int
+    present: int
+    open: bool
+    resizing: bool
+    light: bool
+    mascot: bool
+    busy: bool
+    waves: bool
+    level: int
+    wave_level: float
+    drop: int
+    timer: bool
+    pending: bool
+    canvas: int
+    layout_dirty: bool
+    layer_dirty: bool
+    last: int
+    layout: Vec<int>
+    kept: Block
+    kept_w: int
+    kept_h: int
+    saved: Block
+    icon: Block
+    icon_at: int
+    scratch: CMemory
+    gui: CMemory
+}
+
+mut STATE: Option<State> = None
+
+func State state() { return STATE.unwrap() }
+
+func bool subclass(s: State, window: int, proc: int, id: int) {
+    s.set_sub.push(window, proc, id)
+    return s.set_sub.call1(0) != 0
+}
+
+func int next(s: State, h: int, m: int, w: int, l: int) {
+    return CallWindowProcW(s.def_sub, h, m, w, l)
+}
+
+func float scale_of(h: int) { return o.real(o.most(GetDpiForWindow(h), 96)) / 96.0 }
+
+/// Content scale of the main window: monitor DPI times the layout zoom.
+/// GetDpiForWindow stays at the monitor DPI, so caption hit tests that used it
+/// drifted off the title buttons once the window grew past its design size.
+func float content_scale(h: int) {
+    monitor = scale_of(h)
+    r = client(h)
+    if r[2] <= 0 || r[3] <= 0 { return monitor }
+    zoom = o.real(r[2]) / (1064.0 * monitor)
+    tall = o.real(r[3]) / (600.0 * monitor)
+    if tall < zoom { zoom = tall }
+    if zoom < 1.0 { zoom = 1.0 }
+    if zoom > 1.6 { zoom = 1.6 }
+    return monitor * zoom
+}
+
+func int frame_ms(s: State) {
+    if s.mascot || s.level >= 0 || s.busy { return 33 }
+    ms = GetCaretBlinkTime()
+    if ms == 0 || ms == 0xFFFFFFFF { return 500 }
+    return o.most(o.least(ms, 1000), 250)
+}
+
+func void timer(s: State, h: int, ms: int) {
+    mut st = s
+    st.timer = ms > 0
+    if ms > 0 { SetTimer(h, FRAME_TIMER, ms, 0) } else { KillTimer(h, FRAME_TIMER) }
+}
+
+func void animate(s: State) {
+    if s.main != 0 && s.open { timer(s, s.main, GetForegroundWindow() == s.main ? frame_ms(s) : 120) }
+}
+
+func void redraw(s: State) {
+    mut st = s
+    st.layer_dirty = true
+    animate(s)
+}
+
+func bool gui_info(s: State) {
+    block.zero(s.gui.address(), 72)
+    s.gui.set_u32(0, 72)
+    return GetGUIThreadInfo(GetCurrentThreadId(), s.gui.address()) != 0
+}
+
+func bool caret_in(s: State, main: int) {
+    return gui_info(s) && s.gui.get_i64(48) != 0 && s.gui.get_i64(8) == main
+}
+
+func string class_of(h: int) {
+    name = CMemory::alloc(32)
+    defer { name.free() }
+    GetClassNameW(h, name.address(), 16)
+    return name.get_utf16(0, 16).to_lowercase()
+}
+
+func Vec<int> client(h: int) {
+    r = CMemory::alloc(16)
+    defer { r.free() }
+    GetClientRect(h, r.address())
+    return [r.get_i32(0), r.get_i32(4), r.get_i32(8), r.get_i32(12)]
+}
+
+func int collect(h: int, _b: int, _c: int, _d: int, _e: int, _f: int) {
+    r = client(h)
+    if IsWindowVisible(h) != 0 && r[2] > 4 && r[3] > 4 && class_of(h) == "edit" {
+        mut s = state()
+        s.layout.push(h)
+    }
+    return 1
+}
+
+func void request(s: State, kind: int) {
+    if s.open && !s.pending {
+        mut st = s
+        st.pending = true
+        PostMessageW(s.main, s.present, kind, 0)
+    }
+}
+
+func int canvas_proc(h: int, msg: int, w: int, l: int, _e: int, _f: int) {
+    mut s = state()
+    m = msg & 0xFFFFFFFF
+    out = next(s, h, m, w, l)
+    if m == WM_PAINT {
+        s.layout_dirty = true
+        s.layer_dirty = true
+        request(s, 0)
+    }
+    return out
+}
+
+func int signed16(v: int) {
+    low = v & 0xFFFF
+    return low >= 0x8000 ? low - 0x10000 : low
+}
+
+/// The point of a hit test in client pixels, followed by the client size.
+func Option<Vec<int>> hit(s: State, l: int) {
+    if s.main == 0 { return None }
+    p = CMemory::alloc(24)
+    defer { p.free() }
+    p.set_i32(0, signed16(l))
+    p.set_i32(4, signed16(l >> 16))
+    if ScreenToClient(s.main, p.address()) == 0 || GetClientRect(s.main, p.address() + 8) == 0 { return None }
+    return Some([p.get_i32(0), p.get_i32(4), p.get_i32(16), p.get_i32(20)])
+}
+
+func bool on_strip(s: State, l: int) {
+    guard let Some(p) = hit(s, l) else { return false }
+    k = content_scale(s.main)
+    x = o.real(p[0])
+    y = o.real(p[1])
+    if s.open { return x < 56.0 * k || y < 10.0 * k || y > o.real(p[3]) - 10.0 * k }
+    // The right 124 px and the top 36 px are design-size units. Title buttons sit
+    // in that reserve, so the strip has to grow with the same zoom as the layout.
+    return p[1] >= 0 && y < 36.0 * k && p[0] >= 0 && x < o.real(p[2]) - 124.0 * k
+}
+
+func bool on_edge(s: State, l: int) {
+    if s.main == 0 || s.open || IsZoomed(s.main) != 0 { return false }
+    guard let Some(p) = hit(s, l) else { return false }
+    e = 8 * o.most(GetDpiForWindow(s.main), 96) / 96
+    return p[0] < e || p[1] < e || p[0] >= p[2] - e || p[1] >= p[3] - e
+}
+
+/// Full-window canvas and mouse surface. Buttons are smaller Statics and keep their clicks.
+func bool covers(h: int, main: int) {
+    if h == 0 || main == 0 { return false }
+    a = client(h)
+    b = client(main)
+    return a[2] + 4 >= b[2] && a[3] + 4 >= b[3]
+}
+
+/// True when a real control, not the canvas or the full-window surface, sits under the hit.
+/// ChildWindowFromPointEx takes POINT by value, which this callback cannot pass, so the
+/// children are walked in z-order and tested against the screen point.
+func bool control_at(s: State, l: int) {
+    if s.main == 0 { return false }
+    x = signed16(l)
+    y = signed16(l >> 16)
+    r = CMemory::alloc(16)
+    defer { r.free() }
+    mut child = GetWindow(s.main, 5)
+    mut seen = 0
+    while child != 0 && seen < 512 {
+        seen += 1
+        if IsWindowVisible(child) != 0 && GetWindowRect(child, r.address()) != 0 {
+            if x >= r.get_i32(0) && x < r.get_i32(8) && y >= r.get_i32(4) && y < r.get_i32(12) {
+                return !covers(child, s.main)
+            }
+        }
+        child = GetWindow(child, 2)
+    }
+    return false
+}
+
+func int drag_proc(h: int, msg: int, w: int, l: int, _e: int, _f: int) {
+    s = state()
+    m = msg & 0xFFFFFFFF
+    // Only the surfaces that fill the window let the caption and the resize edges through.
+    // Header buttons sit inside that strip, and making them transparent turned the click into a drag.
+    if m == WM_NCHITTEST && covers(h, s.main) && (on_strip(s, l) || on_edge(s, l)) { return -1 }
+    return next(s, h, m, w, l)
+}
+
+func int hook_static(h: int, _b: int, _c: int, _d: int, _e: int, _f: int) {
+    if class_of(h) == "static" {
+        s = state()
+        subclass(s, h, s.drag_proc, DRAG_SUB)
+    }
+    return 1
+}
+
+func void present(s: State, h: int, dirty: bool) {
+    mut st = s
+    if dirty { st.layer_dirty = true }
+    st.pending = false
+    st.last = mono_ms()
+    frame(s, h)
+}
+
+func int main_proc(h: int, msg: int, w: int, l: int, _e: int, _f: int) {
+    s = state()
+    m = msg & 0xFFFFFFFF
+    if m == WM_CLOSE && CallWindowProcW(s.handler, h, m, w, l) == 0 { return 0 }
+    if m == WM_NCHITTEST && on_strip(s, l) {
+        // Windows asks the parent first. A caption answer here would hide the header buttons.
+        if control_at(s, l) { return 1 }
+        return 2
+    }
+    if s.open {
+        if m == WM_GETMINMAXINFO { return 0 }
+        if m == WM_ACTIVATE {
+            CallWindowProcW(s.handler, h, m, w, l)
+            if (w & 0xFFFF) == 0 {
+                live = s.busy || s.mascot || s.level >= 0
+                timer(s, h, live ? 120 : 0)
+                present(s, h, true)
+            } else {
+                timer(s, h, frame_ms(s))
+            }
+        }
+        if m == s.present {
+            wait = 33 - (mono_ms() - s.last)
+            if w == 1 && wait > 0 { SetTimer(h, BACKDROP_TIMER, wait, 0) } else { present(s, h, false) }
+            return 0
+        }
+        if m == WM_TIMER && w == BACKDROP_TIMER {
+            KillTimer(h, BACKDROP_TIMER)
+            present(s, h, false)
+            return 0
+        }
+        if m == WM_PAINT {
+            out = next(s, h, m, w, l)
+            present(s, h, true)
+            return out
+        }
+        if m == WM_TIMER && w == FRAME_TIMER {
+            present(s, h, true)
+            idle = !s.busy && s.level < 0
+            if idle && !s.mascot && GetForegroundWindow() != h && !caret_in(s, h) { timer(s, h, 0) }
+            return 0
+        }
+    } else if m == WM_TIMER && w == FRAME_TIMER {
+        timer(s, h, 0)
+        return 0
+    }
+    return next(s, h, m, w, l)
+}
+
+func void waves(s: State, px: int, w: int, h: int, k: float) {
+    mut st = s
+    if s.level < 0 || !s.waves {
+        st.wave_level = 0.0
+        return
+    }
+    goal = o.real(s.level) / 100.0
+    st.wave_level = s.wave_level + (goal - s.wave_level) * (goal > s.wave_level ? 0.55 : 0.18)
+    paint.waves(px, w, h, k, s.wave_level, o.real(GetTickCount()) / 1000.0, s.light)
+}
+
+func void print_child(child: int, dc: int, x: int, y: int) {
+    old = CMemory::alloc(8)
+    defer { old.free() }
+    SetViewportOrgEx(dc, x, y, old.address())
+    SendMessageW(child, WM_PRINTCLIENT, dc, 4)
+    SetViewportOrgEx(dc, old.get_i32(0), old.get_i32(4), 0)
+}
+
+func (int, int) origin(child: int, main: int) {
+    p = CMemory::alloc(8)
+    defer { p.free() }
+    MapWindowPoints(child, main, p.address(), 1)
+    return (p.get_i32(0), p.get_i32(4))
+}
+
+func void editors(s: State, main: int, dc: int, px: int, bw: int, bh: int, k: float) {
+    mut st = s
+    focus = GetFocus()
+    for e in s.layout {
+        at = origin(e, main)
+        r = client(e)
+        x0 = o.most(at.0, 0)
+        y0 = o.most(at.1, 0)
+        x1 = o.least(at.0 + r[2], bw)
+        y1 = o.least(at.1 + r[3], bh)
+        if x1 <= x0 || y1 <= y0 { continue }
+        ew = x1 - x0
+        eh = y1 - y0
+        saved = st.saved.need(ew * eh * 4)
+        for row in 0..eh { block.copy(px + ((y0 + row) * bw + x0) * 4, saved + row * ew * 4, ew * 4) }
+        print_child(e, dc, at.0, at.1)
+        mut caret: Option<Vec<int>> = None
+        if gui_info(s) {
+            owner = s.gui.get_i64(48)
+            if owner == e || (owner == 0 && e == focus) {
+                blink = GetCaretBlinkTime()
+                if blink == 0 || blink == 0xFFFFFFFF || (GetTickCount() / blink) % 2 == 0 {
+                    cl = s.gui.get_i32(56)
+                    ct = s.gui.get_i32(60)
+                    cr = s.gui.get_i32(64)
+                    cb = s.gui.get_i32(68)
+                    x = owner == e ? cl : 2
+                    y = owner == e ? ct : (((o.real(r[3]) - 17.0 * k) * 0.5) as int)
+                    cw = o.most(cr - cl, o.most(o.rounded(k), 1))
+                    ch = cb > ct ? cb - ct : o.px(17.0, k)
+                    caret = Some([at.0 + x, at.1 + y, cw, ch])
+                }
+            }
+        }
+        sel = CMemory::alloc(8)
+        SendMessageW(e, EM_GETSEL, sel.address(), sel.address() + 4)
+        plain = sel.get_u32(0) == sel.get_u32(4)
+        sel.free()
+        strength = GetWindowTextLengthW(e) == 0 ? 185 : 255
+        paint.editor(px, bw, x0, y0, ew, eh, saved, s.light, plain, strength)
+        if let Some(c) = caret {
+            paint.rect(px, bw, bh, c[0], c[1], c[2], c[3], s.light ? 0x00101828 : 0x00FFFFFF)
+        }
+    }
+}
+
+func bool icon_shown(s: State) {
+    if s.icon_at < 0 { return false }
+    if mono_ms() - s.icon_at >= 30000 {
+        mut st = s
+        st.icon_at = -1
+        redraw(s)
+        return false
+    }
+    return true
+}
+
+func void layer(s: State, h: int, dc: int, px: int, w: int, hh: int, k: float) {
+    mut st = s
+    if s.layout_dirty || s.layout.is_empty() {
+        st.layout_dirty = false
+        st.layout = []
+        EnumChildWindows(h, s.collect, 0)
+        for e in s.layout { subclass(s, e, s.canvas_proc, CANVAS_SUB) }
+    }
+    canvas = GetDlgItem(h, CANVAS_ID)
+    if canvas != 0 {
+        if s.canvas != canvas {
+            st.canvas = canvas
+            subclass(s, canvas, s.canvas_proc, CANVAS_SUB)
+        }
+        at = origin(canvas, h)
+        print_child(canvas, dc, at.0, at.1)
+    }
+    editors(s, h, dc, px, w, hh, k)
+    waves(s, px, w, hh, k)
+    paint.key(px, w, hh, k, s.light, s.mascot)
+    if !s.mascot && icon_shown(s) { paint.icon(px, w, hh, k, s.icon.at) }
+}
+
+func void frame(s: State, h: int) {
+    if s.resizing { return }
+    mut st = s
+    c = client(h)
+    w = c[2] - c[0]
+    hh = c[3] - c[1]
+    if w <= 0 || hh <= 0 { return }
+    k = scale_of(h)
+    if !s.timer && caret_in(s, h) { timer(s, h, frame_ms(s)) }
+    HostGlass::follow(h, s.present)
+    guard let Some(sheet) = Canvas::create(w, hh) else { return }
+    defer { sheet.close() }
+    px = sheet.bits
+    size = w * hh * 4
+    if s.layer_dirty || s.kept_w != w || s.kept_h != hh {
+        st.layer_dirty = false
+        layer(s, h, sheet.dc, px, w, hh, k)
+        block.copy(px, st.kept.need(size), size)
+        st.kept_w = w
+        st.kept_h = hh
+    } else {
+        block.copy(s.kept.at, px, size)
+    }
+    HostGlass::compose(px, w, hh, k, s.light)
+    if s.drop >= 0 { paint.contour(px, w, hh, k, s.drop) }
+    m = s.scratch
+    at = m.address()
+    GetWindowRect(h, at + 32)
+    m.set_i32(0, m.get_i32(32))
+    m.set_i32(4, m.get_i32(36))
+    m.set_i32(8, w)
+    m.set_i32(12, hh)
+    m.set_u32(24, 0x01FF0000)
+    screen = GetDC(0)
+    ex = GetWindowLongPtrW(h, GWL_EXSTYLE)
+    if (ex & WS_EX_LAYERED) == 0 { SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW | WS_EX_LAYERED) }
+    if UpdateLayeredWindow(h, screen, at, at + 8, sheet.dc, at + 16, 0, at + 24, 2) == 0 {
+        plain = (ex | WS_EX_TOOLWINDOW | WS_EX_LAYERED) ^ WS_EX_LAYERED
+        SetWindowLongPtrW(h, GWL_EXSTYLE, plain)
+        SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW | WS_EX_LAYERED)
+        UpdateLayeredWindow(h, screen, at, at + 8, sheet.dc, at + 16, 0, at + 24, 2)
+    }
+    ReleaseDC(0, screen)
+}
+
+/// Hooks the main window. `handler` sees WM_CLOSE (0 keeps it open) and the pill's WM_ACTIVATE.
+pub func bool attach(main: int, handler: int) {
+    if main == 0 || handler == 0 { return false }
+    name = win32.wide("comctl32.dll")
+    module = LoadLibraryW(name.address())
+    name.free()
+    if module == 0 { return false }
+    // Ordinals work with both versions of comctl32.
+    set = GetProcAddress(module, 410)
+    def = GetProcAddress(module, 413)
+    if set == 0 || def == 0 { return false }
+    message = win32.wide("MoonFallPillPresent")
+    present_id = RegisterWindowMessageW(message.address())
+    message.free()
+    s = State {
+        main: main,
+        handler: handler,
+        set_sub: CFunction::at(set, "i32(ptr,ptr,u64,u64)"),
+        def_sub: def,
+        canvas_proc: callback(canvas_proc),
+        drag_proc: callback(drag_proc),
+        collect: callback(collect),
+        hook: callback(hook_static),
+        present: present_id,
+        open: false,
+        resizing: false,
+        light: false,
+        mascot: true,
+        busy: false,
+        waves: false,
+        level: -1,
+        wave_level: 0.0,
+        drop: -1,
+        timer: false,
+        pending: false,
+        canvas: 0,
+        layout_dirty: true,
+        layer_dirty: true,
+        last: 0,
+        layout: [],
+        kept: Block::new(),
+        kept_w: 0,
+        kept_h: 0,
+        saved: Block::new(),
+        icon: Block::new(),
+        icon_at: -1,
+        scratch: CMemory::alloc(48),
+        gui: CMemory::alloc(72),
+    }
+    STATE = Some(s)
+    return subclass(s, main, callback(main_proc), 1)
+}
+
+/// Controls the compositor. Window operations must run on the renderer thread.
+pub func int set(what: int, value: int) {
+    if what == 8 { HostGlass::auto_ink(value); return 0 }
+    if what == 9 { return HostGlass::behind() }
+    guard let Some(found) = STATE else { return 0 }
+    mut s = found
+    on = value != 0
+    match what {
+        0 => {
+            s.open = on
+            if !on {
+                timer(s, s.main, 0)
+                HostGlass::stop()
+            }
+        },
+        1 => {
+            s.resizing = on
+            if !on {
+                s.layer_dirty = true
+                timer(s, s.main, frame_ms(s))
+            }
+        },
+        2 => { s.mascot = on },
+        3 => {
+            s.busy = on
+            if on { animate(s) }
+        },
+        4 => { s.waves = on },
+        5 => {
+            level = value < 0 ? -1 : o.least(value, 100)
+            was = s.level
+            s.level = level
+            if was < 0 && level >= 0 { animate(s) }
+        },
+        6 => { s.drop = value },
+        7 => {
+            if s.light != on { s.layer_dirty = true }
+            s.light = on
+        },
+        10 => { EnumChildWindows(s.main, s.hook, 0) },
+        11 => { s.layer_dirty = true },
+        12 => { return icon_shown(s) ? 1 : 0 },
+        13 => {
+            if s.icon_at >= 0 {
+                s.icon_at = -1
+                redraw(s)
+            }
+        },
+        _ => {},
+    }
+    return 0
+}
+
+/// Shows the shell icon of a program in the logo's place.
+pub func bool icon(path: string) {
+    guard let Some(found) = STATE else { return false }
+    mut s = found
+    if s.mascot { return false }
+    file = win32.wide(path)
+    info = CMemory::alloc(696)
+    out = CMemory::alloc(16)
+    defer { file.free(); info.free(); out.free() }
+    mut handle = 0
+    mut drawn = ICON
+    if SHGetFileInfoW(file.address(), 0, info.address(), 696, 0x1000) != 0 && info.get_u16(16) != 0 {
+        if PrivateExtractIconsW(info.address() + 16, info.get_i32(8), ICON, ICON, out.address(), out.address() + 8, 1, 0) == 1 {
+            handle = out.get_i64(0)
+        }
+    }
+    if handle == 0 {
+        block.zero(info.address(), 696)
+        if SHGetFileInfoW(file.address(), 0, info.address(), 696, 0x100) == 0 { return false }
+        handle = info.get_i64(0)
+        if handle == 0 { return false }
+        drawn = 32
+    }
+    defer { DestroyIcon(handle) }
+    guard let Some(sheet) = Canvas::create(ICON, ICON) else { return false }
+    defer { sheet.close() }
+    block.zero(sheet.bits, ICON * ICON * 4)
+    at = (ICON - drawn) / 2
+    DrawIconEx(sheet.dc, at, at, handle, drawn, drawn, 0, 0, 3)
+    paint.premultiply(sheet.bits, s.icon.need(ICON * ICON * 4), ICON * ICON)
+    s.icon_at = mono_ms()
+    redraw(s)
+    return true
+}

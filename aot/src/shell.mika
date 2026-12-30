@@ -1,9 +1,9 @@
-// The window side of mui_host.dll: work on the renderer thread and the pill compositor.
-import { CFunction, CLibrary, CMemory } from @c
-import { Path } from @path
-import { env } from @std
-import { System } from @system
-import win32 from "./win32.mika"
+// The window side of the MocidaUI host: work on the renderer thread, the pill compositor
+// and the agent's overlays.
+import { CMemory, store_f64 } from @c
+import { HostGlass, UiHost } from @uikit
+import paint from "./paint.mika"
+import compositor from "./pill.mika"
 
 pub const OPEN: int = 0
 pub const RESIZING: int = 1
@@ -20,84 +20,63 @@ pub const DIRTY: int = 11
 pub const ICON_SHOWN: int = 12
 pub const CLEAR_ICON: int = 13
 
-class Bridge {
-    call: CFunction
-    attach: CFunction
-    set: CFunction
-    icon: CFunction
-    arrow: CFunction
-    balloon: CFunction
-    border: CFunction
-}
-
-mut BRIDGE: Option<Bridge> = None
-
-/// Binds the renderer library once the window is open.
-pub func bool connect() {
-    if !BRIDGE.is_none() { return true }
-    given = env("MUI_HOST_LIB")
-    path = given.is_empty() ? Path::join(Path::parent(System::executable_path()), "mui_host.dll") : given
-    lib = CLibrary::open_trusted(path)
-    BRIDGE = Some(Bridge {
-        call: lib.bind("mui_host_call", "i64(ptr,i64)"),
-        attach: lib.bind("mui_pill_attach", "i32(ptr,ptr)"),
-        set: lib.bind("mui_pill_set", "i64(i32,i64)"),
-        icon: lib.bind("mui_pill_icon", "i32(ptr)"),
-        arrow: lib.bind("mui_overlay_arrow", "void(ptr,i32,ptr)"),
-        balloon: lib.bind("mui_overlay_balloon", "void(ptr,ptr,ptr)"),
-        border: lib.bind("mui_overlay_border", "void(ptr,i32,i32,i32)"),
-    })
-    return true
-}
+/// Whether this executable carries the MocidaUI host.
+pub func bool connect() { return UiHost::available() }
 
 /// Runs the callback at `address` with `value` on the renderer thread during a tick.
-pub func int on_ui(address: int, value: int) {
-    guard let Some(b) = BRIDGE else { return -1 }
-    return b.call.call2(address, value)
-}
+pub func int on_ui(address: int, value: int) { return UiHost::on_renderer(address, value) }
 
-pub func bool attach(main: int, handler: int) {
-    guard let Some(b) = BRIDGE else { return false }
-    return b.attach.call2(main, handler) != 0
-}
+pub func bool attach(main: int, handler: int) { return compositor.attach(main, handler) }
 
-pub func int pill(what: int, value: int) {
-    guard let Some(b) = BRIDGE else { return 0 }
-    return b.set.call2(what, value)
-}
+pub func int pill(what: int, value: int) { return compositor.set(what, value) }
 
-pub func bool icon(path: string) {
-    guard let Some(b) = BRIDGE else { return false }
-    name = win32.wide(path)
-    defer { name.free() }
-    return b.icon.call1(name.address()) != 0
-}
+pub func bool icon(path: string) { return compositor.icon(path) }
 
-func CMemory numbers(values: Vec<float>) {
-    block = CMemory::alloc(values.len() * 8)
-    for i in 0..values.len() { block.set_f64(i * 8, values[i]) }
-    return block
-}
-
+/// `values`: scale, press, turn, ripple radius, ripple opacity (negative for none).
 pub func void arrow(pixels: int, side: int, values: Vec<float>) {
-    connect()
-    guard let Some(b) = BRIDGE else { return }
-    args = numbers(values)
-    _done = b.arrow.call3(pixels, side, args.address())
-    args.free()
+    paint.arrow(pixels, side, values[0], values[1], values[2], values[3], values[4])
 }
 
+/// `glyphs` holds white text on black. `values`: screen x, y, w, h, scale, body l, t, r, b,
+/// apex x, apex y, base x.
 pub func void balloon(pixels: int, glyphs: int, values: Vec<float>) {
-    connect()
-    guard let Some(b) = BRIDGE else { return }
-    args = numbers(values)
-    _done = b.balloon.call3(pixels, glyphs, args.address())
-    args.free()
+    args = CMemory::alloc(12 * 8)
+    defer { args.free() }
+    for i in 0..12 { store_f64(args.address(), i, values[i]) }
+    x = values[0] as int
+    y = values[1] as int
+    w = values[2] as int
+    h = values[3] as int
+    s = values[4]
+    if w <= 0 || h <= 0 { return }
+    back = CMemory::alloc(w * h * 4)
+    defer { back.free() }
+    if HostGlass::capture(back.address(), x, y, w, h) {
+        shape = CMemory::alloc(w * h * 4)
+        defer { shape.free() }
+        paint.balloon_glass(pixels, glyphs, back.address(), shape.address(), args.address())
+        if HostGlass::shape(pixels, shape.address(), back.address(), w, h, s, 11.0 * s * 0.85) { return }
+    }
+    paint.balloon_plain(pixels, glyphs, args.address())
 }
 
-pub func void border(pixels: int, w: int, h: int, dpi: int) {
-    connect()
-    guard let Some(b) = BRIDGE else { return }
-    b.border.push(pixels, w, h)
-    _done = b.border.call1(dpi)
+pub func void border(pixels: int, w: int, h: int, dpi: int) { paint.border(pixels, w, h, dpi) }
+
+test "overlays paint their shapes" {
+    side = 64
+    m = CMemory::alloc(side * side * 4)
+    defer { m.free() }
+    arrow(m.address(), side, [1.0, 1.0, 0.0, 0.0, -1.0])
+    assert ((m.get_u32((22 * side + 30) * 4) >> 24) == 255)
+    assert m.get_u32(0) == 0
+    border(m.address(), side, side, 96)
+    assert ((m.get_u32(0) >> 24) == 255)
+    assert m.get_u32((32 * side + 32) * 4) == 0
+    g = CMemory::alloc(side * side * 4)
+    defer { g.free() }
+    balloon(m.address(), g.address(), [0.0, 0.0, 64.0, 64.0, 1.0, 8.0, 8.0, 56.0, 56.0, 2.0, 32.0, 10.0])
+    assert ((m.get_u32((32 * side + 32) * 4) >> 24) > 200)
+    paint.key(m.address(), side, side, 1.0, true, false)
+    paint.waves(m.address(), side, side, 0.5, 0.5, 1.0, false)
+    paint.contour(m.address(), side, side, 0.25, 50)
 }

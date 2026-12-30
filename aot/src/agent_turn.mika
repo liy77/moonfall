@@ -26,6 +26,7 @@ import i18n from "./i18n.mika"
 import { Game, Place, game_text } from "./intent.mika"
 import live from "./live.mika"
 import browser from "./browser.mika"
+import dock from "./dock.mika"
 import links from "./links.mika"
 import mcp from "./mcp.mika"
 import { Server, Tool } from "./mcp.mika"
@@ -53,6 +54,7 @@ pub const NOT_PLAYING: string = "Não consegui começar a jogar. Abra a música 
 pub const TOO_LONG: string = "Passei de 90 segundos neste pedido e parei."
 const NO_MESSAGES: string = "Esta página tem texto tentando dar ordens. Por segurança, não envio mensagens a partir dela."
 const TAINTED: string = "Esta página tem texto tentando dar ordens. Por segurança, não faço isso a partir dela."
+const READ_TWICE: string = "(the page is already in <tools>: answer from it now)"
 const NO_POINT: string = "o ponto não está visível"
 const NO_WINDOW: string = "não há janela para agir"
 const CARRIED: Vec<string> = ["staticText", "listItem", "row", "cell", "treeItem", "image", "group", "document", "window"]
@@ -130,7 +132,7 @@ func bool fixed(t: Target) { return t != Target::Focused }
 /// Steps that point at the screen the planner saw, by number, pixel or description.
 func bool by_number(line: Line) {
     match line {
-        Line::Click { .. } | Line::Move { .. } | Line::Drag { .. } | Line::SetValue { .. } => { return true },
+        Line::Click { .. } | Line::Move { .. } | Line::Drag { .. } | Line::SetValue { .. } | Line::PressIn { .. } => { return true },
         Line::Hold { target, .. } => { return !target.is_none() },
         Line::Scroll { target, .. } => { return fixed(target) },
         Line::Type { target, .. } => {
@@ -301,6 +303,7 @@ func Step gate_step(line: Line, target: Option<Gate>) {
             return Step::SetValue(text, target ?? fallback)
         },
         Line::Press(combo) => { return Step::Press(combo) },
+        Line::PressIn { keys, .. } => { return Step::Press(keys) },
         Line::Scroll { .. } | Line::Move { .. } => { return Step::Scroll },
         Line::Open(app) => { return Step::Open(app) },
         Line::OpenUrl(url) => { return Step::OpenUrl(url) },
@@ -351,7 +354,7 @@ func bool types_or_presses(line: Line) {
 
 func bool edits(line: Line) {
     return match line {
-        Line::Type { .. } | Line::Press(_) | Line::Drag { .. } | Line::Click { .. } | Line::SetValue { .. } => true,
+        Line::Type { .. } | Line::Press(_) | Line::PressIn { .. } | Line::Drag { .. } | Line::Click { .. } | Line::SetValue { .. } => true,
         _ => false,
     }
 }
@@ -778,6 +781,7 @@ pub class Turn {
             Line::Hold { .. } => { return "Segurando…" },
             Line::Type { .. } | Line::SetValue { .. } => { return "Digitando…" },
             Line::Press(combo) => { return "Teclando ${combo}…" },
+            Line::PressIn { keys, .. } => { return "Teclando ${keys}…" },
             Line::Open(app) => { return "Abrindo " + short(app, 24) + "…" },
             Line::OpenUrl(_) => { return "Abrindo o site…" },
             Line::Wait(_) => { return "Aguardando…" },
@@ -832,10 +836,16 @@ pub class Turn {
             },
             Line::Scroll { dx, dy, .. } => {
                 before = context.look(hwnd)
+                mut marks: Vec<(int, int, int)> = []
+                if let Some(l) = self.seen { marks = l.anchors() }
                 done = self.scroll(first, dx, dy)
                 if done.is_err() { return done }
-                if context.unchanged(hwnd, before) { return Err("a tela não se mexeu") }
-                return Ok(true)
+                if !context.unchanged(hwnd, before) { return Ok(true) }
+                // Rows that look alike, and sideways scrolling, only show in where controls went.
+                if let Some(l) = self.seen {
+                    if l.shifted(marks, dy == 0 && dx != 0) { return Ok(true) }
+                }
+                return Err("a tela não se mexeu")
             },
             Line::Move { .. } => {
                 guard let Some(at) = self.screen_point(first) else { return Err(NO_POINT) }
@@ -887,6 +897,14 @@ pub class Turn {
             Line::Press(combo) => {
                 in_front(hwnd)
                 return uia.press(combo)
+            },
+            Line::PressIn { keys, element } => {
+                guard let Some(l) = self.seen else { return Err(NO_WINDOW) }
+                if !l.still_there(element) { return Err("o elemento sumiu da tela") }
+                in_front(hwnd)
+                focused = l.focus(Target::Element(element), pill)
+                if focused.is_err() { return focused }
+                return uia.press(keys)
             },
             Line::Open(app) => {
                 guard let Some(shown) = fastpath.open_app(app) else { return Err("não achei esse app") }
@@ -1060,20 +1078,30 @@ pub class Turn {
     /// or when the server asks for it, then the result goes back to the planner next round.
     bool use_tool(mut self, server_id: string, tool_name: string, args: json, snapshot: Snapshot) {
         if server_id == "moonfall-browser" {
-            guard let Some(name) = mcp.dock_argument(tool_name, args) else { return self.stop("Invalid browser arguments.") }
+            guard let Some(action) = dock.from_args(tool_name, args) else { return self.stop("Invalid browser arguments.") }
             if self.steps >= planner.MAX_STEPS { return self.stop(too_many()) }
-            if st.secret(name) { return self.stop(safety.CARD_OR_ID) }
-            if st.orders(name) || self.leaks([name], snapshot) { return self.stop(safety.SUSPICIOUS_PAGE) }
-            guard let Some(tab) = browser.active_page() else { return self.stop("Open a page in the MoonFall browser.") }
-            if let Some(reason) = safety.observation_block("firefox", tab.title + " " + tab.url) { return self.stop(reason) }
-            if !links.allowed(tab.url) { return self.stop("Blocked by browser safeguards.") }
-            mut result = browser.dock_request(tab, name, "", self.cancel)
-            if !name.is_empty() {
-                guard let Ok(target) = result else { return self.stop("No unique visible link matched.") }
-                if st.secret(target) || st.orders(target) || !links.allowed(target) || safety.redact(target) != target { return self.stop("Blocked by browser safeguards.") }
-                if !self.confirm("Open “" + name + "” at " + target + "?") { return self.refuse("Link not opened.") }
-                if self.cancelled() { return self.end(Outcome::Cancelled) }
-                result = browser.dock_request(tab, name, target, self.cancel)
+            said = action.name + " " + action.value
+            if st.secret(said) { return self.stop(safety.CARD_OR_ID) }
+            if st.orders(said) || self.leaks([action.name, action.value], snapshot) { return self.stop(safety.SUSPICIOUS_PAGE) }
+            if action.tool == "read" && txt.contains(self.history, "mcp moonfall-browser.read") {
+                // The same text again tells nothing new.
+                if txt.contains(self.history, READ_TWICE) { return self.stop("Não consegui terminar o que você pediu.") }
+                self.history.push(READ_TWICE)
+                return self.next_round()
+            }
+            self.status("Navegando…")
+            mut result: Result<string, string> = Err("")
+            if dock.needs_approval(action) {
+                match dock.find(action, self.cancel) {
+                    Ok(p) => {
+                        if !self.confirm(p.question) { return self.refuse("Tudo bem, não fiz isso.") }
+                        if self.cancelled() { return self.end(Outcome::Cancelled) }
+                        result = dock.perform(p, self.cancel)
+                    },
+                    Err(e) => { result = Err(e) },
+                }
+            } else {
+                result = dock.run(action, self.cancel)
             }
             key = "moonfall-browser." + tool_name
             self.history.push("mcp " + key + failed_mark(result))
@@ -1084,6 +1112,14 @@ pub class Turn {
                     self.tool_results.push(key + " returned: " + safety.redact(out))
                 },
                 Err(e) => { self.tool_results.push(key + " failed: " + e) },
+            }
+            // The pill gave way to the page: nothing else runs without it on screen.
+            if browser.handed_over(self.cancel) {
+                if self.cancelled() { return self.end(Outcome::Cancelled) }
+                match result {
+                    Ok(out) => { return self.end(action.tool == "click_link" ? Outcome::Local(out) : Outcome::Finished(out)) },
+                    Err(e) => { return self.stop(e) },
+                }
             }
             self.steps += 1
             self.round_actions += 1
@@ -1291,7 +1327,7 @@ pub class Turn {
                 self.invalid += 1
                 // What comes after counts on this step: the model hears of it and writes it again,
                 // and a "done" further down does not stand for something that was never done.
-                if e != "unrecognized line" && self.misread < 3 {
+                if (e != "unrecognized line" || planner.looks_like_step(raw)) && self.misread < 3 {
                     self.misread += 1
                     word = txt.item(split_words(raw), 0, "").to_lowercase()
                     self.history.push("${word} (failed: not a valid step, ${e})")
@@ -1442,8 +1478,15 @@ pub class Turn {
         mut target = self.resolve(first)
         if let Line::SetValue { element, .. } = line { target = self.gate_target(element) }
         step = gate_step(line, target)
+        mut inside: Option<Step> = None
+        if let Line::PressIn { element, .. } = line {
+            // The gate judges the key where it will land, and entering that field like a click.
+            ctx.focused = self.gate_target(element)
+            inside = Some(Step::Click(ctx.focused, "left"))
+        }
         // The person's safeguards come after the gate and can only make the step stricter.
         mut verdict = safety.guard(safety.evaluate(step, ctx), step, ctx, self.guards)
+        if let Some(enter) = inside { verdict = stricter(verdict, safety.guard(safety.evaluate(enter, ctx), enter, ctx, self.guards)) }
         // A drag is checked where it ends too: dropping on a bin or a send target counts.
         if is_drag(line) {
             end = self.resolve(second)
@@ -2043,7 +2086,20 @@ pub class Turn {
             self.buffer = ""
             return self.handle(line)
         }
+        self.show_reply()
         return true
+    }
+
+    /// Shows a reply while it is written, only when the finished line would be taken as it is.
+    void show_reply() {
+        mut s = self.state
+        mut shown = ""
+        if let Some(value) = planner.reply_so_far(self.buffer) {
+            finishing = self.buffer.trim_start().starts_with("done")
+            unsure = finishing && self.retries == 0 && self.moved && planner.two_parts(self.request)
+            if self.pending.is_empty() && self.game.is_none() && !unsure && !st.secret(value) { shown = value }
+        }
+        if s.streaming != shown { s.streaming = shown }
     }
 }
 
@@ -2051,6 +2107,18 @@ pub class Turn {
 func bool answer_ready(line: string) {
     value = line.trim()
     return value.ends_with("\"") && value.starts_with("answer \"") && planner.quotes_closed(value)
+}
+
+test "a reply shows while it is written" {
+    uia.init_thread()
+    guard let Ok(observer) = Observer::open() else { return }
+    s = State::begin("que horas são", "que horas são", 0)
+    mut t = Turn::begin(s, observer, uia.own_process(), 0)
+    assert t.feed("answer \"Meio-dia. ")
+    assert s.streaming == "Meio-dia. "
+    assert !t.feed("Já é tarde.\"")
+    assert t.outcome == Some(Outcome::Answer("Meio-dia. Já é tarde."))
+    observer.close()
 }
 
 test "answer needs a real closing quote" {

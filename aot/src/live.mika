@@ -10,6 +10,10 @@ static mut SPEAKING: int = 0
 static mut LAST_X: int = 0
 static mut LAST_Y: int = 0
 static mut MOVED_AT: int = -100000
+static mut GAZE_X: int = 0
+static mut GAZE_Y: int = 0
+static mut GAZE_AT: int = -100000
+static mut GAZE_PILL: int = -1
 
 /// The MoonFall window, or 0 before it opens.
 pub func int main_window() {
@@ -48,18 +52,37 @@ func int gaze_step(distance: int, radius: int) {
 pub func Option<(int, int)> luna_gaze(pill: bool) {
     main = main_window()
     if main == 0 { return None }
-    frame = win32.frame_of(main)
     cursor = win32.pointer()
+    now = mono_ms()
+    moved = cursor.0 != LAST_X || cursor.1 != LAST_Y
+    // With the pointer at rest the answer stands, unless the window itself moved meanwhile.
+    if !moved && GAZE_PILL == util.bit(pill) && now - GAZE_AT < 250 { return Some((GAZE_X, GAZE_Y)) }
+    frame = win32.frame_of(main)
     dpi = win32.dpi_of(main)
     cx = pill ? frame[0] + 32 * dpi / 96 : frame[2] - 410 * dpi / 96
     cy = frame[1] + (pill ? 30 : 270) * dpi / 96
-    if cursor.0 != LAST_X || cursor.1 != LAST_Y {
+    if moved {
         LAST_X = cursor.0
         LAST_Y = cursor.1
-        MOVED_AT = mono_ms()
+        MOVED_AT = now
     }
     radius = (pill ? 180 : 240) * dpi / 96
-    return Some((gaze_step(cursor.0 - cx, radius), gaze_step(cursor.1 - cy, radius)))
+    GAZE_X = gaze_step(cursor.0 - cx, radius)
+    GAZE_Y = gaze_step(cursor.1 - cy, radius)
+    GAZE_AT = now
+    GAZE_PILL = util.bit(pill)
+    return Some((GAZE_X, GAZE_Y))
+}
+
+static mut LENT: int = 0
+
+/// Whether the pill holds the main window, from before it shrinks until its size is back.
+pub func bool lent() {
+    return LENT == 1
+}
+
+pub func void set_lent(on: bool) {
+    LENT = util.bit(on)
 }
 
 static mut BUSY: int = 0

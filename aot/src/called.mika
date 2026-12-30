@@ -407,7 +407,40 @@ pub func Option<Spoken> during_turn(value: string) {
     return Some(Spoken::Correct(trim(value)))
 }
 
+/// Words that only ask for the floor ("wait", "hold on", "peraí").
+const HOLDS: Vec<string> = [
+    "espera", "espere", "esperai", "pera", "perai", "calma", "wait", "hold", "hang", "aguarda", "aguarde",
+]
+const HOLD_COMPANY: Vec<string> = [
+    "ai", "um", "uma", "pouco", "pouquinho", "segundo", "minuto", "momento", "so", "ei", "oi", "hey", "luna",
+    "moonfall", "on", "a", "sec", "second", "minute", "moment", "just", "please", "por", "favor", "la", "there",
+]
+
+/// Whether an interruption only asks Luna to stop talking and keep listening.
+pub func bool only_holds(value: string) {
+    w = words(value)
+    if w.is_empty() || w.len() > 5 { return false }
+    mut holds = false
+    for t in w {
+        if one_of(HOLDS, t) { holds = true } else if !one_of(HOLD_COMPANY, t) && !one_of(FILLERS, t) { return false }
+    }
+    return holds
+}
+
+/// Whether what was heard over a reply is a hesitation or noise, with nothing asked.
+pub func bool only_noise(value: string) {
+    w = words(value)
+    if w.is_empty() || one_of(["you", "thanks for watching", "thank you for watching", "obrigado por assistir"], join(w, " ")) { return true }
+    for t in w {
+        if !one_of(["mm", "mmm", "hmm", "hm", "mhm", "mm-hmm", "uh", "um", "ah", "oh", "eh", "ahn", "hum", "uhum", "huh"], t) { return false }
+    }
+    return true
+}
+
 test "spoken while a request runs" {
+    for phrase in ["Wait.", "Hold on a second", "Espera aí!", "Peraí, Luna"] { assert only_holds(phrase), phrase }
+    for phrase in ["Stop.", "Wait, what about Germany?", "hold the door", "para"] { assert !only_holds(phrase), phrase }
+    assert only_noise("Hmm...") && only_noise("") && !only_noise("Yes.") && !only_noise("Why?")
     assert during_turn("Para!") == Some(Spoken::Stop)
     assert during_turn("Não, para agora.") == Some(Spoken::Stop)
     assert during_turn("cancela") == Some(Spoken::Stop)

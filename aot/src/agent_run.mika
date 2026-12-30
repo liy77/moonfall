@@ -1,12 +1,14 @@
 // The rounds of an agent turn: read the screen, ask a Texto provider for plan lines and run them.
 import { min, max } from @cmp
-import { join, split } from @std
+import js from @json
+import { join, split, strip_prefix } from @std
 import sync from @sync
 import { spawn, spawn_with } from @sync
 import { mono_ms, sleep_ms } from @time
 import { Outcome, State, short } from "./agent_state.mika"
 import { NOT_PLAYING, TOO_LONG, Turn } from "./agent_turn.mika"
 import { Session as Border } from "./border.mika"
+import browser from "./browser.mika"
 import call from "./call.mika"
 import connections from "./connections.mika"
 import context from "./context.mika"
@@ -14,6 +16,8 @@ import crafting from "./crafting.mika"
 import { Task } from "./crafting.mika"
 import { Session as Pointer } from "./cursor.mika"
 import date from "./date.mika"
+import dock from "./dock.mika"
+import { Action as DockAction } from "./dock.mika"
 import i18n from "./i18n.mika"
 import { game_text } from "./intent.mika"
 import llm from "./llm.mika"
@@ -21,6 +25,7 @@ import { Ask, Failure, Kind, Sink } from "./llm.mika"
 import mcp from "./mcp.mika"
 import models from "./models.mika"
 import notes from "./notes.mika"
+import obj from "./obj.mika"
 import planner from "./planner.mika"
 import { Extras, Notes, Sight, Snapshot } from "./planner.mika"
 import policy from "./policy.mika"
@@ -32,6 +37,7 @@ import safety from "./safety.mika"
 import { Picture } from "./shot.mika"
 import tools from "./tools.mika"
 import tray from "./tray.mika"
+import turns from "./turn.mika"
 import txt from "./text.mika"
 import uia from "./uia.mika"
 import { Observer } from "./uia.mika"
@@ -53,11 +59,80 @@ func string search_summary(found: string) {
     return join(out, "\n")
 }
 
+// Only the user's words enter this classifier. No page text, screenshots or desktop tools.
+func Option<DockAction> interpret_dock(request: string, cancel: int) {
+    if !dock.safe(request) || request.byte_len() > 1500 { return None }
+    chain = roster.text_chain()
+    if chain.is_empty() { return None }
+    c = quick_choice(chain[0].1)
+    system = "Interpret one explicit request for an embedded browser. Output only a JSON object with tool and args. Allowed: scroll {direction: up/down/top/bottom}, search {query}, fill {name,value}, press {name}, read {}. Copy names, queries and values verbatim from user words. No inferred credentials, no negations, no additional actions. If unsure, output {}."
+    ask = Ask { kind: chain[0].0, model: c.0, effort: c.1, system: system, user: request, picture: None, spare: None, last: true }
+    sink = Sink::up_to(3000)
+    result = llm.stream(ask, cancel, sink)
+    reply = sink.close()
+    if result.is_err() { return None }
+    data = js.parse(reply.trim())
+    if !js.is_object(data) { return None }
+    f = obj.fields(data)
+    tool = f.str_of("tool")
+    if !txt.contains(["press", "fill", "scroll", "read", "search"], tool) { return None }
+    guard let Some(a) = dock.from_args(tool, f.inner("args").data) else { return None }
+    lower = request.to_lowercase()
+    if txt.contains(["press", "fill", "search"], tool) && !lower.contains(a.name.to_lowercase()) { return None }
+    if !a.value.is_empty() && !lower.contains(a.value.to_lowercase()) { return None }
+    return Some(a)
+}
+
+func Outcome in_dock(given: State, a: DockAction) {
+    mut state = given
+    state.status("Navegando…")
+    mut result: Result<string, string> = Err("")
+    if dock.needs_approval(a) {
+        match dock.find(a, state.cancel) {
+            Ok(p) => {
+                if !state.confirm(p.question) || state.cancelled() { return Outcome::Cancelled }
+                state.status("Navegando…")
+                result = dock.perform(p, state.cancel)
+            },
+            Err(e) => { result = Err(e) },
+        }
+    } else {
+        result = dock.run(a, state.cancel)
+    }
+    if state.cancelled() { return Outcome::Cancelled }
+    match result {
+        Ok(out) => { return a.tool == "read" || a.tool == "click_link" ? Outcome::Local(out) : Outcome::Finished(out) },
+        Err(e) => { return Outcome::Message(e) },
+    }
+}
+
 // Only original requests reach this entry point. Search results remain display data.
 func Option<Outcome> direct(given: State) {
     mut state = given
     request = state.request
     if state.cancelled() { return Some(Outcome::Cancelled) }
+    // Never activate another window or start the desktop cursor for dock commands.
+    if let Some(command) = browser.dock_command(request) {
+        if let Some(name) = strip_prefix(command, "click ") { return Some(in_dock(state, DockAction { tool: "click_link", name: name, value: "" })) }
+        return Some(in_dock(state, DockAction { tool: "read", name: "", value: "" }))
+    }
+    // With another app in use, only a request that names the dock goes there.
+    mut action = dock.intent(request, browser.can_read() && tray.called_from_home())
+    if action.is_none() && dock.scoped(request) {
+        state.status("Navegando…")
+        action = interpret_dock(request, state.cancel)
+        if state.cancelled() { return Some(Outcome::Cancelled) }
+        if action.is_none() {
+            // A question about the page goes to the planner, which can read it and answer.
+            if browser.can_read() && dock.safe(request) && !roster.text_chain().is_empty() { return None }
+            return Some(Outcome::Message("Qual campo, botão ou busca você quer usar no navegador?"))
+        }
+    }
+    if let Some(a) = action {
+        // "Read" alone shows the text; a question about the page deserves an answer.
+        if a.tool == "read" && browser.dock_command(request).is_none() && browser.can_read() && dock.asks_about(request) { return None }
+        return Some(in_dock(state, a))
+    }
     if let Some(query) = tools.web_query(request) {
         if query.is_empty() || query.len() > 300 { return Some(Outcome::Message("Informe uma busca de até 300 caracteres.")) }
         state.status("Pesquisando na web…")
@@ -184,16 +259,120 @@ func void flow_worker(f: Flow) {
     f.result = Some(llm.stream(f.ask, f.id, f.sink))
 }
 
+func Flow flow_of(ask: Ask) {
+    id = work.open()
+    f = Flow { ask: ask, id: id, sink: Sink::to(id, "", ""), result: None }
+    _thread = spawn_with(f, flow_worker)
+    return f
+}
+
+func void abandon(f: Flow) {
+    work.cancel(f.id)
+    while f.result.is_none() { sleep_ms(10) }
+    _all = f.sink.close()
+    work.close(f.id)
+}
+
+/// A first round asked while the person is pausing. Its lines wait unread until the finished
+/// request turns out to be the same one.
+class Early {
+    request: string
+    flow: Option<Flow>
+    dropped: bool
+    ready: bool
+}
+
+mut EARLY: Option<Early> = None
+
+func void early_worker(given: Early) {
+    mut e = given
+    defer { e.ready = true }
+    request = e.request
+    chain = roster.text_chain()
+    if chain.is_empty() || e.dropped { return }
+    plan = plan_for(request, chain, !roster.decider().is_none())
+    if e.dropped { return }
+    target = context.target_window(request)
+    mut hwnd = 0
+    if target != 0 && uia.is_window(target) && uia.window_process(target) != uia.own_process() { hwnd = uia.root(target) }
+    window = hwnd != 0 ? uia.window_title(hwnd) : "desktop"
+    none: Vec<string> = []
+    prompt = plan.conversation + planner.blind_prompt(request, window, none, plan.saved) + planner.tools_block(none) + planner.progress_block(0, policy.desktop_rounds(false, false), None, false) + plan.reply_language
+    e.flow = Some(flow_of(ask_of(plan, prompt, None, 0)))
+}
+
+/// Asks the model about `request` ahead of time, or drops what was asked.
+pub func void prepare_early(request: Option<string>) {
+    if let Some(old) = EARLY {
+        if let Some(value) = request {
+            // Parakeet only adds punctuation to what the stream heard: keep the head start.
+            if turns.same_words(old.request, value) { return }
+        }
+        EARLY = None
+        drop_early(old)
+    }
+    guard let Some(value) = request else { return }
+    if planner.needs_screen(value) || !quick.parse(value).is_none() || !quick.parse_drag(value).is_none() { return }
+    if !tools.web_query(value).is_none() || !crafting.parse(value).is_none() { return }
+    if !planner.game_wanted(value, context.recent_requests(300)).is_none() { return }
+    e = Early { request: value, flow: None, dropped: false, ready: false }
+    EARLY = Some(e)
+    _thread = spawn_with(e, early_worker)
+}
+
+/// The request as it was asked early, when the finished one differs only in case or punctuation.
+pub func string settled(value: string) {
+    guard let Some(e) = EARLY else { return value }
+    return turns.same_words(e.request, value) ? e.request : value
+}
+
+func void drop_early(given: Early) {
+    mut e = given
+    e.dropped = true
+    _thread = spawn_with(e, reap_early)
+}
+
+func void reap_early(e: Early) {
+    while !e.ready { sleep_ms(10) }
+    if let Some(f) = e.flow { abandon(f) }
+}
+
+func bool same_ask(a: Ask, b: Ask) {
+    return a.kind == b.kind && a.model == b.model && a.effort == b.effort && a.system == b.system && a.user == b.user && a.last == b.last && a.spare == b.spare && b.picture.is_none()
+}
+
+/// The early round for exactly this question, if there is one.
+func Option<Flow> take_early(request: string, ask: Ask) {
+    guard let Some(e) = EARLY else { return None }
+    EARLY = None
+    if e.request != request {
+        drop_early(e)
+        return None
+    }
+    while !e.ready { sleep_ms(5) }
+    guard let Some(f) = e.flow else { return None }
+    if same_ask(f.ask, ask) {
+        if let Some(Err(_)) = f.result {
+            abandon(f)
+            return None
+        }
+        return Some(f)
+    }
+    _thread = spawn_with(f, abandon)
+    return None
+}
+
 /// Streams the plan on another thread while this one runs each closed line.
 func Result<Kind, Failure> stream_into(given: Turn, ask: Ask) {
     mut turn = given
-    id = work.open()
-    sink = Sink::to(id, "", "")
-    f = Flow { ask: ask, id: id, sink: sink, result: None }
-    thread = spawn_with(f, flow_worker)
+    mut f: Option<Flow> = take_early(turn.request, ask)
+    if f.is_none() { f = Some(flow_of(ask)) }
+    flow = f.unwrap()
+    id = flow.id
+    sink = flow.sink
     mut reading = true
     loop {
-        finished = !f.result.is_none()
+        finished = !flow.result.is_none()
         if reading && turn.cancelled() {
             reading = false
             work.cancel(id)
@@ -207,7 +386,6 @@ func Result<Kind, Failure> stream_into(given: Turn, ask: Ask) {
         if finished { break }
         sleep_ms(5)
     }
-    _joined = sync.join(thread)
     _all = sink.close()
     work.close(id)
     if reading && turn.outcome.is_none() && !turn.end_round && !turn.buffer.trim().is_empty() {
@@ -216,7 +394,11 @@ func Result<Kind, Failure> stream_into(given: Turn, ask: Ask) {
         _go = turn.handle(rest)
     }
     turn.collect()
-    result = f.result.unwrap()
+    if turn.outcome.is_none() {
+        mut s = turn.state
+        s.streaming = ""
+    }
+    result = flow.result.unwrap()
     if !reading { return Ok(ask.kind) }
     return result
 }
@@ -248,11 +430,24 @@ class Plan {
     conversation: string
     saved: Notes
     mcp_size: int
-
+    reply_language: string
 }
 
 func (string, string) choice_of(plan: Plan, i: int) {
     return plan.careful ? quick_choice(plan.chain[i].1) : plan.quicks[i]
+}
+
+func Ask ask_of(plan: Plan, prompt: string, picture: Option<Picture>, tried: int) {
+    chain = plan.chain
+    c = choice_of(plan, plan.current)
+    last = tried + 1 >= chain.len()
+    other = (plan.current + 1) % chain.len()
+    mut spare: Option<(Kind, string, string)> = None
+    if !last && chain[other].0 != Kind::Claude {
+        o = choice_of(plan, other)
+        spare = Some((chain[other].0, o.0, o.1))
+    }
+    return Ask { kind: chain[plan.current].0, model: c.0, effort: c.1, system: plan.system, user: prompt, picture: picture, spare: spare, last: last }
 }
 
 func Result<bool, string> ask_round(given: Turn, p: Plan, snapshot: Snapshot, window: string, stay_home: bool, round: int, rounds: int, repeated: Option<string>) {
@@ -266,13 +461,6 @@ func Result<bool, string> ask_round(given: Turn, p: Plan, snapshot: Snapshot, wi
         name = chain[plan.current].1
         c = choice_of(plan, plan.current)
         model = c.0
-        last = tried + 1 >= chain.len()
-        other = (plan.current + 1) % chain.len()
-        mut spare: Option<(Kind, string, string)> = None
-        if !last && chain[other].0 != Kind::Claude {
-            o = choice_of(plan, other)
-            spare = Some((chain[other].0, o.0, o.1))
-        }
         mut picture: Option<Picture> = None
         mut size: Option<(int, int)> = None
         if !stay_home && llm.sees_images(kind, model) {
@@ -289,7 +477,7 @@ func Result<bool, string> ask_round(given: Turn, p: Plan, snapshot: Snapshot, wi
         } else {
             prompt += planner.user_prompt(turn.request, snapshot, turn.history, round > 0, plan.saved, size)
         }
-        prompt += results + planner.progress_block(round, rounds, repeated, turn.closing)
+        prompt += results + planner.progress_block(round, rounds, repeated, turn.closing) + plan.reply_language
         if !turn.closing {
             if let Some(game) = turn.game {
                 g = game_text(game)
@@ -315,7 +503,9 @@ func Result<bool, string> ask_round(given: Turn, p: Plan, snapshot: Snapshot, wi
         turn.moved = false
         turn.screen_actions = 0
         turn.buffer = ""
-        ask = Ask { kind: kind, model: model, effort: c.1, system: system, user: prompt, picture: picture, spare: spare, last: last }
+        mut s0 = turn.state
+        s0.streaming = ""
+        ask = ask_of(plan, prompt, picture, tried)
         match stream_into(turn, ask) {
             Ok(who) => {
                 // The spare was quicker: it goes first for the rest of the request.
@@ -345,6 +535,42 @@ func Result<bool, string> ask_round(given: Turn, p: Plan, snapshot: Snapshot, wi
     }
 }
 
+func Plan plan_for(request: string, chain: Vec<(Kind, string)>, locator: bool) {
+    mut ids: Vec<string> = []
+    for s in connections.connected() { ids.push(s.id) }
+    mut people: Vec<string> = []
+    for c in connections.contacts() { people.push(c.name) }
+    extras = Extras {
+        reactions: prefs.reactions(), remember: prefs.memory_auto(), connections: ids,
+        email: !connections.email_from().is_none(), whatsapp: people, locator: locator,
+        mcp_tools: mcp.prompt_list(),
+    }
+    kept = notes.for_request(request)
+    mut open: Vec<(string, string)> = []
+    for w in context.windows() { open.push((w.program, w.title)) }
+    langs = i18n.langs()
+    at = i18n.current()
+    language = at >= 0 && at < langs.len() ? langs[at].0 : "pt-BR"
+    mut conversation = planner.environment_block(now_text(), language) + planner.conversation_block(context.block()) + planner.windows_block(open)
+    if browser.can_read() {
+        if let Some(tab) = browser.active_page() {
+            if safety.observation_block("firefox", tab.title + " " + tab.url).is_none() {
+                conversation += planner.dock_block(tab.title, txt.item(split(tab.url, "/"), 2, ""), tray.called_from_home())
+            }
+        }
+    }
+    tools.warm()
+    mut quicks: Vec<(string, string)> = []
+    for c in chain { quicks.push(quick_for(c.0, c.1)) }
+    // The provider that answered last keeps the turn; a failure before any line moves on.
+    return Plan {
+        chain: chain, quicks: quicks, current: first_provider(chain, LAST_GOOD), careful: false,
+        system: planner.system_prompt(extras), conversation: conversation,
+        saved: Notes { facts: kept.0, skills: kept.1 }, mcp_size: extras.mcp_tools.byte_len(),
+        reply_language: planner.language_block(request, language),
+    }
+}
+
 func Outcome rounds_of(given: Turn, found: Option<Vec<(Kind, string)>>) {
     mut turn = given
     mut state = turn.state
@@ -355,31 +581,7 @@ func Outcome rounds_of(given: Turn, found: Option<Vec<(Kind, string)>>) {
     if let Some(c) = found { chain = c } else { chain = roster.text_chain() }
     if chain.is_empty() { return Outcome::Message(NO_PROVIDER) }
     turn.decider = roster.decider()
-    mut ids: Vec<string> = []
-    for s in connections.connected() { ids.push(s.id) }
-    mut people: Vec<string> = []
-    for c in connections.contacts() { people.push(c.name) }
-    extras = Extras {
-        reactions: prefs.reactions(), remember: prefs.memory_auto(), connections: ids,
-        email: !connections.email_from().is_none(), whatsapp: people, locator: !turn.decider.is_none(),
-        mcp_tools: mcp.prompt_list(),
-    }
-    kept = notes.for_request(turn.request)
-    mut open: Vec<(string, string)> = []
-    for w in context.windows() { open.push((w.program, w.title)) }
-    langs = i18n.langs()
-    at = i18n.current()
-    language = at >= 0 && at < langs.len() ? langs[at].0 : "pt-BR"
-    conversation = planner.environment_block(now_text(), language) + planner.conversation_block(context.block()) + planner.windows_block(open)
-    tools.warm()
-    mut quicks: Vec<(string, string)> = []
-    for c in chain { quicks.push(quick_for(c.0, c.1)) }
-    // The provider that answered last keeps the turn; a failure before any line moves on.
-    mut plan = Plan {
-        chain: chain, quicks: quicks, current: first_provider(chain, LAST_GOOD), careful: false,
-        system: planner.system_prompt(extras), conversation: conversation,
-        saved: Notes { facts: kept.0, skills: kept.1 }, mcp_size: extras.mcp_tools.byte_len(),
-    }
+    mut plan = plan_for(turn.request, chain, !turn.decider.is_none())
     game = !turn.game.is_none()
     mut advancing = false
     mut next = 0
@@ -497,6 +699,7 @@ pub func void worker(given: State) {
         // The app the request or the conversation is about, else the window in use.
         outcome = run(state, context.target_window(state.request))
     }
+    prepare_early(None)
     state.outcome = Some(outcome)
     work.finish(state.cancel, "", false)
 }
@@ -507,6 +710,15 @@ test "a cancelled turn ends at once" {
     _joined = sync.join(spawn_with(s, worker))
     assert work.finished(s.cancel) && s.outcome == Some(Outcome::Cancelled)
     work.close(s.cancel)
+}
+
+test "an early round survives added punctuation" {
+    EARLY = Some(Early { request: "what is the capital of france", flow: None, dropped: false, ready: true })
+    prepare_early(Some("What is the capital of France?"))
+    assert settled("What is the capital of France?") == "what is the capital of france"
+    assert settled("What is the capital of Spain?") == "What is the capital of Spain?"
+    prepare_early(None)
+    assert EARLY.is_none()
 }
 
 test "providers and quick models" {

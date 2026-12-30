@@ -2,7 +2,7 @@
 
 The original app in `../host` and `../app` stays untouched. The AOT version lives in `aot/src/<module>.mika`, one file per original module, with the same module names and the same public function, class, method and field names.
 
-Write documented Mikasa. The reference is the Mikasa documentation (`docs/en` in the Mikasa checkout, `stdlib-reference.md` for library signatures). Do not invent library functions or Rust-style methods. When a capability is missing, write it in Mikasa on top of documented APIs, or record it in `aot/NEEDS.md`.
+Write documented Mikasa. The reference is the Mikasa documentation (`docs/en` in the Mikasa checkout, `stdlib-reference.md` for library signatures). Do not invent library functions or Rust-style methods. When a capability is missing, write it in Mikasa on top of documented APIs, or add it to Mikasa.
 
 ## Language
 
@@ -47,7 +47,7 @@ pub class Progress {
 - `Progress::new(...)` calls the constructor. A constructor initializes every field, and a literal `Progress { ... }` lists every field.
 - A method that changes `self` takes `mut self`, and the caller's binding is `mut`.
 - Static methods are called as `Progress::zero()`.
-- Classes are values. Write a changed copy back to where it is stored.
+- The managed backend shares classes and vectors by reference. Writing a changed copy back to where it is stored keeps the code valid on every backend.
 - Enums: `pub enum Next { Again, Achieved(string), Hold(string, int) }`. Construct `Next::Again`, `Next::Achieved("x")`.
 
 ## Modules
@@ -86,12 +86,17 @@ pub class Progress {
 - `@time`: `now_ms()`, `mono_ms()`, `sleep_ms(ms)`, `iso8601(secs)`.
 - `@http`: `HttpRequest::get(url)` with `header`, `timeout`, `limit`, `send`; read the body into a `@buffer` `Buffer` with `reply.read_into(buffer)`. `Buffer.to_string()` decodes at most 64 KiB of valid UTF-8.
 - `@c`: declare operating-system functions with `#[link(name = "kernel32")] extern "system" { func u16 GetUserDefaultUILanguage(); }`. For a library file, use `CLibrary::open_trusted(path).bind(symbol, "i32(ptr)")`.
-- `@uikit`: `UiHost::open(path, hidden)` renders a `.mui` document inside the process through `mui_host.dll`. `next()` waits for the next tick. `word_signals.mika` wraps its signals in `Signals` (`get_i32`, `get`, `set_i32`, `set`, `animate`).
-- `@sync`: `spawn_with(value, function)` and `join(handle)`. Prefer `work.later(kind, args)` for UI background jobs and handle the kind in `dispatch.mika`.
+- `@uikit`: `UiHost::open(path, hidden)` renders a `.mui` document inside the process. The renderer is linked into the executable built by `mui-managed`. `next()` waits for the next tick. `word_signals.mika` wraps its signals in `Signals` (`get_i32`, `get`, `set_i32`, `set`, `animate`).
+- `@sync`: `spawn_with(value, function)` and `join(handle)`. Module state is shared by all threads, and one managed thread runs at a time. Long background loops should `sleep_ms` between short slices. Prefer `work.later(kind, args)` for UI background jobs and handle the kind in `dispatch.mika`.
+- `#[kernel]` functions compile numeric work on pixels and audio to unboxed code, reading and writing memory with the `@c` `load_*` and `store_*` functions. See `rhythm.mika`, `vision.mika` and `paint.mika`.
 - `obj.mika` reads JSON fields (`obj.fields`, `obj.parsed`) and builds encoded objects (`obj.pair`, `obj.wrap_object`, `obj.quote`).
 - `util.mika`, `text.mika`, `web.mika`, `win32.mika`, `storage.mika`, `live.mika` and `work.mika` hold shared helpers.
 - `@crypto`: `sha256`, `base64_encode`, `hex_encode`. `@url`: `encode`, `decode`.
 
 ## Running
 
-`node aot/tools/aot.js [module ...]` compiles modules to x64 with `mikasa-managed` and runs their named tests. `aot/tools/build.ps1` packages the app in `dist/aot-app`.
+- `node aot/tools/aot.js [module ...]` compiles modules to x64 with `mikasa-managed` and runs their named tests.
+- `node aot/tests/dock.js` checks the page script of the integrated browser.
+- `aot/tools/test-nemotron.ps1` checks streaming recognition with a generated sample.
+- `aot/tools/build.ps1` packages the app in `dist/aot-app`. It builds `mocida-rs/mui-managed` in the Mocida checkout, which links MocidaUI into the executable. `-SkipRenderer` reuses that build and `-Console` keeps a console for output.
+- `aot/tools/moon-ui.ps1` captures the MoonFall window and sends it clicks and keys without moving the pointer.

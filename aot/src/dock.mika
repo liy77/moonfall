@@ -1,0 +1,375 @@
+// Requests for the embedded browser and the bounded actions it runs. Spoken requests are routed
+// here before the global desktop shortcuts. Field values and search terms keep their spelling.
+import js from @json
+import { join, split, split_words, trim } from @std
+import { spawn_with } from @sync
+import browser from "./browser.mika"
+import { Tab } from "./browser.mika"
+import { public_link } from "./html.mika"
+import i18n from "./i18n.mika"
+import links from "./links.mika"
+import live from "./live.mika"
+import { fields } from "./obj.mika"
+import safety from "./safety.mika"
+import tools from "./tools.mika"
+import txt from "./text.mika"
+import util from "./util.mika"
+import win32 from "./win32.mika"
+import work from "./work.mika"
+
+#[link(name = "user32")]
+extern "system" {
+    func i32 MessageBoxW(window: isize, body: *const u16, caption: *const u16, kind: u32);
+}
+
+const SCOPES: Vec<string> = ["seu navegador interno", "navegador interno", "seu navegador", "seu firefox", "firefox do moonfall", "navegador do moonfall", "internal browser", "moonfall browser"]
+
+pub func bool scoped(value: string) {
+    s = safety.fold(value)
+    for p in SCOPES {
+        if s.contains(p) { return true }
+    }
+    return false
+}
+
+/// Whether a request wants something said about the page rather than its raw text.
+pub func bool asks_about(value: string) {
+    said = txt.words(safety.fold(value))
+    for w in said {
+        if txt.contains(["what", "which", "who", "when", "where", "why", "how", "summarize", "summarise", "summary", "explain", "tell", "qual", "quais", "quem", "quando", "onde", "porque", "como", "quanto", "quantos", "resuma", "resume", "resumir", "resumo", "explique", "explica", "diga", "diz", "conte", "conta"], w) { return true }
+    }
+    return safety.fold(value).contains("o que ")
+}
+
+func bool plain(value: string) {
+    for c in value.chars() {
+        if txt.is_control(c) { return false }
+    }
+    return true
+}
+
+pub func bool safe(value: string) {
+    return !value.is_empty() && plain(value) && !safety.has_secret(value) && !safety.has_card_or_id(value)
+}
+
+/// One action for the dock: `name` is the query, direction, control or link.
+pub class Action {
+    tool: string
+    name: string
+    value: string
+}
+
+func Action act(tool: string, name: string) { return Action { tool: tool, name: name, value: "" } }
+
+func string bare(word: string) {
+    return safety.fold(util.trim_end_of(util.trim_start_of(word, ",.!?:"), ",.!?:"))
+}
+
+func string unquote(value: string) {
+    return util.trim_end_of(util.trim_start_of(trim(value), "\"“”"), "\"“”")
+}
+
+func string span(words: Vec<string>, from: int, to: int) {
+    mut out: Vec<string> = []
+    for i in from..to { out.push(words[i]) }
+    return join(out, " ")
+}
+
+/// How many words at `at` spell `phrase`, or 0.
+func int phrase_at(words: Vec<string>, at: int, phrase: string) {
+    parts = split_words(phrase)
+    if at + parts.len() > words.len() { return 0 }
+    for k in 0..parts.len() {
+        if bare(words[at + k]) != parts[k] { return 0 }
+    }
+    return parts.len()
+}
+
+func int any_at(words: Vec<string>, at: int, phrases: Vec<string>) {
+    mut best = 0
+    for p in phrases {
+        n = phrase_at(words, at, p)
+        if n > best { best = n }
+    }
+    return best
+}
+
+func int skip(words: Vec<string>, at: int, phrases: Vec<string>) {
+    return at + any_at(words, at, phrases)
+}
+
+const LEADS: Vec<string> = ["oi", "ei", "luna", "por favor", "agora", "voce pode", "voce consegue", "voce poderia", "pode", "poderia", "quero que voce", "preciso que voce", "please", "can you", "me", "ai"]
+const TAILS: Vec<string> = ["por favor", "pra mim", "para mim", "please", "ai"]
+const SEARCHES: Vec<string> = ["pesquisa", "pesquise", "pesquisar", "busca", "busque", "buscar", "procure", "procura", "procurar", "faca uma busca", "faca uma pesquisa", "faz uma busca", "faz uma pesquisa", "search", "look up"]
+const SCROLLS: Vec<string> = ["rola", "role", "rolar", "desca", "desce", "descer", "suba", "sobe", "subir", "va", "vai", "volte", "volta", "scroll"]
+const PRESSES: Vec<string> = ["clique", "clica", "clicar", "aperte", "aperta", "apertar", "pressione", "pressiona", "pressionar", "toque", "toca", "tocar", "marque", "marcar", "click", "press", "tap"]
+const FILLS: Vec<string> = ["preencha", "preenche", "preencher", "complete", "completa", "completar", "fill"]
+const PUTS: Vec<string> = ["coloque", "coloca", "colocar", "ponha", "digite", "digita", "digitar", "escreva", "escreve", "escrever", "insira", "inserir", "bota", "botar", "type", "put"]
+
+func Action filling(label: string, value: string) {
+    // Recognition sometimes drops the nasal consonant in "campo" and pluralizes a label.
+    // Only known field phrases are corrected, never the dictated value.
+    original = unquote(label)
+    field = match safety.fold(original) {
+        "capo nome" | "capo nomes" | "campo nomes" | "nomes" => "Nome",
+        "capo cidade" | "capo cidades" => "Cidade",
+        "capo email" | "capo e mail" => "Email",
+        _ => original,
+    }
+    return Action { tool: "fill", name: field, value: unquote(value) }
+}
+
+pub func Option<Action> intent(value: string, active: bool) {
+    if value.byte_len() > 1500 || (!active && !scoped(value)) { return None }
+    raw = split_words(value)
+    mut words: Vec<string> = []
+    mut i = 0
+    while i < raw.len() {
+        n = any_at(raw, i, SCOPES)
+        if n == 0 {
+            words.push(raw[i])
+            i += 1
+            continue
+        }
+        for prep in ["dentro do", "usando o", "com o", "in the", "on the", "no", "pelo"] {
+            k = split_words(prep).len()
+            if words.len() >= k && phrase_at(words, words.len() - k, prep) == k {
+                repeat k { _w = words.pop() }
+                break
+            }
+        }
+        i += n
+    }
+    mut from = 0
+    loop {
+        n = any_at(words, from, LEADS)
+        if n == 0 || from + n >= words.len() { break }
+        from += n
+    }
+    mut to = words.len()
+    for tail in TAILS {
+        k = split_words(tail).len()
+        if to - from > k && phrase_at(words, to - k, tail) == k {
+            to -= k
+            break
+        }
+    }
+    if from >= to { return None }
+    mut body: Vec<string> = []
+    for k in from..to { body.push(words[k]) }
+    last = body.len() - 1
+    body[last] = util.trim_end_of(body[last], ",.!?")
+    end = body.len()
+
+    mut at = any_at(body, 0, SEARCHES)
+    if at > 0 {
+        at = skip(body, at, ["pra mim", "para mim"])
+        at = skip(body, at, ["no google"])
+        at = skip(body, at, ["por", "sobre", "for"])
+        if at < end { return Some(act("search", unquote(span(body, at, end)))) }
+    }
+    verb = bare(body[0])
+    if txt.contains(SCROLLS, verb) {
+        rest = safety.fold(span(body, 1, end))
+        if txt.holds_any(rest, ["fim", "final", "bottom"]) { return Some(act("scroll", "bottom")) }
+        if txt.holds_any(rest, ["topo", "inicio", "comeco", "top"]) { return Some(act("scroll", "top")) }
+        if verb.starts_with("sub") || verb == "sobe" || txt.holds_any(rest, ["cima", "up"]) { return Some(act("scroll", "up")) }
+        if txt.holds_any(rest, ["baixo", "down"]) || verb.starts_with("des") || verb.starts_with("rol") { return Some(act("scroll", "down")) }
+        return None
+    }
+    if txt.contains(PRESSES, verb) && !join(body, " ").to_lowercase().contains("link ") {
+        at = 1
+        while at < end - 1 && txt.contains(["no", "na", "em", "o", "a", "nesse", "neste", "on", "the"], bare(body[at])) { at += 1 }
+        if at < end - 1 { at = skip(body, at, ["botao", "opcao", "button", "caixa"]) }
+        if at < end - 1 { at = skip(body, at, ["chamado", "de"]) }
+        if at < end { return Some(act("press", unquote(span(body, at, end)))) }
+    }
+    if txt.contains(FILLS, verb) {
+        at = skip(body, 1, ["o", "the"])
+        at = skip(body, at, ["campo", "field"])
+        for k in (at + 1)..(end - 1) {
+            if txt.contains(["com", "with", "usando", "como"], bare(body[k])) { return Some(filling(span(body, at, k), span(body, k + 1, end))) }
+        }
+    }
+    if txt.contains(PUTS, verb) {
+        for k in 2..(end - 1) {
+            if !txt.contains(["no", "na", "em", "in", "into"], bare(body[k])) { continue }
+            mut label = skip(body, k + 1, ["o", "the"])
+            label = skip(body, label, ["campo", "caixa", "field"])
+            if label < end { return Some(filling(span(body, label, end), span(body, 1, k))) }
+        }
+    }
+    return None
+}
+
+/// The action a tool call names, when its arguments are exactly the ones it takes.
+pub func Option<Action> from_args(tool: string, args: json) {
+    if !js.is_object(args) { return None }
+    n = js.keys_of(args).len()
+    f = fields(args)
+    if tool == "read" { return n == 0 ? Some(act("read", "")) : None }
+    if !txt.contains(["click_link", "search", "scroll", "press", "fill"], tool) { return None }
+    key = match tool { "search" => "query", "scroll" => "direction", _ => "name" }
+    name = trim(f.str_of(key))
+    value = tool == "fill" ? f.str_of("value") : ""
+    if n != (tool == "fill" ? 2 : 1) || !safe(name) { return None }
+    if tool == "fill" && (!safe(value) || value.byte_len() > 1024) { return None }
+    if (tool == "search" ? name.len() > 300 : name.byte_len() > 200) { return None }
+    if tool == "scroll" && !txt.contains(["up", "down", "top", "bottom"], name) { return None }
+    return Some(Action { tool: tool, name: name, value: value })
+}
+
+/// Asks the person in a dialog over MoonFall.
+pub func bool confirm_control(question: string) {
+    body = win32.wide(question)
+    title = win32.wide("MoonFall · Firefox")
+    defer { body.free(); title.free() }
+    return MessageBoxW(live.main_window(), body.address(), title.address(), 0x124) == 6
+}
+
+/// A control found on the page, waiting for approval.
+pub class Pending {
+    tab: Tab
+    action: Action
+    document: string
+    target: string
+    question: string
+}
+
+func Result<json, string> ask(tab: Tab, op: string, name: string, target: string, document: string, cancel: int) {
+    match browser.dock_request(tab, op, name, target, document, cancel) {
+        Ok(v) => { return Ok(v) },
+        Err(e) => { return Err(i18n.tr(e)) },
+    }
+}
+
+func Result<Tab, string> page() {
+    guard let Some(tab) = browser.active_page() else { return Err(i18n.tr("Abra uma guia no navegador do MoonFall.")) }
+    if let Some(reason) = safety.observation_block("firefox", tab.title + " " + tab.url) { return Err(reason) }
+    if !links.allowed(tab.url) { return Err(i18n.tr("Ação bloqueada pelas salvaguardas.")) }
+    return Ok(tab)
+}
+
+pub func bool needs_approval(a: Action) {
+    return txt.contains(["click_link", "press", "fill"], a.tool)
+}
+
+/// Runs an action that needs no approval.
+pub func Result<string, string> run(a: Action, cancel: int) {
+    if a.tool == "search" {
+        if !safe(a.name) || a.name.len() > 300 { return Err(i18n.tr("Dados inválidos ou sensíveis.")) }
+        url = browser.SEARCH + tools.encode(a.name)
+        if !links.allowed(a.name + " " + url) { return Err(i18n.tr("Ação bloqueada pelas salvaguardas.")) }
+        if cancel != 0 { browser.hand_over(cancel) }
+        browser.want(url)
+        return Ok(i18n.tr("Abrindo a pesquisa no navegador interno."))
+    }
+    tab = page()?
+    if a.tool == "read" {
+        r = fields(ask(tab, "read", "", "", "", cancel)?)
+        if !r.holds("text") { return Err("Missing text") }
+        return Ok(safety.redact(r.str_of("text")))
+    }
+    if a.tool == "scroll" && txt.contains(["up", "down", "top", "bottom"], a.name) {
+        r = fields(ask(tab, "scroll", a.name, "", "", cancel)?)
+        if !r.holds("result") { return Err("Scroll not acknowledged") }
+        return Ok(i18n.tr(safety.redact(r.str_of("result"))))
+    }
+    return Err("Invalid browser action")
+}
+
+/// Finds the control an action names and the question to ask before acting on it.
+pub func Result<Pending, string> find(a: Action, cancel: int) {
+    if !needs_approval(a) || !safe(a.name) || a.name.byte_len() > 200 { return Err(i18n.tr("Dados inválidos ou sensíveis.")) }
+    if (a.tool == "fill") != !a.value.is_empty() || (a.tool == "fill" && (!safe(a.value) || a.value.byte_len() > 1024)) { return Err(i18n.tr("Dados inválidos ou sensíveis.")) }
+    tab = page()?
+    origin = txt.item(split(tab.url, "/"), 2, "")
+    if a.tool == "click_link" {
+        r = fields(ask(tab, "resolve", a.name, "", "", cancel)?)
+        href = r.str_of("href")
+        doc = r.str_of("document")
+        if !href.starts_with("https://") || !public_link(href) || doc.is_empty() { return Err("Invalid link") }
+        if safety.has_secret(href) || safety.has_card_or_id(href) || safety.injection_score([(href, false)]) >= 0.5 || !links.allowed(href) || safety.redact(href) != href {
+            return Err(i18n.tr("Ação bloqueada pelas salvaguardas."))
+        }
+        return Ok(Pending { tab: tab, action: a, document: doc, target: href, question: i18n.tr("Abrir o link «${a.name}» (${href}) na guia do MoonFall?") })
+    }
+    r = fields(ask(tab, "identify", a.name, a.tool, "", cancel)?)
+    doc = r.str_of("document")
+    token = r.str_of("token")
+    label = r.str_of("label")
+    if doc.is_empty() || token.is_empty() || label.is_empty() || label.byte_len() > 240 || !plain(label) { return Err("Invalid control") }
+    question = i18n.tr(a.tool == "fill" ? "${origin} · Preencher «${label}» com «${a.value}»?" : "${origin} · Clicar em «${label}»?")
+    target = js.stringify(json { "token": token, "value": a.value })
+    return Ok(Pending { tab: tab, action: a, document: doc, target: target, question: question })
+}
+
+/// Acts on a control the person approved. Never retried.
+pub func Result<string, string> perform(p: Pending, cancel: int) {
+    a = p.action
+    if a.tool == "click_link" {
+        r = fields(ask(p.tab, "click", a.name, p.target, p.document, cancel)?)
+        if !r.on("clicked", false) { return Err("Click not acknowledged") }
+        return Ok(i18n.tr("Abri o link ${a.name}."))
+    }
+    r = fields(ask(p.tab, a.tool, a.name, p.target, p.document, cancel)?)
+    if !r.holds("result") { return Err("Action not acknowledged") }
+    return Ok(i18n.tr(safety.redact(r.str_of("result"))))
+}
+
+class Job {
+    id: int
+    action: Action
+    approved: bool
+}
+
+func void job_worker(j: Job) {
+    mut result: Result<string, string> = Err("")
+    if needs_approval(j.action) {
+        match find(j.action, 0) {
+            Ok(p) => {
+                if j.approved || confirm_control(p.question) { result = perform(p, 0) } else { result = Err(i18n.tr("Ação cancelada.")) }
+            },
+            Err(e) => { result = Err(e) },
+        }
+    } else {
+        result = run(j.action, 0)
+    }
+    match result {
+        Ok(out) => { work.finish(j.id, out, false) },
+        Err(e) => { work.finish(j.id, e, false) },
+    }
+}
+
+/// Runs an action from the chat in the background; the job ends with what to show.
+pub func int later(a: Action, approved: bool) {
+    id = work.open()
+    _thread = spawn_with(Job { id: id, action: a, approved: approved }, job_worker)
+    return id
+}
+
+test "spoken dock requests" {
+    assert intent("Luna, pode pesquisar por flores azuis no seu navegador?", false).unwrap().name == "flores azuis"
+    assert intent("Por favor, desce um pouco", true).unwrap().name == "down"
+    assert intent("Clique no botão Confirmar.", true).unwrap().name == "Confirmar"
+    assert intent("Coloca José da Silva no campo Nome.", true).unwrap().value == "José da Silva"
+    assert intent("Preencha o campo Cidade com São Paulo", true).unwrap().name == "Cidade"
+    assert intent("Pode apertar o botão Default checkbox?", true).unwrap().name == "Default checkbox"
+    assert intent("Clique no botão Confirmar", false).is_none()
+    f = intent("Coloca Ana no Capo Nomes.", true).unwrap()
+    assert f.tool == "fill" && f.name == "Nome" && f.value == "Ana"
+    assert intent("Não clique em comprar", true).is_none()
+    assert asks_about("What is the page in the internal browser about?") && asks_about("resuma a página do navegador interno")
+    assert !asks_about("leia o conteúdo do navegador interno")
+}
+
+test "dock tools accept only their own arguments" {
+    assert from_args("read", js.parse("{}")).is_some()
+    assert from_args("click_link", json { "name": "Docs" }).unwrap().name == "Docs"
+    assert from_args("click_link", json { "name": "Docs", "approved": true }).is_none()
+    assert from_args("click_link", json { "name": " " }).is_none()
+    assert from_args("read", json { "url": "https://example.org" }).is_none()
+    assert from_args("scroll", json { "direction": "left" }).is_none()
+    assert from_args("fill", json { "name": "Nome", "value": "Ana" }).unwrap().value == "Ana"
+    assert from_args("fill", json { "name": "Nome" }).is_none()
+}

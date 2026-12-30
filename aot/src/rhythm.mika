@@ -1,55 +1,62 @@
 // Eyes for rhythm games: where the next notes are and when they are due, read only from the
-// picture. The per-pixel work runs in moonfall_native.dll (aot/native/rhythm.rs).
+// picture. Nothing here knows a game, a song or a map; the size of the circles and the speed of
+// the notes are learned from the first ones. The per-pixel work is in `vision.mika`.
 //
 // Rings: circles that a larger ring closes in on (osu!). The note is due when they meet.
 // Lanes: notes that slide down in columns to a line (osu!mania, piano tiles).
+//
+// Notices: THIRD_PARTY_LICENSES.txt.
 // Times are seconds on the clock of the frames that are fed in; `play.mika` moves and presses.
-import { CMemory } from @c
-import native from "./native.mika"
-import { Call } from "./native.mika"
+import { CMemory, load_f64, load_i32, store_f64, store_i64 } from @c
+import block from "./block.mika"
+import { Block, Floats, Pairs } from "./block.mika"
+import v from "./vision.mika"
 
-func void put_f(k: Call, i: int, value: float) {
-    k.block.set_f64(i * 8, value)
-}
+#[kernel]
+func float far_of(dx: float, dy: float) { return dx.hypot(dy) }
 
-func float get_f(k: Call, i: int) {
-    return k.block.get_f64(i * 8)
-}
+#[kernel]
+func float power(a: float, b: float) { return a.pow(b) }
+
+func float real(n: int) { return n as f64 }
+func int whole(x: float) { return x as int }
+func int low_i(a: int, b: int) { return a < b ? a : b }
+func int high_i(a: int, b: int) { return a > b ? a : b }
+func float distance(x: float) { return x < 0.0 ? -x : x }
 
 /// A picture scaled down: the brightest channel, so a ring of any colour stands out.
 pub class Grey {
-    handle: int
+    pixels: Block
     w: int
     h: int
     step: int
-    k: Call
 
     Grey() {
-        self.handle = native.call(40, 0, 0, 0)
+        self.pixels = Block::new()
         self.w = 0
         self.h = 0
         self.step = 0
-        self.k = Call::new()
     }
 
     /// Takes a picture of four bytes a pixel, blue first.
     pub void fill(mut self, pixels: int, w: int, h: int) {
-        if self.handle == 0 { return }
-        k = self.k
-        k.put(0, self.handle)
-        k.put(1, pixels)
-        k.put(2, w)
-        k.put(3, h)
-        self.step = k.run(41)
-        self.w = k.get(4)
-        self.h = k.get(5)
+        step = high_i(whole((real(low_i(w, h)) / 500.0).round()), 1)
+        at = self.blank(w / step, h / step, step)
+        v.grey(pixels, w, step, at, self.w, self.h)
     }
 
-    pub void close(mut self) {
-        if self.handle != 0 { _done = native.call(42, self.handle, 0, 0) }
-        self.handle = 0
-        self.k.close()
+    /// Room for a picture of `w` by `h` that stands for one `step` times as large.
+    pub int blank(mut self, w: int, h: int, step: int) {
+        self.w = w
+        self.h = h
+        self.step = step
+        return self.pixels.need(w * h)
     }
+
+    pub int at() { return self.pixels.at }
+    pub int size() { return self.w * self.h }
+
+    pub void close(mut self) { self.pixels.close() }
 }
 
 pub class Note {
@@ -68,111 +75,640 @@ pub class Due {
     due: float
 }
 
-pub class Rings {
-    handle: int
-    radius: float
-    speed: float
-    spin: Option<(float, float, float)>
-    scale: float
-    steady: bool
-    k: Call
-    out: CMemory
+/// A copy of an earlier frame.
+class Past {
+    t: float
+    pixels: Block
+    size: int
 
+    Past(t: float, g: Grey) {
+        self.t = t
+        self.pixels = Block::new()
+        self.size = 0
+        self.take(t, g)
+    }
+
+    void take(mut self, t: float, g: Grey) {
+        self.t = t
+        self.size = g.size()
+        block.copy(g.at(), self.pixels.need(self.size), self.size)
+    }
+}
+
+/// Edges, the field of circles and the room `around` works in.
+class Eyes {
+    edge_room: Block
+    edges: int
+    votes: Block
+    rows: Block
+    sum: Block
+    list: Block
+    tops: Block
+    fw: int
+    fh: int
+    turn: Block
+    scan: Block
+    found: Block
+    seen: Block
+    line: Block
+    mine: Block
+    out: Block
+    cell: Block
+
+    Eyes() {
+        self.edge_room = Block::new()
+        self.edges = 0
+        self.votes = Block::new()
+        self.rows = Block::new()
+        self.sum = Block::new()
+        self.list = Block::new()
+        self.tops = Block::new()
+        self.fw = 0
+        self.fh = 0
+        self.turn = Block::new()
+        v.turns(self.turn.need(v.ANGLES * 16))
+        self.scan = Block::new()
+        self.found = Block::new()
+        self.found.need(5 * 32)
+        self.seen = Block::new()
+        self.line = Block::new()
+        self.mine = Block::new()
+        self.out = Block::new()
+        self.out.need(64)
+        self.cell = Block::new()
+        self.cell.need(1024)
+    }
+
+    void find_edges(mut self, g: Grey, l: int, t: int, r: int, b: int, least: int, most: int, before: int, by: int, only: bool) {
+        room = self.edge_room.need(g.size() * 40)
+        self.edges = v.edges(g.at(), g.w, g.h, l, t, r, b, least, most, before, by, only, room)
+    }
+
+    void clear_field(mut self, w: int, h: int) {
+        self.fw = w
+        self.fh = h
+        self.sum.blank(w * h * 8)
+        self.rows.need(w * h * 4)
+    }
+
+    void add_field(mut self, x: float, y: float, r: float, cap: float) {
+        votes = self.votes.blank(self.fw * self.fh * 4)
+        v.field_add(self.edge_room.at, self.edges, x, y, r, cap, self.fw, self.fh, votes, self.rows.at, self.sum.at)
+    }
+
+    int peaks(mut self, least: float, apart: float, most: int) {
+        list = self.list.need(self.fw * self.fh * 16)
+        tops = self.tops.need(most * 16)
+        return v.peaks(self.sum.at, self.fw, self.fh, least, apart, most, list, tops)
+    }
+
+    float top(i: int) { return load_f64(self.tops.at, i) }
+
+    int around(mut self, g: Grey, x: float, y: float, from: float, count: int, line: int, least: int) {
+        scan = self.scan.need(v.around_room(count))
+        return v.around(g.at(), g.w, g.h, self.turn.at, scan, self.found.at, x, y, from, count, line, least)
+    }
+
+    float ring(i: int, k: int) { return load_f64(self.found.at, i * 4 + k) }
+
+    bool closing(mut self, p: Pairs) {
+        n = p.len()
+        if n < 7 { return false }
+        return v.closing(p.at(), n, self.mine.need(n * 16), self.out.at)
+    }
+
+    float result(i: int) { return load_f64(self.out.at, i) }
+
+    int outline_room(mut self, most: int) {
+        self.line.need((most + 3) * 8)
+        return self.seen.blank((most + 3) * v.ANGLES * 8)
+    }
+
+    void close(mut self) {
+        for b in [self.edge_room, self.votes, self.rows, self.sum, self.list, self.tops, self.turn, self.scan, self.found, self.seen, self.line, self.mine, self.out, self.cell] {
+            mut m = b
+            m.close()
+        }
+    }
+}
+
+class Circle {
+    id: int
+    x: float
+    y: float
+    due: float
+    sure: bool
+    done: bool
+    seen: Pairs
+
+    Circle(id: int, x: float, y: float, due: float, t: float, size: float) {
+        self.id = id
+        self.x = x
+        self.y = y
+        self.due = due
+        self.sure = false
+        self.done = false
+        self.seen = Pairs::new()
+        self.seen.push(t, size)
+    }
+}
+
+/// Before the size is known: a place, and what was seen around it.
+class Place {
+    x: float
+    y: float
+    seen: int
+    last: float
+    rings: Pairs
+    still: Block
+    stills: int
+
+    Place(x: float, y: float, t: float) {
+        self.x = x
+        self.y = y
+        self.seen = 1
+        self.last = t
+        self.rings = Pairs::new()
+        self.still = Block::new()
+        self.stills = 0
+    }
+
+    void close(mut self) {
+        self.rings.close()
+        self.still.close()
+    }
+}
+
+/// The ring is looked for up to so many radii away.
+const FAR: float = 4.4
+const UNCAPPED: float = 1.0e300
+
+/// Feed it frames, and it keeps the list of notes that are coming.
+pub class Rings {
+    /// Of a circle, in pixels of the small picture; 0 until the first note has shown it.
+    radius: float
+    /// How fast a ring closes, in the same pixels a second.
+    speed: float
+    /// Something to spin: where, and until when.
+    spin: Option<(float, float, float)>
+    notes: Vec<Circle>
+    serial: int
+    step: float
+    trail: Vec<Place>
+    sizes: Floats
+    speeds: Floats
+    wheel: Pairs
+    path: Vec<(float, float, float)>
+    fresh: float
+    old: Vec<Past>
+    spare: Vec<Past>
+    turn: int
+    patience: float
+    eyes: Eyes
+    near: Eyes
+    rings: Block
+
+    /// The size and speed of an earlier run: the first note need not teach them again.
     Rings(known: Option<(float, float)>) {
-        k = Call::new()
         values = known ?? (0.0, 0.0)
-        k.put(0, known.is_none() ? 0 : 1)
-        put_f(k, 1, values.0)
-        put_f(k, 2, values.1)
-        self.handle = k.run(43)
         self.radius = values.0
         self.speed = values.1
         self.spin = None
-        self.scale = 0.0
-        self.steady = false
-        self.k = k
-        self.out = CMemory::alloc(24)
+        self.notes = []
+        self.serial = 0
+        self.step = 0.0
+        self.trail = []
+        self.sizes = Floats::new()
+        self.speeds = Floats::new()
+        self.wheel = Pairs::new()
+        self.path = []
+        self.fresh = 0.0
+        self.old = []
+        self.spare = []
+        self.turn = 0
+        self.patience = values.1 > 0.0 ? 6.0 : 1.5
+        self.eyes = Eyes::new()
+        self.near = Eyes::new()
+        self.rings = Block::new()
     }
 
-    Call args() {
-        self.k.put(0, self.handle)
-        return self.k
+    pub Vec<Circle> coming() {
+        mut out: Vec<Circle> = []
+        for n in self.notes {
+            if !n.sure || n.done { continue }
+            mut i = 0
+            while i < out.len() && out[i].due <= n.due { i += 1 }
+            out.insert(i, n)
+        }
+        return out
+    }
+
+    /// The note to press next.
+    pub Option<Due> next() {
+        mut best = -1
+        for i in 0..self.notes.len() {
+            n = self.notes[i]
+            if n.sure && !n.done && (best < 0 || n.due < self.notes[best].due) { best = i }
+        }
+        if best < 0 { return None }
+        n = self.notes[best]
+        return Some(Due { id: n.id, x: n.x, y: n.y, due: n.due })
+    }
+
+    /// Lets a note go by that can no longer be hit.
+    pub void skip(id: int) {
+        for n in self.notes {
+            if n.id == id { mut m = n; m.done = true; return }
+        }
+    }
+
+    pub void leave_slider(mut self) { self.path = [] }
+
+    /// The size of a circle in pixels of the full picture.
+    pub float size() { return self.radius * self.step }
+
+    /// True once size and speed rest on several notes and are worth keeping for the next try.
+    pub bool settled() { return self.speed > 0.0 && self.sizes.count >= 5 }
+
+    /// The note was pressed. If it is a slider, a ball now runs away from it.
+    pub void pressed(mut self, id: int, t: float) {
+        for n in self.notes {
+            if n.id == id {
+                mut m = n
+                m.done = true
+                self.path = [(t, n.x / self.step, n.y / self.step)]
+                return
+            }
+        }
+    }
+
+    void forget(mut self) {
+        for p in self.trail { mut q = p; q.close() }
+        self.trail = []
     }
 
     pub void feed(mut self, t: float, g: Grey) {
-        if self.handle == 0 || g.handle == 0 { return }
-        k = self.args()
-        put_f(k, 1, t)
-        k.put(2, g.handle)
-        k.put(7, self.out.address())
-        spinning = k.run(45) == 1
-        self.radius = get_f(k, 3)
-        self.speed = get_f(k, 4)
-        self.scale = get_f(k, 5)
-        self.steady = k.get(6) == 1
-        self.spin = None
-        if spinning { self.spin = Some((self.out.get_f64(0), self.out.get_f64(8), self.out.get_f64(16))) }
+        if g.w < 3 || g.h < 3 { return }
+        self.step = real(g.step)
+        mut life = 1.0
+        if self.speed > 0.0 {
+            life = 3.2 * self.radius / self.speed
+            if life > 2.0 { life = 2.0 }
+        }
+        while self.old.len() > 1 && (self.old[1].t <= t - life || self.old[0].size != g.size()) {
+            self.spare.push(self.old.remove(0))
+        }
+        if !self.old.is_empty() && self.old[0].size != g.size() {
+            for p in self.old { self.spare.push(p) }
+            self.old = []
+        }
+        past = self.old.is_empty() ? 0 : self.old[0].pixels.at
+        self.find_wheel(t, g)
+        if self.speed > 0.0 {
+            self.watch(t, g, past)
+            if !self.next().is_none() {
+                self.fresh = t
+            } else if t - self.fresh > self.patience && self.sizes.count < 5 {
+                // Nothing came of it: perhaps that was no note.
+                self.speed = 0.0
+                self.forget()
+                self.patience = 1.5
+            }
+        } else {
+            self.fresh = t
+            if past != 0 { self.learn(t, g, past) }
+        }
+        if self.old.is_empty() || t - self.old[self.old.len() - 1].t > 0.05 {
+            if self.spare.is_empty() {
+                self.old.push(Past::new(t, g))
+            } else {
+                mut p = self.spare.remove(self.spare.len() - 1)
+                p.take(t, g)
+                self.old.push(p)
+            }
+        }
+        mut kept: Vec<Circle> = []
+        for n in self.notes {
+            if n.due > t - 0.5 && (n.sure || n.seen.time(n.seen.len() - 1) > t - 0.25) {
+                kept.push(n)
+            } else {
+                mut m = n
+                m.seen.close()
+            }
+        }
+        self.notes = kept
     }
 
-    pub Option<Due> next() {
-        if self.handle == 0 { return None }
-        k = self.args()
-        if k.run(46) != 1 { return None }
-        return Some(Due { id: k.get(1), x: get_f(k, 2), y: get_f(k, 3), due: get_f(k, 4) })
+    /// A large ring that closes in on the middle of the picture, where no note is.
+    void find_wheel(mut self, t: float, g: Grey) {
+        unit = real(low_i(g.w, g.h))
+        mut part = -1.0
+        mut bx = 0.0
+        mut by = 0.0
+        // Its line is as thick as the picture is large.
+        line = high_i(whole((unit / 110.0).round()), 3)
+        for down in [0.0, 0.016] {
+            x = real(g.w) / 2.0
+            y = real(g.h) / 2.0 + down * unit
+            for n in self.notes {
+                if n.sure && far_of(n.x / self.step - x, n.y / self.step - y) < 0.06 * unit {
+                    self.wheel.clear()
+                    return
+                }
+            }
+            count = self.eyes.around(g, x, y, unit * 0.12, whole(unit * 0.36), line, 6)
+            for i in 0..count {
+                p = self.eyes.ring(i, 3)
+                if p > part {
+                    part = p
+                    bx = self.eyes.ring(i, 0)
+                    by = self.eyes.ring(i, 1)
+                }
+                self.wheel.push(t, self.eyes.ring(i, 2))
+            }
+        }
+        self.wheel.keep(v.since(self.wheel.at(), self.wheel.len(), t - 0.7))
+        if part < 0.0 || !self.eyes.closing(self.wheel) { return }
+        speed = self.eyes.result(0)
+        size = self.eyes.result(2)
+        // The ring of a note is quicker, and it is not seen from so far out.
+        widest = v.widest(self.wheel.at(), self.wheel.len())
+        if self.wheel.len() >= 10 && widest > 0.2 * unit && (self.speed == 0.0 || speed < 0.75 * self.speed || size > FAR * self.radius) {
+            mut lasts = size / speed * 0.95
+            if lasts < 0.2 { lasts = 0.2 }
+            self.spin = Some((bx * self.step, by * self.step, t + lasts))
+        }
     }
 
-    pub void skip(id: int) {
-        if self.handle != 0 { _done = native.call(47, self.handle, id, 0) }
+    /// Where the ball of the pressed slider is in the newest frame. None while nothing moves there.
+    Option<(float, float)> ball(mut self, t: float, g: Grey) {
+        if self.path.is_empty() { return None }
+        last = self.path[self.path.len() - 1]
+        mut i = self.old.len() - 1
+        while i >= 0 && t - self.old[i].t <= 0.03 { i -= 1 }
+        r = self.radius
+        if i < 0 || r <= 0.0 || self.old[i].size != g.size() { return None }
+        pace_now = pace_of(self)
+        ahead = t - last.0 > 0.12 ? 0.12 : t - last.0
+        x = last.1 + pace_now.0 / self.step * ahead
+        y = last.2 + pace_now.1 / self.step * ahead
+        reach = r * 3.2
+        l = high_i(whole(x - reach), 0)
+        u = high_i(whole(y - reach), 0)
+        right = low_i(high_i(whole(x + reach), 0), g.w)
+        down = low_i(high_i(whole(y + reach), 0), g.h)
+        if right < l + whole(r) || down < u + whole(r) { return None }
+        mut e = self.eyes
+        e.find_edges(g, l, u, right, down, 12, 6000, self.old[i].pixels.at, 10, true)
+        if e.edges < 25 { return None }
+        // Ball and ring around it have one middle, whatever their sizes are.
+        e.clear_field((right - l) / 2 + 1, (down - u) / 2 + 1)
+        for k in [0.65, 0.8, 0.9, 1.0, 1.3, 1.6, 2.0, 2.4] { e.add_field(real(l), real(u), r * k, 0.6) }
+        top = v.weigh(e.sum.at, e.fw, e.fh, l, u, x, y, r)
+        if top < 0.45 || e.peaks(top * 0.999, r, 1) == 0 { return None }
+        bx = 2.0 * e.top(0) + real(l)
+        by = 2.0 * e.top(1) + real(u)
+        self.path.push((t, bx, by))
+        return Some((bx * self.step, by * self.step))
     }
 
-    pub void leave_slider() {
-        if self.handle != 0 { _done = native.call(48, self.handle, 0, 0) }
+    void watch(mut self, t: float, g: Grey, past: int) {
+        r = self.radius
+        step = self.step
+        mut e = self.eyes
+        e.find_edges(g, 0, 0, g.w, g.h, 9, 30000, past, 5, false)
+        // The rim of a circle has several edges; half the size is enough to find the place.
+        e.clear_field(g.w / 2 + 1, g.h / 2 + 1)
+        votes = e.votes.blank(e.fw * e.fh * 4)
+        v.field_three(e.edge_room.at, e.edges, r, e.fw, e.fh, votes, e.rows.at, e.sum.at)
+        mut places: Vec<(float, float)> = []
+        for i in 0..e.peaks(1.0, r * 0.15, 16) { places.push((2.0 * e.top(i * 2), 2.0 * e.top(i * 2 + 1))) }
+        // A circle under a slider or another circle is not always found again.
+        for n in self.notes {
+            if n.done || n.due <= t { continue }
+            x = n.x / step
+            y = n.y / step
+            mut there = false
+            for p in places {
+                if far_of(p.0 - x, p.1 - y) < 0.3 * r { there = true; break }
+            }
+            if !there { places.push((x, y)) }
+        }
+        // Notes on one heap: each lies a tenth of its size beside the one before.
+        coming = self.coming()
+        for i in 0..low_i(coming.len(), 4) {
+            n = coming[i]
+            for k in [-0.1, 0.1] { places.push((n.x / step + k * r, n.y / step + k * r)) }
+        }
+        line = high_i(whole((r * 0.09).round()), 2)
+        count = whole(r * (FAR - 1.0)) + 2 * line
+        rings = self.rings.need(places.len() * 5 * 24)
+        mut have = 0
+        for p in places {
+            found = e.around(g, p.0, p.1, r, count, line, 4)
+            have = v.gather(e.found.at, found, r, rings, have)
+        }
+        for i in 0..have {
+            self.add(t, load_f64(rings, i * 3) * step, load_f64(rings, i * 3 + 1) * step, load_f64(rings, i * 3 + 2))
+        }
+        self.refine(t)
     }
 
-    pub float size() { return self.scale }
+    /// The first note gives only a rough size and speed. Every later one makes them better.
+    void refine(mut self, t: float) {
+        life = 3.0 * self.radius / self.speed
+        mut e = self.eyes
+        coming = self.coming()
+        for i in 0..low_i(coming.len(), 3) {
+            n = coming[i]
+            if n.due - t > 0.3 * life && self.sizes.count < 40 {
+                // Its ring is still far away from the circle.
+                seen = e.outline_room(whole(self.radius * 1.3))
+                top = v.rim(e.edge_room.at, e.edges, n.x / self.step, n.y / self.step, self.radius, seen, e.line.at)
+                if top >= 0.0 { self.sizes.push(top) }
+            }
+            count = n.seen.len()
+            if count >= 10 && count % 5 == 0 && n.seen.time(count - 1) - n.seen.time(0) > 0.3 * life && self.speeds.count < 40 {
+                s = v.clean_speed(n.seen.at(), count, self.speed, e.out.at)
+                if s > 0.0 { self.speeds.push(s) }
+            }
+        }
+        if self.sizes.count >= 5 { self.radius = v.median(self.sizes.at(), self.sizes.count) }
+        if self.speeds.count >= 2 { self.speed = v.median(self.speeds.at(), self.speeds.count) }
+        for n in self.notes {
+            mut m = n
+            m.due = self.due_of(n.seen)
+        }
+    }
 
-    pub bool settled() { return self.steady }
+    float due_of(seen: Pairs) {
+        return v.due_of(seen.at(), seen.len(), self.radius, self.speed, self.eyes.cell.at)
+    }
 
-    pub void pressed(id: int, t: float) {
-        if self.handle == 0 { return }
-        k = self.args()
-        k.put(1, id)
-        put_f(k, 2, t)
-        _done = k.run(49)
+    void add(mut self, t: float, x: float, y: float, size: float) {
+        reach = 0.4 * self.radius * self.step
+        due = t + (size - self.radius) / self.speed
+        mut same = -1
+        mut gap = 0.045
+        for i in 0..self.notes.len() {
+            n = self.notes[i]
+            d = distance(n.due - due)
+            if d < gap && far_of(n.x - x, n.y - y) < reach { same = i; gap = d }
+        }
+        if same < 0 {
+            self.serial += 1
+            self.notes.push(Circle::new(self.serial, x, y, due, t, size))
+            return
+        }
+        mut n = self.notes[same]
+        if n.seen.time(n.seen.len() - 1) == t { return }
+        n.seen.push(t, size)
+        count = n.seen.len()
+        k = real(low_i(count, 20))
+        n.x += (x - n.x) / k
+        n.y += (y - n.y) / k
+        n.due = self.due_of(n.seen)
+        first = n.seen.time(0)
+        if !n.sure && count >= 4 && t - first > 0.04 {
+            // A circle that stands still would be due later with every frame. This one must
+            // close in about as fast as the others.
+            slope = -v.slope_of(n.seen.at(), count, self.eyes.out.at)
+            n.sure = n.due - first > 0.9 * self.radius / self.speed && distance(slope / self.speed - 1.0) < 0.35
+        }
+    }
+
+    /// Finds a circle that stays as it is, with a ring around it that closes in steadily.
+    void learn(mut self, t: float, g: Grey, past: int) {
+        mut e = self.eyes
+        e.find_edges(g, 0, 0, g.w, g.h, 9, 16000, past, 5, true)
+        if e.edges < 60 { return }
+        high = real(low_i(g.w, g.h))
+        // A third of the sizes in every frame: a circle stays for many frames.
+        self.turn = (self.turn + 1) % 3
+        mut k = self.turn
+        while k < 12 {
+            r = high * 0.035 * power(0.13 / 0.035, real(k) / 11.0)
+            k += 3
+            e.clear_field(g.w / 2 + 1, g.h / 2 + 1)
+            e.add_field(0.0, 0.0, r, UNCAPPED)
+            for i in 0..e.peaks(0.8, r / 2.0, 6) {
+                x = 2.0 * e.top(i * 2)
+                y = 2.0 * e.top(i * 2 + 1)
+                mut known = false
+                for p in self.trail {
+                    if far_of(p.x - x, p.y - y) < 5.0 {
+                        mut q = p
+                        if q.last != t { q.seen += 1 }
+                        q.last = t
+                        known = true
+                        break
+                    }
+                }
+                if !known { self.trail.push(Place::new(x, y, t)) }
+            }
+        }
+        mut kept: Vec<Place> = []
+        for p in self.trail {
+            if p.last <= t - 0.2 { mut q = p; q.close(); continue }
+            mut i = 0
+            while i < kept.len() && kept[i].seen >= p.seen { i += 1 }
+            kept.insert(i, p)
+        }
+        self.trail = kept
+        from = high * 0.03
+        most = whole(high * 0.15)
+        rows = most + 3
+        mut near = self.near
+        for i in 0..low_i(self.trail.len(), 10) {
+            mut p = self.trail[i]
+            found = e.around(g, p.x, p.y, from, whole(high * 0.42), 3, 4)
+            if found > 0 && p.seen < 6 {
+                // The middle of the ring is the exact middle of the circle.
+                p.x = e.ring(0, 0)
+                p.y = e.ring(0, 1)
+            }
+            p.rings.keep(v.since(p.rings.at(), p.rings.len(), t - 1.2))
+            for j in 0..found { p.rings.push(t, e.ring(j, 2)) }
+            cx = high_i(whole(p.x), 0)
+            cy = high_i(whole(p.y), 0)
+            near.find_edges(g, high_i(cx - most - 3, 0), high_i(cy - most - 3, 0), low_i(cx + most + 4, g.w), low_i(cy + most + 4, g.h), 9, 30000, 0, 0, false)
+            still = p.still.need(10 * rows * 8)
+            seen = near.outline_room(most)
+            v.outline(near.edge_room.at, near.edges, p.x, p.y, most, seen, still + (p.stills % 10) * rows * 8)
+            p.stills += 1
+            if !e.closing(p.rings) || p.stills < 5 { continue }
+            speed = e.result(0)
+            at = e.result(1)
+            size = e.result(2)
+            // The closing ring is somewhere else in every frame; what stays is the circle.
+            // The outer edge, not that of the number or the rim inside.
+            r = v.staying(still, p.stills, rows, from, size, near.line.at, near.cell.at)
+            if r < 0.0 { continue }
+            widest = v.widest(p.rings.at(), p.rings.len())
+            life = 3.0 * r / speed
+            if life < 0.25 || life >= 2.1 || widest < 1.6 * r || size - r < 0.6 * r { continue }
+            self.radius = r
+            self.speed = speed
+            x = p.x * self.step
+            y = p.y * self.step
+            for j in 0..p.rings.len() {
+                when = p.rings.time(j)
+                ring = p.rings.value(j)
+                if distance(ring - (size + speed * (at - when))) < 0.08 * r { self.add(when, x, y, ring) }
+            }
+            self.forget()
+            return
+        }
     }
 
     pub void close(mut self) {
-        if self.handle != 0 { _done = native.call(44, self.handle, 0, 0) }
-        self.handle = 0
-        self.k.close()
-        self.out.free()
+        self.forget()
+        for n in self.notes { mut m = n; m.seen.close() }
+        self.notes = []
+        for p in self.old { mut q = p; q.pixels.close() }
+        for p in self.spare { mut q = p; q.pixels.close() }
+        self.old = []
+        self.spare = []
+        self.sizes.close()
+        self.speeds.close()
+        self.wheel.close()
+        self.eyes.close()
+        self.near.close()
+        self.rings.close()
     }
 }
 
+/// Where the slider being followed began; None while none is.
 pub func Option<(float, float)> began(rings: Rings) {
-    if rings.handle == 0 { return None }
-    k = rings.args()
-    if k.run(50) != 1 { return None }
-    return Some((get_f(k, 1), get_f(k, 2)))
+    if rings.path.is_empty() { return None }
+    p = rings.path[0]
+    return Some((p.1 * rings.step, p.2 * rings.step))
 }
 
-pub func (float, float) pace(rings: Rings) {
-    if rings.handle == 0 { return (0.0, 0.0) }
-    k = rings.args()
-    _done = k.run(52)
-    return (get_f(k, 1), get_f(k, 2))
-}
+    /// How fast the ball moves now, in pixels of the full picture a second.
+func (float, float) pace_of(self: Rings) {
+        n = self.path.len()
+        from = high_i(n - 5, 0)
+        count = n - from
+        if count < 3 || self.path[n - 1].0 - self.path[from].0 < 0.03 { return (0.0, 0.0) }
+        cell = self.eyes.cell.at
+        out = self.eyes.out.at
+        for i in 0..count {
+            p = self.path[from + i]
+            store_f64(cell, i * 2, p.0)
+            store_f64(cell, i * 2 + 1, p.1)
+            store_f64(cell, 16 + i * 2, p.0)
+            store_f64(cell, 17 + i * 2, p.2)
+        }
+        return (v.slope_of(cell, count, out) * self.step, v.slope_of(cell + 128, count, out) * self.step)
+    }
+
+pub func (float, float) pace(rings: Rings) { return pace_of(rings) }
 
 pub func Option<(float, float)> ball(rings: Rings, t: float, g: Grey) {
-    if rings.handle == 0 || g.handle == 0 { return None }
-    k = rings.args()
-    put_f(k, 1, t)
-    k.put(2, g.handle)
-    if k.run(51) != 1 { return None }
-    return Some((get_f(k, 3), get_f(k, 4)))
+    mut r = rings
+    return r.ball(t, g)
 }
-
-const ROOM: int = 256
 
 func float distance(v: float) { return v < 0.0 ? -v : v }
 
@@ -238,25 +774,80 @@ class Track {
     }
 }
 
+const BOXES: int = 512
+
+/// Notes that slide down side by side. It learns where the columns are, how fast the notes
+/// come, and where the line is.
 pub class Lanes {
-    handle: int
-    k: Call
-    out: CMemory
+    count: int
     tracks: Vec<Track>
     speeds: Vec<(float, float)>
     speed: float
     serial: int
+    learned: float
+    line: float
+    reach: float
+    tall: float
+    width: float
+    columns: Block
+    ground: Block
+    grounded: int
+    wide: int
+    old: Vec<Past>
+    spare: Vec<Past>
+    boxes: Block
+    before: Block
+    held: int
+    boxed: float
+    moves: Block
+    moved: int
+    painted: float
+    mask: Block
+    todo: Block
+    raw: Block
+    scratch: Block
+    out: Block
+    rows: Block
+    spans: Block
 
     Lanes(count: int) {
-        self.handle = native.call(53, count, 0, 0)
-        self.k = Call::new()
-        self.out = CMemory::alloc(ROOM * 24)
+        self.count = count
         self.tracks = []
         self.speeds = []
         self.speed = 0.0
         self.serial = 0
+        self.learned = 0.0
+        self.line = 0.0
+        self.reach = 0.0
+        self.tall = 0.0
+        self.width = 0.0
+        self.columns = Block::new()
+        self.columns.need(count * 8)
+        self.ground = Block::new()
+        self.grounded = 0
+        self.wide = 0
+        self.old = []
+        self.spare = []
+        self.boxes = Block::new()
+        self.boxes.need(BOXES * 32)
+        self.before = Block::new()
+        self.before.need(BOXES * 32)
+        self.held = 0
+        self.boxed = 0.0
+        self.moves = Block::new()
+        self.moves.need(400 * 32)
+        self.moved = 0
+        self.painted = 0.0
+        self.mask = Block::new()
+        self.todo = Block::new()
+        self.raw = Block::new()
+        self.scratch = Block::new()
+        self.scratch.need(1600 * 8)
+        self.out = Block::new()
+        self.out.need(256)
+        self.rows = Block::new()
+        self.spans = Block::new()
     }
-
     void add(mut self, t: float, lane: int, top: float, bottom: float, line: float, reach: float, tall: float) {
         finish = t + (line - top - reach) / self.speed
         mut index = -1
@@ -307,36 +898,106 @@ pub class Lanes {
         self.tracks[index] = track
     }
 
+    void reset(mut self, wide: int) {
+        for p in self.old { self.spare.push(p) }
+        self.old = []
+        self.learned = 0.0
+        self.line = 0.0
+        self.reach = 0.0
+        self.tall = 0.0
+        self.grounded = 0
+        self.held = 0
+        self.boxed = 0.0
+        self.moved = 0
+        self.painted = 0.0
+        self.wide = wide
+    }
+
+    void learn(mut self, t: float, g: Grey) {
+        if self.old.is_empty() || t - self.old[self.old.len() - 1].t > 0.09 {
+            if self.spare.is_empty() {
+                self.old.push(Past::new(t, g))
+            } else {
+                mut p = self.spare.remove(self.spare.len() - 1)
+                p.take(t, g)
+                self.old.push(p)
+            }
+            if self.old.len() > 24 { self.spare.push(self.old.remove(0)) }
+        }
+        if self.old.len() < 8 { return }
+        out = self.out.at
+        if self.grounded == 0 || t - self.painted > 0.8 {
+            // What is there most of the time is the ground.
+            self.painted = t
+            mut n = 0
+            mut i = self.old.len() - 1
+            while i >= 0 {
+                store_i64(out, n, self.old[i].pixels.at)
+                n += 1
+                i -= 2
+            }
+            self.grounded = g.size()
+            v.ground(out, n, self.grounded, self.ground.need(self.grounded), out + 200)
+        }
+        // On a fast screen the notes move by less than a pixel from frame to frame.
+        if t - self.boxed < 0.014 { return }
+        hw = g.w / 2
+        hh = g.h / 2
+        cells = hw * hh
+        mask = self.mask.need(cells)
+        v.mask(g.at(), self.ground.at, g.w, hw, hh, mask)
+        raw = self.raw.need(cells * 20)
+        found = v.patches(mask, hw, hh, self.todo.need(cells * 4), raw, cells)
+        swap = self.before
+        self.before = self.boxes
+        self.boxes = swap
+        now = v.boxes(raw, found, g.w, g.h, self.boxes.at, BOXES)
+        self.moved = v.moves(self.boxes.at, now, self.before.at, self.held, t - self.boxed, real(g.h), self.moves.at, self.moved)
+        self.held = now
+        self.boxed = t
+        if self.moved < 6 * self.count { return }
+        if !v.columns_of(self.moves.at, self.moved, self.count, self.scratch.at, self.columns.at, out) { return }
+        speed = load_f64(out, 0)
+        self.width = load_f64(out, 1)
+        self.tall = load_f64(out, 2)
+        rows = self.rows.need(g.h * 16)
+        if v.find_line(self.ground.at, self.wide, g.h, self.columns.at, self.count, self.width, self.tall, rows, rows + g.h * 8, out) {
+            self.line = load_f64(out, 0)
+            self.reach = load_f64(out, 1)
+            self.learned = speed
+        }
+    }
+
+    void watch(mut self, t: float, g: Grey) {
+        cut = high_i(whole(self.line - 0.3 * self.tall), 0)
+        spans = self.spans.need(g.h * 8 + 8)
+        quarter = 0.25 * self.width
+        for lane in 0..self.count {
+            x = load_f64(self.columns.at, lane)
+            l = high_i(whole(x - quarter), 0)
+            r = low_i(whole(x + quarter) + 1, g.w)
+            n = v.spans(g.at(), self.ground.at, g.w, g.h, l, r, cut, self.tall, spans, g.h)
+            for i in 0..n {
+                self.add(t, lane, real(load_i32(spans, i * 2)), real(load_i32(spans, i * 2 + 1)), self.line, self.reach, self.tall)
+            }
+        }
+    }
+
     pub void feed(mut self, t: float, g: Grey) {
-        if self.handle == 0 || g.handle == 0 { return }
-        k = self.k
-        k.put(0, self.handle)
-        put_f(k, 1, t)
-        k.put(2, g.handle)
-        total = k.run(59)
-        if total < 0 || get_f(k, 4) <= 0.0 {
+        if g.w < 3 || g.h < 3 { return }
+        if self.wide != g.w || (self.grounded > 0 && self.grounded != g.size()) || (!self.old.is_empty() && self.old[0].size != g.size()) {
+            self.reset(g.w)
+        }
+        watching = self.learned > 0.0
+        if !watching { self.learn(t, g) }
+        if self.learned <= 0.0 {
             self.tracks = []
             self.speeds = []
             self.speed = 0.0
             return
         }
-        if self.speed == 0.0 { self.speed = get_f(k, 4) }
-        line = get_f(k, 5)
-        reach = get_f(k, 6)
-        tall = get_f(k, 7)
-        mut start = 0
-        while start < total {
-            k.put(1, self.out.address())
-            k.put(2, ROOM)
-            k.put(3, start)
-            count = k.run(60)
-            if count <= 0 || count > ROOM { break }
-            for i in 0..count {
-                at = i * 24
-                self.add(t, self.out.get_i64(at), self.out.get_f64(at + 8), self.out.get_f64(at + 16), line, reach, tall)
-            }
-            start += count
-        }
+        if self.speed == 0.0 { self.speed = self.learned }
+        if watching { self.watch(t, g) }
         mut i = self.tracks.len()
         while i > 0 {
             i -= 1
@@ -346,7 +1007,6 @@ pub class Lanes {
             }
         }
     }
-
     pub Vec<Note> coming() {
         mut notes: Vec<Note> = []
         for n in self.tracks {
@@ -373,14 +1033,17 @@ pub class Lanes {
     }
 
     pub void close(mut self) {
-        if self.handle != 0 { _done = native.call(54, self.handle, 0, 0) }
-        self.handle = 0
         self.tracks = []
-        self.k.close()
-        self.out.free()
+        for p in self.old { mut q = p; q.pixels.close() }
+        for p in self.spare { mut q = p; q.pixels.close() }
+        self.old = []
+        self.spare = []
+        for b in [self.columns, self.ground, self.boxes, self.before, self.moves, self.mask, self.todo, self.raw, self.scratch, self.out, self.rows, self.spans] {
+            mut m = b
+            m.close()
+        }
     }
 }
-
 test "lane timing learns speed and tracks holds after pressing" {
     mut l = Lanes::new(4)
     l.speed = 410.0
@@ -403,9 +1066,10 @@ test "lane timing learns speed and tracks holds after pressing" {
     l.close()
 }
 
-test "frames cross into the native eyes" {
+test "frames reach the eyes" {
     pixels = CMemory::alloc(1000 * 1000 * 4)
     defer { pixels.free() }
+    block.zero(pixels.address(), 1000 * 1000 * 4)
     mut g = Grey::new()
     g.fill(pixels.address(), 1000, 1000)
     assert g.step == 2 && g.w == 500 && g.h == 500

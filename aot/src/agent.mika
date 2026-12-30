@@ -8,6 +8,7 @@ import { join } from @std
 import { spawn_with } from @sync
 import agent_run from "./agent_run.mika"
 import { MEMO, Outcome, State, short } from "./agent_state.mika"
+import browser from "./browser.mika"
 import { Spoken } from "./called.mika"
 import context from "./context.mika"
 import controls from "./controls.mika"
@@ -17,6 +18,7 @@ import i18n from "./i18n.mika"
 import journal from "./journal.mika"
 import { Ending } from "./journal.mika"
 import live from "./live.mika"
+import pill_requests from "./pill_requests.mika"
 import play from "./play.mika"
 import prefs from "./prefs.mika"
 import speech from "./speech.mika"
@@ -67,8 +69,11 @@ pub class AgentHost {
     asked: Option<(string, string)>
     /// Said aloud while the turn ran: the turn stops and the request runs again with it.
     correction: Option<string>
+    /// The person talked over this turn and the pill is listening: it ends without a trace there.
+    interrupted: bool
 
     AgentHost() {
+        self.interrupted = false
         self.worker = None
         self.shown = None
         self.current = ""
@@ -101,6 +106,11 @@ pub class AgentHost {
     pub void tick(mut self, b: Signals) {
         if turn.take_ready() { agent_run.get_ready() }
         if let Some(value) = turn.take_request() { self.start(b, value, value) }
+        if turn.ahead_changed() {
+            mut early: Option<string> = None
+            if let Some(heard) = turn.ahead_now() { early = pill_requests.ahead(heard) }
+            if self.worker.is_none() && self.asked.is_none() { agent_run.prepare_early(early) } else { agent_run.prepare_early(None) }
+        }
         if self.worker.is_none() {
             if let Some(report) = play.take_report() { self.show(b, report.0, i18n.tr(report.1), 3) }
         }
@@ -141,8 +151,29 @@ pub class AgentHost {
             speech.stop()
             b.set_i32("pillStop", 0)
             work.cancel(state.cancel)
+            if b.get_i32("pillMic") == 1 {
+                self.interrupted = true
+                self.correction = None
+            }
         }
-        if !tray.pill_open() { work.cancel(state.cancel) }
+        // Closing the pill stops the turn, unless the turn closed it to show the browser.
+        if !tray.pill_open() && !browser.handed_over(state.cancel) { work.cancel(state.cancel) }
+        if self.interrupted {
+            _late = turn.take_heard()
+            if !work.finished(state.cancel) {
+                b.animate()
+                return
+            }
+            self.interrupted = false
+            self.worker = None
+            browser.hand_over(0)
+            work.close(state.cancel)
+            live.set_busy(false)
+            tray.agent_finished()
+            context.record(self.current, reply_of(Outcome::Cancelled))
+            journal.record(self.current, Ending::Cancelled, "")
+            return
+        }
         if let Some(spoken) = turn.take_heard() {
             work.cancel(state.cancel)
             speech.stop()
@@ -174,8 +205,13 @@ pub class AgentHost {
         if !work.finished(state.cancel) {
             // The safety gate asking for permission is read aloud once, like a reply.
             if phase == 2 && !self.asking() { speech.speak(i18n.tr(title) + " " + i18n.tr(detail)) }
+            streaming = state.streaming
+            if streaming.is_empty() || state.cancelled() { speech.drop_part() }
             if let Some(value) = self.correction {
                 self.show(b, "Corrigindo…", short(value, 80), 1)
+            } else if phase == 1 && !streaming.is_empty() && !state.cancelled() {
+                speech.speak_part(streaming)
+                self.show(b, "Resposta", short(streaming, 220), 1)
             } else if phase == 1 {
                 seen = cursor.recent_note() ?? detail
                 self.show(b, controls.paused() ? "Pausado · solte o mouse para retomar" : title, seen, phase)
@@ -187,11 +223,13 @@ pub class AgentHost {
         }
         outcome = state.outcome ?? Outcome::Message("O agente parou de responder.")
         self.worker = None
+        browser.hand_over(0)
         work.close(state.cancel)
         live.set_busy(false)
         tray.agent_finished()
         self.shown = None
         if let Some(value) = self.correction {
+            speech.drop_part()
             self.correction = None
             journal.record(self.current, Ending::Cancelled, "")
             self.asked = None
@@ -220,6 +258,10 @@ pub class AgentHost {
         }
         no_options(b)
         match outcome {
+            Outcome::Finished(_) | Outcome::Answer(_) => {},
+            _ => { speech.drop_part() },
+        }
+        match outcome {
             Outcome::Done => {
                 journal.record(request, Ending::Done, "")
                 done = i18n.tr("Pronto.")
@@ -229,7 +271,7 @@ pub class AgentHost {
             Outcome::Finished(value) => {
                 journal.record(request, Ending::Done, value)
                 self.show(b, i18n.tr("Pronto."), short(value, 220), 3)
-                speech.speak(value)
+                if !speech.speak_rest(value) { speech.speak(value) }
             },
             Outcome::Local(value) => {
                 journal.record(request, Ending::Answer, value)
@@ -238,7 +280,7 @@ pub class AgentHost {
             Outcome::Answer(value) => {
                 journal.record(request, Ending::Answer, value)
                 self.show(b, "Resposta", short(value, 220), 3)
-                speech.speak(value)
+                if !speech.speak_rest(value) { speech.speak(value) }
             },
             Outcome::Ask(question) => {
                 journal.record(request, Ending::Asked, question)
@@ -283,10 +325,13 @@ pub class AgentHost {
     /// `shown` is what the pill shows of the request (the correction alone when one restarts it).
     void start(mut self, b: Signals, value: string, shown: string) {
         if !self.worker.is_none() { return }
+        speech.drop_part()
         speech.stop()
+        turn.ahead(None)
+        _taken = turn.ahead_changed()
         // Provider discovery may check local servers. Never block the UI thread on it.
         // A reply to a question continues the same request.
-        request = continued(self.asked, value)
+        request = continued(self.asked, self.asked.is_none() ? agent_run.settled(value) : value)
         self.asked = None
         self.current = request
         live.set_busy(true)

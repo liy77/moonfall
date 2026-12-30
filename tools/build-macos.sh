@@ -29,6 +29,7 @@ if [[ ! -x "$MIKASA" ]]; then
     fi
 fi
 export CFORGE_ONLINE=1 CFORGE_RELEASE=1
+"$MIKASA" build --backend rust "$root/policy" >/dev/null
 bundle="$root/dist/MoonFall.app"
 if [[ "$(uname -m)" == x86_64 ]]; then
     # ort-sys only has ARM prebuilt libraries for Darwin. The official Intel

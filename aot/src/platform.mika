@@ -24,13 +24,25 @@ pub func bool launch(program: string, parameters: string) {
 }
 
 /// The folder the interface and its pictures are unpacked into.
+mut APP: Option<(string, string)> = None
+
+/// The interface folder and the prefix of the pictures in it.
+func (string, string) folders() {
+    if let Some(known) = APP { return known }
+    dir = Path::join(data_dir(), "app")
+    one = Path::join(dir, "x").replace("\\", "/")
+    known = (dir, one.slice(0, one.byte_len() - 1))
+    APP = Some(known)
+    return known
+}
+
 pub func string app_dir() {
-    return Path::join(data_dir(), "app")
+    return folders().0
 }
 
 /// An absolute picture path, as the renderer reads pictures named by a signal.
 pub func string asset(name: string) {
-    return Path::join(app_dir(), name).replace("\\", "/")
+    return folders().1 + name.replace("\\", "/")
 }
 
 test "data_dir_is_non_empty" {

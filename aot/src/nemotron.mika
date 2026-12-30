@@ -7,6 +7,7 @@ import { Path } from @path
 import { spawn } from @sync
 import { mono_ms, sleep_ms } from @time
 import { Pcm } from "./audio.mika"
+import lexicon from "./lexicon.mika"
 import { Engine } from "./nemotron_native.mika"
 import storage from "./storage.mika"
 import util from "./util.mika"
@@ -117,9 +118,11 @@ func void follow(e: Engine, given: Turn) {
     guard let Ok(stream) = e.stream() else { return }
     defer { stream.close() }
     mut decoded = 0
+    mut before = ""
+    mut value = ""
     while !t.dropped {
         if t.audio.is_empty() {
-            sleep_ms(4)
+            sleep_ms(1)
             continue
         }
         mut pcm = t.audio.remove(0)
@@ -128,7 +131,11 @@ func void follow(e: Engine, given: Turn) {
         said = stream.push(pcm, last)
         pcm.close()
         if t.dropped { return }
-        guard let Ok(value) = said else { return }
+        guard let Ok(raw) = said else { return }
+        if raw != before {
+            value = raw.is_empty() ? raw : lexicon.correct(raw)
+            before = raw
+        }
         if last {
             t.result = Some(value)
             return
@@ -171,7 +178,12 @@ func void listen() {
         }
         WARM = 0
         if engine.is_none() {
-            if let Ok(e) = Engine::open(directory()) { engine = Some(e); READY = true }
+            if let Ok(e) = Engine::open(directory()) {
+                engine = Some(e)
+                // The first correction builds the name table; do it before anyone speaks.
+                lexicon.warm()
+                READY = true
+            }
         }
         idle = mono_ms()
         if all.is_empty() { continue }

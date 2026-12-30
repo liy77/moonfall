@@ -21,6 +21,7 @@ import { Session, Tensor } from "./native.mika"
 import { Index } from "./table.mika"
 import text from "./text.mika"
 import util from "./util.mika"
+import lexicon from "./lexicon.mika"
 import words from "./words.mika"
 import { SoundKey } from "./words.mika"
 
@@ -477,9 +478,12 @@ func Result<string, string> run(m: Models, samples: Pcm, interrupting: bool) {
             if let Ok(true) = stop_likely(r, tokens, steps, first) { return Ok("Pare") }
         }
     }
-    list = words.list()
+    list = interrupting ? words.list() : lexicon.candidates()
     ids = list.is_empty() ? plain : fix(r, tokens, steps, list)?
-    return Ok(text.spaced(m.written(ids)))
+    said = text.spaced(m.written(ids))
+    // A correction said over a request names apps and sites too.
+    if interrupting && (called.stop_command(said) || split_words(said).len() < 2) { return Ok(said) }
+    return Ok(lexicon.correct(said))
 }
 
 // Puts the person's words where the model heard something else.
@@ -698,10 +702,19 @@ func bool overlaps(a: int, b: int, c: int, d: int) {
     return a < d && c < b
 }
 
+mut KEPT_ENTRIES: Option<(Vec<string>, Vec<Entry>)> = None
+
 func Result<Vec<int>, string> fix(r: Reading, tokens: Vec<Timed>, steps: Vec<Step>, wanted: Vec<string>) {
     m = r.m
     plain = ids_of(tokens, 0, tokens.len())
-    list = entries(m.pieces, wanted)
+    mut list: Vec<Entry> = []
+    if let Some(kept) = KEPT_ENTRIES {
+        if kept.0 == wanted { list = kept.1 }
+    }
+    if list.is_empty() {
+        list = entries(m.pieces, wanted)
+        KEPT_ENTRIES = Some((wanted, list))
+    }
     if list.is_empty() || tokens.is_empty() { return Ok(plain) }
     mut starts: Vec<int> = []
     for i in 0..tokens.len() {
@@ -734,6 +747,8 @@ func Result<Vec<int>, string> fix(r: Reading, tokens: Vec<Timed>, steps: Vec<Ste
             if key.sounds.len() <= 1 || is_in(list, heard) { continue }
             for index in 0..list.len() {
                 entry = list[index]
+                // Sounds of very different lengths cannot be alike enough.
+                if text.higher(entry.key.weight, key.weight) - text.lower(entry.key.weight, key.weight) > (1.0 - entry.least) * text.higher(entry.key.weight, key.weight) { continue }
                 similarity = entry.key.similarity(key)
                 if similarity >= entry.least {
                     questions.push(Question {

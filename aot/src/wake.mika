@@ -121,6 +121,13 @@ pub class Settings {
         ])
     }
 
+    /// Whether both hold the same choices.
+    bool same(other: Settings) {
+        return self.enabled == other.enabled && self.follow_up == other.follow_up
+            && self.follow_up_seconds == other.follow_up_seconds && self.sensitivity == other.sensitivity
+            && self.spoken_approval == other.spoken_approval && self.phrases == other.phrases
+    }
+
     /// Saves every choice, the phrase list included, so a later change of language does not
     /// replace phrases the person already has.
     pub void save() {
@@ -495,6 +502,8 @@ func bool running_turn() {
 
 func int mode(s: Settings) {
     if approval.listening() { return OFF }
+    // The pill has the floor: hearing the same words here would make a second request.
+    if voice.capturing() { return OFF }
     if barged() { return TURN }
     // A request running or a reply being spoken can be corrected or stopped aloud at any time.
     if running_turn() { return TURN }
@@ -530,6 +539,14 @@ test "sensitive interruptions stop without forwarding the transcript" {
     assert safe_interruption("abra outra janela") == Some(Spoken::Correct("abra outra janela"))
 }
 
+/// Counts loud frames toward an interruption. One softer frame between syllables only holds
+/// the count, so ordinary speech is not missed; a real gap starts over.
+func int louder(loud: int, level: int, talking: int) {
+    if level >= talking { return loud + 1 }
+    if loud > 0 && level >= talking - 6 { return loud }
+    return 0
+}
+
 func void heard_in_turn(detector: Detector, heard: string) {
     // The name is optional mid-request: "MoonFall, não, o outro" counts as "não, o outro".
     mut said = heard
@@ -545,7 +562,7 @@ func void heard_in_turn(detector: Detector, heard: string) {
     guard let Some(spoken) = safe_interruption(said) else { return }
     stopping = spoken == Spoken::Stop
     // The pill hears it whole; a piece cut here would become a second request.
-    if !stopping && !live.busy() && voice.capturing() { return }
+    if !stopping && voice.capturing() { return }
     if stopping {
         fastpath.stop_scrolling()
         speech.stop()
@@ -583,7 +600,9 @@ func void listen(l: Listener) {
     mut floor = 15.0
     mut was = OFF
     mut loud = 0
+    mut over = ""
     while l.running {
+        voice.expire_handoff()
         now = mode(l.settings)
         if now != was {
             live.set_holding(false)
@@ -593,6 +612,7 @@ func void listen(l: Listener) {
             mic = None
             buffer.clear()
             loud = 0
+            over = ""
             was = now
         }
         if now == OFF {
@@ -629,18 +649,34 @@ func void listen(l: Listener) {
         // Talking over a running request pauses it at once, before the words are recognized.
         live.set_holding(now == TURN && (utterances.hearing() || !ready.is_none()))
         // Don't wait for the sentence to end: the reply goes quiet as soon as they talk over it.
-        loud = now == TURN && speech.speaking() && level >= talking ? loud + 1 : 0
-        if loud == BARGE_FRAMES {
+        loud = now == TURN && speech.speaking() && utterances.hearing() ? louder(loud, level, talking) : 0
+        if loud >= BARGE_FRAMES {
             trace("talked over the reply")
+            loud = 0
+            over = speech.last_reply()
+            if tray.pill_open() {
+                // An open pill goes on listening through this same microphone, from the first
+                // syllable. Handing it over before the reply stops keeps the floor taken.
+                buffer.drop_front(utterances.started)
+                voice.barge(m, buffer, over, talking)
+                speech.stop()
+                mic = None
+                buffer = Pcm::new()
+                buffer.reserve(64000)
+                utterances.reset()
+                live.set_holding(false)
+                over = ""
+                continue
+            }
             BARGED = mono_ms()
             speech.stop()
-            // An open pill goes straight back to listening, waves and all.
-            voice.barge()
         }
         guard let Some(clip) = ready else { continue }
         mut utterance = clip
         result = now == TURN ? voice.transcribe_turn(utterance) : voice.transcribe_now(utterance)
         utterance.close()
+        cut = over
+        over = ""
         guard let Ok(heard) = result else {
             live.set_holding(false)
             continue
@@ -651,7 +687,7 @@ func void listen(l: Listener) {
         current = l.settings
         if trim(heard).is_empty() || (now != TURN && mode(current) != now) { continue }
         // The reply's own voice, coming back through the microphone, is not the person speaking.
-        if now == TURN && speech.echo_of_reply(heard) { continue }
+        if now == TURN && (speech.echo_of_reply(heard) || speech.echoed(heard, cut)) { continue }
         detector = Detector::new(current.phrases, current.sensitivity)
         if now == TURN { heard_in_turn(detector, heard) } else { heard_idle(detector, current, heard) }
     }
@@ -687,6 +723,8 @@ pub class WakeHost {
     listener: Option<Listener>
     parakeet: bool
     checked: int
+    /// The listening state last shown, before translation.
+    told: string
 
     WakeHost() {
         self.initialized = false
@@ -694,6 +732,7 @@ pub class WakeHost {
         self.listener = None
         self.parakeet = false
         self.checked = -10000
+        self.told = "-"
     }
 
     pub void tick(mut self, b: Signals) {
@@ -730,7 +769,7 @@ pub class WakeHost {
             b.set("wakeNote", "")
         }
 
-        if s.encoded() != old.encoded() {
+        if !s.same(old) {
             s.save()
             approval.set_spoken(s.spoken_approval)
             show(b, s)
@@ -772,7 +811,10 @@ pub class WakeHost {
         } else if s.phrases.is_empty() {
             state = "Adicione uma frase para acionar."
         }
-        b.set("wakeState", i18n.tr(state))
+        if state != self.told {
+            self.told = state
+            b.set("wakeState", i18n.tr(state))
+        }
         wake_y = wake_top(b.get_i32("wordsCount"))
         b.set_i32("wakeY", wake_y)
         b.set_i32("voiceStackH", wake_y + (s.enabled ? 470 : 80))
@@ -786,6 +828,13 @@ pub class WakeHost {
             b.set("captureSource", i18n.tr(source))
         }
     }
+}
+
+test "an interruption survives a soft syllable" {
+    mut loud = 0
+    for level in [40, 40, 30, 40, 40] { loud = louder(loud, level, 32) }
+    assert loud == BARGE_FRAMES
+    assert louder(3, 10, 32) == 0 && louder(0, 30, 32) == 0
 }
 
 test "sound keys" {

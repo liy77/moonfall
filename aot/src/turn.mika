@@ -1,5 +1,7 @@
 // What the listeners and the agent tell each other about the current turn.
 import { Spoken } from "./called.mika"
+import safety from "./safety.mika"
+import text from "./text.mika"
 
 mut REQUEST: Option<string> = None
 mut HEARD: Option<Spoken> = None
@@ -39,6 +41,37 @@ pub func bool take_ready() {
     return asked
 }
 
+mut AHEAD: Option<string> = None
+static mut AHEAD_CHANGED: int = 0
+
+/// What the person seems to have said, heard during the pause that ends a request. The agent
+/// may ask the model early; nothing runs before the finished request arrives.
+pub func void ahead(value: Option<string>) {
+    if AHEAD == value { return }
+    AHEAD = value
+    AHEAD_CHANGED = 1
+}
+
+/// Whether two transcripts hold the same words, whatever their case, accents and punctuation.
+pub func bool same_words(a: string, b: string) {
+    if a == b { return true }
+    x = text.words(safety.fold(a))
+    return !x.is_empty() && x == text.words(safety.fold(b))
+}
+
+pub func Option<string> ahead_now() { return AHEAD }
+
+pub func bool ahead_changed() {
+    changed = AHEAD_CHANGED == 1
+    AHEAD_CHANGED = 0
+    return changed
+}
+
+/// A request handled without the agent drops what was asked early.
+pub func void settle_ahead() {
+    if REQUEST.is_none() { ahead(None) }
+}
+
 test "a stop outranks a correction" {
     heard_during_turn(Spoken::Stop)
     heard_during_turn(Spoken::Correct("não"))
@@ -48,4 +81,6 @@ test "a stop outranks a correction" {
     assert take_request() == Some("oi")
     get_ready()
     assert take_ready() && !take_ready()
+    assert same_words("what is the capital of france", "What is the capital of France?")
+    assert !same_words("who wrote ham", "Who wrote Hamlet?")
 }

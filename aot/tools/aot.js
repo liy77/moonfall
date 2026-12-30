@@ -14,9 +14,8 @@ if (!compiler) {
 const files = process.argv.length > 2
   ? process.argv.slice(2).map(f => f.endsWith('.mika') && fs.existsSync(f) ? path.resolve(f) : path.join(src, f.endsWith('.mika') ? f : `${f}.mika`))
   : fs.readdirSync(src).filter(f => f.endsWith('.mika')).map(f => path.join(src, f))
-    .concat(path.join(root, 'aot/tests/native-turn.mika'), path.join(root, 'aot/tests/lanes.mika'));
+    .concat(path.join(root, 'aot/tests/native-turn.mika'), path.join(root, 'aot/tests/lanes.mika'), path.join(root, 'aot/tests/rings.mika'), path.join(root, 'aot/tests/planner-boundaries.mika'));
 const env = { ...process.env };
-env.MOONFALL_NATIVE_LIB ||= path.join(root, 'dist/rust/target/release/moonfall_native.dll');
 let bad = 0, passed = 0;
 for (const file of files) {
   const name = path.basename(file);

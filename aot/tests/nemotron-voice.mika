@@ -25,11 +25,11 @@ test "streaming returns positioned partials before the final release" {
     mut first = 0
     mut live = Pcm::new()
     since = mono_ms()
-    while cursor + 2560 <= pcm.length {
-        wait = since + (cursor + 2560) / 16 - mono_ms()
+    while cursor + 320 <= pcm.length {
+        wait = since + (cursor + 320) / 16 - mono_ms()
         if wait > 0 { sleep_ms(wait) }
-        live.append(pcm.address() + cursor * 2, 2560)
-        cursor += 2560
+        live.append(pcm.address() + cursor * 2, 320)
+        cursor += 320
         if let Some(pair) = nemo.update(turn,live).unwrap() {
             assert pair.0 <= cursor && pair.0 >= last
             last = pair.0

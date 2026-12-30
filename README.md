@@ -183,6 +183,15 @@ $env:MOCIDA_WEBVIEW2_NUGET_DIR = (Resolve-Path ../../Documents/mocida.webview2).
 The floating bar uses `native::try_run_layered` to keep the Win32 canvas from covering the overlay and `desktop_glass::paint_composed`
 to refract the desktop beneath the highlights already drawn by MocidaUI.
 
+The native Windows app in `aot/src` is compiled straight to x64 by `mikasa-managed`, with MocidaUI linked into the executable:
+
+```powershell
+powershell aot/tools/build.ps1   # build dist\aot-app\MoonFall.exe
+node aot/tools/aot.js            # run the module tests
+```
+
+See [aot/CONVENTIONS.md](aot/CONVENTIONS.md) for how that code is written and tested. The Precise host below still serves Linux and macOS.
+
 The scripts use the local Mikasa release binary or the installed CLI. Set `$env:MIKASA` to override the compiler.
 
 ```powershell

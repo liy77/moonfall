@@ -84,6 +84,17 @@ pub func bool echo_of_reply(heard: string) {
     return echoes(heard, state().saying)
 }
 
+/// The reply said last, kept after it stops so an interruption can be checked against it.
+pub func string last_reply() {
+    return state().saying
+}
+
+/// Whether what cut a reply short was that reply coming back. A word or two in common
+/// ("and Germany?") is how people follow up, so only longer stretches count.
+pub func bool echoed(heard: string, reply: string) {
+    return !reply.is_empty() && called.words(heard).len() >= 3 && echoes(heard, reply)
+}
+
 func (bool, string, int) load() {
     d = obj.parsed(storage.load("speech.json"))
     voice = d.str_of("voice")
@@ -134,6 +145,11 @@ pub func Result<Wav, string> synthesize(key: string, voice: string, value: strin
 /// Stops what is being said, if anything.
 pub func void stop() {
     GENERATION += 1
+    if let Some(given) = FLOWING {
+        mut f = given
+        f.closed = true
+        f.cut = true
+    }
     audio.silence()
 }
 
@@ -354,6 +370,116 @@ pub func void speak(value: string) {
         return
     }
     say(said, state().id, None)
+}
+
+/// A reply spoken sentence by sentence while it is still being written.
+class Flowing {
+    u: Utterance
+    local: bool
+    /// Everything handed over so far.
+    given: string
+    waiting: Vec<string>
+    closed: bool
+    cut: bool
+}
+
+mut FLOWING: Option<Flowing> = None
+
+func void flowing_worker(f: Flowing) {
+    mut u = f.u
+    _player = spawn_with(u, player)
+    defer { u.made = true }
+    mut next = 0
+    loop {
+        if !u.current() { return }
+        if next >= f.waiting.len() {
+            if f.closed { return }
+            sleep_ms(10)
+            continue
+        }
+        part = f.waiting[next]
+        next += 1
+        if f.local {
+            for ids in kokoro.chunks(part) {
+                if !u.current() { return }
+                guard let Ok(samples) = kokoro.synthesize(ids) else { return }
+                u.queue.push(kokoro.wav(samples))
+                samples.close()
+            }
+        } else {
+            guard let Ok(wav) = selected_voice(u.engine, u.voice, part) else { return }
+            u.queue.push(wav)
+        }
+    }
+}
+
+/// Where the last finished sentence of `value` ends, or 0 while none has.
+func int sentences_end(value: string) {
+    mut end = 0
+    mut at = 0
+    mut before = ""
+    for c in value.chars() {
+        if text.is_space(c) && (before == "." || before == "!" || before == "?" || before == "…") { end = at }
+        before = c
+        at += c.byte_len()
+    }
+    return end
+}
+
+func void hand_over(given: Flowing, upto: string) {
+    mut f = given
+    part = spoken(text.rest(upto, f.given.byte_len()))
+    f.given = upto
+    if part.is_empty() { return }
+    mut s = state()
+    s.saying = upto
+    f.waiting.push(part)
+}
+
+/// Speaks the finished sentences of a reply that is still arriving.
+pub func void speak_part(value: string) {
+    if ENABLED == 0 { return }
+    said = util.trim_start_of(value, "✎↗↓↑■ ")
+    end = sentences_end(said)
+    if end == 0 { return }
+    upto = said.slice(0, end)
+    if upto.len() > MAX_CHARS { return }
+    if let Some(f) = FLOWING {
+        if f.closed || !f.u.current() { return }
+        if upto.byte_len() > f.given.byte_len() && upto.starts_with(f.given) { hand_over(f, upto) }
+        return
+    }
+    none: Vec<string> = []
+    local = local_ready()
+    f = Flowing { u: begin(upto, local ? "" : state().id, None, false), local: local, given: "", waiting: none, closed: false, cut: false }
+    FLOWING = Some(f)
+    hand_over(f, upto)
+    _thread = spawn_with(f, flowing_worker)
+}
+
+/// Finishes a reply begun by `speak_part`. False when it was not begun that way.
+pub func bool speak_rest(value: string) {
+    guard let Some(given) = FLOWING else { return false }
+    mut f = given
+    FLOWING = None
+    said = util.trim_start_of(value, "✎↗↓↑■ ")
+    if !said.starts_with(f.given) {
+        f.closed = true
+        return false
+    }
+    // Stopped by the person while it was said: the rest stays quiet too.
+    if !f.cut && f.u.current() { hand_over(f, said) }
+    f.closed = true
+    return true
+}
+
+/// Drops a reply begun by `speak_part` that will not be finished.
+pub func void drop_part() {
+    guard let Some(given) = FLOWING else { return }
+    mut f = given
+    FLOWING = None
+    f.closed = true
+    if f.u.current() { stop() }
 }
 
 class Kept {
@@ -619,4 +745,13 @@ test "labels, spoken text and echoes" {
     assert spoken("  Oi \n  Luna ") == "Oi Luna"
     assert echoes("abri a calculadora", "Pronto, abri a calculadora para você.")
     assert !echoes("fecha o navegador", "Pronto, abri a calculadora para você.")
+    assert echoed("abri a calculadora", "Pronto, abri a calculadora para você.")
+    assert !echoed("a calculadora", "Pronto, abri a calculadora para você.")
+}
+
+test "finished sentences are spoken while the rest arrives" {
+    assert sentences_end("Olá. Tudo") == 5
+    assert sentences_end("Olá.") == 0
+    assert sentences_end("3.5 graus") == 0
+    assert sentences_end("Sim! Claro? Talvez") == 11
 }

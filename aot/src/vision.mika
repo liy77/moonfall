@@ -1,0 +1,1059 @@
+// Per-pixel work of the rhythm eyes. Arrays are native addresses; floats are 64-bit and
+// integers 32-bit unless a name says otherwise. An edge is five floats: x, y, dx, dy, size.
+
+import { load_u8, store_u8, load_i32, store_i32, load_i64, load_f64, store_f64 } from @c
+
+pub const ANGLES: int = 72
+pub const TAU: float = 6.283185307179586
+
+
+#[kernel]
+pub func void grey(src: int, w: int, step: int, out: int, ow: int, oh: int) {
+    for y in 0..oh {
+        row = src + y * step * w * 4
+        for x in 0..ow {
+            p = row + x * step * 4
+            v = load_u8(p).max(load_u8(p + 1)).max(load_u8(p + 2))
+            store_u8(out + y * ow + x, v)
+        }
+    }
+}
+
+#[kernel]
+func void swap_row(p: int, stride: int, a: int, b: int) {
+    for k in 0..stride {
+        t = load_f64(p, a * stride + k)
+        store_f64(p, a * stride + k, load_f64(p, b * stride + k))
+        store_f64(p, b * stride + k, t)
+    }
+}
+
+/// Moves the `n` rows with the largest value at `key` to the front.
+#[kernel]
+pub func void largest(p: int, stride: int, key: int, count: int, n: int) {
+    mut lo = 0
+    mut hi = count - 1
+    while lo < hi {
+        pivot = load_f64(p, ((lo + hi) / 2) * stride + key)
+        mut i = lo
+        mut j = hi
+        while i <= j {
+            while load_f64(p, i * stride + key) > pivot { i += 1 }
+            while load_f64(p, j * stride + key) < pivot { j -= 1 }
+            if i <= j {
+                swap_row(p, stride, i, j)
+                i += 1
+                j -= 1
+            }
+        }
+        if n <= j { hi = j } else if n >= i { lo = i } else { return }
+    }
+}
+
+/// Sorts rows by `key`, largest first.
+#[kernel]
+pub func void descending(p: int, stride: int, key: int, count: int) {
+    mut gap = count / 2
+    while gap > 0 {
+        for i in gap..count {
+            mut j = i
+            while j >= gap && load_f64(p, (j - gap) * stride + key) < load_f64(p, j * stride + key) {
+                swap_row(p, stride, j - gap, j)
+                j -= gap
+            }
+        }
+        gap = gap / 2
+    }
+}
+
+/// Points of the box where the brightness jumps by more than `least`.
+#[kernel]
+pub func int edges(px: int, w: int, h: int, l0: int, t0: int, r0: int, b0: int, least: int, most: int, before: int, by: int, only: bool, out: int) {
+    l = l0.max(1)
+    t = t0.max(1)
+    r = r0.min(w - 1)
+    b = b0.min(h - 1)
+    floor = least * least
+    mut n = 0
+    for y in t..b {
+        row = y * w
+        mut x = l
+        while x < r {
+            i = row + x
+            at = px + i
+            if x + 8 < r {
+                here = load_i64(at)
+                if here == load_i64(at - 1) && here == load_i64(at + 1) && here == load_i64(at - w) && here == load_i64(at + w) {
+                    x += 8
+                    continue
+                }
+            }
+            x += 1
+            gx = load_u8(at + 1) - load_u8(at - 1)
+            gy = load_u8(at + w) - load_u8(at - w)
+            s = gx * gx + gy * gy
+            if s <= floor { continue }
+            mut bonus = 0.0
+            if before != 0 {
+                if (load_u8(px + i) - load_u8(before + i)).abs() > by { bonus = 1000.0 } else if only { continue }
+            }
+            size = (s as f64).sqrt()
+            e = n * 5
+            store_f64(out, e, (x - 1) as f64)
+            store_f64(out, e + 1, y as f64)
+            store_f64(out, e + 2, (gx as f64) / size)
+            store_f64(out, e + 3, (gy as f64) / size)
+            store_f64(out, e + 4, size + bonus)
+            n += 1
+        }
+    }
+    if n > most {
+        largest(out, 5, 4, n, most)
+        n = most
+    }
+    for k in 0..n {
+        v = load_f64(out, k * 5 + 4)
+        if v >= 1000.0 { store_f64(out, k * 5 + 4, v - 1000.0) }
+    }
+    return n
+}
+
+/// Adds the circles of three radii near `r` to `sum`, sharing one pass over the field.
+#[kernel]
+pub func void field_three(e: int, n: int, r: float, w: int, h: int, votes: int, rows: int, sum: int) {
+    fw = w as f64
+    fh = h as f64
+    // Each radius counts in units of 1/256 of the middle one.
+    mut top = h
+    mut bottom = 0
+    for k in 0..3 {
+        scale = 0.88 + 0.06 * (k as f64)
+        half = r * scale * 0.5
+        weight = (256.0 / scale).round() as int
+        mut p = e
+        end = e + n * 40
+        while p < end {
+            x = load_f64(p) * 0.5 + 0.5
+            y = load_f64(p + 8) * 0.5 + 0.5
+            ox = load_f64(p + 16) * half
+            oy = load_f64(p + 24) * half
+            p += 40
+            ax = x + ox
+            ay = y + oy
+            if ax >= 0.0 && ay >= 0.0 && ax < fw && ay < fh {
+                py = ay as int
+                i = py * w + (ax as int)
+                store_i32(votes, i, load_i32(votes, i) + weight)
+                if py < top { top = py }
+                if py > bottom { bottom = py }
+            }
+            cx = x - ox
+            cy = y - oy
+            if cx >= 0.0 && cy >= 0.0 && cx < fw && cy < fh {
+                py = cy as int
+                i = py * w + (cx as int)
+                store_i32(votes, i, load_i32(votes, i) + weight)
+                if py < top { top = py }
+                if py > bottom { bottom = py }
+            }
+        }
+    }
+    if top > bottom { return }
+    lo = (top - 1).max(0)
+    hi = (bottom + 2).min(h)
+    for y in lo..hi {
+        row = y * w
+        mut left = load_i32(votes, row)
+        store_i32(rows, row, left)
+        store_i32(rows, row + w - 1, load_i32(votes, row + w - 1))
+        mut here = load_i32(votes, row + 1)
+        for i in (row + 1)..(row + w - 1) {
+            right = load_i32(votes, i + 1)
+            store_i32(rows, i, left + here + right)
+            left = here
+            here = right
+        }
+    }
+    unit = 1.0 / (TAU * r * 0.5 * 256.0)
+    for y in lo..hi {
+        row = y * w
+        if y > 0 && y + 1 < h {
+            for i in row..(row + w) {
+                c = load_i32(rows, i) + load_i32(rows, i - w) + load_i32(rows, i + w)
+                if c > 0 { store_f64(sum, i, (c as f64) * unit) }
+            }
+        } else {
+            for i in row..(row + w) {
+                c = load_i32(rows, i)
+                if c > 0 { store_f64(sum, i, (c as f64) * unit) }
+            }
+        }
+    }
+}
+
+/// Adds the circles of radius `r` to `sum`. `votes` must be zeroed.
+#[kernel]
+pub func void field_add(e: int, n: int, ox0: float, oy0: float, r: float, cap: float, w: int, h: int, votes: int, rows: int, sum: int) {
+    half = r * 0.5
+    fw = w as f64
+    fh = h as f64
+    bx = 0.5 - ox0 * 0.5
+    by = 0.5 - oy0 * 0.5
+    mut top = h
+    mut bottom = 0
+    mut p = e
+    end = e + n * 40
+    while p < end {
+        x = load_f64(p) * 0.5 + bx
+        y = load_f64(p + 8) * 0.5 + by
+        ox = load_f64(p + 16) * half
+        oy = load_f64(p + 24) * half
+        p += 40
+        ax = x + ox
+        ay = y + oy
+        if ax >= 0.0 && ay >= 0.0 && ax < fw && ay < fh {
+            py = ay as int
+            i = py * w + (ax as int)
+            store_i32(votes, i, load_i32(votes, i) + 1)
+            if py < top { top = py }
+            if py > bottom { bottom = py }
+        }
+        cx = x - ox
+        cy = y - oy
+        if cx >= 0.0 && cy >= 0.0 && cx < fw && cy < fh {
+            py = cy as int
+            i = py * w + (cx as int)
+            store_i32(votes, i, load_i32(votes, i) + 1)
+            if py < top { top = py }
+            if py > bottom { bottom = py }
+        }
+    }
+    if top > bottom { return }
+    lo = (top - 1).max(0)
+    hi = (bottom + 2).min(h)
+    for y in lo..hi {
+        row = y * w
+        mut left = load_i32(votes, row)
+        store_i32(rows, row, left)
+        store_i32(rows, row + w - 1, load_i32(votes, row + w - 1))
+        mut here = load_i32(votes, row + 1)
+        for i in (row + 1)..(row + w - 1) {
+            right = load_i32(votes, i + 1)
+            store_i32(rows, i, left + here + right)
+            left = here
+            here = right
+        }
+    }
+    scale = 1.0 / (TAU * half)
+    limit = cap / scale
+    for y in lo..hi {
+        row = y * w
+        if y > 0 && y + 1 < h {
+            for i in row..(row + w) {
+                c = load_i32(rows, i) + load_i32(rows, i - w) + load_i32(rows, i + w)
+                if c > 0 { store_f64(sum, i, load_f64(sum, i) + (c as f64).min(limit) * scale) }
+            }
+        } else {
+            for i in row..(row + w) {
+                c = load_i32(rows, i)
+                if c > 0 { store_f64(sum, i, load_f64(sum, i) + (c as f64).min(limit) * scale) }
+            }
+        }
+    }
+}
+
+/// The highest places of a field into `out` as pairs.
+#[kernel]
+pub func int peaks(sum: int, w: int, h: int, least: float, apart: float, most: int, list: int, out: int) {
+    mut n = 0
+    for i in 0..(w * h) {
+        v = load_f64(sum, i)
+        if v > least {
+            store_f64(list, n * 2, v)
+            store_f64(list, n * 2 + 1, i as f64)
+            n += 1
+        }
+    }
+    if n > 4000 {
+        largest(list, 2, 0, n, 4000)
+        n = 4000
+    }
+    descending(list, 2, 0, n)
+    mut tops = 0
+    for k in 0..n {
+        i = load_f64(list, k * 2 + 1) as int
+        x = i % w
+        y = i / w
+        mut near = false
+        for t in 0..tops {
+            dx = load_f64(out, t * 2) - (x as f64)
+            dy = load_f64(out, t * 2 + 1) - (y as f64)
+            if dx * dx + dy * dy < apart * apart { near = true; break }
+        }
+        if !near {
+            store_f64(out, tops * 2, x as f64)
+            store_f64(out, tops * 2 + 1, y as f64)
+            tops += 1
+            if tops >= most { break }
+        }
+    }
+    for t in 0..tops {
+        x = load_f64(out, t * 2) as int
+        y = load_f64(out, t * 2 + 1) as int
+        mut sx = 0.0
+        mut sy = 0.0
+        mut all = 0.0
+        for v in (y - 2).max(0)..(y + 3).min(h) {
+            for u in (x - 2).max(0)..(x + 3).min(w) {
+                weight = load_f64(sum, v * w + u)
+                if weight > least {
+                    sx += (u as f64) * weight
+                    sy += (v as f64) * weight
+                    all += weight
+                }
+            }
+        }
+        store_f64(out, t * 2, sx / all)
+        store_f64(out, t * 2 + 1, sy / all)
+    }
+    return tops
+}
+
+#[kernel]
+pub func float weigh(sum: int, w: int, h: int, l: int, u: int, x: float, y: float, r: float) {
+    mut top = 0.0
+    for i in 0..(w * h) {
+        v = load_f64(sum, i)
+        if v == 0.0 { continue }
+        far = ((2 * (i % w) + l) as f64 - x).hypot((2 * (i / w) + u) as f64 - y)
+        next = v * (1.25 - far / (1.7 * r)).clamp(0.0, 1.0)
+        store_f64(sum, i, next)
+        top = top.max(next)
+    }
+    return top
+}
+
+#[kernel]
+pub func void turns(turn: int) {
+    for a in 0..ANGLES {
+        angle = (a as f64) / (ANGLES as f64) * TAU
+        store_f64(turn, a * 2, angle.cos())
+        store_f64(turn, a * 2 + 1, angle.sin())
+    }
+}
+
+/// Solves size + dx cos + dy sin = far for the points in use. Writes three floats to `fit`.
+#[kernel]
+func bool circle_fit(found: int, n: int, turn: int, m: int, fit: int) {
+    for i in 0..12 { store_f64(m, i, 0.0) }
+    for k in 0..n {
+        a = load_f64(found, k * 2) as int
+        far = load_f64(found, k * 2 + 1)
+        c = load_f64(turn, a * 2)
+        s = load_f64(turn, a * 2 + 1)
+        for i in 0..3 {
+            ri = i == 0 ? 1.0 : (i == 1 ? c : s)
+            store_f64(m, i * 4, load_f64(m, i * 4) + ri)
+            store_f64(m, i * 4 + 1, load_f64(m, i * 4 + 1) + ri * c)
+            store_f64(m, i * 4 + 2, load_f64(m, i * 4 + 2) + ri * s)
+            store_f64(m, i * 4 + 3, load_f64(m, i * 4 + 3) + ri * far)
+        }
+    }
+    for i in 0..3 {
+        mut pivot = i
+        for j in i..3 {
+            if load_f64(m, j * 4 + i).abs() >= load_f64(m, pivot * 4 + i).abs() { pivot = j }
+        }
+        swap_row(m, 4, i, pivot)
+        d = load_f64(m, i * 4 + i)
+        if d.abs() < 0.000001 { return false }
+        for j in 0..3 {
+            if j != i {
+                f = load_f64(m, j * 4 + i) / d
+                for c in i..4 { store_f64(m, j * 4 + c, load_f64(m, j * 4 + c) - f * load_f64(m, i * 4 + c)) }
+            }
+        }
+    }
+    for i in 0..3 { store_f64(fit, i, load_f64(m, i * 4 + 3) / load_f64(m, i * 4 + i)) }
+    return true
+}
+
+/// Bytes `around` needs in its scratch block.
+pub func int around_room(count: int) {
+    return ANGLES * count * 8 + count * 24 + 4096
+}
+
+/// Thin circles around a point. Writes up to five rings of four floats (x, y, r, part).
+#[kernel]
+pub func int around(px: int, w: int, h: int, turn: int, scratch: int, out: int, x: float, y: float, from: float, count: int, line: int, least: int) {
+    if count < 2 * line + 3 { return 0 }
+    p = scratch
+    ridge = p + ANGLES * count * 4
+    inside = ridge + ANGLES * count * 4
+    seen = inside + count * 4
+    strength = seen + count * 4
+    left = strength + count * 8
+    found = left + count * 8
+    m = found + ANGLES * 16
+    fit = m + 96
+    for k in 0..count {
+        store_i32(inside, k, 0)
+        store_i32(seen, k, 0)
+        store_f64(strength, k, 0.0)
+    }
+    for a in 0..ANGLES {
+        c = load_f64(turn, a * 2)
+        s = load_f64(turn, a * 2 + 1)
+        row = a * count
+        for k in 0..count {
+            r = from + (k as f64)
+            fx = x + c * r + 0.5
+            fy = y + s * r + 0.5
+            mut v = -1
+            if fx >= 0.0 && fy >= 0.0 {
+                ix = fx as int
+                iy = fy as int
+                if ix < w && iy < h {
+                    v = load_u8(px + iy * w + ix)
+                    store_i32(inside, k, load_i32(inside, k) + 1)
+                }
+            }
+            store_i32(p, row + k, v)
+            store_i32(ridge, row + k, 0)
+        }
+        mut marked = 0
+        for k in line..(count - line) {
+            here = load_i32(p, row + k)
+            if here < 0 { continue }
+            v = here - load_i32(p, row + k - line).max(load_i32(p, row + k + line)).max(0)
+            store_i32(ridge, row + k, v)
+            if v > least {
+                store_f64(strength, k, load_f64(strength, k) + (v as f64))
+                lo = (k - 2).max(marked)
+                hi = (k + 3).min(count)
+                for n in lo..hi { store_i32(seen, n, load_i32(seen, n) + 1) }
+                marked = hi.max(marked)
+            }
+        }
+    }
+    angles = ANGLES as f64
+    for k in 0..count {
+        all = load_i32(inside, k) as f64
+        store_f64(left, k, all > 0.4 * angles ? ((load_i32(seen, k) as f64) / all).min(1.0) : 0.0)
+    }
+    mut rings = 0
+    for attempt in 0..5 {
+        mut k = 0
+        mut best = -1.0
+        for i in 0..count {
+            score = load_f64(left, i) * 1000.0 + (load_f64(strength, i) / angles).min(99.0)
+            if score >= best { best = score; k = i }
+        }
+        if load_f64(left, k) < 0.62 { break }
+        for i in (k - 2 * line).max(0)..(k + 2 * line + 1).min(count) { store_f64(left, i, 0.0) }
+        lo = (k - line - 1).max(0)
+        hi = (k + line + 2).min(count)
+        mut n = 0
+        for a in 0..ANGLES {
+            row = a * count
+            mut hit = false
+            mut far = 0.0
+            mut all = 0.0
+            for i in lo..hi {
+                v = load_i32(ridge, row + i)
+                if v > least { hit = true }
+                weight = v.max(0) as f64
+                weight = weight * weight
+                far += weight * (from + (i as f64))
+                all += weight
+            }
+            if hit {
+                store_f64(found, n * 2, a as f64)
+                store_f64(found, n * 2 + 1, far / all)
+                n += 1
+            }
+        }
+        mut ok = false
+        for round in 0..2 {
+            ok = circle_fit(found, n, turn, m, fit)
+            if !ok { break }
+            f0 = load_f64(fit, 0)
+            f1 = load_f64(fit, 1)
+            f2 = load_f64(fit, 2)
+            mut kept = 0
+            for i in 0..n {
+                a = load_f64(found, i * 2) as int
+                far = load_f64(found, i * 2 + 1)
+                if (far - f0 - f1 * load_f64(turn, a * 2) - f2 * load_f64(turn, a * 2 + 1)).abs() < 1.5 {
+                    store_f64(found, kept * 2, a as f64)
+                    store_f64(found, kept * 2 + 1, far)
+                    kept += 1
+                }
+            }
+            n = kept
+            if (n as f64) < 0.35 * angles { ok = false; break }
+        }
+        if ok {
+            part = (n as f64) / (load_i32(inside, k).max(1) as f64)
+            if part > 0.55 {
+                store_f64(out, rings * 4, x + load_f64(fit, 1))
+                store_f64(out, rings * 4 + 1, y + load_f64(fit, 2))
+                store_f64(out, rings * 4 + 2, load_f64(fit, 0))
+                store_f64(out, rings * 4 + 3, part)
+                rings += 1
+            }
+        }
+    }
+    return rings
+}
+
+/// For every radius up to `most`: how strong an edge runs around there. `seen` is zeroed.
+#[kernel]
+pub func void outline(e: int, n: int, x: float, y: float, most: int, seen: int, out: int) {
+    for k in 0..n {
+        i = k * 5
+        dx = load_f64(e, i) - x
+        dy = load_f64(e, i + 1) - y
+        far = (dx * dx + dy * dy).sqrt()
+        if far >= (most as f64) + 1.0 || (dx * load_f64(e, i + 2) + dy * load_f64(e, i + 3)).abs() <= 0.95 * far.max(1.0) { continue }
+        turn = (((dy.atan2(dx) / TAU + 0.5) * (ANGLES as f64)) as int) % ANGLES
+        cell = ((far + 0.5) as int) * ANGLES + turn
+        store_f64(seen, cell, load_f64(seen, cell).max(load_f64(e, i + 4)))
+    }
+    for r in 0..(most + 3) {
+        mut hits = 0
+        mut total = 0.0
+        for a in 0..ANGLES {
+            v = load_f64(seen, r * ANGLES + a)
+            if v > 0.0 { hits += 1 }
+            total += v
+        }
+        store_f64(out, r, (hits as f64) > 0.55 * (ANGLES as f64) ? total / (ANGLES as f64) : 0.0)
+    }
+}
+
+/// The largest radius with a peak of at least `part` of the highest one, or -1.
+#[kernel]
+pub func float outer(line: int, n: int, part: float) {
+    mut top = 0.0
+    for k in 0..n { top = top.max(load_f64(line, k)) }
+    mut k = n - 2
+    while k >= 1 {
+        v = load_f64(line, k)
+        if v >= load_f64(line, k - 1) && v >= load_f64(line, k + 1) && v > part * top { return k as f64 }
+        k -= 1
+    }
+    return -1.0
+}
+
+/// The straight line through pairs (t, v): writes slope and height at the first t.
+#[kernel]
+pub func void line_fit(p: int, n: int, out: int) {
+    if n <= 0 { store_f64(out, 0, 0.0); store_f64(out, 1, 0.0); return }
+    count = n as f64
+    t0 = load_f64(p, 0)
+    mut mt = 0.0
+    mut my = 0.0
+    for i in 0..n {
+        mt += load_f64(p, i * 2) - t0
+        my += load_f64(p, i * 2 + 1)
+    }
+    mt = mt / count
+    my = my / count
+    mut up = 0.0
+    mut down = 0.0
+    for i in 0..n {
+        dt = load_f64(p, i * 2) - t0 - mt
+        up += dt * (load_f64(p, i * 2 + 1) - my)
+        down += dt * dt
+    }
+    slope = down > 0.000000000001 ? up / down : 0.0
+    store_f64(out, 0, slope)
+    store_f64(out, 1, my - slope * mt)
+}
+
+#[kernel]
+func int times(p: int, n: int, from: float) {
+    mut count = 0
+    mut was = -1.0e300
+    for i in 0..n {
+        t = load_f64(p, i * 2)
+        if t >= from && t != was { count += 1; was = t }
+    }
+    return count
+}
+
+/// The speed of a ring that gets smaller all the time: writes speed, the last moment and its
+/// size then to `out`.
+#[kernel]
+pub func bool closing(p: int, n: int, mine: int, out: int) {
+    if n < 7 { return false }
+    mut last = -1.0e300
+    for i in 0..n { last = last.max(load_f64(p, i * 2)) }
+    mut best = 0
+    mut speed = 0.0
+    mut start = 0
+    mut tried = 0
+    for i in 0..n {
+        ti = load_f64(p, i * 2)
+        ri = load_f64(p, i * 2 + 1)
+        for j in (i + 1)..n {
+            gone = load_f64(p, j * 2) - ti
+            if gone <= 0.07 { continue }
+            s = (ri - load_f64(p, j * 2 + 1)) / gone
+            if s <= 15.0 { continue }
+            tried += 1
+            if tried > 3000 { break }
+            mut count = 0
+            for k in 0..n {
+                if (load_f64(p, k * 2 + 1) - (ri - s * (load_f64(p, k * 2) - ti))).abs() < 1.6 { count += 1 }
+            }
+            if count > best { best = count; speed = s; start = i }
+        }
+        if tried > 3000 { break }
+    }
+    if best < 7 { return false }
+    t0 = load_f64(p, start * 2)
+    r0 = load_f64(p, start * 2 + 1)
+    mut m = 0
+    mut small = 1.0e300
+    mut large = 0.0
+    for k in 0..n {
+        t = load_f64(p, k * 2)
+        r = load_f64(p, k * 2 + 1)
+        if (r - (r0 - speed * (t - t0))).abs() < 1.6 {
+            store_f64(mine, m * 2, t)
+            store_f64(mine, m * 2 + 1, r)
+            small = small.min(r)
+            large = large.max(r)
+            m += 1
+        }
+    }
+    first = load_f64(mine, 0)
+    end = load_f64(mine, (m - 1) * 2)
+    own = times(mine, m, first)
+    if own < 7 || end - first < 0.09 || end < last - 0.05 || (own as f64) < 0.7 * (times(p, n, first) as f64) { return false }
+    line_fit(mine, m, out)
+    slope = load_f64(out, 0)
+    at_first = load_f64(out, 1)
+    if slope > -15.0 || large < 1.12 * small { return false }
+    store_f64(out, 0, -slope)
+    store_f64(out, 1, last)
+    store_f64(out, 2, at_first + slope * (last - first))
+    return true
+}
+
+/// The median of `count` frames whose addresses are listed in `frames`.
+#[kernel]
+pub func void ground(frames: int, count: int, size: int, out: int, cell: int) {
+    for i in 0..size {
+        for k in 0..count {
+            v = load_u8(load_i64(frames, k) + i)
+            mut j = k
+            while j > 0 && load_u8(cell + j - 1) > v {
+                store_u8(cell + j, load_u8(cell + j - 1))
+                j -= 1
+            }
+            store_u8(cell + j, v)
+        }
+        store_u8(out + i, load_u8(cell + count / 2))
+    }
+}
+
+
+#[kernel]
+pub func void mask(px: int, base: int, w: int, hw: int, hh: int, out: int) {
+    for y in 0..hh {
+        for x in 0..hw {
+            j = y * 2 * w + x * 2
+            store_u8(out + y * hw + x, (load_u8(px + j) - load_u8(base + j)).abs() > 24 ? 1 : 0)
+        }
+    }
+}
+
+/// Connected cells of a mask: five integers each (left, top, right, bottom, cells).
+#[kernel]
+pub func int patches(m: int, w: int, h: int, todo: int, out: int, most: int) {
+    mut n = 0
+    for start in 0..(w * h) {
+        if load_u8(m + start) == 0 { continue }
+        store_u8(m + start, 0)
+        store_i32(todo, 0, start)
+        mut depth = 1
+        mut l = w
+        mut t = h
+        mut r = 0
+        mut b = 0
+        mut count = 0
+        while depth > 0 {
+            depth -= 1
+            i = load_i32(todo, depth)
+            x = i % w
+            y = i / w
+            count += 1
+            l = l.min(x)
+            t = t.min(y)
+            r = r.max(x + 1)
+            b = b.max(y + 1)
+            for d in 0..4 {
+                mut j = -1
+                if d == 0 && x > 0 { j = i - 1 }
+                if d == 1 && x + 1 < w { j = i + 1 }
+                if d == 2 && y > 0 { j = i - w }
+                if d == 3 && y + 1 < h { j = i + w }
+                if j >= 0 && load_u8(m + j) != 0 {
+                    store_u8(m + j, 0)
+                    store_i32(todo, depth, j)
+                    depth += 1
+                }
+            }
+        }
+        if n < most {
+            store_i32(out, n * 5, l)
+            store_i32(out, n * 5 + 1, t)
+            store_i32(out, n * 5 + 2, r)
+            store_i32(out, n * 5 + 3, b)
+            store_i32(out, n * 5 + 4, count)
+            n += 1
+        }
+    }
+    return n
+}
+
+#[kernel]
+pub func void row_means(px: int, wide: int, high: int, x: float, half: float, out: int) {
+    l = ((x - half).max(0.0)) as int
+    r = (((x + half) as int) + 1).min(wide)
+    for y in 0..high {
+        mut total = 0
+        for i in l..r { total += load_u8(px + y * wide + i) }
+        store_f64(out, y, (total as f64) / ((r - l).max(1) as f64))
+    }
+}
+
+/// Spans of a column that differ from the ground: pairs (top, bottom or -1).
+#[kernel]
+pub func int spans(px: int, base: int, w: int, h: int, l: int, r: int, cut: int, tall: float, out: int, most: int) {
+    limit = cut.min(h)
+    mut top = -1
+    mut n = 0
+    for y in 0..=limit {
+        mut there = false
+        if y < limit {
+            mut off = 0
+            for i in l..r { off += (load_u8(px + y * w + i) - load_u8(base + y * w + i)).abs() }
+            there = off > 18 * (r - l)
+        }
+        if there && top < 0 {
+            top = y
+        } else if !there && top >= 0 {
+            if ((y - top) as f64) >= 0.4 * tall && n < most {
+                store_i32(out, n * 2, top)
+                store_i32(out, n * 2 + 1, y < cut ? y : -1)
+                n += 1
+            }
+            top = -1
+        }
+    }
+    return n
+}
+
+/// Draws a soft ring into a grey picture, for the replay tests.
+#[kernel]
+pub func void disc(px: int, w: int, h: int, x: float, y: float, from: float, to: float, v: int) {
+    reach = to + 1.5
+    for py in (((y - reach).max(0.0)) as int)..((((y + reach).max(0.0)) as int).min(h)) {
+        for qx in (((x - reach).max(0.0)) as int)..((((x + reach).max(0.0)) as int).min(w)) {
+            d = ((qx as f64) - x).hypot((py as f64) - y)
+            cover = (to + 0.5 - d).min(d - from + 0.5).clamp(0.0, 1.0)
+            if cover <= 0.0 { continue }
+            i = px + py * w + qx
+            store_u8(i, ((load_u8(i) as f64) * (1.0 - cover) + (v as f64) * cover) as int)
+        }
+    }
+}
+
+/// Sorts `n` floats, smallest first.
+#[kernel]
+pub func void ascending(p: int, n: int) {
+    mut gap = n / 2
+    while gap > 0 {
+        for i in gap..n {
+            v = load_f64(p, i)
+            mut j = i
+            while j >= gap && load_f64(p, j - gap) > v {
+                store_f64(p, j, load_f64(p, j - gap))
+                j -= gap
+            }
+            store_f64(p, j, v)
+        }
+        gap = gap / 2
+    }
+}
+
+/// The median of `n` floats, which it sorts.
+#[kernel]
+pub func float median(p: int, n: int) {
+    if n <= 0 { return 0.0 }
+    ascending(p, n)
+    if n % 2 == 1 { return load_f64(p, n / 2) }
+    return (load_f64(p, n / 2 - 1) + load_f64(p, n / 2)) / 2.0
+}
+
+#[kernel]
+pub func float quantile(p: int, n: int, q: float) {
+    if n <= 0 { return 0.0 }
+    ascending(p, n)
+    return load_f64(p, (((n - 1) as f64) * q).round() as int)
+}
+
+#[kernel]
+pub func float due_of(seen: int, n: int, radius: float, speed: float, scratch: int) {
+    from = (n - 12).max(0)
+    for i in from..n {
+        store_f64(scratch, i - from, load_f64(seen, i * 2) + (load_f64(seen, i * 2 + 1) - radius) / speed)
+    }
+    return median(scratch, n - from)
+}
+
+/// Drops the pairs at or before `t` from the front.
+#[kernel]
+pub func int since(p: int, n: int, t: float) {
+    mut k = 0
+    for i in 0..n {
+        at = load_f64(p, i * 2)
+        if at > t {
+            store_f64(p, k * 2, at)
+            store_f64(p, k * 2 + 1, load_f64(p, i * 2 + 1))
+            k += 1
+        }
+    }
+    return k
+}
+
+#[kernel]
+pub func float widest(p: int, n: int) {
+    mut top = 0.0
+    for i in 0..n { top = top.max(load_f64(p, i * 2 + 1)) }
+    return top
+}
+
+/// The speed of a cleanly closing ring near `speed`, or 0.
+#[kernel]
+pub func float clean_speed(seen: int, n: int, speed: float, out: int) {
+    line_fit(seen, n, out)
+    m = load_f64(out, 0)
+    c = load_f64(out, 1)
+    t0 = load_f64(seen, 0)
+    for i in 0..n {
+        if (load_f64(seen, i * 2 + 1) - c - m * (load_f64(seen, i * 2) - t0)).abs() >= 2.0 { return 0.0 }
+    }
+    return (-m / speed - 1.0).abs() < 0.2 ? -m : 0.0
+}
+
+/// The outer edge of a circle of about `radius`, or -1.
+#[kernel]
+pub func float rim(e: int, n: int, x: float, y: float, radius: float, seen: int, line: int) {
+    most = (radius * 1.3) as int
+    outline(e, n, x, y, most, seen, line)
+    count = most + 3
+    mut strong = false
+    for k in 0..count {
+        if k < (radius * 0.7) as int { store_f64(line, k, 0.0) }
+        if load_f64(line, k) > 12.0 { strong = true }
+    }
+    return strong ? outer(line, count, 0.5) : -1.0
+}
+
+/// What stays in the outlines kept in `still`, a ring of ten rows of `n` floats.
+#[kernel]
+pub func float staying(still: int, total: int, n: int, from: float, size: float, out: int, cell: int) {
+    rows = total.min(7)
+    mut strong = false
+    for k in 0..n {
+        mut v = 0.0
+        if (k as f64) >= from && (k as f64) < size * 0.95 {
+            for i in 0..rows {
+                row = (total - 1 - i) % 10
+                store_f64(cell, i, load_f64(still, row * n + k))
+            }
+            v = quantile(cell, rows, 0.25)
+        }
+        store_f64(out, k, v)
+        if v >= 8.0 { strong = true }
+    }
+    return strong ? outer(out, n, 0.65) : -1.0
+}
+
+/// Keeps the rings of `found` that are larger than `r` and new.
+#[kernel]
+pub func int gather(found: int, n: int, r: float, rings: int, have: int) {
+    mut count = have
+    for i in 0..n {
+        x = load_f64(found, i * 4)
+        y = load_f64(found, i * 4 + 1)
+        size = load_f64(found, i * 4 + 2)
+        if size <= r * 1.12 { continue }
+        mut known = false
+        for j in 0..count {
+            if (x - load_f64(rings, j * 3)).abs() < 2.0 && (y - load_f64(rings, j * 3 + 1)).abs() < 2.0 && (size - load_f64(rings, j * 3 + 2)).abs() < 2.0 {
+                known = true
+                break
+            }
+        }
+        if !known {
+            store_f64(rings, count * 3, x)
+            store_f64(rings, count * 3 + 1, y)
+            store_f64(rings, count * 3 + 2, size)
+            count += 1
+        }
+    }
+    return count
+}
+
+/// Patches that may be notes: x, w, h, bottom.
+#[kernel]
+pub func int boxes(raw: int, n: int, w: int, h: int, out: int, most: int) {
+    wide = w as f64
+    mut count = 0
+    for i in 0..n {
+        l = load_i32(raw, i * 5)
+        u = load_i32(raw, i * 5 + 1)
+        r = load_i32(raw, i * 5 + 2)
+        b = load_i32(raw, i * 5 + 3)
+        cells = load_i32(raw, i * 5 + 4) as f64
+        bw = (2 * (r - l)) as f64
+        bh = (2 * (b - u)) as f64
+        if 0.015 * wide < bw && bw < 0.3 * wide && bh > 5.0 && 4.0 * cells > 0.4 * bw * bh && u > 0 && 2 * b + 2 < h && count < most {
+            store_f64(out, count * 4, (l + r) as f64)
+            store_f64(out, count * 4 + 1, bw)
+            store_f64(out, count * 4 + 2, bh)
+            store_f64(out, count * 4 + 3, (2 * b) as f64)
+            count += 1
+        }
+    }
+    return count
+}
+
+/// Appends the downward moves between two sets of boxes, keeping the last 400.
+#[kernel]
+pub func int moves(now: int, n: int, was: int, m: int, gone: float, high: float, out: int, have: int) {
+    mut count = have
+    for i in 0..n {
+        x = load_f64(now, i * 4)
+        w = load_f64(now, i * 4 + 1)
+        h = load_f64(now, i * 4 + 2)
+        for j in 0..m {
+            down = load_f64(now, i * 4 + 3) - load_f64(was, j * 4 + 3)
+            if (x - load_f64(was, j * 4)).abs() <= 4.0 && (w - load_f64(was, j * 4 + 1)).abs() <= 6.0 && (h - load_f64(was, j * 4 + 2)).abs() <= 6.0 && down > 1.0 && down < 0.12 * high {
+                if count == 400 {
+                    for k in 4..1600 { store_f64(out, k - 4, load_f64(out, k)) }
+                    count = 399
+                }
+                store_f64(out, count * 4, x)
+                store_f64(out, count * 4 + 1, w)
+                store_f64(out, count * 4 + 2, h)
+                store_f64(out, count * 4 + 3, down / gone)
+                count += 1
+            }
+        }
+    }
+    return count
+}
+
+/// Learns speed, width and height into `out` and the columns into `columns`.
+/// `scratch` holds 1600 floats.
+#[kernel]
+pub func bool columns_of(mv: int, n: int, lanes: int, scratch: int, columns: int, out: int) {
+    a = scratch
+    kept = scratch + 3200
+    xs = scratch + 6400
+    for i in 0..n { store_f64(a, i, load_f64(mv, i * 4 + 3)) }
+    speed = median(a, n)
+    mut k = 0
+    for i in 0..n {
+        if (load_f64(mv, i * 4 + 3) / speed - 1.0).abs() < 0.35 {
+            store_f64(kept, k, i as f64)
+            store_f64(a, k, load_f64(mv, i * 4 + 1))
+            k += 1
+        }
+    }
+    width = quantile(a, k, 0.5)
+    mut c = 0
+    for j in 0..k {
+        i = load_f64(kept, j) as int
+        if (load_f64(mv, i * 4 + 1) - width).abs() < 0.3 * width {
+            store_f64(xs, c, load_f64(mv, i * 4))
+            c += 1
+        }
+    }
+    ascending(xs, c)
+    mut groups = 0
+    mut start = 0
+    for i in 1..=c {
+        if i < c && load_f64(xs, i) - load_f64(xs, i - 1) <= 0.4 * width { continue }
+        size = i - start
+        if size >= 3 {
+            if groups >= lanes { return false }
+            store_f64(columns, groups, quantile(xs + start * 8, size, 0.5))
+            groups += 1
+        }
+        start = i
+    }
+    if groups != lanes { return false }
+    for j in 0..k { store_f64(a, j, load_f64(mv, (load_f64(kept, j) as int) * 4 + 2)) }
+    store_f64(out, 0, speed)
+    store_f64(out, 1, width)
+    store_f64(out, 2, quantile(a, k, 0.3))
+    return true
+}
+
+/// The line the notes fall onto and how far past it they are due, written to `out`.
+#[kernel]
+pub func bool find_line(base: int, wide: int, high: int, columns: int, lanes: int, width: float, tall: float, rows: int, across: int, out: int) {
+    for y in 0..high { store_f64(across, y, 1.0e300) }
+    for c in 0..lanes {
+        row_means(base, wide, high, load_f64(columns, c), 0.3 * width, rows)
+        for y in 0..high {
+            jump = y >= 2 && y + 2 < high ? (load_f64(rows, y + 2) - load_f64(rows, y - 2)).abs() : 0.0
+            store_f64(across, y, load_f64(across, y).min(jump))
+        }
+    }
+    lo = (0.45 * (high as f64)) as int
+    hi = (0.985 * (high as f64)) as int
+    mut top = 0.0
+    for y in 0..high {
+        if y < lo || y >= hi { store_f64(across, y, 0.0) }
+        top = top.max(load_f64(across, y))
+    }
+    if top < 8.0 { return false }
+    mut first = 0
+    while load_f64(across, first) <= 0.5 * top { first += 1 }
+    end = (first + ((2.5 * tall).max(12.0) as int)).min(high)
+    mut last = end - 1
+    while load_f64(across, last) <= 0.5 * top { last -= 1 }
+    if ((last - first) as f64) - 4.0 < 0.35 * tall {
+        store_f64(out, 0, (first + 2) as f64)
+        store_f64(out, 1, 0.0)
+    } else {
+        store_f64(out, 0, ((first + last) as f64) / 2.0)
+        store_f64(out, 1, tall / 2.0)
+    }
+    return true
+}
+
+/// The slope of pairs.
+#[kernel]
+pub func float slope_of(p: int, n: int, out: int) {
+    line_fit(p, n, out)
+    return load_f64(out, 0)
+}
+
+/// The scenery of the replay tests.
+#[kernel]
+pub func void scenery(px: int, w: int, h: int) {
+    for i in 0..(w * h) {
+        wave = (((i % w) as f64) / 31.0).sin().abs() as int
+        store_u8(px + i, 25 + wave * 20 + ((i / w) / 40 % 3) * 9)
+    }
+}

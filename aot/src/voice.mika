@@ -10,6 +10,7 @@ import asr from "./asr.mika"
 import audio from "./audio.mika"
 import { Mic, Pcm } from "./audio.mika"
 import call from "./call.mika"
+import called from "./called.mika"
 import controls from "./controls.mika"
 import fastpath from "./fastpath.mika"
 import live from "./live.mika"
@@ -403,9 +404,11 @@ class Dictation {
     /// A completed Parakeet pass that can finish a streaming turn early.
     refined: Option<(int, string)>
     last_pass: int
+    /// Set when this recording began as an interruption of a spoken reply.
+    cut: Option<Cut>
 
     int needed() {
-        return max(self.speech_until - SPEECH_SLACK, 0)
+        return self.speech_until
     }
 
     void drop_stream(mut self) {
@@ -435,8 +438,12 @@ const UNFINISHED_PAUSE: int = 2200
 /// While the person speaks, the recording is transcribed again this often, so the text shows
 /// up live and is already done when the pause ends.
 const LIVE_EVERY: int = 350
-/// Samples a finished pass may miss at the end and still count (the meter lags the audio).
-const SPEECH_SLACK: int = 1600
+/// How long a pause lasts before Parakeet refines a streaming turn.
+const REFINE_AFTER: int = 40
+/// Samples past the last speech the stream needs before its last word is whole.
+const STREAM_TAIL: int = 2560
+/// How long a pause lasts before the model is asked about what was heard.
+const AHEAD_AFTER: int = 160
 const MAX_DICTATION: int = 30000
 const NO_SPEECH_TIMEOUT: int = 8000
 /// In a conversation, how long the pill stays idle (no request, nothing playing) before it
@@ -448,12 +455,29 @@ const STREAM_RESUME: int = 360
 // text submitted to the agent. Leave incomplete or stale speech alone.
 func int agreed_pause(value: string, partial: Option<(int, string)>, needed: int) {
     normal = streaming_pause(value, true)
-    if !trim(value).is_empty() && !sounds_unfinished(value) {
+    if !trim(value).is_empty() && !sounds_unfinished(value) && whole_enough(value) {
         if let Some(p) = partial {
-            if p.0 >= needed && trim(p.1).to_lowercase() == trim(value).to_lowercase() { return min(normal, 460) }
+            // The stream writes no punctuation and Parakeet does, so only the words are compared.
+            if p.0 >= needed && turn.same_words(p.1, value) { return min(normal, 460) }
         }
     }
     return normal
+}
+
+/// Endings that often come before a breath in the middle of a request.
+const LEANING: Vec<string> = [
+    "is", "are", "was", "were", "be", "that", "if", "than", "because", "but", "so", "then", "your", "our", "their",
+    "can", "could", "would", "should", "will", "i", "we", "which", "when", "while", "some", "any", "very",
+    "porque", "pois", "entao", "quando", "onde", "tambem", "muito", "mais", "menos", "quero", "preciso", "pode",
+    "posso", "sao", "foi", "tem", "ter", "ser", "estou", "eu", "voce", "nosso", "nossa", "isso", "aquele", "aquela",
+]
+
+/// Whether a request is complete enough to end on the shortest pause.
+func bool whole_enough(value: string) {
+    end = trim(value)
+    if end.ends_with("...") || end.ends_with("…") { return false }
+    all = text.words(safety.fold(end))
+    return all.len() >= 3 && !text.contains(LEANING, all[all.len() - 1])
 }
 
 func int streaming_pause(value: string, covered: bool) {
@@ -480,17 +504,75 @@ func Option<string> fresh(pass: Option<(int, string)>, needed: int) {
     return None
 }
 
+/// An interruption of a spoken reply.
+class Cut {
+    /// The reply that was cut, empty when repeating its words is a likely answer.
+    reply: string
+    /// The level at which the listener heard the person, which may be under `SPEECH_LEVEL`.
+    talking: int
+    at: int
+}
+
+/// The listener's open microphone and what it already heard of the interruption.
+class Handoff {
+    mic: Mic
+    samples: Pcm
+    cut: Cut
+
+    void close(mut self) {
+        self.mic.stop()
+        self.samples.close()
+    }
+}
+
 /// Set by the wake listener when the person talks over a spoken reply.
-static mut BARGE: int = 0
+mut HANDOFF: Option<Handoff> = None
 /// The pill's own dictation is taking what the person says.
 static mut CAPTURING: int = 0
+/// How long a handed microphone waits for the pill before it is closed.
+const HANDOFF_WAIT: int = 1500
 
-pub func void barge() {
-    BARGE = 1
+/// Gives the pill the microphone that heard the person talk over a reply, with the start of
+/// what they said. Takes ownership of both.
+pub func void barge(mic: Mic, samples: Pcm, reply: string, talking: int) {
+    drop_handoff()
+    HANDOFF = Some(Handoff { mic: mic, samples: samples, cut: Cut { reply: reply, talking: talking, at: mono_ms() } })
+}
+
+func Option<Handoff> take_handoff() {
+    out = HANDOFF
+    HANDOFF = None
+    return out
+}
+
+func void drop_handoff() {
+    if let Some(given) = take_handoff() {
+        mut h = given
+        h.close()
+    }
+}
+
+/// Closes a handed microphone the pill never took.
+pub func void expire_handoff() {
+    if let Some(h) = HANDOFF {
+        if mono_ms() - h.cut.at > HANDOFF_WAIT { drop_handoff() }
+    }
 }
 
 pub func bool capturing() {
-    return CAPTURING == 1
+    return CAPTURING == 1 || !HANDOFF.is_none()
+}
+
+/// The levels for talking, soft speech and quiet in a dictation.
+func (int, int, int) levels(cut: Option<Cut>) {
+    guard let Some(c) = cut else { return (SPEECH_LEVEL, SOFT_LEVEL, QUIET_LEVEL) }
+    talking = min(SPEECH_LEVEL, c.talking)
+    return (talking, min(SOFT_LEVEL, talking - 4), min(QUIET_LEVEL, max(talking - 10, 6)))
+}
+
+/// Whether what ended an interruption asks for nothing, so the pill just keeps listening.
+func bool keeps_listening(cut: Cut, said: string) {
+    return called.only_noise(said) || called.only_holds(said) || speech.echoed(said, cut.reply)
 }
 
 func void transcribing_title(b: Signals) {
@@ -515,6 +597,8 @@ pub class VoiceHost {
     mic_open: int
     dictation: Option<Dictation>
     transcribing: Option<Pass>
+    /// The interruption whose transcript is awaited.
+    cut: Option<Cut>
     kept_checked: bool
     /// "Falar" turned into a conversation: every pause sends a request, and the pill listens
     /// again once the reply is done, until the stop button.
@@ -532,6 +616,7 @@ pub class VoiceHost {
         self.mic_open = 0
         self.dictation = None
         self.transcribing = None
+        self.cut = None
         self.kept_checked = false
         self.converse = false
         self.resume_since = -1
@@ -550,7 +635,9 @@ pub class VoiceHost {
         // The worker still owns its copied samples and will free them when it exits.
         // Detach the result now so reopening the pill cannot submit an old request.
         self.transcribing = None
+        self.cut = None
         CAPTURING = 0
+        turn.ahead(None)
         if let Some(given) = self.dictation {
             mut d = given
             d.close()
@@ -574,7 +661,7 @@ pub class VoiceHost {
     /// the pill listens again, until the round stop button. Audio never leaves memory.
     void dictation_tick(mut self, b: Signals) {
         on_pill = b.get_i32("screen") == 2
-        pill_mic = b.get_i32("pillMic")
+        mut pill_mic = b.get_i32("pillMic")
 
         // The "Ouvindo…" hint is a signal, not a second branch of the layout: the pill keeps one
         // text node for the live transcript and one for this hint, and only their contents change.
@@ -584,7 +671,7 @@ pub class VoiceHost {
         ending = b.get_i32("pillEnd") == 1
         submitted = b.get_i32("pillSubmit") == 1
         if ending || !on_pill || (submitted && !self.idle()) {
-            BARGE = 0
+            drop_handoff()
             if ending { b.set_i32("pillEnd", 0) }
             if ending || (!on_pill && self.converse) { self.end_conversation(b) }
             if !self.idle() {
@@ -595,14 +682,27 @@ pub class VoiceHost {
             if pill_mic != 0 { b.set_i32("pillMic", 0) }
             return
         }
-        barged = BARGE == 1
-        BARGE = 0
-        if barged && on_pill && pill_mic == 0 && self.idle() {
-            // The person talked over the reply: drop what was going on and listen.
-            if live.busy() { b.set_i32("pillStop", 1) }
-            b.set_i32("pillAgentReset", 1)
-            b.set("pillText", "")
-            b.set_i32("pillMic", 1)
+        mut handed = take_handoff()
+        if !handed.is_none() {
+            if on_pill && pill_mic == 0 && self.idle() {
+                // The person talked over the reply: drop what was going on and listen.
+                if live.busy() { b.set_i32("pillStop", 1) }
+                // An answer to a question often repeats its words.
+                if b.get_i32("pillAgent") == 4 {
+                    if let Some(given) = handed {
+                        mut c = given.cut
+                        c.reply = ""
+                    }
+                }
+                b.set_i32("pillAgentReset", 1)
+                b.set("pillText", "")
+                b.set_i32("pillMic", 1)
+                pill_mic = 1
+            } else if let Some(given) = handed {
+                mut h = given
+                h.close()
+                handed = None
+            }
         }
         if self.converse && pill_mic == 0 && self.idle() {
             phase = b.get_i32("pillAgent")
@@ -624,6 +724,10 @@ pub class VoiceHost {
 
         if on_pill && pill_mic == 1 && self.idle() {
             if !parakeet_ready() {
+                if let Some(given) = handed {
+                    mut h = given
+                    h.close()
+                }
                 call.end()
                 b.set_i32("pillMic", 0)
                 tray.notice(b, "Baixe o Parakeet em Ajustes › Voz.")
@@ -632,16 +736,28 @@ pub class VoiceHost {
             speech.stop()
             turn.get_ready()
             warm_parakeet()
-            mut samples = Pcm::new()
-            samples.reserve(160000)
             mut stream: Option<Turn> = None
             if self.saved[VOICE] == 0 && self.saved[LOCAL_ASR] == 1 { stream = Turn::begin() }
             now = mono_ms()
-            self.dictation = Some(Dictation {
-                mic: start_mic(self.mic_choice, Some(samples), mic_options(false)), samples: samples,
-                started: now, heard_speech: false, quiet_since: -1, speech_until: 0, stream: stream,
-                inflight: None, done: None, refined: None, last_pass: now,
-            })
+            self.cut = None
+            if let Some(h) = handed {
+                // The same microphone goes on, so nothing said over the reply is lost.
+                mut samples = h.samples
+                samples.reserve(160000)
+                self.dictation = Some(Dictation {
+                    mic: h.mic, samples: samples, started: now, heard_speech: true, quiet_since: -1,
+                    speech_until: samples.length, stream: stream, inflight: None, done: None, refined: None,
+                    last_pass: now, cut: Some(h.cut),
+                })
+            } else {
+                mut samples = Pcm::new()
+                samples.reserve(160000)
+                self.dictation = Some(Dictation {
+                    mic: start_mic(self.mic_choice, Some(samples), mic_options(false)), samples: samples,
+                    started: now, heard_speech: false, quiet_since: -1, speech_until: 0, stream: stream,
+                    inflight: None, done: None, refined: None, last_pass: now, cut: None,
+                })
+            }
             b.set("pillText", "")
             b.set("pillTitle", "Ouvindo… fale seu pedido")
             if !self.converse && call.history().is_some() {
@@ -673,12 +789,34 @@ pub class VoiceHost {
             b.animate()
             return
         }
+        if !self.cut.is_none() && live.busy() {
+            // The interrupted turn is still winding down and would swallow this request.
+            b.animate()
+            return
+        }
         self.transcribing = None
         CAPTURING = 0
+        cut = self.cut
+        self.cut = None
+        if let Some(c) = cut {
+            if let Ok(value) = result {
+                if keeps_listening(c, trim(value)) {
+                    turn.ahead(None)
+                    b.set("pillText", "")
+                    b.set("pillTitle", "Digite seu pedido")
+                    b.set_i32("pillAgent", 0)
+                    b.set_i32("pillMic", 1)
+                    CAPTURING = 1
+                    b.animate()
+                    return
+                }
+            }
+        }
         match result {
             Ok(value) => {
                 said = trim(value)
                 if said.is_empty() {
+                    turn.ahead(None)
                     tray.notice(b, "Não entendi. Tente de novo.")
                 } else {
                     b.set("pillText", said)
@@ -686,7 +824,10 @@ pub class VoiceHost {
                     b.set_i32("pillSubmit", 1)
                 }
             },
-            Err(_) => { tray.notice(b, "Não consegui transcrever. Tente de novo.") },
+            Err(_) => {
+                turn.ahead(None)
+                tray.notice(b, "Não consegui transcrever. Tente de novo.")
+            },
         }
     }
 
@@ -695,17 +836,16 @@ pub class VoiceHost {
         now = mono_ms()
         recorded = d.samples.length
         mut pause_began = false
-        if level >= SPEECH_LEVEL {
+        // Softer syllables still belong to the sentence.
+        marks = levels(d.cut)
+        if level >= marks.0 || (d.heard_speech && level >= marks.1) {
             d.heard_speech = true
             d.quiet_since = -1
             d.speech_until = recorded
-        } else if d.heard_speech && level <= QUIET_LEVEL && d.quiet_since < 0 {
+        } else if d.heard_speech && level <= marks.2 && d.quiet_since < 0 {
             d.quiet_since = now
-            pause_began = true
-        } else if level >= SOFT_LEVEL && d.quiet_since >= 0 {
-            // Softer syllables still belong to the sentence.
-            d.quiet_since = -1
             d.speech_until = recorded
+            pause_began = true
         }
         needed = d.needed()
 
@@ -733,7 +873,7 @@ pub class VoiceHost {
                 match result {
                     Ok(raw) => {
                         value = trim(raw)
-                        if !value.is_empty() { b.set("pillText", value) }
+                        if p.length >= needed && !value.is_empty() { b.set("pillText", value) }
                         if streaming { d.refined = Some((p.length, value)) } else { d.done = Some((p.length, value)) }
                     },
                     Err(_) => {
@@ -747,7 +887,7 @@ pub class VoiceHost {
         if let Some(x) = d.done { covered = x.0 }
         mut stale = true
         if let Some(x) = d.refined { stale = x.0 < needed }
-        if d.heard_speech && streaming && d.inflight.is_none() && d.quiet_since >= 0 && stale {
+        if d.heard_speech && streaming && d.inflight.is_none() && d.quiet_since >= 0 && now - d.quiet_since >= REFINE_AFTER && stale {
             d.inflight = Some(spawn_transcription(d.samples.copy()))
             d.last_pass = now
         }
@@ -763,6 +903,11 @@ pub class VoiceHost {
         } else if let Some(x) = d.done {
             pause = streaming ? streaming_pause(x.1, x.0 >= needed) : end_pause(x.1, x.0 >= needed)
         }
+        if !d.cut.is_none() {
+            // "Hold on" ends on a preposition and is still complete.
+            said = refined ?? (fresh(d.done, needed) ?? "")
+            if called.only_holds(said) { pause = min(pause, 600) }
+        }
         paused = d.quiet_since >= 0 && now - d.quiet_since >= pause
         too_long = now - d.started >= MAX_DICTATION
         if !d.heard_speech && now - d.started >= NO_SPEECH_TIMEOUT {
@@ -777,15 +922,19 @@ pub class VoiceHost {
             }
             d.started = now
         }
+        self.anticipate(d, refined, needed, now)
         if pill_mic != 0 && !paused && !too_long { return }
 
         self.dictation = None
+        self.cut = d.cut
         d.mic.stop()
         mut clip = d.samples
         b.set_i32("pillMic", 0)
         if clip.length < LEAD || !d.heard_speech {
+            self.cut = None
             d.drop_stream()
             clip.close()
+            turn.ahead(None)
             tray.notice(b, "Não ouvi nada. Tente de novo.")
             return
         }
@@ -819,6 +968,24 @@ pub class VoiceHost {
         } else {
             self.transcribing = Some(spawn_transcription(clip))
         }
+    }
+
+    /// During a pause, lets the agent ask the model about what was heard so far.
+    void anticipate(d: Dictation, refined: Option<string>, needed: int, now: int) {
+        if d.quiet_since < 0 {
+            turn.ahead(None)
+            return
+        }
+        if now - d.quiet_since < AHEAD_AFTER { return }
+        mut heard = refined
+        // A streaming partial that stops right at the last speech often cuts the last word.
+        if heard.is_none() { heard = fresh(d.done, d.stream.is_none() ? needed : needed + STREAM_TAIL) }
+        guard let Some(value) = heard else { return }
+        if sounds_unfinished(value) || text.words(value).len() < 2 { return }
+        if let Some(c) = d.cut {
+            if keeps_listening(c, value) { return }
+        }
+        turn.ahead(Some(trim(value)))
     }
 
     void stop_test(mut self) {
@@ -996,6 +1163,10 @@ test "live pauses require fresh and complete speech" {
     assert agreed_pause("tell me a story", partial, 16000) == 460
     assert agreed_pause("tell me a story", partial, 17000) == 700
     assert agreed_pause("tell me a joke", partial, 16000) == 700
+    assert agreed_pause("Tell me a story.", partial, 16000) == 460
+    assert agreed_pause("Tell me, a story?", partial, 16000) == 460
+    assert agreed_pause("Tell me a story...", partial, 16000) == 600
+    assert agreed_pause("I think that.", Some((16000, "I think that")), 16000) == 600
     assert streaming_pause("tell me a story", true) == 700
     assert streaming_pause("tell me a story", false) == END_PAUSE
     assert streaming_pause("abra o navegador e", true) == UNFINISHED_PAUSE
@@ -1033,6 +1204,22 @@ test "settings round trip and utterances" {
     assert said.length == LEAD && p.length == 0
     said.close()
     p.close()
+}
+
+test "an interruption hands over what was already said" {
+    mut samples = Pcm::silence(6400)
+    mic = Mic { echo: None, choice: 0, input: None, capture: Some(samples), level: 0, error: None }
+    barge(mic, samples, "The capital of France is Paris.", 24)
+    assert capturing()
+    expire_handoff()
+    mut h = take_handoff().unwrap()
+    assert !capturing() && h.samples.length == 6400
+    assert levels(Some(h.cut)) == (24, 20, 14)
+    assert levels(None) == (SPEECH_LEVEL, SOFT_LEVEL, QUIET_LEVEL)
+    assert keeps_listening(h.cut, "Hold on.") && keeps_listening(h.cut, "")
+    assert keeps_listening(h.cut, "capital of France is")
+    assert !keeps_listening(h.cut, "What about Germany?") && !keeps_listening(h.cut, "Stop.")
+    h.close()
 }
 
 test "a late transcription cannot follow a closed or superseded pill" {

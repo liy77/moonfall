@@ -39,6 +39,7 @@ import util from "./util.mika"
 import { AgentHost } from "./agent.mika"
 import pill_requests from "./pill_requests.mika"
 import { WakeHost } from "./wake.mika"
+import voice from "./voice.mika"
 import { VoiceHost } from "./voice.mika"
 import win32 from "./win32.mika"
 import { Signals } from "./word_signals.mika"
@@ -171,7 +172,8 @@ func Result<string, string> run(given: Vec<string>) {
         motion.tick(b)
         mark_onboarded(b)
         language.translate_display(b)
-        tools.step(2)
+        // Listing folders competes with the work that ends a spoken request.
+        tools.hold(voice.capturing())
         dispatch.pump()
         if limit > 0 {
             if ticks >= limit { return Ok("${ticks}") }

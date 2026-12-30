@@ -1,0 +1,523 @@
+// Pixel kernels of the agent's overlays and the command pill. Pixels are 32-bit BGRA.
+import { load_u32, store_u32, load_f64, store_f32 } from @c
+
+const TAU: float = 6.283185307179586
+const ROUND: float = 4.3
+const OUTLINE: float = 2.65
+const INK: float = 0.149
+
+#[kernel]
+func int byte(v: float) { return (v.clamp(0.0, 1.0) * 255.0).round() as int }
+
+#[kernel]
+func int pack(r: float, g: float, b: float, a: float) {
+    return (byte(a) << 24) | (byte(r) << 16) | (byte(g) << 8) | byte(b)
+}
+
+#[kernel]
+func float dart_x(i: int) {
+    if i == 0 { return 4.3 }
+    if i == 1 || i == 5 { return 19.2 }
+    if i == 3 { return 16.35 }
+    return 17.0
+}
+
+#[kernel]
+func float dart_y(i: int) {
+    if i == 1 { return -7.8 }
+    if i == 2 { return -2.9 }
+    if i == 4 { return 2.9 }
+    if i == 5 { return 7.8 }
+    return 0.0
+}
+
+#[kernel]
+func float dart(x: float, y: float, unit: float, sin: float, cos: float) {
+    px = (x * cos + y * sin) / unit
+    py = (y * cos - x * sin) / unit
+    mut best = 1.0e30
+    mut inside = false
+    mut bx = dart_x(5)
+    mut by = dart_y(5)
+    for i in 0..6 {
+        ax = dart_x(i)
+        ay = dart_y(i)
+        ex = bx - ax
+        ey = by - ay
+        wx = px - ax
+        wy = py - ay
+        h = ((wx * ex + wy * ey) / (ex * ex + ey * ey)).clamp(0.0, 1.0)
+        qx = wx - ex * h
+        qy = wy - ey * h
+        best = best.min(qx * qx + qy * qy)
+        if (ay > py) != (by > py) && px < ex * (py - ay) / ey + ax { inside = !inside }
+        bx = ax
+        by = ay
+    }
+    d = best.sqrt()
+    return ((inside ? -d : d) - ROUND) * unit
+}
+
+/// The agent's pointer. `ripple` below 0 leaves the ripple out.
+#[kernel]
+pub func void arrow(pixels: int, side: int, s: float, press: float, turn: float, radius: float, opacity: float) {
+    tip = 22.0 * s
+    unit = s * press
+    sin = turn.sin()
+    cos = turn.cos()
+    for y in 0..side {
+        for x in 0..side {
+            fx = (x as f64) + 0.5 - tip
+            fy = (y as f64) + 0.5 - tip
+            mut r = 0.0
+            mut g = 0.0
+            mut b = 0.0
+            mut a = 0.0
+            if opacity >= 0.0 {
+                far = fx.hypot(fy)
+                ring = ((1.1 * s + 0.5) - (far - radius * s).abs()).clamp(0.0, 1.0) * opacity
+                fill = far < radius * s ? 0.14 * opacity : 0.0
+                c = ring.max(fill)
+                if c > 0.0 {
+                    r = 0.40 * c
+                    g = 0.95 * c
+                    b = c
+                    a = c
+                }
+            }
+            shadow = dart(fx, fy - 1.6 * s, unit, sin, cos)
+            c1 = 0.34 * (1.0 - (shadow / (3.4 * s)).clamp(0.0, 1.0))
+            if c1 > 0.0 {
+                k = 1.0 - c1
+                r = r * k
+                g = g * k
+                b = b * k
+                a = c1 + a * k
+            }
+            d = dart(fx, fy, unit, sin, cos)
+            c2 = (0.5 - d).clamp(0.0, 1.0)
+            if c2 > 0.0 {
+                k = 1.0 - c2
+                r = c2 + r * k
+                g = c2 + g * k
+                b = c2 + b * k
+                a = c2 + a * k
+            }
+            c3 = (0.5 - d - OUTLINE * unit).clamp(0.0, 1.0)
+            if c3 > 0.0 {
+                k = 1.0 - c3
+                r = INK * c3 + r * k
+                g = INK * c3 + g * k
+                b = INK * c3 + b * k
+                a = c3 + a * k
+            }
+            store_u32(pixels, y * side + x, pack(r, g, b, a))
+        }
+    }
+}
+
+#[kernel]
+func float rounded_box(x: float, y: float, l: float, t: float, r: float, b: float, radius: float) {
+    qx = (x - (l + r) / 2.0).abs() - ((r - l) / 2.0 - radius)
+    qy = (y - (t + b) / 2.0).abs() - ((b - t) / 2.0 - radius)
+    return qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius
+}
+
+#[kernel]
+func float edge(x: float, y: float, px: float, py: float, qx: float, qy: float) {
+    ex = qx - px
+    ey = qy - py
+    return ((x - px) * ey - (y - py) * ex) / ex.hypot(ey).max(0.001)
+}
+
+#[kernel]
+func float triangle(x: float, y: float, ax: float, ay: float, bx: float, by: float, cx: float, cy: float) {
+    winding = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) > 0.0 ? 1.0 : -1.0
+    return edge(x, y, ax, ay, bx, by).max(edge(x, y, bx, by, cx, cy)).max(edge(x, y, cx, cy, ax, ay)) * winding
+}
+
+/// The shape of a balloon described by `args`.
+#[kernel]
+func float balloon_sdf(args: int, x: float, y: float) {
+    s = load_f64(args, 4)
+    ax = load_f64(args, 9)
+    ay = load_f64(args, 10)
+    base = load_f64(args, 11)
+    half = 7.0 * s
+    body = rounded_box(x, y, load_f64(args, 5), load_f64(args, 6), load_f64(args, 7), load_f64(args, 8), 11.0 * s)
+    return body.min(triangle(x, y, ax, ay, base, ay - half, base, ay + half))
+}
+
+/// Prepares a glass balloon: the text in `pixels` and the distances in `shape`.
+#[kernel]
+pub func void balloon_glass(pixels: int, glyphs: int, back: int, shape: int, args: int) {
+    w = load_f64(args, 2) as int
+    h = load_f64(args, 3) as int
+    n = w * h
+    mut total = 0
+    for i in 0..n {
+        p = load_u32(back, i)
+        total += (299 * ((p >> 16) & 255) + 587 * ((p >> 8) & 255) + 114 * (p & 255)) / 1000
+    }
+    light = total / n.max(1) > 140
+    tr = light ? 0x15 : 255
+    tg = light ? 0x17 : 255
+    tb = light ? 0x1b : 255
+    for y in 0..h {
+        for x in 0..w {
+            i = y * w + x
+            c = (load_u32(glyphs, i) >> 8) & 255
+            store_u32(pixels, i, (c << 24) | ((tr * c / 255) << 16) | ((tg * c / 255) << 8) | (tb * c / 255))
+            store_f32(shape, i, balloon_sdf(args, (x as f64) + 0.5, (y as f64) + 0.5))
+        }
+    }
+}
+
+/// A plain balloon for when the desktop cannot be captured.
+#[kernel]
+pub func void balloon_plain(pixels: int, glyphs: int, args: int) {
+    w = load_f64(args, 2) as int
+    h = load_f64(args, 3) as int
+    s = load_f64(args, 4)
+    bl = load_f64(args, 5)
+    bt = load_f64(args, 6)
+    br = load_f64(args, 7)
+    bb = load_f64(args, 8)
+    for y in 0..h {
+        for x in 0..w {
+            fx = (x as f64) + 0.5
+            fy = (y as f64) + 0.5
+            shadow = rounded_box(fx, fy - 1.5 * s, bl, bt, br, bb, 11.0 * s)
+            mut a = 0.28 * (1.0 - (shadow / (5.0 * s)).clamp(0.0, 1.0))
+            d = balloon_sdf(args, fx, fy)
+            c1 = 0.22 * (0.5 - d).clamp(0.0, 1.0)
+            mut r = c1
+            mut g = c1
+            mut b = c1
+            a = c1 + a * (1.0 - c1)
+            t = ((fy - bt) / (bb - bt)).clamp(0.0, 1.0)
+            c2 = 0.93 * (0.5 - (d + s)).clamp(0.0, 1.0)
+            k = 1.0 - c2
+            r = (0.10 - 0.04 * t) * c2 + r * k
+            g = (0.15 - 0.05 * t) * c2 + g * k
+            b = (0.27 - 0.08 * t) * c2 + b * k
+            a = c2 + a * k
+            i = y * w + x
+            c3 = (((load_u32(glyphs, i) >> 8) & 255) as f64) / 255.0
+            k3 = 1.0 - c3
+            store_u32(pixels, i, pack(c3 + r * k3, c3 + g * k3, c3 + b * k3, c3 + a * k3))
+        }
+    }
+}
+
+/// The glowing border around the screen.
+#[kernel]
+pub func void border(pixels: int, w: int, h: int, dpi: int) {
+    s = (dpi.max(96) as f64) / 96.0
+    depth = (14.0 * s).round().max(4.0)
+    reach = depth.ceil() as int
+    cx = (w as f64) * 0.5
+    cy = (h as f64) * 0.5
+    for y in 0..h {
+        edge_row = y < reach || y >= h - reach
+        mut x = 0
+        while x < w {
+            if !edge_row && x == reach && w - reach > x {
+                for i in (y * w + x)..(y * w + w - reach) { store_u32(pixels, i, 0) }
+                x = w - reach
+                continue
+            }
+            d = x.min(y).min(w - 1 - x).min(h - 1 - y) as f64
+            i = y * w + x
+            if d >= depth {
+                store_u32(pixels, i, 0)
+            } else {
+                e = d + 0.5
+                fade = (1.0 - e / depth).clamp(0.0, 1.0)
+                a = (2.2 * s - e).clamp(0.0, 1.0).max(fade * fade * 0.75)
+                t = ((y as f64) + 0.5 - cy).atan2((x as f64) + 0.5 - cx) / TAU + 0.5
+                k = 0.5 - 0.5 * (t * TAU).cos()
+                store_u32(pixels, i, pack((0.40 + 0.15 * k) * a, (0.95 - 0.5 * k) * a, a, a))
+            }
+            x += 1
+        }
+    }
+}
+
+#[kernel]
+func float stop(light: bool, i: int, c: int) {
+    mut v = 0
+    if light {
+        if i == 0 { v = 0xE23480 }
+        if i == 1 { v = 0x7C40EC }
+        if i == 2 { v = 0x2468EC }
+        if i == 3 { v = 0x0096C4 }
+    } else {
+        if i == 0 { v = 0xFF66B0 }
+        if i == 1 { v = 0xB078FF }
+        if i == 2 { v = 0x5C9CFF }
+        if i == 3 { v = 0x56ECFF }
+    }
+    return ((v >> (16 - 8 * c)) & 255) as f64
+}
+
+#[kernel]
+func float palette(light: bool, u0: float, t: float, c: int) {
+    u = (u0 + 0.06 * (t * 0.7).sin()).clamp(0.0, 1.0) * 3.0
+    i = (u.floor() as int).min(2)
+    f0 = u - (i as f64)
+    f = f0 * f0 * (3.0 - 2.0 * f0)
+    a = stop(light, i, c)
+    return a + (stop(light, i + 1, c) - a) * f
+}
+
+#[kernel]
+func int blend(old: int, shift: int, color: float, core: float, cov: float) {
+    base = ((old >> shift) & 255) as f64
+    c = color + (255.0 - color) * core
+    return (((base + (c - base) * cov).round().clamp(0.0, 255.0)) as int) << shift
+}
+
+/// The listening waves.
+#[kernel]
+pub func void waves(px: int, w: int, h: int, s: float, level: float, t: float, light: bool) {
+    left = 56.0 * s
+    middle = 30.0 * s
+    step = (98.0 * s - left) / 6.0
+    half = 1.6 * s
+    glow = 4.5 * s
+    loud = level.pow(0.8)
+    for i in 0..7 {
+        k = i as f64
+        q = (k - 3.0) / (7.0 * 0.28)
+        env = (-(q * q)).exp()
+        wobble = 0.55 + 0.45 * (t * 7.3 + k * 0.62).sin() * (t * 3.1 + k * 1.7).cos()
+        breathe = 0.5 + 0.5 * (t * 2.4 + k * 0.35).sin()
+        reach = (1.4 + 1.1 * breathe) * s + loud * env * wobble.abs() * 14.0 * s
+        x = left + k * step
+        cr = palette(light, k / 6.0, t, 0)
+        cg = palette(light, k / 6.0, t, 1)
+        cb = palette(light, k / 6.0, t, 2)
+        y0 = middle - reach
+        y1 = middle + reach
+        pad = half + glow + 1.0
+        x0 = ((x - pad).floor().max(0.0)) as int
+        x1 = ((x + pad).ceil().min((w - 1) as f64)) as int
+        r0 = ((y0 - pad).floor().max(0.0)) as int
+        r1 = ((y1 + pad).ceil().min((h - 1) as f64)) as int
+        strength = 0.6 + 0.4 * env
+        for py in r0..=r1 {
+            for qx in x0..=x1 {
+                fx = (qx as f64) + 0.5
+                fy = (py as f64) + 0.5
+                mut dy = 0.0
+                if fy < y0 + half { dy = fy - (y0 + half) } else if fy > y1 - half { dy = fy - (y1 - half) }
+                d = (fx - x).hypot(dy) - half
+                body = (0.5 - d).clamp(0.0, 1.0)
+                mut halo = 0.0
+                if d > 0.0 {
+                    f = (1.0 - d / glow).clamp(0.0, 1.0)
+                    halo = f * f * 0.32
+                }
+                cov = (body + halo * (1.0 - body)) * strength
+                if cov <= 0.0 { continue }
+                core = (1.0 - ((fx - x).abs() / half.max(0.5))).clamp(0.0, 1.0) * body * 0.35
+                at = py * w + qx
+                old = load_u32(px, at)
+                store_u32(px, at, blend(old, 16, cr, core, cov) | blend(old, 8, cg, core, cov) | blend(old, 0, cb, core, cov))
+            }
+        }
+    }
+}
+
+#[kernel]
+func int apart(p: int, q: int) {
+    b = ((p & 255) - (q & 255)).abs()
+    g = (((p >> 8) & 255) - ((q >> 8) & 255)).abs()
+    r = (((p >> 16) & 255) - ((q >> 16) & 255)).abs()
+    return r.max(g).max(b)
+}
+
+#[kernel]
+func int mix(c: int, base: int, shift: int, t: int) {
+    return ((c * t + ((base >> shift) & 255) * (255 - t) + 127) / 255) << shift
+}
+
+/// Lays the text of an editor over what `saved` held before it was printed.
+#[kernel]
+pub func void editor(px: int, bw: int, x0: int, y0: int, ew: int, eh: int, saved: int, light: bool, plain: bool, strength: int) {
+    bg = load_u32(px, y0 * bw + x0)
+    mut most = 0
+    for row in 0..eh {
+        for col in 0..ew { most = most.max(apart(load_u32(px, (y0 + row) * bw + x0 + col), bg)) }
+    }
+    ink = light ? 0x0B1326 : 0xFFFFFF
+    for row in 0..eh {
+        for col in 0..ew {
+            i = (y0 + row) * bw + x0 + col
+            p = load_u32(px, i)
+            d = apart(p, bg)
+            base = load_u32(saved, row * ew + col)
+            if d <= 6 {
+                store_u32(px, i, base)
+                continue
+            }
+            mut t = ((d - 6) * 255 / 120).min(255)
+            mut c = p
+            if plain && most > 12 {
+                t = ((d - 6) * 255 / (most - 6)).min(255) * strength / 255
+                c = ink
+            }
+            store_u32(px, i, mix((c >> 16) & 255, base, 16, t) | mix((c >> 8) & 255, base, 8, t) | mix(c & 255, base, 0, t))
+        }
+    }
+}
+
+#[kernel]
+pub func void rect(px: int, w: int, h: int, x: int, y: int, rw: int, rh: int, color: int) {
+    for py in y.max(0)..(y + rh).min(h) {
+        for qx in x.max(0)..(x + rw).min(w) { store_u32(px, py * w + qx, color) }
+    }
+}
+
+#[kernel]
+func int scaled(c: int, mask: float) { return (((c as f64) * mask).round() as int).min(255) }
+
+/// Keys the pill's layer into premultiplied alpha inside its rounded outline.
+#[kernel]
+pub func void key(px: int, w: int, h: int, s: float, light: bool, luna: bool) {
+    inset = 4.0 * s
+    rad = 26.0 * s
+    hw = (w as f64) * 0.5
+    hh = (h as f64) * 0.5
+    for py in 0..h {
+        y = (py as f64) + 0.5
+        cy = (y - hh).abs() - (hh - inset - rad)
+        for qx in 0..w {
+            x = (qx as f64) + 0.5
+            cx = (x - hw).abs() - (hw - inset - rad)
+            dist = cx.max(0.0).hypot(cy.max(0.0)) + cx.max(cy).min(0.0) - rad
+            i = py * w + qx
+            if dist >= 1.0 {
+                store_u32(px, i, 0)
+                continue
+            }
+            mask = (0.5 - dist).clamp(0.0, 1.0)
+            p = load_u32(px, i)
+            b = p & 255
+            g = (p >> 8) & 255
+            r = (p >> 16) & 255
+            if !light {
+                peak = r.max(g).max(b)
+                mut solid = 0
+                if luna {
+                    cover = (15.9 * s + 0.5 - (x - 32.0 * s).hypot(y - 30.0 * s)).clamp(0.0, 1.0)
+                    solid = (cover * 255.0).round() as int
+                }
+                store_u32(px, i, (scaled(peak, mask).max(solid) << 24) | (scaled(r, mask) << 16) | (scaled(g, mask) << 8) | scaled(b, mask))
+                continue
+            }
+            alpha = scaled(236, mask)
+            store_u32(px, i, (alpha << 24) | (((r * alpha + 127) / 255) << 16) | (((g * alpha + 127) / 255) << 8) | ((b * alpha + 127) / 255))
+        }
+    }
+}
+
+/// The outline of the drop that opens below the pill.
+#[kernel]
+pub func void contour(px: int, width: int, height: int, s: float, p: int) {
+    t = (p.clamp(0, 100) as f64) / 100.0
+    a0 = ((t - 0.34) / 0.66).clamp(0.0, 1.0)
+    wide = a0 * a0 * (3.0 - 2.0 * a0)
+    fall = (t / 0.68).min(1.0)
+    top = (31.0 + 49.0 * fall * fall * (3.0 - 2.0 * fall) - 6.0 * wide).round()
+    w = (24.0 + 380.0 * wide).round()
+    h = (24.0 + 110.0 * wide).round()
+    r = (h / 2.0).min(24.0)
+    join_by = (0.9 * ((60 - p) as f64)).clamp(0.0, 14.0)
+    for py in 0..height {
+        y = ((py as f64) + 0.5) / s
+        if y < 48.0 { continue }
+        for qx in 0..width {
+            x = ((qx as f64) + 0.5) / s - 230.0
+            a = (x.abs() - 200.0).max(0.0).hypot(y - 30.0) - 26.0
+            dx = x.abs() - (w / 2.0 - r)
+            dy = (y - top - h / 2.0).abs() - (h / 2.0 - r)
+            d = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - r
+            join = (join_by - (a - d).abs()).max(0.0)
+            dist = a.min(d) - join * join / (4.0 * join_by.max(0.001))
+            i = py * width + qx
+            if dist >= 0.5 {
+                store_u32(px, i, 0)
+            } else if dist > -0.5 {
+                m = ((0.5 - dist) * 255.0).round() as int
+                o = load_u32(px, i)
+                mut out = 0
+                for k in 0..4 { out = out | ((((o >> (8 * k)) & 255) * m / 255) << (8 * k)) }
+                store_u32(px, i, out)
+            }
+        }
+    }
+}
+
+/// Turns a drawn icon into premultiplied pixels.
+#[kernel]
+pub func void premultiply(src: int, out: int, n: int) {
+    mut any = false
+    for i in 0..n {
+        if (load_u32(src, i) >> 24) != 0 { any = true; break }
+    }
+    for i in 0..n {
+        p = load_u32(src, i)
+        a = any ? (p >> 24) : ((p & 0xFFFFFF) != 0 ? 255 : 0)
+        mut v = a << 24
+        for k in 0..3 { v = v | (((((p >> (8 * k)) & 255) * a + 127) / 255) << (8 * k)) }
+        store_u32(out, i, v)
+    }
+}
+
+/// Draws a 64-pixel icon in the logo's place.
+#[kernel]
+pub func void icon(px: int, w: int, h: int, s: float, image: int) {
+    n = 64
+    x0 = (16.0 * s).round() as int
+    y0 = (14.0 * s).round() as int
+    sz = ((32.0 * s).round().max(1.0)) as int
+    ratio = (n as f64) / (sz as f64)
+    for dy in 0..sz {
+        py = y0 + dy
+        if py < 0 || py >= h { continue }
+        for dx in 0..sz {
+            qx = x0 + dx
+            if qx < 0 || qx >= w { continue }
+            sx0 = ((dx as f64) * ratio) as int
+            sy0 = ((dy as f64) * ratio) as int
+            sx1 = ((((dx + 1) as f64) * ratio).ceil() as int).clamp(sx0 + 1, n)
+            sy1 = ((((dy + 1) as f64) * ratio).ceil() as int).clamp(sy0 + 1, n)
+            mut sa = 0
+            mut sr = 0
+            mut sg = 0
+            mut sb = 0
+            for sy in sy0..sy1 {
+                for sx in sx0..sx1 {
+                    p = load_u32(image, sy * n + sx)
+                    sa += p >> 24
+                    sr += (p >> 16) & 255
+                    sg += (p >> 8) & 255
+                    sb += p & 255
+                }
+            }
+            count = ((sx1 - sx0) * (sy1 - sy0)) as f64
+            a = (sa as f64) / count
+            if a < 0.5 { continue }
+            i = py * w + qx
+            dst = load_u32(px, i)
+            keep = 1.0 - a / 255.0
+            oa = ((a + ((dst >> 24) as f64) * keep).round().min(255.0)) as int
+            orr = (((sr as f64) / count + (((dst >> 16) & 255) as f64) * keep).round().min(255.0)) as int
+            og = (((sg as f64) / count + (((dst >> 8) & 255) as f64) * keep).round().min(255.0)) as int
+            ob = (((sb as f64) / count + ((dst & 255) as f64) * keep).round().min(255.0)) as int
+            store_u32(px, i, (oa << 24) | (orr << 16) | (og << 8) | ob)
+        }
+    }
+}

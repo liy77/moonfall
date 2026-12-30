@@ -1,11 +1,12 @@
 // Luna's own fast tools, used by the planner without touching the screen: find files in the
-// person's folders (an in-memory index kept fresh a little at a time), open one, search the web
+// person's folders (an in-memory index kept fresh on a background thread), open one, search the web
 // and read a page. Results go back to the planner as untrusted data, like a page's text.
 import { Buffer } from @buffer
 import { Fs, read_text_bounded, write_text_atomic } from @fs
 import { Path } from @path
 import { join, split, split_once, strip_prefix, trim } from @std
-import { mono_ms, now_secs } from @time
+import { spawn_with } from @sync
+import { mono_ms, now_secs, sleep_ms } from @time
 import { min, max } from @cmp
 import { encode_component } from @url
 import html from "./html.mika"
@@ -35,34 +36,55 @@ class Walk {
     at: int
     seen: Index
     entries: Vec<Entry>
+    /// The folder being read and how far, so a large one can be spread over several steps.
+    dir: string
+    folder: string
+    depth: int
+    items: Vec<(string, bool, int)>
+    item: int
+
+    static Walk from(pending: Vec<(string, int)>) {
+        empty: Vec<Entry> = []
+        none: Vec<(string, bool, int)> = []
+        return Walk { pending: pending, at: 0, seen: Index::new(), entries: empty, dir: "", folder: "", depth: 0, items: none, item: 0 }
+    }
 
     bool advance(mut self, budget: int) {
         end = mono_ms() + budget
         while self.entries.len() < MAX_ENTRIES {
+            if self.item < self.items.len() {
+                item = self.items[self.item]
+                self.item += 1
+                name = item.0
+                if !skipped(name) {
+                    path = self.dir + "\\" + name
+                    self.entries.push(Entry { path: path, name: safety.fold(name), folder: self.folder, modified: item.2, dir: item.1 })
+                    if item.1 && self.depth > 0 { self.pending.push((path, self.depth - 1)) }
+                }
+                if self.item % 16 == 0 && mono_ms() >= end { return false }
+                continue
+            }
+            if mono_ms() >= end { return false }
             if self.at >= self.pending.len() { return true }
             next = self.pending[self.at]
             self.at += 1
-            dir = next.0
-            depth = next.1
-            if self.seen.has(dir) { continue }
-            self.seen.place(dir)
-            folder = safety.fold(Path::file_name(dir))
-            for item in win32.entries(dir) {
-                if self.entries.len() >= MAX_ENTRIES { break }
-                name = item.0
-                if skipped(name) { continue }
-                path = dir + "\\" + name
-                self.entries.push(Entry { path: path, name: safety.fold(name), folder: folder, modified: item.2, dir: item.1 })
-                if item.1 && depth > 0 { self.pending.push((path, depth - 1)) }
-            }
-            if mono_ms() >= end { return false }
+            if self.seen.has(next.0) { continue }
+            self.seen.place(next.0)
+            self.dir = next.0
+            self.depth = next.1
+            self.folder = safety.fold(Path::file_name(next.0))
+            self.items = win32.entries(next.0)
+            self.item = 0
         }
         return true
     }
 }
 
 mut FILES: Option<Vec<Entry>> = None
-mut WALK: Option<Walk> = None
+static mut WALKING: int = 0
+/// 1 while a search waits for the index, 1 while indexing should keep out of the way.
+static mut AWAITED: int = 0
+static mut HELD: int = 0
 static mut BUILT_AT: int = -1
 
 /// The folders people keep their things in.
@@ -88,30 +110,42 @@ func bool skipped(name: string) {
     }
 }
 
-/// Starts building the file index when it is missing or old; `step` carries it on.
-pub func void warm() {
-    if !WALK.is_none() { return }
-    if BUILT_AT >= 0 && mono_ms() - BUILT_AT < STALE_MS { return }
-    home = platform.home()
-    if home.is_empty() { return }
+/// Keeps background indexing still while something more urgent runs, such as dictation.
+pub func void hold(on: bool) {
+    HELD = util.bit(on)
+}
+
+/// Walks the folders away from the interface, in short slices with rests between them.
+/// Until a first index is complete, what was found so far is published now and then.
+func void index_files(_unused: int) {
     // Shallow folders first; the home folder itself only one level deep.
     mut pending: Vec<(string, int)> = []
     for root in roots() { pending.push((root, MAX_DEPTH)) }
-    pending.push((home, 1))
-    empty: Vec<Entry> = []
-    WALK = Some(Walk { pending: pending, at: 0, seen: Index::new(), entries: empty })
+    pending.push((platform.home(), 1))
+    mut walk = Walk::from(pending)
+    mut published = 0
+    mut shown = mono_ms()
+    while !walk.advance(AWAITED == 1 ? 20 : 2) {
+        if BUILT_AT < 0 && walk.entries.len() > published && mono_ms() - shown >= 250 {
+            published = walk.entries.len()
+            shown = mono_ms()
+            FILES = Some(walk.entries)
+        }
+        while HELD == 1 && AWAITED == 0 { sleep_ms(100) }
+        if AWAITED == 0 { sleep_ms(BUILT_AT < 0 ? 4 : 12) }
+    }
+    FILES = Some(walk.entries)
+    BUILT_AT = mono_ms()
+    WALKING = 0
 }
 
-pub func void step(budget: int) {
-    guard let Some(current) = WALK else { return }
-    mut walk = current
-    if walk.advance(budget) {
-        FILES = Some(walk.entries)
-        BUILT_AT = mono_ms()
-        WALK = None
-    } else {
-        WALK = Some(walk)
-    }
+/// Starts building the file index on its own thread when it is missing or old.
+pub func void warm() {
+    if WALKING == 1 { return }
+    if BUILT_AT >= 0 && mono_ms() - BUILT_AT < STALE_MS { return }
+    if platform.home().is_empty() { return }
+    WALKING = 1
+    _thread = spawn_with(0, index_files)
 }
 
 pub func string when(secs: int) {
@@ -124,11 +158,16 @@ pub func string when(secs: int) {
 func Vec<Entry> indexed() {
     warm()
     // A first search waits for the index, at most a few seconds.
-    if let Some(walk) = WALK {
-        if FILES.is_none() && walk.entries.len() < 20000 { step(3000) }
+    end = mono_ms() + 3000
+    while BUILT_AT < 0 && WALKING == 1 && mono_ms() < end {
+        if let Some(files) = FILES {
+            if files.len() >= 20000 { break }
+        }
+        AWAITED = 1
+        sleep_ms(20)
     }
+    AWAITED = 0
     if let Some(files) = FILES { return files }
-    if let Some(walk) = WALK { return walk.entries }
     none: Vec<Entry> = []
     return none
 }
@@ -427,6 +466,15 @@ pub func Result<string, string> read_url(address: string) {
     body = page_text(address, 9)
     if body.is_empty() { return Err("a página não respondeu") }
     return Ok(text.first_chars(html.strip(body), 6000))
+}
+
+test "a large folder is indexed over several steps" {
+    mut walk = Walk::from([("C:\\nowhere-moonfall", 0)])
+    walk.dir = "C:\\x"
+    for i in 0..100 { walk.items.push(("file${i}.txt", false, 0)) }
+    assert !walk.advance(0)
+    assert walk.entries.len() == 16
+    assert walk.advance(5000) && walk.entries.len() == 100
 }
 
 test "rss_uses_item_urls_and_ignores_non_web_links" {

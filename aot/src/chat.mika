@@ -2,7 +2,7 @@
 // Search results and proposed changes are isolated from the voice action planner.
 import js from @json
 import { Path } from @path
-import { join, split, split_once, split_words, to_int, trim } from @std
+import { join, split, split_once, split_words, strip_prefix, to_int, trim } from @std
 import { spawn_with } from @sync
 import { now_secs } from @time
 import { utf8_from_bytes } from @text_data
@@ -17,6 +17,8 @@ import { icon } from "./catalog.mika"
 import { SlashMenu } from "./commands.mika"
 import conv from "./conversation.mika"
 import { CONSULTING, Conversation, MODEL_DEFAULT, Pair, Pending, Pursuit } from "./conversation.mika"
+import dock from "./dock.mika"
+import { Action as DockAction } from "./dock.mika"
 import goal from "./goal.mika"
 import { Next, Progress } from "./goal.mika"
 import harness from "./harness.mika"
@@ -39,6 +41,7 @@ import safety from "./safety.mika"
 import { Picture } from "./shot.mika"
 import storage from "./storage.mika"
 import tools from "./tools.mika"
+import tray from "./tray.mika"
 import txt from "./text.mika"
 import util from "./util.mika"
 import win32 from "./win32.mika"
@@ -56,6 +59,27 @@ const WORKING: string = "Trabalhando na meta…"
 // Keep the exact API identifier for dispatch and show it below the short name.
 // The composer uses 13 px labels. Keep the icon, priority and effort together
 // and let unusually long custom model IDs elide before the send button.
+/// Keep the conversation between the chat list and the browser.
+func void fit_chat(b: Signals) {
+    logical = browser.logical_size().0
+    if logical < 1 { return }
+    dock = b.get_i32("dockWidth")
+    shift = b.get_i32("chatShift")
+    side = shift == 0 ? 248 : 80
+    pane = 698
+    left = logical / 2 - shift - 229
+    if dock > 0 {
+        gap = logical - dock - side
+        pane = min(698, max(gap - 12, 280))
+        left = side + max(gap - pane, 0) / 2
+    }
+    anchor = left + 229
+    card = min(269, max((pane - 12) / 2, 140))
+    if b.get_i32("chatAnchor") != anchor { b.set_i32("chatAnchor", anchor) }
+    if b.get_i32("chatBoxW") != pane { b.set_i32("chatBoxW", pane) }
+    if b.get_i32("chatCardW") != card { b.set_i32("chatCardW", card) }
+}
+
 func int label_width(value: string) {
     mut total = 2
     for c in value.chars() {
@@ -550,6 +574,7 @@ pub class Chat {
         used = thread.used()
         full = policy.fullness(used, room)
         b.set("ctxUsage", "${full}%  ·  ${used} / ${room}")
+        b.set("ctxPct", "${full}")
         b.set_i32("ctxProgress", full * 60 / 100)
         mut parts: Vec<int> = []
         mut total = 0
@@ -989,7 +1014,16 @@ pub class Chat {
         }
     }
 
-    void tick_browser(mut self, b: Signals, active: bool) {
+    void tick_browser(mut self, b: Signals, shown: bool) {
+        // The window shrinks into the pill before the screen signal says so.
+        active = shown && !live.lent()
+        if let Some(url) = browser.take_wanted() {
+            b.set("dockUrl", url)
+            if !active { tray.open_settings(15) }
+        }
+        listening = (b.get_i32("screen") == 2 || live.lent()) && b.get_i32("tab") == 15 && !self.browser.is_none()
+        browser.listening(listening)
+        if listening && browser.take_return() { tray.open_settings(15) }
         if active {
             target = b.get("dockUrl")
             if !target.is_empty() {
@@ -997,16 +1031,27 @@ pub class Chat {
                 self.navigate(b, target)
             }
         }
-        if !active && !self.browser.is_none() { self.close_panel(b) }
+        if !active && !listening && !self.browser.is_none() { self.close_panel(b) }
         if let Some(current) = self.browser {
             mut open = current
             hidden = b.get_i32("dockOpen") != 1 || b.get_i32("chatPanel") != 0 || b.get_i32("deskOpen") != 0 || b.get_i32("confirmPriority") != 0
-            match open.tick(hidden) {
+            if listening {
+                if let Err(e) = open.tick(hidden, false) {
+                    self.close_panel(b)
+                    b.set_i32("chatPanel", 1)
+                    b.set("workStatus", e)
+                }
+                b.animate()
+                return
+            }
+            match open.tick(hidden, b.get_i32("webSiteMenu") == 1) {
                 Ok(width) => {
+                    if live.lent() { return }
                     if width != b.get_i32("dockWidth") {
                         b.set_i32("dockWidth", width)
                         b.set_i32("dockNudge", width > 0 ? 112 : 0)
-                        b.set_i32("chatShift", width > 0 ? 120 : self.sidebar_before_browser)
+                        // 120 matches neither sidebar state, so the chat list vanished.
+                        if width == 0 { b.set_i32("chatShift", self.sidebar_before_browser) }
                     }
                     if !hidden {
                         b.animate()
@@ -1143,6 +1188,28 @@ pub class Chat {
         }
         if action == 1 && !force_web && instructions.is_empty() && !held {
             lower = value.to_lowercase()
+            if let Some(cmd) = browser.dock_command(value) {
+                self.command(b, "browser", cmd)
+                return false
+            }
+            if let Some(a) = dock.intent(value, browser.can_read()) {
+                if self.page_text != 0 { return false }
+                mut t = self.thread()
+                t.draft = ""
+                b.set("chatDraft", "")
+                if a.tool == "search" {
+                    if let Err(e) = dock.run(a, 0) { notice(b, e) }
+                } else {
+                    self.page_text = dock.later(a, false)
+                }
+                b.animate()
+                return false
+            }
+            if let Some(url) = browser.requested_destination(value) {
+                self.navigate(b, url)
+                b.set("chatDraft", "")
+                return false
+            }
             if util.starts_with_any(lower, ["editar arquivo ", "edite o arquivo ", "altere o arquivo ", "edit file ", "altere o código ", "edite o código "]) {
                 self.command(b, "code", value)
                 return false
@@ -1438,6 +1505,7 @@ pub class Chat {
     }
 
     pub void tick(mut self, b: Signals) {
+        fit_chat(b)
         if self.threads.is_empty() {
             if let Some(raw) = storage.load_large(SAVED) {
                 if js.is_valid(raw) {
@@ -2006,7 +2074,12 @@ pub class Chat {
         } else if name == "git" || name == "github" {
             b.set_i32("deskOpen", 10)
         } else if name == "browser" {
-            if !args.is_empty() {
+            if args == "read" || args.starts_with("click ") {
+                if self.page_text != 0 { return }
+                mut a = DockAction { tool: "read", name: "", value: "" }
+                if let Some(link) = strip_prefix(args, "click ") { a = DockAction { tool: "click_link", name: trim(link), value: "" } }
+                self.page_text = dock.later(a, true)
+            } else if !args.is_empty() {
                 self.navigate(b, browser.destination(args))
             } else if self.browser.is_none() {
                 self.navigate(b, browser.HOME)

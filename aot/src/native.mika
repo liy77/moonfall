@@ -1,10 +1,6 @@
-// Model sessions use ONNX Runtime directly. The native helper handles rhythm detection.
+// Model sessions use ONNX Runtime directly.
 import { Buffer } from @buffer
-import { CFunction, CLibrary, CMemory } from @c
-import { Fs } from @fs
-import { Path } from @path
-import { env } from @std
-import { System } from @system
+import { CMemory } from @c
 
 import ort from "./ort.mika"
 import win32 from "./win32.mika"
@@ -13,55 +9,6 @@ import model_io from "./model_io.mika"
 #[link(name = "msvcrt")]
 extern "C" {
     func isize memmove(target: *mut void, source: *const void, count: usize);
-}
-
-mut ENTRY: Option<CFunction> = None
-
-pub func bool ready() {
-    if !ENTRY.is_none() { return true }
-    given = env("MOONFALL_NATIVE_LIB")
-    path = given.is_empty() ? Path::join(Path::parent(System::executable_path()), "moonfall_native.dll") : given
-    if !Fs::exists(path) { return false }
-    lib = CLibrary::open_trusted(path)
-    ENTRY = Some(lib.bind("mf_call", "i64(i64,ptr)"))
-    return true
-}
-
-/// The arguments of one call; results beyond the return value are written back here.
-pub class Call {
-    block: CMemory
-
-    Call() {
-        self.block = CMemory::alloc(64)
-    }
-
-    pub void put(i: int, value: int) {
-        self.block.set_i64(i * 8, value)
-    }
-
-    pub int get(i: int) {
-        return self.block.get_i64(i * 8)
-    }
-
-    pub int run(op: int) {
-        if !ready() { return 0 }
-        guard let Some(entry) = ENTRY else { return 0 }
-        return entry.call2(op, self.block.address())
-    }
-
-    pub void close() {
-        self.block.free()
-    }
-}
-
-pub func int call(op: int, a: int, b: int, c: int) {
-    k = Call::new()
-    k.put(0, a)
-    k.put(1, b)
-    k.put(2, c)
-    out = k.run(op)
-    k.close()
-    return out
 }
 
 pub func void copy(source: int, target: int, size: int) {

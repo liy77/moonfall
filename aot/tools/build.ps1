@@ -1,31 +1,28 @@
 # Packages the AOT native MoonFall in dist\aot-app: the x64 executable compiled by
-# mikasa-managed, the in-process MocidaUI renderer and the interface files.
-param([switch]$Debug, [switch]$SkipRenderer, [switch]$Console, [switch]$NativeLink)
+# mui-managed (mikasa-managed with MocidaUI linked in) and the interface files.
+param([switch]$Debug, [switch]$SkipRenderer, [switch]$Console)
 $ErrorActionPreference = "Stop"
 $aot = Split-Path $PSScriptRoot -Parent
 $root = Split-Path $aot -Parent
 $out = Join-Path $root "dist\aot-app"
-$mikasa = if ($env:MIKASA_MANAGED_ROOT) { $env:MIKASA_MANAGED_ROOT } else { Join-Path $root "..\mikasa" }
 $profileName = if ($Debug) { "debug" } else { "release" }
-$compiler = if ($env:MIKASA_MANAGED) { $env:MIKASA_MANAGED } else { Join-Path $mikasa "target\$profileName\mikasa-managed.exe" }
+$mocida = (Resolve-Path (Join-Path $root "..\mocida")).Path
+$host_ = Join-Path $mocida "mocida-rs\mui-managed"
+$compiler = if ($env:MUI_MANAGED) { $env:MUI_MANAGED } else { Join-Path $host_ "target\$profileName\mui-managed.exe" }
 
-if ($NativeLink) {
-    $out = Join-Path $root ("dist/aot-native/" + [guid]::NewGuid().ToString("N"))
-    $compiler = Join-Path $root "dist/managed-check/target/$profileName/moonfall-link.exe"
-    & "$PSScriptRoot/native-link/build.ps1" -Debug:$Debug
-    if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) { throw "Native linker is missing" }
-} elseif (-not $env:MIKASA_MANAGED) {
-    Push-Location $mikasa
-    try {
-        if ($Debug) { cargo build -p mikasa-managed } else { cargo build --release -p mikasa-managed }
-        if ($LASTEXITCODE -ne 0) { throw "mikasa-managed build failed" }
-    } finally { Pop-Location }
-}
-
-$target = Join-Path $root "dist\rust\target"
-if (-not $SkipRenderer) {
-    $mocida = (Resolve-Path (Join-Path $root "..\mocida")).Path
-    $lib = Join-Path $mocida "build\desktop\Release-3d-webview\sdk\lib"
+if (-not $SkipRenderer -and -not $env:MUI_MANAGED) {
+    $native = Join-Path $mocida "build\desktop\Release-3d-webview"
+    $lib = Join-Path $native "sdk\lib"
+    # Keep the installed C archive in step with the Mocida sources.
+    $built = Join-Path $native "src\native\Release\mocida_native.lib"
+    if ((Test-Path -LiteralPath (Join-Path $native "CMakeCache.txt")) -and (Get-Command cmake -ErrorAction SilentlyContinue)) {
+        cmake --build $native --config Release --target mocida_native
+        if ($LASTEXITCODE -ne 0) { throw "mocida_native build failed" }
+        $installed = Join-Path $lib "mocida_native.lib"
+        if ((Test-Path -LiteralPath $built) -and (!(Test-Path -LiteralPath $installed) -or (Get-FileHash -LiteralPath $built).Hash -ne (Get-FileHash -LiteralPath $installed).Hash)) {
+            Copy-Item -LiteralPath $built -Destination $installed -Force
+        }
+    }
     $env:MOCIDA_INCLUDE_DIR = Join-Path $mocida "mocida\src\headers"
     $env:MOCIDA_LIB_DIR = $lib
     $env:MOCIDA_NATIVE_SCENE3D_LIB_DIR = $lib
@@ -33,19 +30,11 @@ if (-not $SkipRenderer) {
     $env:MOCIDA_LIB_NAME = "mocida_native"
     $env:MOCIDA_STATIC = "1"
     $env:MOCIDA_WEBVIEW2_NUGET_DIR = Join-Path $HOME "Documents\mocida.webview2"
-    $env:CARGO_TARGET_DIR = $target
-    Push-Location (Join-Path $aot "renderer")
-    try {
-        cargo build --release
-        if ($LASTEXITCODE -ne 0) { throw "renderer build failed" }
-        cargo build --release --manifest-path (Join-Path $aot "native\Cargo.toml")
-        if ($LASTEXITCODE -ne 0) { throw "native build failed" }
-    } finally {
-        Pop-Location
-        Remove-Item Env:CARGO_TARGET_DIR
-    }
+    $manifestPath = Join-Path $host_ "Cargo.toml"
+    if ($Debug) { cargo build --manifest-path $manifestPath } else { cargo build --release --manifest-path $manifestPath }
+    if ($LASTEXITCODE -ne 0) { throw "mui-managed build failed" }
 }
-
+if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) { throw "$compiler is missing" }
 # Parakeet needs IR 10. The Windows inbox runtime can be limited to IR 9.
 $runtime = $env:MOONFALL_ONNX_RUNTIME
 if (!$runtime) { $runtime = Join-Path $env:LOCALAPPDATA "MoonFall/models/nemotron-3.5-streaming-160ms/onnxruntime.dll" }
@@ -59,8 +48,7 @@ $exe = Join-Path $out "MoonFall.exe"
 $mode = if ($Console) { "build" } else { "build-gui" }
 & $compiler $mode (Join-Path $aot "src\main.mika") $exe
 if ($LASTEXITCODE -ne 0) { throw "AOT build failed" }
-Copy-Item (Join-Path $target "release\mui_host.dll") $out -Force
-Copy-Item (Join-Path $target "release\moonfall_native.dll") $out -Force
+foreach ($old in "mui_host.dll", "moonfall_native.dll") { Remove-Item -LiteralPath (Join-Path $out $old) -ErrorAction SilentlyContinue }
 Copy-Item (Join-Path $aot "src\gecko.js") $out -Force
 Copy-Item (Join-Path $root "app\moonfall.ico") $out -Force
 

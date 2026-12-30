@@ -214,6 +214,16 @@ pub func Option<int> find_any(quick: Quick, elements: Vec<Element>) {
     return Some(at)
 }
 pub func Option<int> find(quick: Quick, elements: Vec<Element>) {
+    exact = matching(quick, elements)
+    if !exact.is_none() || !quick.roles.is_empty() || quick.words.len() < 2 { return exact }
+    // English and German put the kind after the name: "the Save button".
+    n = quick.words.len()
+    kind = roles_for(quick.words[n - 1])
+    if kind.is_empty() { return None }
+    return matching(Quick { words: portion(quick.words, 0, n - 1), roles: kind, button: quick.button, count: quick.count }, elements)
+}
+
+func Option<int> matching(quick: Quick, elements: Vec<Element>) {
     mut at = -1
     mut best = 0
     mut twice = false
@@ -263,7 +273,7 @@ test "things_to_drag" {
 }
 test "one_match_or_none" {
     page = [element("staticText","Salvar",(0,0,50,10)),element("button","Salvar",(0,20,50,40)),element("button","Salvar como…",(60,20,120,40)),element("tab","Preços",(0,50,50,70)),element("link","Preços",(0,90,50,110)),element("button","Apagar",(0,120,50,140)),element("button","Apagar",(60,120,90,140)),element("button","Tela cheia (f)",(0,150,50,170)),element("link","Ajuda",(0,200,90,220)),element("button","Ajuda",(10,202,80,218))]
-    for p in [("clica em salvar",1),("clica em salvar como",2),("clica na aba preços",3),("clica em tela cheia",7),("clica em ajuda",8)] { assert find(parse(p.0).unwrap(),page) == Some(p.1), p.0 }
+    for p in [("clica em salvar",1),("clica em salvar como",2),("clica na aba preços",3),("clica em tela cheia",7),("clica em ajuda",8),("click the Salvar button",1),("click the Preços tab",3)] { assert find(parse(p.0).unwrap(),page) == Some(p.1), p.0 }
     for line in ["clica em preços","clica em apagar","clica em enviar"] { assert find(parse(line).unwrap(),page).is_none(), line }
     toolbar = [element("button","Salvar como",(0,0,40,30)),element("button","&Salvar	Ctrl+S",(50,0,90,30))]
     assert find(parse("clique em salvar").unwrap(),toolbar) == Some(1)

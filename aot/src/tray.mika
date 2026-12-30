@@ -122,10 +122,17 @@ const RUN_QUIT: int = 6
 const RUN_SHOW: int = 7
 const RUN_HIDE: int = 8
 const RUN_DRAG: int = 9
+const RUN_HOTKEY: int = 10
+const RUN_ESCAPE_ON: int = 11
+const RUN_ESCAPE_OFF: int = 12
 
 static mut TRAY: int = 0
 static mut MAIN: int = 0
 static mut UI_THREAD: int = 0
+static mut HOTKEY_MODS: int = 0
+static mut HOTKEY_VK: int = 0
+static mut HOTKEY_FALLBACK: int = 0
+static mut HOTKEY_STATE: int = 0
 static mut QUITTING: int = 0
 static mut TASKBAR_CREATED: int = 0
 /// Next UI tick: 1 opens Ajustes, 2 the pill opened, 3 the pill closed, 4 shows the window,
@@ -133,6 +140,8 @@ static mut TASKBAR_CREATED: int = 0
 static mut REQUEST: int = 0
 static mut PILL: int = 0
 static mut PREVIOUS: int = 0
+/// Whether the person was using MoonFall itself when the pill opened.
+static mut FROM_HOME: int = 0
 static mut IDLE: int = 0
 static mut RESTORE_VISIBLE: int = 0
 static mut SHAPED: int = 0
@@ -147,7 +156,8 @@ static mut RUNNER: int = 0
 static mut COLLECTOR: int = 0
 static mut FOCUSER: int = 0
 static mut FINDER: int = 0
-static mut DRAG_TICKS: int = 0
+static mut DRAGGABLE: int = 0
+static mut INK_SENT: int = -2
 mut PENDING_REQUEST: Option<string> = None
 mut FOUND: Option<Vec<int>> = None
 
@@ -253,7 +263,7 @@ func Option<(int, int)> hotkey_for(a: string, b: string) {
         }
     }
     if mods == 0 { return None }
-    if b == "Espaço" { return Some((mods, 0x20)) }
+    if b == "Espaço" || b == "Space" { return Some((mods, 0x20)) }
     if b.byte_len() != 1 { return None }
     c = b.byte_at(0)
     if c >= 48 && c <= 57 { return Some((mods, c)) }
@@ -264,7 +274,48 @@ func Option<(int, int)> hotkey_for(a: string, b: string) {
 
 func bool register(a: string, b: string) {
     guard let Some(keys) = hotkey_for(a, b) else { return false }
-    return RegisterHotKey(TRAY, HOTKEY_ID, keys.0 | MOD_NOREPEAT, keys.1) != 0
+    return register_keys(keys.0, keys.1)
+}
+
+func bool register_keys(mods: int, vk: int) {
+    return RegisterHotKey(TRAY, HOTKEY_ID, mods | MOD_NOREPEAT, vk) != 0
+}
+
+/// RegisterHotKey only works on the thread that owns the tray window.
+func void apply_hotkey() {
+    UnregisterHotKey(TRAY, HOTKEY_ID)
+    if register_keys(HOTKEY_MODS, HOTKEY_VK) {
+        HOTKEY_STATE = 1
+        return
+    }
+    if HOTKEY_FALLBACK == 1 && register_keys(3, 0x20) {
+        HOTKEY_STATE = 3
+        return
+    }
+    HOTKEY_STATE = 2
+}
+
+/// Escape closes the pill only while Luna is idle. The call must run on the tray thread.
+func void apply_escape(on: int) {
+    if TRAY == 0 { return }
+    if on == 0 {
+        UnregisterHotKey(TRAY, ESCAPE_ID)
+        return
+    }
+    // Activation can arrive before the pill is the foreground window, so focus is
+    // not required here. Losing focus unregisters Escape again.
+    if PILL == 1 && !live.busy() {
+        RegisterHotKey(TRAY, ESCAPE_ID, MOD_NOREPEAT, VK_ESCAPE)
+    }
+}
+
+func void ask_escape(on: int) {
+    if TRAY == 0 { return }
+    if UI_THREAD != 0 && GetCurrentThreadId() == UI_THREAD {
+        apply_escape(on)
+    } else {
+        PostMessageW(TRAY, WM_RUN, on == 1 ? RUN_ESCAPE_ON : RUN_ESCAPE_OFF, 0)
+    }
 }
 
 // --- Monitors ---
@@ -410,8 +461,12 @@ func void reveal() {
 }
 
 func void unshape() {
-    if SHAPED == 0 { return }
+    if SHAPED == 0 {
+        live.set_lent(false)
+        return
+    }
     SHAPED = 0
+    defer { live.set_lent(false) }
     guard let Some(saved) = SAVED else { return }
     SAVED = None
     SetWindowLongPtrW(MAIN, GWL_STYLE, saved.style & (WS_VISIBLE ^ -1))
@@ -454,11 +509,13 @@ func bool pill_in_front() {
 func void open_pill() {
     if MAIN == 0 || PILL == 1 { return }
     PILL = 1
+    live.set_lent(true)
     OPENED += 1
     shell.pill(shell.RESIZING, 1)
     shell.pill(shell.OPEN, 1)
     front = win32.foreground()
     if front != MAIN { PREVIOUS = front }
+    FROM_HOME = util.bit(front == MAIN || (front != 0 && win32.process_of(front) == System::process_id()))
     if IsIconic(MAIN) != 0 { ShowWindow(MAIN, 9) }
     KEEP = 0
     reshape = SHAPED == 0
@@ -490,14 +547,14 @@ func void open_pill() {
     shell.pill(shell.RESIZING, 0)
     InvalidateRect(MAIN, 0, 1)
     SetForegroundWindow(MAIN)
-    RegisterHotKey(TRAY, ESCAPE_ID, MOD_NOREPEAT, VK_ESCAPE)
+    ask_escape(1)
     PostMessageW(TRAY, WM_FOCUS_PILL, 0, 0)
 }
 
 func void close_pill() {
     if MAIN == 0 || PILL == 0 { return }
     PILL = 0
-    UnregisterHotKey(TRAY, ESCAPE_ID)
+    ask_escape(0)
     mut visible = false
     if let Some(saved) = SAVED { visible = saved.visible }
     RESTORE_VISIBLE = util.bit(visible)
@@ -671,9 +728,9 @@ func int main_proc(window: int, msg: int, wparam: int, lparam: int, _e: int, _f:
     if m == WM_ACTIVATE {
         if (wparam & 0xFFFF) == 0 {
             KEEP = 1
-            UnregisterHotKey(TRAY, ESCAPE_ID)
+            ask_escape(0)
         } else {
-            if !live.busy() { RegisterHotKey(TRAY, ESCAPE_ID, MOD_NOREPEAT, VK_ESCAPE) }
+            ask_escape(1)
             if lparam != 0 && win32.process_of(lparam) != System::process_id() {
                 PREVIOUS = GetAncestor(lparam, 2)
             }
@@ -726,6 +783,9 @@ func void perform(op: int) {
         RUN_SHOW => { reveal() },
         RUN_HIDE => { hide_main() },
         RUN_DRAG => { shell.pill(shell.HOOK_DRAG, 1) },
+        RUN_HOTKEY => { apply_hotkey() },
+        RUN_ESCAPE_ON => { apply_escape(1) },
+        RUN_ESCAPE_OFF => { apply_escape(0) },
         _ => {},
     }
 }
@@ -810,6 +870,14 @@ pub func int pill_window() {
     return PILL == 1 ? MAIN : 0
 }
 
+/// Whether a request that names no app is about MoonFall's own window: the pill was opened
+/// from there and the person has not moved to another app since.
+pub func bool called_from_home() {
+    if FROM_HOME == 0 { return false }
+    front = win32.foreground()
+    return front == 0 || front == MAIN || win32.process_of(front) == System::process_id()
+}
+
 pub func int previous_window() {
     front = win32.foreground()
     if front != 0 && front != MAIN {
@@ -820,14 +888,14 @@ pub func int previous_window() {
 }
 
 pub func void agent_started() {
-    UnregisterHotKey(TRAY, ESCAPE_ID)
+    ask_escape(0)
     shell.pill(shell.BUSY, 1)
 }
 
 pub func void agent_finished() {
     shell.pill(shell.BUSY, 0)
     LAST_REQUEST = mono_ms()
-    if PILL == 1 && pill_in_front() { RegisterHotKey(TRAY, ESCAPE_ID, MOD_NOREPEAT, VK_ESCAPE) }
+    if pill_in_front() { ask_escape(1) }
 }
 
 pub func void set_listening(level: Option<int>) {
@@ -883,7 +951,11 @@ func void choose_ink(b: Signals) {
     theme = b.get_i32("pillTheme")
     light = theme == 2 || (theme == 0 && shell.pill(shell.BEHIND, 0) == 1)
     ink = util.bit(light)
-    shell.pill(shell.AUTO_INK, b.get_i32("screen") == 2 ? ink : -1)
+    chosen = b.get_i32("screen") == 2 ? ink : -1
+    if chosen != INK_SENT {
+        INK_SENT = chosen
+        shell.pill(shell.AUTO_INK, chosen)
+    }
     shell.pill(shell.LIGHT, ink)
     number(b, "pillInk", ink)
 }
@@ -932,15 +1004,21 @@ pub class TrayHost {
     initialized: bool
     before: int
     hotkey: Option<(string, string)>
+    hotkey_ok: bool
+    hotkey_try: int
     launch: int
     checked: int
+    asked: string
 
     TrayHost() {
         self.initialized = false
         self.before = 0
         self.hotkey = None
+        self.hotkey_ok = false
+        self.hotkey_try = -1000
         self.launch = 0
         self.checked = -1000
+        self.asked = storage.file("pill-request")
     }
 
     pub void tick(mut self, b: Signals) {
@@ -954,9 +1032,10 @@ pub class TrayHost {
         shell.pill(shell.MASCOT, MASCOT)
         number(b, "pillAppIcon", shell.pill(shell.ICON_SHOWN, 0))
         number(b, "winMaximized", util.bit(MAIN != 0 && IsZoomed(MAIN) != 0))
-        if MAIN != 0 && PILL == 0 {
-            if DRAG_TICKS % 30 == 0 { now(RUN_DRAG) }
-            DRAG_TICKS += 1
+        // The renderer creates every control before its first tick, so one pass hooks them all.
+        if MAIN != 0 && PILL == 0 && DRAGGABLE != MAIN {
+            DRAGGABLE = MAIN
+            now(RUN_DRAG)
         }
         if let Some(request) = live.take_request() {
             PENDING_REQUEST = Some(request)
@@ -973,9 +1052,8 @@ pub class TrayHost {
         clock = mono_ms()
         if clock - self.checked >= 50 {
             self.checked = clock
-            asked = storage.file("pill-request")
-            if Fs::stat(asked).is_file() {
-                _gone = Fs::remove_file(asked)
+            if Fs::stat(self.asked).is_file() {
+                _gone = Fs::remove_file(self.asked)
                 now(RUN_OPEN)
             }
         }
@@ -1065,26 +1143,66 @@ pub class TrayHost {
         k = b.get("shortcutB")
         mut same = false
         if let Some(old) = self.hotkey { same = old.0 == a && old.1 == k }
-        if !same {
-            UnregisterHotKey(TRAY, HOTKEY_ID)
-            mut note = ""
-            if !register(a, k) {
-                if self.hotkey.is_none() && a == "Alt" && k == "Espaço" && register("Ctrl Alt", "Espaço") {
+        if GetCurrentThreadId() != UI_THREAD {
+            if HOTKEY_STATE == 1 || HOTKEY_STATE == 3 {
+                mut note = ""
+                if HOTKEY_STATE == 3 {
                     a = "Ctrl Alt"
                     b.set("shortcutA", a)
                     note = "Alt + Espaço já é usado por outro app neste PC (por exemplo, o PowerToys Run). O MoonFall ficou com Ctrl + Alt + Espaço."
-                } else {
-                    note = "O Windows reserva essa combinação ou outro app já usa. Escolha outra."
                 }
+                b.set("shortcutNote", note)
+                self.hotkey = Some((a, k))
+                self.hotkey_ok = true
+                HOTKEY_STATE = 0
+            } else if HOTKEY_STATE == 2 {
+                b.set("shortcutNote", "O Windows reserva essa combinação ou outro app já usa. Escolha outra.")
+                self.hotkey = Some((a, k))
+                self.hotkey_ok = false
+                HOTKEY_STATE = 0
+            }
+            retry = !self.hotkey_ok && HOTKEY_STATE == 0 && mono_ms() - self.hotkey_try >= 1000
+            if (!same || retry) && HOTKEY_STATE == 0 {
+                guard let Some(keys) = hotkey_for(a, k) else {
+                    b.set("shortcutNote", "O Windows reserva essa combinação ou outro app já usa. Escolha outra.")
+                    self.hotkey = Some((a, k))
+                    self.hotkey_ok = false
+                    return
+                }
+                self.hotkey_try = mono_ms()
+                HOTKEY_MODS = keys.0
+                HOTKEY_VK = keys.1
+                HOTKEY_FALLBACK = util.bit(!same && self.hotkey.is_none() && a == "Alt" && (k == "Espaço" || k == "Space"))
+                HOTKEY_STATE = 4
+                PostMessageW(TRAY, WM_RUN, RUN_HOTKEY, 0)
+            }
+            return
+        }
+        // A failed registration is tried again: the combination can be free a moment later.
+        retry = !self.hotkey_ok && mono_ms() - self.hotkey_try >= 1000
+        if !same || retry {
+            self.hotkey_try = mono_ms()
+            UnregisterHotKey(TRAY, HOTKEY_ID)
+            mut note = ""
+            mut ok = register(a, k)
+            if !ok && !same && self.hotkey.is_none() && a == "Alt" && (k == "Espaço" || k == "Space") && register("Ctrl Alt", "Espaço") {
+                a = "Ctrl Alt"
+                b.set("shortcutA", a)
+                note = "Alt + Espaço já é usado por outro app neste PC (por exemplo, o PowerToys Run). O MoonFall ficou com Ctrl + Alt + Espaço."
+                ok = true
+            } else if !ok {
+                note = "O Windows reserva essa combinação ou outro app já usa. Escolha outra."
             }
             b.set("shortcutNote", note)
             self.hotkey = Some((a, k))
+            self.hotkey_ok = ok
         }
     }
 }
 
 test "shortcuts map to hotkeys" {
     assert hotkey_for("Alt", "Espaço") == Some((1, 0x20))
+    assert hotkey_for("Alt", "Space") == Some((1, 0x20))
     assert hotkey_for("Ctrl Shift", "k") == Some((6, 75))
     assert hotkey_for("Win", "K").is_none()
     assert hotkey_for("", "K").is_none()

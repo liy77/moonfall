@@ -12,8 +12,13 @@ func string root() {
     return local
 }
 
+mut DATA: Option<string> = None
+
 pub func string data_dir() {
-    return Path::join(root(), "MoonFall")
+    if let Some(dir) = DATA { return dir }
+    dir = Path::join(root(), "MoonFall")
+    DATA = Some(dir)
+    return dir
 }
 
 pub func string file(name: string) {

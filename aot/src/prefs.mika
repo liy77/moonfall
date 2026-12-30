@@ -191,6 +191,12 @@ pub class PrefsHost {
     start: int
     note: string
     note_at: int
+    /// Signal names of the switches and themes, and the mascot frame last shown.
+    switch_names: Vec<string>
+    theme_names: Vec<string>
+    frame: int
+    /// When the monitors were last counted.
+    counted: int
 
     PrefsHost() {
         self.loaded = false
@@ -201,10 +207,20 @@ pub class PrefsHost {
         self.start = mono_ms()
         self.note = ""
         self.note_at = 0
+        self.switch_names = []
+        for s in switches() { self.switch_names.push(s.0) }
+        self.theme_names = themes()
+        self.frame = -1
+        self.counted = -1000
     }
 
     void sync_screen(mut self, b: Signals) {
-        count = max(win32.monitor_count(), 1)
+        mut count = self.screens
+        now = mono_ms()
+        if now - self.counted >= 1000 {
+            self.counted = now
+            count = max(win32.monitor_count(), 1)
+        }
         saved = screen_signal(pill_monitor())
         if self.screens == 0 {
             b.set_i32("pillScreen", saved)
@@ -228,7 +244,7 @@ pub class PrefsHost {
         }
     }
 
-    void animate(b: Signals, pill: bool, welcome: bool) {
+    void animate(mut self, b: Signals, pill: bool, welcome: bool) {
         tick = ((mono_ms() - self.start) / 83) % 32
         mut mood = 0
         if pill {
@@ -245,11 +261,13 @@ pub class PrefsHost {
             if (pill && mood == 0) || live.pointer_moving() { gaze = sampled }
         }
         at = gaze ?? (0, 0)
-        frame = mascot_frame(true, speaking, mood, tick, !gaze.is_none(), at.0, at.1)
-        sprite = !pill && mood >= 7 && mood < 17 ? "assets/luna/${mood - 7}.png" : luna_image(frame)
+        still = !pill && mood >= 7 && mood < 17
+        frame = still ? 1000 + mood - 7 : mascot_frame(true, speaking, mood, tick, !gaze.is_none(), at.0, at.1)
+        if frame == self.frame { return }
+        self.frame = frame
+        sprite = still ? "assets/luna/${mood - 7}.png" : luna_image(frame)
         // Absolute: a picture named by a signal is read from disk as is, not from the UI folder.
-        image = platform.asset(sprite)
-        if b.get("lunaImage") != image { b.set("lunaImage", image) }
+        b.set("lunaImage", platform.asset(sprite))
     }
 
     /// Runs the writing pencil while the bar shows a note ("✎ …").
@@ -276,13 +294,12 @@ pub class PrefsHost {
     pub void tick(mut self, b: Signals) {
         self.sync_screen(b)
         mut prefs = load()
-        all = switches()
-        names = themes()
+        names = self.theme_names
         if !self.loaded {
             self.loaded = true
-            for i in 0..all.len() {
+            for i in 0..self.switch_names.len() {
                 self.shown.push(prefs.values[i])
-                b.set_i32(all[i].0, util.bit(prefs.values[i]))
+                b.set_i32(self.switch_names[i], util.bit(prefs.values[i]))
             }
             for i in 0..names.len() {
                 self.shown_themes.push(prefs.themes[i])
@@ -290,15 +307,15 @@ pub class PrefsHost {
             }
         }
         mut changed = false
-        for i in 0..all.len() {
-            on = b.get_i32(all[i].0) != 0
+        for i in 0..self.switch_names.len() {
+            on = b.get_i32(self.switch_names[i]) != 0
             if self.shown[i] != on {
                 self.shown[i] = on
                 prefs.values[i] = on
                 changed = true
             } else if prefs.values[i] != on {
                 self.shown[i] = prefs.values[i]
-                b.set_i32(all[i].0, util.bit(prefs.values[i]))
+                b.set_i32(self.switch_names[i], util.bit(prefs.values[i]))
             }
         }
         for i in 0..names.len() {

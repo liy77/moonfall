@@ -9,11 +9,12 @@ import ort from "./ort.mika"
 import native from "./native.mika"
 import obj from "./obj.mika"
 import win32 from "./win32.mika"
+import i18n from "./i18n.mika"
 
 #[link(name = "kernel32")]
 extern "system" {
     func isize LoadLibraryExW(path: *const u16, file: isize, flags: u32);
-    func isize GetProcAddress(lib: isize, name: *const u8);
+    func isize GetProcAddress(lib: isize, name: isize);
     func i32 FreeLibrary(lib: isize);
     func i32 lstrlenA(text: *const u8);
 }
@@ -79,7 +80,8 @@ pub class Engine {
             ("DecodeOnlineStream", "void(ptr,ptr)"),
             ("OnlineStreamInputFinished", "void(ptr)"),
             ("GetOnlineStreamResultAsJson", "ptr(ptr,ptr)"),
-            ("DestroyOnlineStreamResultJson", "void(ptr)")
+            ("DestroyOnlineStreamResultJson", "void(ptr)"),
+            ("OnlineStreamSetOption", "void(ptr,ptr,ptr)")
         ] {
             symbol = native.utf8("SherpaOnnx" + entry.0)
             address = GetProcAddress(api, symbol.address())
@@ -96,6 +98,13 @@ pub class Engine {
         if self.model == 0 || self.active { return Err("Recognizer unavailable") }
         id = self.calls[2].call1(self.model)
         if id == 0 { return Err("Could not start dictation") }
+        // The multilingual model follows the language chosen in the app.
+        spoken = i18n.langs()[i18n.current()].3
+        key = native.utf8("language")
+        value = native.utf8(spoken)
+        _set = self.calls[10].call3(id, key.address(), value.address())
+        key.free()
+        value.free()
         self.active = true
         return Ok(Stream { engine: self, id: id, finished: false })
     }
@@ -137,9 +146,9 @@ pub class Stream {
         }
         if last {
             self.finished = true
-            // Flush model lookahead exactly once on release.
-            zeros = CMemory::alloc(5120 * 4)
-            self.feed(zeros.address(), 5120)
+            // One 160 ms chunk is enough lookahead for the last words. Two chunks only added delay.
+            zeros = CMemory::alloc(2560 * 4)
+            self.feed(zeros.address(), 2560)
             zeros.free()
             _end = f[7].call1(self.id)
         }

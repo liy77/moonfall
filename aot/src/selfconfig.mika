@@ -240,6 +240,19 @@ func Outcome move_to_monitor(target: MonitorTarget) {
     if choice == -1 { return done("Pronto, agora eu fico no monitor principal.") }
     return Outcome::Done(i18n.tr("Pronto, agora eu fico no monitor") + " " + choice.to_string() + ".")
 }
+/// Whether `run` could take this request. Changes nothing.
+pub func bool claims(value: string) {
+    t = without_name(value)
+    words = plain_words(t)
+    if words.is_empty() { return true }
+    said = join(words, " ")
+    if !remember(t).is_none() || !forget(t).is_none() || asks_what_she_knows(words) { return true }
+    if !monitor_target(words).is_none() || !pill_position(words).is_none() || !theme(words).is_none() { return true }
+    if !switch(words).is_none() || !settings_tab(words).is_none() || !switch_target(t, words).is_none() { return true }
+    if text.contains(["some","sai","fecha","pode fechar","tchau","vai embora","esconde","se esconde","fecha voce","close","volta","volta pro anterior","volta para o anterior","volta pra onde eu estava"], said) { return true }
+    return has_phrase(words,"janela anterior") || has_phrase(words,"app anterior") || has_phrase(words,"programa anterior")
+}
+
 pub func Option<Outcome> run(value: string) {
     t = without_name(value)
     words = plain_words(t)

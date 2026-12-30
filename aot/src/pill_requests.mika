@@ -8,6 +8,7 @@ import browser from "./browser.mika"
 import context from "./context.mika"
 import controls from "./controls.mika"
 import cursor from "./cursor.mika"
+import dock from "./dock.mika"
 import fastpath from "./fastpath.mika"
 import i18n from "./i18n.mika"
 import journal from "./journal.mika"
@@ -35,10 +36,25 @@ func string brief(name: string) {
     return text.first_chars(name, 27) + "…"
 }
 
+func bool in_dock(value: string) {
+    if !browser.dock_command(value).is_none() || !dock.intent(value, browser.can_read() && tray.called_from_home()).is_none() { return true }
+    return dock.scoped(value) && browser.requested_destination(value).is_none()
+}
+
 pub func void route(b: Signals, request: string) {
     b.set_i32("pillQuick", 0)
     value = trim(selfconfig.without_name(request))
     if value.is_empty() { return }
+    if in_dock(value) {
+        if let Some(a) = dock.intent(value, browser.can_read() && tray.called_from_home()) {
+            if a.tool == "search" && browser.dock_command(value).is_none() && dock.run(a, 0).is_ok() {
+                b.set("pillText", "")
+                return
+            }
+        }
+        turn.submit(value)
+        return
+    }
     if let Some(control) = controls.command(value) {
         controls.dispatch(b, control)
         return
@@ -93,8 +109,19 @@ pub func void route(b: Signals, request: string) {
     }
 }
 
+/// The request `route` would hand to the agent, without running anything.
+pub func Option<string> ahead(request: string) {
+    value = trim(selfconfig.without_name(request))
+    if value.is_empty() || !controls.command(value).is_none() || in_dock(value) { return None }
+    if !fastpath.for_agent(value) || !browser.requested_destination(value).is_none() || selfconfig.claims(value) { return None }
+    return Some(value)
+}
+
 pub func void tick(b: Signals) {
-    if let Some(request) = tray.take_submitted(b) { route(b, request) }
+    if let Some(request) = tray.take_submitted(b) {
+        route(b, request)
+        turn.settle_ahead()
+    }
 }
 
 test "short labels preserve Unicode characters" {

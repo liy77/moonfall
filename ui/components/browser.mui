@@ -1,15 +1,15 @@
           Rectangle(x: Window.width - dockWidth - 7, y: Window.height / 2 - 23, width: 4, height: 46, radius: 2, background: #c2cdea55)
           Stack(freeLayout: true, x: Window.width - dockWidth, y: 0, width: dockWidth, height: Window.height) {
-            Glass(x: 0, y: 48, width: dockWidth - 12, height: Window.height - 60, radius: 22, effect: "liquid-glass", glassStyle: "regular", tint: #151929, tintOpacity: 0.44, blur: 9, refraction: 0.45, bevel: 9) {}
-            Rectangle(x: 8, y: 142, width: dockWidth - 28, height: Window.height - 162, background: #0c0e1466)
+            Glass(x: 0, y: 48, width: dockWidth, height: Window.height - 48, radius: 22, effect: "liquid-glass", glassStyle: "regular", tint: #151929, tintOpacity: 0.44, blur: 9, refraction: 0.45, bevel: 9) {}
             Rectangle(x: 10, y: 98, width: 102, height: 34, radius: 17, background: #11182755, borderColor: #c4d3ff20, borderWidth: 1)
             Rectangle(x: dockWidth - 94, y: 65, width: 1, height: 18, background: #d3e2ff28)
-            Rectangle(x: 118, y: 97, width: dockWidth - 142, height: 36, radius: 18, background: #53617e55, borderColor: #b6cfff3b, borderWidth: 1)
-            TextField(value: webField, onChange: { |v| webField = v }, placeholder: "Pesquisar ou digitar um endereço", variant: "plain", background: #00000000, x: 148, y: 98, width: dockWidth - 202, height: 34, size: 13, align: center, onSubmit: { webSiteMenu = 0; browserAction = 1 }, onEscape: { webSiteMenu = 0; browserAction = 6 })
-            Button("", variant: "row", hoverBackground: #c8d9ff22, x: 119, y: 98, width: 29, height: 34, radius: 15, onClick: { browserAction = 9 })
-            Image("assets/ui/chat_config.png", x: 125, y: 107, width: 16, height: 16, fillMode: fit)
-            Button("", variant: "row", hoverBackground: #c8d9ff22, x: dockWidth - 54, y: 98, width: 29, height: 34, radius: 15, onClick: { webSiteMenu = 0; browserAction = 1 })
-            Image("assets/ui/chat_search.png", x: dockWidth - 48, y: 107, width: 16, height: 16, fillMode: fit)
+            Button("", variant: "row", hoverBackground: #c8d9ff22, x: 118, y: 98, width: 32, height: 34, radius: 16, onClick: { browserAction = 9 })
+            Image("assets/ui/chat_config.png", x: 126, y: 107, width: 16, height: 16, fillMode: fit)
+            Glass(x: 154, y: 96, width: dockWidth - 170, height: 38, radius: 19, effect: "liquid-glass", glassStyle: "clear", glassAppearance: "dark", blur: 14, tint: #243044, tintOpacity: 0.22, refraction: 0.7, bevel: 8) {}
+            TextField(value: webField, onChange: { |v| webField = v }, placeholder: "Pesquisar ou digitar um endereço", variant: "plain", background: #00000000, borderWidth: 0, x: 166, y: 98, width: dockWidth - 214, height: 34, size: 13, align: center, onSubmit: { webSiteMenu = 0; browserAction = 1 }, onEscape: { webSiteMenu = 0; browserAction = 6 })
+            Button("", variant: "row", hoverBackground: #c8d9ff22, x: dockWidth - 52, y: 98, width: 32, height: 34, radius: 16, onClick: { webSiteMenu = 0; browserAction = 1 })
+            Image("assets/ui/chat_search.png", x: dockWidth - 44, y: 107, width: 16, height: 16, fillMode: fit, propagatingEvents: true)
+            Rectangle(x: 0, y: 140, width: dockWidth, height: 1, background: #d7e6ff55)
             Button("", variant: "row", hoverBackground: #c8d9ff22, transition: 110, x: 10, y: 99, width: 32, height: 32, radius: 16, onClick: { browserAction = 3 })
             if webBack == 1 {
               Image("assets/ui/chat_back.png", x: 18, y: 107, width: 16, height: 16, fillMode: fit)
@@ -204,17 +204,32 @@
 
             }
             if webSiteMenu == 1 {
-              Button("", variant: "row", x: 0, y: 139, width: dockWidth - 12, height: Window.height - 151, onClick: { webSiteMenu = 0 })
-              Stack(freeLayout: true, x: 12, y: 139, width: dockWidth - 33, height: 185) {
-                Rectangle(x: 0, y: 0, width: dockWidth - 33, height: 185, radius: 16, background: #202a3d, borderColor: #aac4ff35, borderWidth: 1)
-                Text("Informações do site", x: 15, y: 13, size: 15, weight: bold, color: #f1f5ff)
-                Button("×", variant: "row", x: dockWidth - 73, y: 6, width: 32, height: 32, radius: 15, onClick: { webSiteMenu = 0 })
-                Button("Segurança da conexão", variant: "row", x: 36, y: 44, width: dockWidth - 80, height: 38, onClick: { webSiteMenu = 0; browserAction = 7 })
-                Image("assets/sidebar/safeguards.png", x: 14, y: 55, width: 16, height: 16, fillMode: fit)
-                Button("Cookies e dados do site", variant: "row", x: 36, y: 88, width: dockWidth - 80, height: 38, onClick: { webSiteMenu = 0; browserAction = 7 })
-                Image("assets/sidebar/privacy.png", x: 14, y: 99, width: 16, height: 16, fillMode: fit)
-                Button("Permissões do site", variant: "row", x: 36, y: 132, width: dockWidth - 80, height: 38, onClick: { webSiteMenu = 0; browserAction = 8 })
-                Image("assets/ui/chat_config.png", x: 14, y: 143, width: 16, height: 16, fillMode: fit)
+              Stack(freeLayout: true, x: 14, y: 152, width: 292, height: 268) {
+                if webSiteShot != "" {
+                  Image("${webSiteShot}", x: 0, y: 0, width: 292, height: 268, fillMode: stretch, radius: 18)
+                }
+                Glass(x: 0, y: 0, width: 292, height: 268, radius: 18, effect: "liquid-glass", glassStyle: "clear", glassAppearance: "dark", blur: 20, tint: #d7e4ff, tintOpacity: 0.08, refraction: 0.9, bevel: 12, shadow: "0 12 24 #00000040") {}
+                Text("Informações do site", x: 16, y: 14, width: 210, height: 22, size: 15, weight: bold, color: #f7f9ff)
+                Button("", variant: "row", hoverBackground: #ffffff22, x: 248, y: 10, width: 34, height: 34, radius: 17, onClick: { webSiteMenu = 0; webSiteUrl = ""; webSiteSecure = ""; webSiteCookies = ""; webSiteLogins = "" })
+                Image("assets/ui/win_close.png", x: 257, y: 19, width: 16, height: 16, fillMode: fit, propagatingEvents: true)
+                Button("", variant: "row", hoverBackground: #ffffff18, x: 8, y: 50, width: 276, height: 34, radius: 12, onClick: { browserAction = 7 })
+                Image("assets/sidebar/safeguards.png", x: 18, y: 59, width: 16, height: 16, fillMode: fit, propagatingEvents: true)
+                Text("Segurança da conexão", x: 44, y: 57, width: 220, height: 20, size: 13, color: #f4f7ff, propagatingEvents: true)
+                Button("", variant: "row", hoverBackground: #ffffff18, x: 8, y: 88, width: 276, height: 34, radius: 12, onClick: { browserAction = 7 })
+                Image("assets/sidebar/privacy.png", x: 18, y: 97, width: 16, height: 16, fillMode: fit, propagatingEvents: true)
+                Text("Cookies e dados do site", x: 44, y: 95, width: 220, height: 20, size: 13, color: #f4f7ff, propagatingEvents: true)
+                Button("", variant: "row", hoverBackground: #ffffff18, x: 8, y: 126, width: 276, height: 34, radius: 12, onClick: { browserAction = 8 })
+                Image("assets/ui/chat_config.png", x: 18, y: 135, width: 16, height: 16, fillMode: fit, propagatingEvents: true)
+                Text("Permissões do site", x: 44, y: 133, width: 220, height: 20, size: 13, color: #f4f7ff, propagatingEvents: true)
+                Rectangle(x: 16, y: 170, width: 260, height: 1, background: #ffffff33)
+                if webSiteUrl == "" {
+                  Text("${webSiteSecure}", x: 16, y: 184, width: 260, height: 18, size: 12, color: #e4ecfb)
+                } else {
+                  Text("${webSiteUrl}", x: 16, y: 182, width: 260, height: 18, size: 12, color: #e7eefc, wrap: ellipsis)
+                  Text("${webSiteSecure}", x: 16, y: 202, width: 260, height: 18, size: 12, color: #f7f9ff)
+                  Text("${webSiteCookies}", x: 16, y: 222, width: 260, height: 18, size: 12, color: #f7f9ff)
+                  Text("${webSiteLogins}", x: 16, y: 242, width: 260, height: 18, size: 12, color: #f7f9ff)
+                }
               }
             }
           }

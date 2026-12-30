@@ -1,0 +1,107 @@
+// Growable native memory for the numeric kernels.
+import { CMemory, load_f64, store_f64 } from @c
+
+#[link(name = "msvcrt")]
+extern "C" {
+    func isize memset(target: *mut void, value: i32, count: usize);
+    func isize memmove(target: *mut void, source: *const void, count: usize);
+}
+
+pub func void fill(at: int, value: int, size: int) {
+    if size > 0 { _done = memset(at, value, size) }
+}
+
+pub func void zero(at: int, size: int) { fill(at, 0, size) }
+
+pub func void copy(from: int, to: int, size: int) {
+    if size > 0 { _done = memmove(to, from, size) }
+}
+
+pub class Block {
+    memory: CMemory
+    at: int
+    room: int
+
+    Block() {
+        self.memory = CMemory::trusted(0)
+        self.at = 0
+        self.room = 0
+    }
+
+    /// Makes room for `size` bytes, keeping what was there.
+    pub int need(mut self, size: int) {
+        if size <= self.room && self.at != 0 { return self.at }
+        mut grown = self.room * 2
+        if grown < size { grown = size }
+        if grown < 64 { grown = 64 }
+        next = CMemory::alloc(grown)
+        if self.at != 0 {
+            copy(self.at, next.address(), self.room)
+            self.memory.free()
+        }
+        self.memory = next
+        self.at = next.address()
+        self.room = grown
+        return self.at
+    }
+
+    /// Room for `size` zeroed bytes.
+    pub int blank(mut self, size: int) {
+        at = self.need(size)
+        zero(at, size)
+        return at
+    }
+
+    pub void close(mut self) {
+        if self.at != 0 { self.memory.free() }
+        self.at = 0
+        self.room = 0
+    }
+}
+
+/// A list of floats in native memory.
+pub class Floats {
+    block: Block
+    count: int
+
+    Floats() {
+        self.block = Block::new()
+        self.count = 0
+    }
+
+    pub int at() { return self.block.at }
+
+    pub void clear(mut self) { self.count = 0 }
+
+    pub void push(mut self, v: float) {
+        at = self.block.need((self.count + 1) * 8)
+        store_f64(at, self.count, v)
+        self.count += 1
+    }
+
+    pub float get(i: int) { return load_f64(self.block.at, i) }
+
+    pub void close(mut self) {
+        self.block.close()
+        self.count = 0
+    }
+}
+
+/// Moments and the value seen then.
+pub class Pairs {
+    values: Floats
+
+    Pairs() { self.values = Floats::new() }
+
+    pub int at() { return self.values.at() }
+    pub int len() { return self.values.count / 2 }
+    pub float time(i: int) { return self.values.get(i * 2) }
+    pub float value(i: int) { return self.values.get(i * 2 + 1) }
+    pub void push(mut self, t: float, v: float) {
+        self.values.push(t)
+        self.values.push(v)
+    }
+    pub void keep(mut self, n: int) { self.values.count = n * 2 }
+    pub void clear(mut self) { self.values.clear() }
+    pub void close(mut self) { self.values.close() }
+}

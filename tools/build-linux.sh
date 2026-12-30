@@ -82,6 +82,7 @@ say "Building MoonFall"
 # Online, so that Cargo can fetch what is not on this PC yet.
 export CFORGE_ONLINE=1 MOCIDA_NATIVE_WEBVIEW=0 MOCIDA_LIB_DIR="$native" MOCIDA_NATIVE_SCENE3D_LIB_DIR="$native" \
     MOCIDA_NATIVE_SCENE3D_WAYLAND=1 MOCIDA_INCLUDE_DIR="$projects/mocida/mocida/src/headers"
+"$MIKASA" build --backend rust "$root/policy" >/dev/null
 (cd "$root" && CFORGE_RELEASE=1 "$MIKASA" build .)
 [ -x "$root/dist/MoonFall" ] || fail "the build left no dist/MoonFall"
 say "Ready: $root/dist/MoonFall"

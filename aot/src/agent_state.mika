@@ -36,10 +36,12 @@ pub class State {
     reaction: int
     /// What was done in this turn, shown under the request while the pill is expanded.
     log: Vec<string>
+    /// The reply as far as the model has written it.
+    streaming: string
 
     pub static State begin(request: string, shown: string, pill: int) {
         none: Vec<string> = []
-        return State { cancel: work.open(), request: request, pill: pill, title: "Pensando…", detail: short(shown, 80), phase: 1, decision: None, outcome: None, reaction: 0, log: none }
+        return State { cancel: work.open(), request: request, pill: pill, title: "Pensando…", detail: short(shown, 80), phase: 1, decision: None, outcome: None, reaction: 0, log: none, streaming: "" }
     }
 
     pub bool cancelled() { return work.cancelled(self.cancel) }

@@ -4,6 +4,7 @@ import { Fs } from @fs
 import { HttpResponse } from @http
 import { CMemory } from @c
 import { min, max } from @cmp
+import { mono_ms, sleep_ms } from @time
 import speech_ops from "./speech_ops.mika"
 import native from "./native.mika"
 import { Input } from "./wave_input.mika"
@@ -256,14 +257,50 @@ pub func Wav wav_from(t: Tensor, rate: int) {
     return w
 }
 
-/// Plays a whole WAV and waits for its end. False when it could not play.
+/// How long a fixed WAV plays, in milliseconds, or 0 when its format is unknown.
+pub func int duration(wav: Wav) {
+    start = wav.data_at()
+    if start < 0 { return 0 }
+    mut at = 12
+    while at + 8 <= wav.size {
+        size = wav.memory.get_u32(at + 4)
+        if wav.tag(at) == "fmt " {
+            if size < 16 || at + 24 > wav.size { return 0 }
+            rate = wav.memory.get_u32(at + 16)
+            if rate <= 0 { return 0 }
+            return ((wav.size - start) * 1000 + rate - 1) / rate
+        }
+        at += 8 + size + (size & 1)
+    }
+    return 0
+}
+
+/// Changes whenever a sound starts or is cut short.
+static mut PLAYBACK: int = 0
+/// Time the sound device takes to start before the first sample is heard.
+const DEVICE_LEAD: int = 60
+
+/// Plays a whole WAV and waits for its end or until `silence`. False when it could not play.
+/// Windows plays it in the background: a blocking PlaySound would hold every other call into
+/// the system, `silence` included, until the sound ended.
 pub func bool play(wav: Wav) {
-    return wav.fix() && PlaySoundW(wav.address(), 0, 6) != 0
+    if !wav.fix() { return false }
+    length = duration(wav)
+    if length <= 0 { return PlaySoundW(wav.address(), 0, 6) != 0 }
+    PLAYBACK += 1
+    mine = PLAYBACK
+    if PlaySoundW(wav.address(), 0, 7) == 0 { return false }
+    end = mono_ms() + length + DEVICE_LEAD
+    while PLAYBACK == mine && mono_ms() < end { sleep_ms(min(10, max(1, end - mono_ms()))) }
+    // The caller frees the samples next, so Windows must be done with them.
+    if PLAYBACK == mine { _stopped = PlaySoundW(0, 0, 0) }
+    return true
 }
 
 /// Ends whatever `play` is playing.
 pub func void silence() {
     _stopped = PlaySoundW(0, 0, 0)
+    PLAYBACK += 1
 }
 
 /// A WAV file read whole from disk.
@@ -483,6 +520,7 @@ test "samples and wav headers" {
     assert w.fix()
     assert w.memory.get_u32(40) == 100
     assert w.memory.get_u32(4) == w.size - 8
+    assert duration(w) == 3
     data = Buffer::from("not a wav file at all, but long enough to check")
     bad = Wav::of(data, data.length())
     assert !bad.fix()
