@@ -97,30 +97,25 @@ unsafe fn rhythm_call(op: i64, a: &mut [i64]) -> i64 {
             drop(Box::from_raw(a[0] as *mut Lanes));
             0
         }
-        55 => {
-            (*(a[0] as *mut Lanes)).feed(f(a[1]), &*(a[2] as *const Grey));
-            0
+        59 => {
+            let lanes = &mut *(a[0] as *mut Lanes);
+            lanes.feed(f(a[1]), &*(a[2] as *const Grey));
+            a[4] = b(lanes.speed);
+            a[5] = b(lanes.line as f64);
+            a[6] = b(lanes.reach as f64);
+            a[7] = b(lanes.tall as f64);
+            lanes.spans.len() as i64
         }
-        56 => {
-            let notes = (*(a[0] as *const Lanes)).coming();
+        60 => {
+            let lanes = &*(a[0] as *const Lanes);
+            let start = a[3].max(0) as usize;
             let room = a[2].max(0) as usize;
-            let out = std::slice::from_raw_parts_mut(a[1] as *mut i64, room * 4);
-            for (n, o) in notes.iter().zip(out.chunks_exact_mut(4)) {
-                o.copy_from_slice(&[n.id as i64, n.lane as i64, b(n.due), b(n.end)]);
+            let out = std::slice::from_raw_parts_mut(a[1] as *mut i64, room * 3);
+            for (&(lane, top, bottom), row) in lanes.spans.iter().skip(start).zip(out.chunks_exact_mut(3)) {
+                row.copy_from_slice(&[lane as i64, b(top as f64), b(bottom.map_or(-1.0, |y| y as f64))]);
             }
-            notes.len().min(room) as i64
+            lanes.spans.len().saturating_sub(start).min(room) as i64
         }
-        57 => {
-            (*(a[0] as *mut Lanes)).pressed(a[1] as u64);
-            0
-        }
-        58 => match (*(a[0] as *const Lanes)).end_of(a[1] as u64) {
-            Some(end) => {
-                a[2] = b(end);
-                1
-            }
-            None => 0,
-        },
         _ => -1,
     }
 }
@@ -131,7 +126,7 @@ unsafe fn rhythm_call(op: i64, a: &mut [i64]) -> i64 {
 pub unsafe extern "C" fn mf_call(op: i64, args: *mut i64) -> i64 {
     let a = std::slice::from_raw_parts_mut(args, 8);
     match op {
-        40..=58 => rhythm_call(op, a),
+        40..=60 => rhythm_call(op, a),
         _ => -1,
     }
 }

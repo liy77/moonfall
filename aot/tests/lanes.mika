@@ -1,0 +1,65 @@
+import { CMemory } from @c
+import { Grey, Lanes } from "../src/rhythm.mika"
+
+#[link(name = "msvcrt")]
+extern "C" {
+    func isize memset(dst: *mut void, value: i32, size: usize);
+}
+
+// Four lanes, 60 Hz capture, 420 pixels/s. Feed actual BGRA frames without
+// injecting the true speed, line or lane positions into the detector.
+func void replay(half: int) {
+    pixels = CMemory::alloc(320 * 540 * 4)
+    mut grey = Grey::new()
+    mut lanes = Lanes::new(4)
+    defer {
+        lanes.close()
+        grey.close()
+        pixels.free()
+    }
+    mut hits = 0
+    mut error = 0.0
+    mut last = -1
+    below = half == 1 ? 0 : half
+    for frame in 0..600 {
+        base = pixels.address()
+        _clear = memset(base, 18, 320 * 540 * 4)
+        _line = memset(base + (470 - below) * 1280, 120, (half + below) * 1280)
+        for j in 0..40 {
+            left = 43 + (j % 4) * 60
+            bottom = 470 + below + (frame - 120 - j * 12) * 7
+            height = j % 8 == 7 ? 222 : 12
+            mut row = bottom - height
+            if row < 0 { row = 0 }
+            while row < bottom && row < 540 {
+                _paint = memset(base + row * 1280 + left * 4, 235, 216)
+                row += 1
+            }
+        }
+        grey.fill(base, 320, 540)
+        seconds = frame as f64
+        lanes.feed(seconds / 60.0, grey)
+        for note in lanes.coming() {
+            if note.due >= (seconds + 1.0) / 60.0 { break }
+            lanes.pressed(note.id)
+            for j in 0..40 {
+                index = j as f64
+                delta = note.due - 2.0 - index * 0.2
+                if j > last && j % 4 == note.lane && delta > -0.12 && delta < 0.12 {
+                    last = j
+                    hits += 1
+                    error += delta
+                    break
+                }
+            }
+        }
+    }
+    count = hits as f64
+    assert hits > 34
+    assert error > -0.004 * count && error < 0.004 * count
+}
+
+test "learn lanes from a line and a key band" {
+    replay(1)
+    replay(6)
+}

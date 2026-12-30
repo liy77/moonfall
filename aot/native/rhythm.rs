@@ -955,20 +955,17 @@ pub fn patches(mask: &mut [bool], w: usize, h: usize) -> Vec<((usize, usize, usi
 /// come, and where the line is.
 pub struct Lanes {
     count: usize,
-    step: f32,
-    speed: f64,
-    line: f32,
-    reach: f32,
-    tall: f32,
+    pub speed: f64,
+    pub line: f32,
+    pub reach: f32,
+    pub tall: f32,
     columns: Vec<(f32, f32)>,
-    notes: Vec<Note>,
-    next: u64,
+    pub spans: Vec<(usize, usize, Option<usize>)>,
     ground: Vec<u8>,
     wide: usize,
     old: VecDeque<(f64, Vec<u8>)>,
     boxes: (f64, Vec<Patch>),
     moves: Vec<(f32, f32, f32, f64)>,
-    speeds: Vec<(f64, f64)>,
     painted: f64,
 }
 
@@ -976,55 +973,34 @@ impl Lanes {
     pub fn new(count: usize) -> Self {
         return Self {
             count,
-            step: 1.0,
             speed: 0.0,
             line: 0.0,
             reach: 0.0,
             tall: 0.0,
             columns: Vec::new(),
-            notes: Vec::new(),
-            next: 0,
+            spans: Vec::new(),
             ground: Vec::new(),
             wide: 0,
             old: VecDeque::new(),
             boxes: (0.0, Vec::new()),
             moves: Vec::new(),
-            speeds: Vec::new(),
             painted: 0.0,
         }
     }
 
-    pub fn coming(&self) -> Vec<Note> {
-        let mut out: Vec<Note> = self.notes.iter().filter(|n| n.sure && !n.done).cloned().collect();
-        out.sort_by(|a, b| a.due.total_cmp(&b.due));
-        return out
-    }
-
-    pub fn pressed(&mut self, id: u64) {
-        if let Some(n) = self.notes.iter_mut().find(|n| n.id == id) {
-            n.done = true;
-        }
-    }
-
-    /// When the held note `id` ends, as far as it is known now.
-    pub fn end_of(&self, id: u64) -> Option<f64> {
-        return self.notes.iter().find(|n| n.id == id && n.end > 0.0).map(|n| n.end)
-    }
-
     pub fn feed(&mut self, t: f64, g: &Grey) {
-        self.step = g.step as f32;
         if self.wide != g.w || (!self.ground.is_empty() && self.ground.len() != g.px.len()) {
             let count = self.count;
             *self = Lanes::new(count);
-            self.step = g.step as f32;
             self.wide = g.w;
         }
+        self.spans.clear();
         if self.speed > 0.0 {
-            self.watch(t, g);
+            self.watch(g);
         } else {
             self.learn(t, g);
         }
-        self.notes.retain(|n| n.due.max(n.end) > t - 0.3 && (n.sure || n.seen[n.seen.len() - 1].0 > t - 0.2));
+
     }
 
     fn learn(&mut self, t: f64, g: &Grey) {
@@ -1149,7 +1125,7 @@ impl Lanes {
         return Some(((first + last) as f32 / 2.0, self.tall / 2.0))
     }
 
-    fn watch(&mut self, t: f64, g: &Grey) {
+    fn watch(&mut self, g: &Grey) {
         let cut = (self.line - 0.3 * self.tall) as usize;
         for lane in 0..self.columns.len() {
             let (x, w) = self.columns[lane];
@@ -1166,69 +1142,12 @@ impl Lanes {
                     (false, Some(from)) => {
                         top = None;
                         if (y - from) as f32 >= 0.4 * self.tall {
-                            self.add(t, lane, x, from as f32, if y >= cut { None } else { Some(y as f32) });
+                            self.spans.push((lane, from, (y < cut).then_some(y)));
                         }
                     }
                     _ => {}
                 }
             }
-        }
-    }
-
-    fn add(&mut self, t: f64, lane: usize, x: f32, top: f32, bottom: Option<f32>) {
-        let end = t + (self.line - top - self.reach) as f64 / self.speed;
-        let Some(bottom) = bottom else {
-            // A long note that is held now: only its upper end still tells something.
-            for n in self.notes.iter_mut().filter(|n| n.lane == lane && n.end > 0.0) {
-                if (n.end - end > 3.0 || (n.end - end).abs() < 0.15) && top > 0.0 {
-                    n.end = end;
-                }
-            }
-            return
-        };
-        // The same note as in the frame before is where its speed has brought it since.
-        let (speed, line, tall, reach) = (self.speed, self.line, self.tall, self.reach);
-        let far = |n: &Note| {
-            let (when, at) = n.seen[n.seen.len() - 1];
-            (at as f64 + speed * (t - when) - bottom as f64).abs()
-        };
-        let same = self
-            .notes
-            .iter_mut()
-            .filter(|n| n.lane == lane && t - n.seen[n.seen.len() - 1].0 < 0.2)
-            .min_by(|a, b| far(a).total_cmp(&far(b)))
-            .filter(|n| far(n) < (0.8 * tall as f64).max(0.025 * speed));
-        let n = match same {
-            Some(n) => {
-                if n.seen[n.seen.len() - 1].0 == t {
-                    return
-                }
-                n.seen.push((t, bottom));
-                n
-            }
-            None => {
-                self.next += 1;
-                self.notes.push(Note { id: self.next, x: x * self.step, y: line * self.step, due: 0.0, lane, end: 0.0, sure: false, done: false, seen: vec![(t, bottom)] });
-                let last = self.notes.len() - 1;
-                &mut self.notes[last]
-            }
-        };
-        if n.seen.len() >= 3 && t - n.seen[0].0 > 0.02 {
-            let slope = line_fit(&n.seen).0;
-            n.sure = n.sure || (slope / speed - 1.0).abs() < 0.35;
-            let long = t - n.seen[0].0;
-            if n.seen.len() % 10 == 0 && long > 0.12 && (slope / speed - 1.0).abs() < 0.35 {
-                self.speeds.push((long, slope));
-                self.speeds.sort_by(|a, b| b.0.total_cmp(&a.0));
-                self.speeds.truncate(9);
-                self.speed = median(self.speeds.iter().map(|s| s.1).collect());
-            }
-        }
-        let speed = self.speed;
-        n.due = median(n.seen[n.seen.len().saturating_sub(12)..].iter().map(|s| s.0 + (line - s.1 + reach) as f64 / speed).collect());
-        if bottom - top > 1.8 * tall {
-            // Its upper end may not be on the screen yet.
-            n.end = if top > 0.0 { end } else { end + 5.0 };
         }
     }
 }
@@ -1412,13 +1331,13 @@ mod tests {
             }
             eyes.feed(now, &g);
             let next = now + 1.0 / 60.0;
-            for n in eyes.coming() {
-                if n.due < next {
-                    eyes.pressed(n.id);
-                    if let Some(i) = map.iter().enumerate().position(|(i, m)| !hit[i] && m.0 == n.lane && (m.1 - n.due).abs() < 0.12) {
-                        hit[i] = true;
-                        errors.push((n.due - map[i].1) * 1000.0);
-                    }
+            // Only validate pixel edges here. The AOT replay tests learned timing.
+            for &(lane, _, bottom) in &eyes.spans {
+                let Some(bottom) = bottom else { continue };
+                let due = now + (eyes.line + eyes.reach - bottom as f32) as f64 / speed;
+                if let Some(i) = map.iter().enumerate().position(|(i, m)| !hit[i] && m.0 == lane && (m.1 - due).abs() < 0.12) {
+                    hit[i] = true;
+                    errors.push((due - map[i].1) * 1000.0);
                 }
             }
             now = next;

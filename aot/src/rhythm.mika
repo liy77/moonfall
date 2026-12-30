@@ -174,56 +174,233 @@ pub func Option<(float, float)> ball(rings: Rings, t: float, g: Grey) {
 
 const ROOM: int = 256
 
+func float distance(v: float) { return v < 0.0 ? -v : v }
+
+func float middle(values: Vec<float>) {
+    mut ordered: Vec<float> = []
+    for v in values {
+        mut i = 0
+        while i < ordered.len() && ordered[i] < v { i += 1 }
+        ordered.insert(i, v)
+    }
+    n = ordered.len()
+    return (ordered[(n - 1) / 2] + ordered[n / 2]) / 2.0
+}
+
+// Online covariance keeps long holds bounded. Only the last twelve observations
+// participate in the arrival estimate, even after a speed correction.
+class Track {
+    note: Note
+    sure: bool
+    done: bool
+    first: float
+    last: float
+    bottom: float
+    count: int
+    weight: float
+    mean_t: float
+    mean_y: float
+    variance: float
+    covariance: float
+    recent: Vec<(float, float)>
+
+    Track(id: int, lane: int, t: float) {
+        self.note = Note { id: id, lane: lane, due: 0.0, end: 0.0 }
+        self.sure = false
+        self.done = false
+        self.first = t
+        self.last = t
+        self.bottom = 0.0
+        self.count = 0
+        self.weight = 0.0
+        self.mean_t = 0.0
+        self.mean_y = 0.0
+        self.variance = 0.0
+        self.covariance = 0.0
+        self.recent = []
+    }
+
+    float observe(mut self, t: float, y: float) {
+        self.last = t
+        self.bottom = y
+        self.count += 1
+        self.weight += 1.0
+        elapsed = t - self.first
+        dt = elapsed - self.mean_t
+        self.mean_t += dt / self.weight
+        self.mean_y += (y - self.mean_y) / self.weight
+        self.variance += dt * (elapsed - self.mean_t)
+        self.covariance += dt * (y - self.mean_y)
+        self.recent.push((t, y))
+        if self.recent.len() > 12 { _old = self.recent.remove(0) }
+        if self.variance <= 0.0 { return 0.0 }
+        return self.covariance / self.variance
+    }
+}
+
 pub class Lanes {
     handle: int
     k: Call
     out: CMemory
+    tracks: Vec<Track>
+    speeds: Vec<(float, float)>
+    speed: float
+    serial: int
 
     Lanes(count: int) {
         self.handle = native.call(53, count, 0, 0)
         self.k = Call::new()
-        self.out = CMemory::alloc(ROOM * 32)
+        self.out = CMemory::alloc(ROOM * 24)
+        self.tracks = []
+        self.speeds = []
+        self.speed = 0.0
+        self.serial = 0
     }
 
-    pub void feed(t: float, g: Grey) {
+    void add(mut self, t: float, lane: int, top: float, bottom: float, line: float, reach: float, tall: float) {
+        finish = t + (line - top - reach) / self.speed
+        mut index = -1
+        mut best = 0.8 * tall
+        if best < 0.025 * self.speed { best = 0.025 * self.speed }
+        for i in 0..self.tracks.len() {
+            n = self.tracks[i]
+            if n.note.lane != lane { continue }
+            if bottom < 0.0 {
+                delta = n.note.end - finish
+                if top > 0.0 && n.note.end > 0.0 && (delta > 3.0 || distance(delta) < 0.15) {
+                    self.tracks[i].note.end = finish
+                }
+                continue
+            }
+            gap = t - n.last
+            error = distance(n.bottom + self.speed * gap - bottom)
+            if gap >= 0.0 && gap < 0.2 && error < best {
+                index = i
+                best = error
+            }
+        }
+        if bottom < 0.0 { return }
+        if index < 0 {
+            self.serial += 1
+            index = self.tracks.len()
+            self.tracks.push(Track::new(self.serial, lane, t))
+        } else if self.tracks[index].last == t { return }
+        mut track = self.tracks[index]
+        slope = track.observe(t, bottom)
+        elapsed = t - track.first
+        if track.count >= 3 && elapsed > 0.02 && distance(slope / self.speed - 1.0) < 0.35 {
+            track.sure = true
+            if track.count % 10 == 0 && elapsed > 0.12 {
+                mut pos = 0
+                while pos < self.speeds.len() && self.speeds[pos].0 >= elapsed { pos += 1 }
+                self.speeds.insert(pos, (elapsed, slope))
+                if self.speeds.len() > 9 { _old = self.speeds.remove(9) }
+                mut rates: Vec<float> = []
+                for sample in self.speeds { rates.push(sample.1) }
+                self.speed = middle(rates)
+            }
+        }
+        mut estimates: Vec<float> = []
+        for point in track.recent { estimates.push(point.0 + (line - point.1 + reach) / self.speed) }
+        track.note.due = middle(estimates)
+        if bottom - top > 1.8 * tall { track.note.end = top > 0.0 ? finish : finish + 5.0 }
+        self.tracks[index] = track
+    }
+
+    pub void feed(mut self, t: float, g: Grey) {
         if self.handle == 0 || g.handle == 0 { return }
         k = self.k
         k.put(0, self.handle)
         put_f(k, 1, t)
         k.put(2, g.handle)
-        _done = k.run(55)
+        total = k.run(59)
+        if total < 0 || get_f(k, 4) <= 0.0 {
+            self.tracks = []
+            self.speeds = []
+            self.speed = 0.0
+            return
+        }
+        if self.speed == 0.0 { self.speed = get_f(k, 4) }
+        line = get_f(k, 5)
+        reach = get_f(k, 6)
+        tall = get_f(k, 7)
+        mut start = 0
+        while start < total {
+            k.put(1, self.out.address())
+            k.put(2, ROOM)
+            k.put(3, start)
+            count = k.run(60)
+            if count <= 0 || count > ROOM { break }
+            for i in 0..count {
+                at = i * 24
+                self.add(t, self.out.get_i64(at), self.out.get_f64(at + 8), self.out.get_f64(at + 16), line, reach, tall)
+            }
+            start += count
+        }
+        mut i = self.tracks.len()
+        while i > 0 {
+            i -= 1
+            n = self.tracks[i]
+            if (n.note.due <= t - 0.3 && n.note.end <= t - 0.3) || (!n.sure && n.last <= t - 0.2) {
+                _gone = self.tracks.remove(i)
+            }
+        }
     }
 
     pub Vec<Note> coming() {
         mut notes: Vec<Note> = []
-        if self.handle == 0 { return notes }
-        n = native.call(56, self.handle, self.out.address(), ROOM)
-        for i in 0..n {
-            at = i * 32
-            notes.push(Note { id: self.out.get_i64(at), lane: self.out.get_i64(at + 8), due: self.out.get_f64(at + 16), end: self.out.get_f64(at + 24) })
+        for n in self.tracks {
+            if n.sure && !n.done {
+                mut i = 0
+                while i < notes.len() && notes[i].due <= n.note.due { i += 1 }
+                notes.insert(i, n.note)
+            }
         }
         return notes
     }
 
-    pub void pressed(id: int) {
-        if self.handle != 0 { _done = native.call(57, self.handle, id, 0) }
+    pub void pressed(mut self, id: int) {
+        for i in 0..self.tracks.len() {
+            if self.tracks[i].note.id == id { self.tracks[i].done = true }
+        }
     }
 
     pub Option<float> end_of(id: int) {
-        if self.handle == 0 { return None }
-        k = self.k
-        k.put(0, self.handle)
-        k.put(1, id)
-        if k.run(58) != 1 { return None }
-        return Some(get_f(k, 2))
+        for n in self.tracks {
+            if n.note.id == id && n.note.end > 0.0 { return Some(n.note.end) }
+        }
+        return None
     }
 
     pub void close(mut self) {
         if self.handle != 0 { _done = native.call(54, self.handle, 0, 0) }
         self.handle = 0
+        self.tracks = []
         self.k.close()
         self.out.free()
     }
+}
+
+test "lane timing learns speed and tracks holds after pressing" {
+    mut l = Lanes::new(4)
+    l.speed = 410.0
+    mut t = 0.0
+    mut y = 100.0
+    for i in 0..20 {
+        l.add(t, 2, 0.0, y, 500.0, 0.0, 12.0)
+        l.add(t, 1, y + 28.0, y + 40.0, 500.0, 0.0, 12.0)
+        t += 0.02
+        y += 8.0
+    }
+    notes = l.coming()
+    assert notes.len() == 2 && notes[0].lane == 1
+    assert distance(notes[0].due - 0.9) < 0.0001
+    assert distance(notes[1].due - 1.0) < 0.0001
+    l.pressed(notes[1].id)
+    l.add(t, 2, 60.0, -1.0, 500.0, 0.0, 12.0)
+    assert l.coming().len() == 1
+    assert distance(l.end_of(notes[1].id).unwrap() - 1.5) < 0.0001
+    l.close()
 }
 
 test "frames cross into the native eyes" {
