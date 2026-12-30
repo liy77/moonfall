@@ -1117,8 +1117,6 @@ const UNFINISHED_PAUSE: Duration = Duration::from_millis(2200)
 /// While the person speaks, the recording is transcribed again this often, so the text shows
 /// up live and is already done when the pause ends.
 const LIVE_EVERY: Duration = Duration::from_millis(350)
-/// Samples a finished pass may miss at the end and still count (the meter lags the audio).
-const SPEECH_SLACK: usize = 16_000 / 10
 const MAX_DICTATION: Duration = Duration::from_secs(30)
 const NO_SPEECH_TIMEOUT: Duration = Duration::from_secs(8)
 /// In a conversation, how long the pill stays idle (no request, nothing playing) before it
@@ -1318,24 +1316,21 @@ impl VoiceHost {
                 now = Instant::now()
                 recorded = d.samples.lock().map(|s| s.len()).unwrap_or(0)
                 mut pause_began = false
-                if level >= SPEECH_LEVEL {
+                if level >= SPEECH_LEVEL || (d.heard_speech && level >= SOFT_LEVEL) {
                     d.heard_speech = true
                     d.quiet_since = None
                     d.speech_until = recorded
                 } else if d.heard_speech && level <= QUIET_LEVEL && d.quiet_since.is_none() {
                     d.quiet_since = Some(now)
-                    pause_began = true
-                } else if level >= SOFT_LEVEL && d.quiet_since.is_some() {
-                    // Softer syllables still belong to the sentence.
-                    d.quiet_since = None
                     d.speech_until = recorded
+                    pause_began = true
                 }
 
                 if let Some(live) = &mut d.live {
                     update = d.samples.lock().map_err(|_| ()).and_then(|pcm| live.update(&pcm))
                     match update {
                         Ok(Some((decoded, text))) => {
-                            better = d.refined.as_ref().is_some_and(|(len, t)| *len >= d.speech_until.saturating_sub(SPEECH_SLACK) && !t.is_empty())
+                            better = d.refined.as_ref().is_some_and(|(len, t)| *len >= d.speech_until && !t.is_empty())
                             if !better && b.get("pillText") != Some(text.as_str()) {
                                 b.set("pillText", text.as_str());
                             }
@@ -1357,7 +1352,7 @@ impl VoiceHost {
                         d.inflight = None
                         if let Ok(text) = result {
                             let text = text.trim().to_owned()
-                            if !text.is_empty() {
+                            if len >= d.speech_until && !text.is_empty() {
                                 b.set("pillText", text.as_str());
                             }
                             if d.live.is_some() { d.refined = Some((len, text)) } else { d.done = Some((len, text)) }
@@ -1371,8 +1366,8 @@ impl VoiceHost {
                 if d.heard_speech
                     && d.live.is_some()
                     && d.inflight.is_none()
-                    && d.quiet_since.is_some()
-                    && d.refined.as_ref().is_none_or(|(len, _)| *len < d.speech_until.saturating_sub(SPEECH_SLACK))
+                    && d.quiet_since.is_some_and(|q| now - q >= Duration::from_millis(80))
+                    && d.refined.as_ref().is_none_or(|(len, _)| *len < d.speech_until)
                 {
                     clip = d.samples.lock().map(|s| s.clone()).unwrap_or_default()
                     d.inflight = Some((clip.len(), spawn_transcription(clip)))
@@ -1389,11 +1384,11 @@ impl VoiceHost {
                     d.last_pass = now
                 }
 
-                fresh = d.refined.as_ref().filter(|(len, text)| *len >= d.speech_until.saturating_sub(SPEECH_SLACK) && !text.is_empty())
+                fresh = d.refined.as_ref().filter(|(len, text)| *len >= d.speech_until && !text.is_empty())
                 pause = match (fresh, &d.done) {
-                    (Some((_, text)), _) if d.live.is_some() => agreed_pause(text, d.done.as_ref(), d.speech_until.saturating_sub(SPEECH_SLACK)),
-                    (_, Some((len, text))) if d.live.is_some() => streaming_pause(text, *len >= d.speech_until.saturating_sub(SPEECH_SLACK)),
-                    (_, Some((len, text))) => end_pause(text, *len >= d.speech_until.saturating_sub(SPEECH_SLACK)),
+                    (Some((_, text)), _) if d.live.is_some() => agreed_pause(text, d.done.as_ref(), d.speech_until),
+                    (_, Some((len, text))) if d.live.is_some() => streaming_pause(text, *len >= d.speech_until),
+                    (_, Some((len, text))) => end_pause(text, *len >= d.speech_until),
                     (_, None) => END_PAUSE,
                 }
                 paused = d.quiet_since.is_some_and(|q| now - q >= pause)
@@ -1413,7 +1408,7 @@ impl VoiceHost {
                 }
                 if pill_mic == 0 || paused || too_long {
                     let d = self.dictation.take().expect("dictation")
-                    needed = d.speech_until.saturating_sub(SPEECH_SLACK)
+                    needed = d.speech_until
                     let samples = d.samples.clone()
                     drop(d.mic)
                     let audio = samples.lock().map(|mut s| std::mem::take(&mut *s)).unwrap_or_default()

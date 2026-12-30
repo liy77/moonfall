@@ -39,3 +39,24 @@ This implementation takes inspiration from [Benson’s MCP setup](https://github
 - `--demo-confirm` shows a sample confirmation on a fresh GUI launch. You can also type **demo confirmation** into the bar.
 
 On Windows, use a client that captures standard output when launching the GUI executable in CLI mode.
+
+## Embedded Firefox in the Windows app
+
+The GUI hosts a private MCP dispatcher for the selected MoonFall tab. It uses the
+Rust host adapter from Mikasa's `@browser` and the bundled Gecko channel. The
+separate `--mcp` process has no access to that tab or a personal Firefox profile.
+
+* `moonfall-browser.read` takes `{}`. Try `/browser read` or “Leia a página no
+  navegador interno”. The redacted text goes into the draft for review. When
+  asking a model to summarize the internal browser page, the configured model
+  may receive that text.
+* `moonfall-browser.click_link` takes `{"name":"Learn more"}`. A typed command
+  such as `/browser click Learn more` or “Clique em Learn more no navegador
+  interno” directly authorizes the click. The voice agent asks for confirmation.
+  Only a unique, unobscured HTTPS link targeting the same tab is supported.
+  The pointer is rendered by Gecko. No system mouse input is required.
+
+To smoke-test, open https://example.org/ in the panel, read the documentation
+notice, then click Learn more and check that the same panel reaches IANA.
+Check obscured and duplicate links with `node tests/browser-dock.cjs`. Build
+against a sibling Mikasa checkout containing `std/embedded_browser.rs`.

@@ -515,6 +515,21 @@ func bool confirm_local(state: &Arc<Mutex<State>>, cancel: &Arc<AtomicBool>, sum
 // Only original requests reach this entry point. Search results remain display data.
 func Option<Outcome> direct(request: &str, state: &Arc<Mutex<State>>, cancel: &Arc<AtomicBool>) {
     if cancel.load(Ordering::SeqCst) { return Some(Outcome::Cancelled) }
+    // Never activate another window or start the desktop cursor for dock commands.
+    if let Some(command)=crate::browser::dock_command(request) {
+        set_status(state,"Navegando…")
+        let result=if let Some(name)=command.strip_prefix("click ") {
+            if !crate::browser::can_read() {return Some(Outcome::Message("Abra a guia do MoonFall.".into()))}
+            if !confirm_local(state,cancel,&format!("Abrir o link «{name}» na guia do MoonFall?")) {return Some(Outcome::Cancelled)}
+            crate::mcp::call_browser("click_link",serde_json::json!({"name":name}),true)
+        } else {
+            crate::mcp::call_browser("read",serde_json::json!({}),false)
+        }
+        return Some(match result {
+            Ok(text)=>Outcome::Local(text),
+            Err(error)=>Outcome::Message(error),
+        })
+    }
     if let Some(query) = crate::tools::web_query(request) {
         if query.is_empty() || query.chars().count() > 300 {
             return Some(Outcome::Message("Informe uma busca de até 300 caracteres.".into()))

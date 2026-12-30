@@ -164,6 +164,71 @@
     try { win.gBrowser.selectedBrowser.focus(); } catch (e) {}
   };
 
+  // Runs in the selected document. The host never supplies executable code.
+  function inspectPage(m) {
+    const doc = content.document;
+    if (doc.location.href !== m.url || Date.now() > m.expires || content !== content.top)
+      return { error: "Page changed" };
+    if (m.op === "read") return { text: (doc.body?.innerText || "").slice(0, 6000) };
+    const matches = [];
+    for (const a of doc.querySelectorAll("a[href]")) {
+      if (a.hasAttribute("download") || a.closest('[hidden],[inert],[aria-hidden="true"]')) continue;
+      if ((a.getAttribute("aria-label") || a.innerText || "").trim() !== m.name) continue;
+      if (!a.checkVisibility({opacityProperty:true,visibilityProperty:true})) continue;
+      matches.push(a);
+    }
+    if (matches.length !== 1) return {error:"Expected one visible link"};
+    const a = matches[0];
+    if (m.op === "resolve") a.scrollIntoView({block:"nearest", behavior:"instant"});
+    const r = a.getBoundingClientRect();
+    const x = r.x + r.width / 2, y = r.y + r.height / 2;
+    if (!r.width || !r.height || !a.contains(doc.elementFromPoint(x, y))) return {error:"Link obscured"};
+    const document = String(content.performance.timeOrigin);
+    if (a.protocol !== "https:" || a.username || a.password || (a.target && a.target !== "_self") ||
+        doc.querySelector("base[target]")) return {error:"Expected an HTTPS link in this tab"};
+    if (m.op === "resolve") return {href:a.href, document};
+    if (m.document !== document || a.href !== m.target) return {error:"Link changed"};
+    if (m.op === "point") return {x:x/content.innerWidth, y:y/content.innerHeight};
+    if (m.op !== "click") return {error:"Unknown command"};
+    a.click();
+    return {clicked:true};
+  }
+
+  let generation = 0;
+  const dock = (browser, m) => {
+    const started = generation;
+    const current = browser.browsingContext.currentWindowGlobal;
+    const same = () => generation === started && current && current === browser.browsingContext.currentWindowGlobal && win.gBrowser.selectedBrowser === browser && id(win.gBrowser.selectedTab) === m.tab &&
+      browser.currentURI.spec === m.url && !browser.webProgress.isLoadingDocument && Date.now() <= m.expires;
+    const step = (op) => {
+      if (!same()) return send({dock:m.id,error:"Page changed"});
+      const channel = "MoonFall:Dock:" + m.id + ":" + op;
+      const manager = browser.messageManager;
+      let finished = false;
+      const reply = ({data}) => {
+        if (finished) return;
+        finished = true;
+        manager.removeMessageListener(channel, reply);
+        if (op === "point" && !data.error) {
+          if (!same()) return send({dock:m.id,error:"Page changed"});
+          const r = browser.getBoundingClientRect();
+          const x = (r.left + data.x*r.width)/win.innerWidth, y = (r.top + data.y*r.height)/win.innerHeight;
+          if (!act({do:"agent-pointer",x,y})) return send({dock:m.id,error:"Outside viewport"});
+          win.setTimeout(() => step("click"), 180);
+          return;
+        }
+        send({dock:m.id,...data});
+      };
+      manager.addMessageListener(channel, reply);
+      const source = "(()=>{let result;try{result=(" + inspectPage.toString() + ")(" +
+        JSON.stringify({...m,op}) + ")}catch(e){result={error:String(e)}}sendAsyncMessage(" +
+        JSON.stringify(channel) + ",result)})()";
+      win.setTimeout(() => reply({data:{error:"Page timed out"}}), 2400);
+      manager.loadFrameScript("data:application/javascript;charset=utf-8," + encodeURIComponent(source), false);
+    };
+    step(m.op === "click" ? "point" : m.op);
+  };
+
   let closing = false;
   const act = (m) => {
     if (!win) return;
@@ -190,6 +255,11 @@
         // Gecko supplies the certificate and origin data for the selected tab.
         win.BrowserCommands.pageInfo(null, m.do === "site-permissions" ? "permTab" : "securityTab", null, browser.browsingContext, browser);
         break;
+      case "dock-cancel":
+        generation++;
+        win.document.getElementById("moonfall-agent-pointer")?.remove();
+        break;
+      case "dock": dock(browser,m); break;
       case "agent-pointer": {
         if (![m.x, m.y].every(v => Number.isFinite(v) && v >= 0 && v < 1)) break;
         const x = win.innerWidth * m.x, y = win.innerHeight * m.y;
@@ -205,7 +275,7 @@
           + "left:" + x + "px;top:" + y + "px;";
         doc.documentElement.appendChild(marker);
         win.setTimeout(() => marker.remove(), 850);
-        break;
+        return true;
       }
       case "stop": gone(); break;
     }

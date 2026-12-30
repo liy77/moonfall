@@ -1845,12 +1845,16 @@ impl Chat {
                         }
                     }
                     if action==1 && !force_web && instructions.is_empty() && held_draft.is_none() {
+                        let lower=text.to_lowercase()
+                        if let Some(cmd)=crate::browser::dock_command(&text) {
+                            self.command(b,"browser",&cmd)
+                            return
+                        }
                         if let Some(url)=crate::browser::requested_destination(&text) {
                             self.navigate(b,url)
                             b.set("chatDraft","")
                             return
                         }
-                        lower = text.to_lowercase()
                         if ["editar arquivo ","edite o arquivo ","altere o arquivo ","edit file ","altere o código ","edite o código "].iter().any(|prefix|lower.starts_with(prefix)) {
                             self.command(b,"code",&text)
                             return
@@ -2697,7 +2701,19 @@ impl Chat {
             }
             "git"|"github" => b.set_i32("deskOpen",10),
             "browser" => {
-                if args.is_empty() {
+                if args=="read" || args.starts_with("click ") {
+                    if self.page_text.is_some() {return}
+                    let link=args.strip_prefix("click ").map(str::to_owned)
+                    let (out,inbox)=mpsc::channel()
+                    self.page_text=Some(inbox)
+                    std::thread::spawn(move || {
+                        let result=match link {
+                            Some(name)=>crate::mcp::call_browser("click_link",serde_json::json!({"name":name}),true),
+                            None=>crate::mcp::call_browser("read",serde_json::json!({}),false),
+                        }
+                        let _=out.send(result.unwrap_or_else(|e|e));
+                    });
+                } else if args.is_empty() {
                     if self.browser.is_none() {self.navigate(b,crate::browser::HOME.into())}
                     else if b.get_i32("dockOpen")!=1 {self.sidebar_before_browser=b.get_i32("chatShift");b.set_i32("dockOpen",1)}
                 } else { self.navigate(b,crate::browser::destination(args)); }
