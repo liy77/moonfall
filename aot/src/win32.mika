@@ -10,6 +10,7 @@ extern "system" {
 #[link(name = "user32")]
 extern "system" {
     func isize GetForegroundWindow();
+    func i32 ShowWindow(window: isize, command: i32);
     func u32 GetWindowThreadProcessId(window: isize, process: *mut u32);
     func i32 GetWindowTextW(window: isize, text: *mut u16, size: i32);
     func i16 GetAsyncKeyState(key: i32);
@@ -203,6 +204,14 @@ pub func int find_window(title: string) {
     found = FindWindowW(0, name.address())
     name.free()
     return found
+}
+
+pub func void minimize(window: int) {
+    ShowWindow(window, 6)
+}
+
+pub func void restore(window: int) {
+    ShowWindow(window, 9)
 }
 
 pub func bool alive(window: int) {

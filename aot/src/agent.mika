@@ -157,7 +157,7 @@ pub class AgentHost {
             }
         }
         // Closing the pill stops the turn, unless the turn closed it to show the browser.
-        if !tray.pill_open() && !browser.handed_over(state.cancel) { work.cancel(state.cancel) }
+        if !tray.pill_open() && !live.in_call() && !browser.handed_over(state.cancel) { work.cancel(state.cancel) }
         if self.interrupted {
             _late = turn.take_heard()
             if !work.finished(state.cancel) {
@@ -190,6 +190,8 @@ pub class AgentHost {
         title = state.title
         detail = state.detail
         phase = state.phase
+        // A question for permission needs the window in view.
+        if phase == 2 { live.step_back() }
         reaction = state.reaction
         log = txt.copy(state.log)
         mut lines: Vec<string> = []
@@ -227,6 +229,7 @@ pub class AgentHost {
         work.close(state.cancel)
         live.set_busy(false)
         tray.agent_finished()
+        live.step_back()
         self.shown = None
         if let Some(value) = self.correction {
             speech.drop_part()

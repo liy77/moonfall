@@ -97,6 +97,5 @@ pub class Progress {
 
 - `node aot/tools/aot.js [module ...]` compiles modules to x64 with `mikasa-managed` and runs their named tests.
 - `node aot/tests/dock.js` checks the page script of the integrated browser.
-- `aot/tools/test-nemotron.ps1` checks streaming recognition with a generated sample.
 - `aot/tools/build.ps1` packages the app in `dist/aot-app`. It builds `mocida-rs/mui-managed` in the Mocida checkout, which links MocidaUI into the executable. `-SkipRenderer` reuses that build and `-Console` keeps a console for output.
 - `aot/tools/moon-ui.ps1` captures the MoonFall window and sends it clicks and keys without moving the pointer.

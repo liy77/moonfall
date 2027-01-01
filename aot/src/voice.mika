@@ -14,8 +14,6 @@ import called from "./called.mika"
 import controls from "./controls.mika"
 import fastpath from "./fastpath.mika"
 import live from "./live.mika"
-import nemotron from "./nemotron.mika"
-import { Turn } from "./nemotron.mika"
 import safety from "./safety.mika"
 import speech from "./speech.mika"
 import storage from "./storage.mika"
@@ -219,56 +217,6 @@ func Pass spawn_transcription(clip: Pcm) {
     return p
 }
 
-// A display hypothesis is never a command. Accept the first non-empty
-// completed result covering the utterance, then release the unused recording.
-func void finish_worker(job: (Turn, Option<Pass>, Pass)) {
-    mut stream = job.0
-    mut out = job.2
-    guard let Some(given) = out.clip else { return }
-    mut clip = given
-    since = mono_ms()
-    loop {
-        if stream.closed {
-            if let Some(value) = stream.result {
-                if !trim(value).is_empty() {
-                    clip.close()
-                    out.clip = None
-                    out.result = Some(Ok(value))
-                    return
-                }
-            }
-        }
-        if let Some(other) = job.1 {
-            if let Some(completed) = other.result {
-                if let Ok(value) = completed {
-                    if !trim(value).is_empty() {
-                        stream.drop()
-                        clip.close()
-                        out.clip = None
-                        out.result = Some(Ok(value))
-                        return
-                    }
-                }
-                if stream.closed { break }
-            }
-        } else if stream.closed { break }
-        if mono_ms() - since >= 5000 { break }
-        sleep_ms(5)
-    }
-    stream.drop()
-    // Preserve the whole utterance when streaming fails, including the last
-    // samples collected when the microphone stopped.
-    transcribe_worker(out)
-}
-
-func Pass finish_stream(given: Turn, clip: Pcm, running: Option<Pass>) {
-    mut live_turn = given
-    live_turn.finish(clip)
-    pass = Pass { length: clip.length, clip: Some(clip), result: None }
-    _thread = spawn_with((live_turn, running, pass), finish_worker)
-    return pass
-}
-
 class Downloader {
     dir: string
     progress: Progress
@@ -398,11 +346,8 @@ class Dictation {
     /// Samples recorded when speech was last heard; a pass that covers them is final.
     speech_until: int
     /// The pass running now and the last one finished, each with how many samples it read.
-    stream: Option<Turn>
     inflight: Option<Pass>
     done: Option<(int, string)>
-    /// A completed Parakeet pass that can finish a streaming turn early.
-    refined: Option<(int, string)>
     last_pass: int
     /// Set when this recording began as an interruption of a spoken reply.
     cut: Option<Cut>
@@ -411,16 +356,7 @@ class Dictation {
         return self.speech_until
     }
 
-    void drop_stream(mut self) {
-        if let Some(given) = self.stream {
-            mut t = given
-            t.drop()
-        }
-        self.stream = None
-    }
-
     void close(mut self) {
-        self.drop_stream()
         self.mic.stop()
         self.samples.close()
     }
@@ -438,10 +374,6 @@ const UNFINISHED_PAUSE: int = 2200
 /// While the person speaks, the recording is transcribed again this often, so the text shows
 /// up live and is already done when the pause ends.
 const LIVE_EVERY: int = 350
-/// How long a pause lasts before Parakeet refines a streaming turn.
-const REFINE_AFTER: int = 40
-/// Samples past the last speech the stream needs before its last word is whole.
-const STREAM_TAIL: int = 2560
 /// How long a pause lasts before the model is asked about what was heard.
 const AHEAD_AFTER: int = 160
 const MAX_DICTATION: int = 30000
@@ -449,20 +381,6 @@ const NO_SPEECH_TIMEOUT: int = 8000
 /// In a conversation, how long the pill stays idle (no request, nothing playing) before it
 /// listens again; it also bridges the moment between a sent request and the agent starting.
 const RESUME_AFTER: int = 1200
-const STREAM_RESUME: int = 360
-
-// A partial is only a timing hint. The final decoder pass still decides the
-// text submitted to the agent. Leave incomplete or stale speech alone.
-func int agreed_pause(value: string, partial: Option<(int, string)>, needed: int) {
-    normal = streaming_pause(value, true)
-    if !trim(value).is_empty() && !sounds_unfinished(value) && whole_enough(value) {
-        if let Some(p) = partial {
-            // The stream writes no punctuation and Parakeet does, so only the words are compared.
-            if p.0 >= needed && turn.same_words(p.1, value) { return min(normal, 460) }
-        }
-    }
-    return normal
-}
 
 /// Endings that often come before a breath in the middle of a request.
 const LEANING: Vec<string> = [
@@ -480,17 +398,6 @@ func bool whole_enough(value: string) {
     return all.len() >= 3 && !text.contains(LEANING, all[all.len() - 1])
 }
 
-func int streaming_pause(value: string, covered: bool) {
-    normal = end_pause(value, covered)
-    if !covered || trim(value).is_empty() || sounds_unfinished(value) { return normal }
-    // A breath in the middle of a request is longer than a quarter second.
-    end = value.trim_end()
-    closed = end.ends_with(".") || end.ends_with("?") || end.ends_with("!")
-    return min(normal, closed ? 600 : 700)
-}
-
-/// Shorten only a complete local utterance. A stale live pass must not
-/// swallow a continuation, e.g. "open Excel ... and create a chart".
 func int end_pause(value: string, covers_speech: bool) {
     if covers_speech && !controls.command(value).is_none() { return 190 }
     if sounds_unfinished(value) { return UNFINISHED_PAUSE }
@@ -660,7 +567,8 @@ pub class VoiceHost {
     /// with Parakeet and sends it as a request; once the agent and its spoken reply are done,
     /// the pill listens again, until the round stop button. Audio never leaves memory.
     void dictation_tick(mut self, b: Signals) {
-        on_pill = b.get_i32("screen") == 2
+        // A call inside the window listens the same way the pill does.
+        on_pill = b.get_i32("screen") == 2 || live.in_call()
         mut pill_mic = b.get_i32("pillMic")
 
         // The "Ouvindo…" hint is a signal, not a second branch of the layout: the pill keeps one
@@ -707,7 +615,7 @@ pub class VoiceHost {
         if self.converse && pill_mic == 0 && self.idle() {
             phase = b.get_i32("pillAgent")
             quiet = !live.busy() && !speech.speaking() && b.get_i32("pillSubmit") == 0 && phase != 1 && phase != 2
-            delay = self.saved[VOICE] == 0 ? STREAM_RESUME : RESUME_AFTER
+            delay = RESUME_AFTER
             if !quiet {
                 self.resume_since = -1
             } else {
@@ -736,8 +644,6 @@ pub class VoiceHost {
             speech.stop()
             turn.get_ready()
             warm_parakeet()
-            mut stream: Option<Turn> = None
-            if self.saved[VOICE] == 0 && self.saved[LOCAL_ASR] == 1 { stream = Turn::begin() }
             now = mono_ms()
             self.cut = None
             if let Some(h) = handed {
@@ -746,7 +652,7 @@ pub class VoiceHost {
                 samples.reserve(160000)
                 self.dictation = Some(Dictation {
                     mic: h.mic, samples: samples, started: now, heard_speech: true, quiet_since: -1,
-                    speech_until: samples.length, stream: stream, inflight: None, done: None, refined: None,
+                    speech_until: samples.length, inflight: None, done: None,
                     last_pass: now, cut: Some(h.cut),
                 })
             } else {
@@ -754,8 +660,8 @@ pub class VoiceHost {
                 samples.reserve(160000)
                 self.dictation = Some(Dictation {
                     mic: start_mic(self.mic_choice, Some(samples), mic_options(false)), samples: samples,
-                    started: now, heard_speech: false, quiet_since: -1, speech_until: 0, stream: stream,
-                    inflight: None, done: None, refined: None, last_pass: now, cut: None,
+                    started: now, heard_speech: false, quiet_since: -1, speech_until: 0,
+                    inflight: None, done: None, last_pass: now, cut: None,
                 })
             }
             b.set("pillText", "")
@@ -849,23 +755,6 @@ pub class VoiceHost {
         }
         needed = d.needed()
 
-        if let Some(t) = d.stream {
-            match nemotron.update(t, d.samples) {
-                Ok(partial) => {
-                    if let Some(x) = partial {
-                        if fresh(d.refined, needed).is_none() && b.get("pillText") != x.1 { b.set("pillText", x.1) }
-                        d.done = Some(x)
-                    }
-                },
-                Err(_) => {
-                    d.drop_stream()
-                    d.done = None
-                    b.set_i32("localAsr", 0)
-                    b.set("pillTitle", "Usando Parakeet…")
-                },
-            }
-        }
-        streaming = !d.stream.is_none()
         // Live pass: collect a finished one, start the next on new speech.
         if let Some(p) = d.inflight {
             if let Some(result) = p.result {
@@ -874,38 +763,24 @@ pub class VoiceHost {
                     Ok(raw) => {
                         value = trim(raw)
                         if p.length >= needed && !value.is_empty() { b.set("pillText", value) }
-                        if streaming { d.refined = Some((p.length, value)) } else { d.done = Some((p.length, value)) }
+                        d.done = Some((p.length, value))
                     },
-                    Err(_) => {
-                        // Do not retry the same pause over and over.
-                        if streaming { d.refined = Some((p.length, "")) }
-                    },
+                    Err(_) => {},
                 }
             }
         }
         mut covered = 0
         if let Some(x) = d.done { covered = x.0 }
-        mut stale = true
-        if let Some(x) = d.refined { stale = x.0 < needed }
-        if d.heard_speech && streaming && d.inflight.is_none() && d.quiet_since >= 0 && now - d.quiet_since >= REFINE_AFTER && stale {
-            d.inflight = Some(spawn_transcription(d.samples.copy()))
-            d.last_pass = now
-        }
-        if d.heard_speech && !streaming && d.inflight.is_none() && recorded > covered + 3200 && (pause_began || now - d.last_pass >= LIVE_EVERY) {
+        if d.heard_speech && d.inflight.is_none() && recorded > covered + 3200 && (pause_began || now - d.last_pass >= LIVE_EVERY) {
             d.inflight = Some(spawn_transcription(d.samples.copy()))
             d.last_pass = now
         }
 
         mut pause = END_PAUSE
-        refined = fresh(d.refined, needed)
-        if streaming && !refined.is_none() {
-            pause = agreed_pause(refined ?? "", d.done, needed)
-        } else if let Some(x) = d.done {
-            pause = streaming ? streaming_pause(x.1, x.0 >= needed) : end_pause(x.1, x.0 >= needed)
-        }
+        if let Some(x) = d.done { pause = end_pause(x.1, x.0 >= needed) }
         if !d.cut.is_none() {
             // "Hold on" ends on a preposition and is still complete.
-            said = refined ?? (fresh(d.done, needed) ?? "")
+            said = fresh(d.done, needed) ?? ""
             if called.only_holds(said) { pause = min(pause, 600) }
         }
         paused = d.quiet_since >= 0 && now - d.quiet_since >= pause
@@ -913,16 +788,9 @@ pub class VoiceHost {
         if !d.heard_speech && now - d.started >= NO_SPEECH_TIMEOUT {
             // Nobody spoke yet: keep listening without holding on to the silence.
             d.samples.clear()
-            // A fresh recording needs a fresh stream and sample cursor.
-            if streaming {
-                d.drop_stream()
-                d.stream = Turn::begin()
-                d.done = None
-                b.set("pillText", "")
-            }
             d.started = now
         }
-        self.anticipate(d, refined, needed, now)
+        self.anticipate(d, needed, now)
         if pill_mic != 0 && !paused && !too_long { return }
 
         self.dictation = None
@@ -932,7 +800,6 @@ pub class VoiceHost {
         b.set_i32("pillMic", 0)
         if clip.length < LEAD || !d.heard_speech {
             self.cut = None
-            d.drop_stream()
             clip.close()
             turn.ahead(None)
             tray.notice(b, "Não ouvi nada. Tente de novo.")
@@ -944,16 +811,6 @@ pub class VoiceHost {
         mut running: Option<Pass> = None
         if let Some(p) = d.inflight {
             if p.length >= final_needed { running = Some(p) }
-        }
-        if let Some(stream) = d.stream {
-            if let Some(value) = fresh(d.refined, final_needed) {
-                d.drop_stream()
-                clip.close()
-                self.transcribing = Some(Pass::ready(value))
-                return
-            }
-            self.transcribing = Some(finish_stream(stream, clip, running))
-            return
         }
         if let Some(value) = fresh(d.done, final_needed) {
             // The live pass already heard everything that was said.
@@ -971,15 +828,13 @@ pub class VoiceHost {
     }
 
     /// During a pause, lets the agent ask the model about what was heard so far.
-    void anticipate(d: Dictation, refined: Option<string>, needed: int, now: int) {
+    void anticipate(d: Dictation, needed: int, now: int) {
         if d.quiet_since < 0 {
             turn.ahead(None)
             return
         }
         if now - d.quiet_since < AHEAD_AFTER { return }
-        mut heard = refined
-        // A streaming partial that stops right at the last speech often cuts the last word.
-        if heard.is_none() { heard = fresh(d.done, d.stream.is_none() ? needed : needed + STREAM_TAIL) }
+        heard = fresh(d.done, needed)
         guard let Some(value) = heard else { return }
         if sounds_unfinished(value) || text.words(value).len() < 2 { return }
         if let Some(c) = d.cut {
@@ -1014,11 +869,7 @@ pub class VoiceHost {
             ready = parakeet_ready()
             b.set_i32("parakeetReady", util.bit(ready))
             self.saved = parse_settings(storage.load("settings.json"))
-            available = nemotron.installed()
-            if !available { self.saved[LOCAL_ASR] = 0 }
-            b.set_i32("nemotronReady", util.bit(available))
             if self.saved[VOICE] == 0 && !ready { self.saved[VOICE] = 9 }
-            nemotron.prepare(self.saved[VOICE] == 0 && self.saved[LOCAL_ASR] == 1, self.saved[KEEP_LOADED] == 1)
             for i in 0..KEYS.len() { b.set_i32(KEYS[i], self.saved[i]) }
             apply_options(self.saved)
             self.mics = audio.microphones()
@@ -1141,9 +992,6 @@ pub class VoiceHost {
         for key in KEYS { current.push(b.get_i32(key)) }
         old = self.saved
         if current != old {
-            if current[LOCAL_ASR] != old[LOCAL_ASR] || current[VOICE] != old[VOICE] || current[KEEP_LOADED] != old[KEEP_LOADED] {
-                nemotron.prepare(current[VOICE] == 0 && current[LOCAL_ASR] == 1, current[KEEP_LOADED] == 1)
-            }
             if current[KEEP_LOADED] != old[KEEP_LOADED] || current[VOICE] != old[VOICE] {
                 keep_parakeet(current[VOICE] == 0 && current[KEEP_LOADED] == 1)
             }
@@ -1156,22 +1004,6 @@ pub class VoiceHost {
             keep_parakeet(self.saved[VOICE] == 0 && self.saved[KEEP_LOADED] == 1)
         }
     }
-}
-
-test "live pauses require fresh and complete speech" {
-    partial = Some((16000, "Tell me a story"))
-    assert agreed_pause("tell me a story", partial, 16000) == 460
-    assert agreed_pause("tell me a story", partial, 17000) == 700
-    assert agreed_pause("tell me a joke", partial, 16000) == 700
-    assert agreed_pause("Tell me a story.", partial, 16000) == 460
-    assert agreed_pause("Tell me, a story?", partial, 16000) == 460
-    assert agreed_pause("Tell me a story...", partial, 16000) == 600
-    assert agreed_pause("I think that.", Some((16000, "I think that")), 16000) == 600
-    assert streaming_pause("tell me a story", true) == 700
-    assert streaming_pause("tell me a story", false) == END_PAUSE
-    assert streaming_pause("abra o navegador e", true) == UNFINISHED_PAUSE
-    assert streaming_pause("open the", true) == UNFINISHED_PAUSE
-    assert streaming_pause("stop", true) == 190
 }
 
 test "only complete local commands get a shorter pause" {

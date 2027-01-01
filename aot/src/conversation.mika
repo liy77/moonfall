@@ -9,6 +9,7 @@
 //   counted     a plain goal answer counts as a delivery
 //   round       the review of a goal round, as JSON
 //   failed      why a goal round stopped
+import tokens from "./tokens.mika"
 import js from @json
 import { join, split, split_once, split_words, strip_prefix, to_int, trim } from @std
 import { spawn_with } from @sync
@@ -100,8 +101,8 @@ pub func string context(turns: Vec<Pair>, from: int, next: string) {
         if !turn.complete { continue }
         question = txt.first_chars(turn.question, 600)
         answer = txt.first_chars(turn.answer, 1400)
-        used += question.len() + answer.len()
-        if used > 12000 { break }
+        used += tokens.count(question) + tokens.count(answer)
+        if used > policy.history_room() { break }
         previous.insert(0, js.stringify(json { "user": question, "assistant": answer }))
     }
     if previous.is_empty() { return next }
@@ -475,7 +476,7 @@ func void conversing(brief: Brief) {
         }
     }
     // Providers without tool calls still answer, and this keeps the fallback of before.
-    answer_plainly(Plain { id: id, prompt: b.flat, tuning: b.tuning, query: b.query, file: None, picture: b.picture, ordered: Some(b.job.routes) })
+    answer_plainly(Plain { id: id, prompt: b.flat, tuning: b.tuning, query: b.query, file: None, picture: b.picture, ordered: Some(b.job.routes), persona: "" })
 }
 
 func void converse_worker(brief: Brief) {
@@ -501,6 +502,8 @@ class Plain {
     file: Option<string>
     picture: Option<Picture>
     ordered: Option<Vec<Route>>
+    /// Replaces Luna's instructions, for a bot speaking in a room.
+    persona: string
 }
 
 func void plain_worker(p: Plain) {
@@ -513,8 +516,15 @@ pub func Pending send(prompt: string, tuning: Tuning, query: Option<string>, fil
     mut status = "Pensando"
     if !query.is_none() { status = "Pesquisando na web" } else if !file.is_none() { status = "Preparando alteração" }
     id = work.open()
-    _thread = spawn_with(Plain { id: id, prompt: prompt, tuning: tuning, query: query, file: file, picture: None, ordered: None }, plain_worker)
+    _thread = spawn_with(Plain { id: id, prompt: prompt, tuning: tuning, query: query, file: file, picture: None, ordered: None, persona: "" }, plain_worker)
     return Pending { id: id, status: status }
+}
+
+/// One bot's turn in a room: its own instructions, provider and model, and no tools.
+pub func Pending speak(prompt: string, persona: string, tuning: Tuning) {
+    id = work.open()
+    _thread = spawn_with(Plain { id: id, prompt: prompt, tuning: tuning, query: None, file: None, picture: None, ordered: None, persona: persona }, plain_worker)
+    return Pending { id: id, status: "Pensando" }
 }
 
 func Ask ask_for(r: Route, effort: string, system: string, user: string, picture: Option<Picture>, last: bool) {
@@ -601,7 +611,7 @@ func void answer_plainly(p: Plain) {
         if let Some(parts) = split_once(prompt, "\n\n") { skill_count = parts.0.byte_len() }
     }
     _t = tell(id, "profile", "${system.byte_len()},0,${rule_count},${skill_count},0,${max(prompt.byte_len() - before_tools, 0)},${max(before_tools - rule_count - skill_count, 0)}")
-    consults = !jev.is_none() && !editing
+    consults = !jev.is_none() && !editing && p.persona.is_empty()
     offered = SYSTEM + " You may consult Jev, a decision model by TypeSafe, once: when the user asks for Jev, or when the answer depends on choosing among clear options and a calibrated second opinion helps. To consult it, reply with ONLY this and nothing else: " + JEV_MARK + "{\"question\":\"what to decide\",\"context\":\"every fact that matters\",\"options\":{\"option\":\"meaning\",\"other\":\"meaning\"}} with 2 to 20 options. Otherwise answer normally."
     last = !p.tuning.choice.is_empty()
     mut problem = NO_PROVIDER
@@ -618,7 +628,7 @@ func void answer_plainly(p: Plain) {
         } else if consults {
             sink = Sink::gated(id, JEV_MARK)
         }
-        answer = llm.stream(ask_for(r, effort, consults ? offered : system, prompt, p.picture, last), id, sink)
+        answer = llm.stream(ask_for(r, effort, consults ? offered : (p.persona.is_empty() ? system : p.persona), prompt, p.picture, last), id, sink)
         holding = sink.holding()
         held = sink.close()
         if work.cancelled(id) { return }
@@ -865,6 +875,17 @@ pub class Conversation {
     choice: string
     model: string
     effort: string
+    /// Which bot owns this conversation. Empty means Luna.
+    bot: string
+    /// The project folder it was started in; empty when none was open.
+    project: string
+    /// The bots of a room, empty in an ordinary chat.
+    room: Vec<string>
+    /// Bot turns a room takes after the person speaks, and how many are left.
+    limit: int
+    left: int
+    /// What the person said that the next bot turn carries.
+    said: string
 
     Conversation() {
         self.turns = []
@@ -888,6 +909,12 @@ pub class Conversation {
         self.choice = ""
         self.model = ""
         self.effort = ""
+        self.bot = "luna"
+        self.project = ""
+        self.room = []
+        self.limit = 8
+        self.left = 0
+        self.said = ""
     }
 
     pub bool blank() {
@@ -941,17 +968,17 @@ pub class Conversation {
     }
 
     pub int used() {
-        mut total = self.summary.len()
+        mut total = tokens.count(self.summary)
         for i in self.compacted..self.turns.len() {
             p = self.turns[i]
-            if p.complete { total += p.question.len() + p.answer.len() }
+            if p.complete { total += tokens.count(p.question) + tokens.count(p.answer) }
         }
         return total
     }
 
     // Extract locally so compacting never sends a second request or deletes the transcript.
     pub void compact(mut self, force: bool) {
-        if !force && (self.manual || self.used() < policy.context_room(2) * 4 / 5) { return }
+        if !force && (self.manual || self.used() < policy.history_room() * 4 / 5) { return }
         stop = max(self.turns.len() - (force ? 1 : 3), 0)
         if stop <= self.compacted { return }
         for i in self.compacted..stop {
@@ -1082,7 +1109,11 @@ pub func string archive(all: Vec<Conversation>) {
             obj.pair("started", "${thread.started}"),
             obj.pair("paused", "${thread.paused_at}"),
             obj.pair("progress", thread.progress.archive()),
-            obj.pair("since", "${thread.completed_before(thread.since)}")
+            obj.pair("since", "${thread.completed_before(thread.since)}"),
+            obj.pair("bot", obj.quote(thread.bot.is_empty() ? "luna" : thread.bot)),
+            obj.pair("project", obj.quote(thread.project)),
+            obj.pair("room", obj.texts(thread.room)),
+            obj.pair("limit", "${thread.limit}")
         ]))
     }
     return obj.wrap_array(rows)
@@ -1119,6 +1150,11 @@ pub func Vec<Conversation> restore(data: json) {
             saved = row.str_of("effort")
             thread.effort = saved == MODEL_DEFAULT ? saved : (models.level(saved) ?? "")
         }
+        thread.bot = row.str_of("bot")
+        if thread.bot.is_empty() { thread.bot = "luna" }
+        thread.project = row.str_of("project")
+        thread.room = row.texts("room")
+        thread.limit = util.between(row.num("limit", 8), 2, 20)
         for turn in row.list("messages") {
             values = read.elements(turn)
             if values.len() < 2 || !read.is_text(values[0]) || !read.is_text(values[1]) { continue }
@@ -1128,7 +1164,10 @@ pub func Vec<Conversation> restore(data: json) {
             if values.len() > 4 { p.steps = max(util.int_or(values[4], 0), 0) }
             if values.len() > 5 {
                 for e in obj.strings(values[5]) {
-                    if p.events.len() < 16 { p.events.push(txt.first_chars(e, 100)) }
+                    if p.events.len() < 16 {
+                        keep = e.starts_with("todo|") || e.starts_with("view|") || e.starts_with("file|") || e.starts_with("art|") ? 700 : 100
+                        p.events.push(txt.first_chars(e, keep))
+                    }
                 }
             }
             p.complete = true

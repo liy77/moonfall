@@ -11,6 +11,7 @@ import o from "./overlay.mika"
 import { Element, Snapshot, Target } from "./planner.mika"
 import util from "./util.mika"
 import win32 from "./win32.mika"
+import live from "./live.mika"
 import work from "./work.mika"
 
 #[link(name = "user32")]
@@ -326,6 +327,7 @@ class Input {
 func bool send(inputs: Vec<Input>) {
     n = inputs.len()
     if n == 0 { return true }
+    live.make_way()
     block = CMemory::alloc(n * 40)
     defer { block.free() }
     for i in 0..n {
@@ -473,6 +475,7 @@ pub func Result<bool, string> type_text(value: string) {
 }
 
 pub func bool activate(window: int) {
+    if window != live.main_window() { live.make_way() }
     if IsIconic(window) != 0 { ShowWindow(window, 9) }
     if foreground() == window { return true }
     if SetForegroundWindow(window) != 0 { return true }

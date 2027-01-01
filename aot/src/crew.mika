@@ -1,0 +1,303 @@
+// Durable bots: a name, a job, a shape, a color and a hat. Luna is always the first one.
+// The roster lives in bots.json. A conversation remembers which bot it belongs to.
+import js from @json
+import { trim } from @std
+import { fields } from "./obj.mika"
+import obj from "./obj.mika"
+import read from "./json_read.mika"
+import storage from "./storage.mika"
+import txt from "./text.mika"
+
+const SAVED: string = "bots.json"
+const LIMIT: int = 8
+/// A bot's instructions go with every message, so they stay short enough to leave the context to the work.
+const JOB_LIMIT: int = 1500
+
+pub class Bot {
+    id: string
+    name: string
+    job: string
+    shape: int
+    color: string
+    hat: int
+    place: string
+    host: string
+    box: string
+    folder: string
+    /// The provider and model picked in this bot's chats; empty follows the automatic choice.
+    choice: string
+    model: string
+}
+
+mut ROSTER: Option<Vec<Bot>> = None
+
+pub func Bot luna() {
+    return Bot { id: "luna", name: "Luna", job: "", shape: 0, color: "#8eb5ff", hat: 0, place: "local", host: "", box: "", folder: "", choice: "", model: "" }
+}
+
+func Vec<string> colors() {
+    return ["#8eb5ff", "#f0a36b", "#7dcea0", "#e08ad4", "#e7c36a", "#7ec8e3"]
+}
+
+pub func string color_of(index: int) {
+    all = colors()
+    if index < 0 || index >= all.len() { return all[0] }
+    return all[index]
+}
+
+pub func int color_count() { return colors().len() }
+
+func string place_of(value: string) {
+    if value == "ssh" || value == "box" { return value }
+    return "local"
+}
+
+func Vec<Bot> load() {
+    mut out: Vec<Bot> = [luna()]
+    saved = storage.load("luna-machine.json")
+    if !saved.is_empty() && js.is_valid(saved) {
+        row = fields(js.parse(saved))
+        mut first = out[0]
+        first.place = place_of(row.str_of("place"))
+        first.host = txt.first_chars(trim(row.str_of("host")), 80)
+        first.box = txt.first_chars(trim(row.str_of("box")), 80)
+        first.folder = txt.first_chars(trim(row.str_of("folder")), 180)
+        out[0] = first
+    }
+    source = storage.load(SAVED)
+    if source.is_empty() || !js.is_valid(source) { return out }
+    for item in read.elements(js.parse(source)) {
+        row = fields(item)
+        id = txt.first_chars(trim(row.str_of("id")), 24)
+        name = txt.first_chars(trim(row.str_of("name")), 28)
+        if id.is_empty() || id == "luna" || name.is_empty() { continue }
+        mut known = false
+        for b in out {
+            if b.id == id { known = true }
+        }
+        if known || out.len() >= LIMIT { continue }
+        mut shape = row.num("shape", 0)
+        if shape < 0 || shape > 7 { shape = 0 }
+        mut hat = row.num("hat", 0)
+        if hat < 0 || hat > 4 { hat = 0 }
+        mut color = row.str_of("color")
+        if color.len() != 7 || !color.starts_with("#") { color = color_of(0) }
+        out.push(Bot {
+            id: id,
+            name: name,
+            job: txt.first_chars(row.str_of("job"), JOB_LIMIT),
+            shape: shape,
+            color: color,
+            hat: hat,
+            place: place_of(row.str_of("place")),
+            host: txt.first_chars(trim(row.str_of("host")), 80),
+            box: txt.first_chars(trim(row.str_of("box")), 80),
+            folder: txt.first_chars(trim(row.str_of("folder")), 180),
+            choice: txt.first_chars(row.str_of("choice"), 80),
+            model: txt.first_chars(row.str_of("model"), 120)
+        })
+    }
+    return out
+}
+
+func void save(list: Vec<Bot>) {
+    mut rows: Vec<string> = []
+    for b in list {
+        if b.id == "luna" { continue }
+        rows.push(obj.wrap_object([
+            obj.pair("id", obj.quote(b.id)),
+            obj.pair("name", obj.quote(b.name)),
+            obj.pair("job", obj.quote(b.job)),
+            obj.pair("shape", "${b.shape}"),
+            obj.pair("color", obj.quote(b.color)),
+            obj.pair("hat", "${b.hat}"),
+            obj.pair("place", obj.quote(b.place)),
+            obj.pair("host", obj.quote(b.host)),
+            obj.pair("box", obj.quote(b.box)),
+            obj.pair("folder", obj.quote(b.folder)),
+            obj.pair("choice", obj.quote(b.choice)),
+            obj.pair("model", obj.quote(b.model))
+        ]))
+    }
+    _ok = storage.store(SAVED, obj.wrap_array(rows))
+}
+
+pub func Vec<Bot> all() {
+    if let Some(list) = ROSTER { return list }
+    list = load()
+    ROSTER = Some(list)
+    return list
+}
+
+pub func Bot named(id: string) {
+    for b in all() {
+        if b.id == id { return b }
+    }
+    return luna()
+}
+
+pub func string letter(name: string) {
+    trimmed = trim(name)
+    if trimmed.is_empty() { return "L" }
+    return txt.first_chars(trimmed, 1).to_uppercase()
+}
+
+/// The face file for a shape and color: a flat mark with the two white eyes.
+pub func string face(shape: int, color: string) {
+    mut form = shape
+    if form < 0 || form > 7 { form = 0 }
+    mut tone = "8eb5ff"
+    if color == "#f0a36b" { tone = "f0a36b" }
+    if color == "#7dcea0" { tone = "7dcea0" }
+    if color == "#e08ad4" { tone = "e08ad4" }
+    if color == "#e7c36a" { tone = "e7c36a" }
+    if color == "#7ec8e3" { tone = "7ec8e3" }
+    return "assets/bots/${form}-${tone}.png"
+}
+
+pub func string hat_src(hat: int) {
+    if hat < 1 || hat > 4 { return "" }
+    return "assets/bots/hat-${hat}.png"
+}
+
+func void remember(list: Vec<Bot>) {
+    ROSTER = Some(list)
+    save(list)
+}
+
+/// Adds a bot and returns it. Empty when the name is blank or the roster is full.
+pub func Option<Bot> add(name: string, job: string, shape: int, color: string, hat: int) {
+    shown = txt.first_chars(trim(name), 28)
+    if shown.is_empty() { return None }
+    mut list = all()
+    if list.len() >= LIMIT { return None }
+    mut n = list.len()
+    id = "bot${n}"
+    mut taken = true
+    while taken {
+        taken = false
+        for b in list {
+            if b.id == id { taken = true }
+        }
+        if taken {
+            n += 1
+            id = "bot${n}"
+        }
+    }
+    mut tone = color
+    if tone.len() != 7 || !tone.starts_with("#") { tone = color_of(list.len() % color_count()) }
+    mut form = shape
+    if form < 0 || form > 7 { form = 0 }
+    mut cap = hat
+    if cap < 0 || cap > 4 { cap = 0 }
+    made = Bot { id: id, name: shown, job: txt.first_chars(trim(job), JOB_LIMIT), shape: form, color: tone, hat: cap, place: "local", host: "", box: "", folder: "", choice: "", model: "" }
+    list.push(made)
+    remember(list)
+    return Some(made)
+}
+
+pub func bool revise(id: string, name: string, job: string, shape: int, color: string, hat: int) {
+    if id == "luna" || id.is_empty() { return false }
+    shown = txt.first_chars(trim(name), 28)
+    if shown.is_empty() { return false }
+    mut list = all()
+    mut found = false
+    for i in 0..list.len() {
+        if list[i].id != id { continue }
+        mut bot = list[i]
+        bot.name = shown
+        if !trim(job).is_empty() { bot.job = txt.first_chars(trim(job), JOB_LIMIT) }
+        bot.shape = shape < 0 || shape > 7 ? 0 : shape
+        bot.color = color.len() == 7 && color.starts_with("#") ? color : bot.color
+        bot.hat = hat < 0 || hat > 4 ? 0 : hat
+        list[i] = bot
+        found = true
+    }
+    if found { remember(list) }
+    return found
+}
+
+pub func void set_job(id: string, job: string) {
+    mut list = all()
+    for i in 0..list.len() {
+        if list[i].id != id || id == "luna" { continue }
+        mut bot = list[i]
+        bot.job = txt.first_chars(trim(job), JOB_LIMIT)
+        list[i] = bot
+        remember(list)
+        return
+    }
+}
+
+/// Remembers the provider and model a bot works with. Luna follows the app's own choice.
+pub func void set_model(id: string, choice: string, model: string) {
+    if id == "luna" || id.is_empty() { return }
+    mut list = all()
+    for i in 0..list.len() {
+        if list[i].id != id { continue }
+        mut bot = list[i]
+        if bot.choice == choice && bot.model == model { return }
+        bot.choice = choice
+        bot.model = model
+        list[i] = bot
+        remember(list)
+        return
+    }
+}
+
+pub func void set_place(id: string, place: string, host: string, folder: string) {
+    mut list = all()
+    for i in 0..list.len() {
+        if list[i].id != id { continue }
+        mut bot = list[i]
+        bot.place = place_of(place)
+        bot.host = txt.first_chars(trim(host), 80)
+        bot.folder = txt.first_chars(trim(folder), 180)
+        list[i] = bot
+        if id != "luna" { remember(list) }
+        else {
+            ROSTER = Some(list)
+            _ok = storage.store("luna-machine.json", obj.wrap_object([
+                obj.pair("place", obj.quote(bot.place)),
+                obj.pair("host", obj.quote(bot.host)),
+                obj.pair("box", obj.quote(bot.box)),
+                obj.pair("folder", obj.quote(bot.folder))
+            ]))
+        }
+        return
+    }
+}
+
+pub func void set_box(id: string, box: string) {
+    mut list = all()
+    for i in 0..list.len() {
+        if list[i].id != id { continue }
+        mut bot = list[i]
+        bot.box = txt.first_chars(trim(box), 80)
+        bot.place = "box"
+        list[i] = bot
+        if id != "luna" { remember(list) }
+        else {
+            ROSTER = Some(list)
+            _ok = storage.store("luna-machine.json", obj.wrap_object([
+                obj.pair("place", obj.quote(bot.place)),
+                obj.pair("host", obj.quote(bot.host)),
+                obj.pair("box", obj.quote(bot.box)),
+                obj.pair("folder", obj.quote(bot.folder))
+            ]))
+        }
+        return
+    }
+}
+
+test "luna_is_always_first" {
+    assert named("luna").name == "Luna"
+    assert named("missing").id == "luna"
+    assert letter("nina") == "N"
+    assert color_of(99) == "#8eb5ff"
+    assert face(0, "#8eb5ff") == "assets/bots/0-8eb5ff.png"
+    assert face(7, "#f0a36b") == "assets/bots/7-f0a36b.png"
+    assert face(9, "#f0a36b") == "assets/bots/0-f0a36b.png"
+    assert hat_src(0) == ""
+    assert hat_src(2) == "assets/bots/hat-2.png"
+}

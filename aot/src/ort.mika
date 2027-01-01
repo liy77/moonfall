@@ -22,7 +22,7 @@ mut TABLE: int = 0
 pub func bool available() {
     if TABLE != 0 { return true }
     mut module = 0
-    for path in [Path::join(Path::parent(System::executable_path()), "onnxruntime.dll"), Path::join(env("LOCALAPPDATA"), "MoonFall/models/nemotron-3.5-streaming-160ms/onnxruntime.dll")] {
+    for path in [Path::join(Path::parent(System::executable_path()), "onnxruntime.dll"), Path::join(env("LOCALAPPDATA"), "MoonFall/runtime/onnxruntime.dll")] {
         if model_io.file_hash(path) == DIGEST {
             local = win32.wide(path)
             module = LoadLibraryExW(local.address(), 0, 2304)

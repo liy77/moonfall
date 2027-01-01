@@ -1,0 +1,149 @@
+// Projects: folders the person works in, shown in the chat sidebar like T3 Code's list.
+// Removing one only takes it off the list; nothing on disk changes. Kept in projects.json.
+import js from @json
+import { Fs } from @fs
+import { Path } from @path
+import { trim } from @std
+import { fields } from "./obj.mika"
+import obj from "./obj.mika"
+import read from "./json_read.mika"
+import storage from "./storage.mika"
+import txt from "./text.mika"
+
+const SAVED: string = "projects.json"
+pub const LIMIT: int = 5
+/// Icon tones in the interface, picked in turn.
+pub const TONES: int = 6
+
+pub class Project {
+    name: string
+    path: string
+    tone: int
+    /// Empty shows the initial; "preset:N" a listed icon; otherwise a picture file.
+    icon: string
+}
+
+pub class Projects {
+    items: Vec<Project>
+    /// The folder of the open project; empty shows every conversation.
+    open: string
+}
+
+mut CACHE: Option<Projects> = None
+
+/// The last part of a folder path.
+pub func string folder_name(path: string) {
+    parts = path.replace("\\", "/").split("/")
+    mut name = ""
+    for part in parts {
+        if !part.is_empty() { name = part }
+    }
+    return txt.first_chars(name, 28)
+}
+
+func Projects load() {
+    mut out = Projects { items: [], open: "" }
+    source = storage.load(SAVED)
+    if source.is_empty() || !js.is_valid(source) { return out }
+    data = fields(js.parse(source))
+    out.open = data.str_of("open")
+    for item in data.list("items") {
+        row = fields(item)
+        path = row.str_of("path")
+        if path.is_empty() || out.items.len() >= LIMIT { continue }
+        mut tone = row.num("tone", 0)
+        if tone < 0 || tone >= TONES { tone = 0 }
+        out.items.push(Project { name: folder_name(path), path: path, tone: tone, icon: row.str_of("icon") })
+    }
+    return out
+}
+
+func void keep(value: Projects) {
+    CACHE = Some(value)
+    mut rows: Vec<string> = []
+    for p in value.items {
+        rows.push(obj.wrap_object([obj.pair("path", obj.quote(p.path)), obj.pair("tone", "${p.tone}"), obj.pair("icon", obj.quote(p.icon))]))
+    }
+    _ok = storage.store(SAVED, obj.wrap_object([
+        obj.pair("open", obj.quote(value.open)),
+        obj.pair("items", obj.wrap_array(rows))
+    ]))
+}
+
+pub func Projects current() {
+    if let Some(value) = CACHE { return value }
+    value = load()
+    CACHE = Some(value)
+    return value
+}
+
+/// Adds an existing folder and opens it; the reason when it cannot.
+pub func string add(raw: string) {
+    path = trim(trim(raw).replace("\"", ""))
+    if path.is_empty() { return "Digite o caminho de uma pasta." }
+    if !Path::new(path).is_absolute() || !Fs::stat(path).is_dir() { return "Essa pasta não existe." }
+    mut all = current()
+    for p in all.items {
+        if p.path == path {
+            all.open = path
+            keep(all)
+            return ""
+        }
+    }
+    if all.items.len() >= LIMIT { return "A lista de projetos está cheia. Remova um." }
+    all.items.push(Project { name: folder_name(path), path: path, tone: all.items.len() % TONES, icon: "" })
+    all.open = path
+    keep(all)
+    return ""
+}
+
+/// Opens project `index`; opening the open one again shows every conversation.
+pub func void pick(index: int) {
+    mut all = current()
+    if index < 0 || index >= all.items.len() { return }
+    path = all.items[index].path
+    all.open = all.open == path ? "" : path
+    keep(all)
+}
+
+pub func void set_tone(index: int, tone: int) {
+    mut all = current()
+    if index < 0 || index >= all.items.len() || tone < 0 || tone >= TONES { return }
+    mut p = all.items[index]
+    p.tone = tone
+    all.items[index] = p
+    keep(all)
+}
+
+pub func void set_icon(index: int, icon: string) {
+    mut all = current()
+    if index < 0 || index >= all.items.len() { return }
+    mut p = all.items[index]
+    p.icon = icon
+    all.items[index] = p
+    keep(all)
+}
+
+/// The picture the interface draws for an icon; empty when the initial should show.
+pub func string icon_src(icon: string) {
+    if icon.is_empty() { return "" }
+    if icon.starts_with("preset:") { return "assets/projects/icon-" + icon.replace("preset:", "") + ".png" }
+    return Fs::stat(icon).is_file() ? icon : ""
+}
+
+pub func void remove(index: int) {
+    mut all = current()
+    if index < 0 || index >= all.items.len() { return }
+    mut left: Vec<Project> = []
+    for i in 0..all.items.len() {
+        if i != index { left.push(all.items[i]) }
+        else if all.open == all.items[i].path { all.open = "" }
+    }
+    all.items = left
+    keep(all)
+}
+
+test "a_folder_is_named_by_its_last_part" {
+    assert folder_name("C:\\code\\openbuild\\") == "openbuild"
+    assert folder_name("/home/a/site") == "site"
+}

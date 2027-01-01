@@ -91,6 +91,7 @@ extern "system" {
     func i32 ReleaseDC(window: isize, dc: isize);
     func isize WindowFromPoint(pt: i64);
     func isize GetAncestor(window: isize, flags: u32);
+    func i32 PrintWindow(window: isize, dc: isize, flags: u32);
 }
 
 #[link(name = "gdi32")]
@@ -280,6 +281,13 @@ class Link {
 mut LINK: Option<Link> = None
 static mut DOCK_JOB: int = 0
 
+/// The current tab address even while the page is still loading.
+pub func string live_url() {
+    guard let Some(link) = LINK else { return "" }
+    guard let Some(tab) = link.state.current() else { return "" }
+    return tab.url
+}
+
 pub func Option<Tab> active_page() {
     guard let Some(link) = LINK else { return None }
     if !link.trusted || link.state.ended || link.state.loading { return None }
@@ -296,6 +304,9 @@ static mut RETURNING: int = 0
 /// The agent job that closed the pill to show the page it acts on.
 static mut HANDED: int = 0
 mut WANTED: Option<string> = None
+mut SHOT_FLIP: int = 0
+mut SHOT_JOB: int = 0
+mut SHOT_DONE: string = ""
 
 pub func bool can_read() {
     return SHOWN != 0 && !active_page().is_none()
@@ -742,6 +753,56 @@ pub class Browser {
 
     pub string site_shot() { return self.shot }
 
+    pub int hwnd() { return self.window }
+
+    pub string current_url() {
+        guard let Some(link) = LINK else { return "" }
+        guard let Some(tab) = link.state.current() else { return "" }
+        return tab.url
+    }
+
+    pub string current_title() {
+        guard let Some(link) = LINK else { return "" }
+        guard let Some(tab) = link.state.current() else { return "" }
+        return tab.title
+    }
+
+    /// Takes the picture once the background capture has finished.
+    pub string poll_shot(mut self) {
+        if !SHOT_DONE.is_empty() {
+            self.shot = SHOT_DONE
+            SHOT_DONE = ""
+        }
+        // The capture thread may finish without the UI seeing its flag, so the card also reads the file it wrote.
+        if self.shot.is_empty() {
+            marker = Path::join(Path::join(Path::parent(System::executable_path()), "ui"), "site-card.txt")
+            if let Ok(name) = read_text_bounded(marker, 80) {
+                shown = trim(name)
+                if shown == "site-card-a.png" || shown == "site-card-b.png" { self.shot = shown }
+            }
+        }
+        return self.shot
+    }
+
+    /// Asks for a new picture. PrintWindow runs off the UI thread: Firefox asks its parent to paint, and that deadlocks the window.
+    pub void request_shot(mut self) {
+        if self.window == 0 || self.rect.2 < 40 || self.rect.3 < 40 { return }
+        // A finished file means the previous capture is done, even if the busy flag stayed set on this thread.
+        marker = Path::join(Path::join(Path::parent(System::executable_path()), "ui"), "site-card.txt")
+        if SHOT_JOB != 0 && !Fs::stat(marker).is_file() { return }
+        SHOT_JOB = 1
+        w = self.rect.2
+        h = self.rect.3 > 520 ? 520 : self.rect.3
+        _thread = spawn_with((self.window, w, h), snap_worker)
+    }
+
+    /// A small picture of the open page, for the card that shows what the agent is seeing.
+    pub string glance(mut self) {
+        _shot = self.poll_shot()
+        self.request_shot()
+        return self.shot
+    }
+
     /// Captures the page under the card and opens the hole in the same frame the menu appears.
     pub void reveal_site(mut self, dock: int) {
         if self.window == 0 || self.rect.2 < 8 { return }
@@ -962,6 +1023,104 @@ func int compositor(window: int) {
     return FindWindowExW(window, 0, name.address(), 0)
 }
 
+func void snap_worker(job: (int, int, int)) {
+    SHOT_DONE = snap_print(job.0, (0, 0, job.1, job.2))
+    SHOT_JOB = 0
+}
+
+/// Asks the page window to draw itself. Safe only away from the UI thread.
+func string snap_print(page: int, hole: (int, int, int, int)) {
+    if page == 0 || hole.2 < 8 || hole.3 < 8 || hole.2 > 1600 || hole.3 > 900 { return "" }
+    bounds = CMemory::alloc(16)
+    defer { bounds.free() }
+    if GetWindowRect(page, bounds.address()) == 0 { return "" }
+    pw = bounds.get_i32(8) - bounds.get_i32(0)
+    ph = bounds.get_i32(12) - bounds.get_i32(4)
+    w = hole.2
+    h = hole.3
+    if pw < w || ph < h || hole.0 < 0 || hole.1 < 0 { return "" }
+    screen = GetDC(0)
+    if screen == 0 { return "" }
+    full = CreateCompatibleBitmap(screen, pw, ph)
+    full_dc = CreateCompatibleDC(screen)
+    dc = CreateCompatibleDC(screen)
+    bitmap = CreateCompatibleBitmap(screen, w, h)
+    if full == 0 || full_dc == 0 || dc == 0 || bitmap == 0 {
+        if full != 0 { _a = DeleteObject(full) }
+        if full_dc != 0 { _b = DeleteDC(full_dc) }
+        if bitmap != 0 { _c = DeleteObject(bitmap) }
+        if dc != 0 { _d = DeleteDC(dc) }
+        _e = ReleaseDC(0, screen)
+        return ""
+    }
+    held = SelectObject(full_dc, full)
+    old = SelectObject(dc, bitmap)
+    mut copied = false
+    if PrintWindow(page, full_dc, 2) != 0 {
+        copied = StretchBlt(dc, 0, 0, w, h, full_dc, hole.0, hole.1, w, h, 0x00CC0020) != 0
+    }
+    _f = SelectObject(dc, old)
+    _g = SelectObject(full_dc, held)
+    info = CMemory::alloc(44)
+    pixels = CMemory::alloc(w * h * 4)
+    info.set_u32(0, 40)
+    info.set_i32(4, w)
+    info.set_i32(8, -h)
+    info.set_u16(12, 1)
+    info.set_u16(14, 32)
+    read = copied && GetDIBits(dc, bitmap, 0, h, pixels.address(), info.address(), 0) == h
+    info.free()
+    _h = DeleteObject(bitmap)
+    _i = DeleteDC(dc)
+    _j = DeleteObject(full)
+    _k = DeleteDC(full_dc)
+    _l = ReleaseDC(0, screen)
+    if !read {
+        pixels.free()
+        return ""
+    }
+    raw = Buffer::alloc(w * h * 4)
+    if !raw.valid() {
+        pixels.free()
+        return ""
+    }
+    for i in 0..w * h {
+        at = i * 4
+        raw.set(at, pixels.get_u8(at + 2))
+        raw.set(at + 1, pixels.get_u8(at + 1))
+        raw.set(at + 2, pixels.get_u8(at))
+        raw.set(at + 3, 255)
+    }
+    pixels.free()
+    // A flat capture is the dark backdrop, not the page. Keep the last real picture.
+    mut lo = 255
+    mut hi = 0
+    mut sample = 0
+    step = max(w * h / 48, 1)
+    while sample < w * h {
+        at = sample * 4
+        lum = (raw.get(at) + raw.get(at + 1) + raw.get(at + 2)) / 3
+        if lum < lo { lo = lum }
+        if lum > hi { hi = lum }
+        sample += step
+    }
+    if hi - lo < 28 {
+        raw.free()
+        return ""
+    }
+    image = Image::from_rgba(w, h, raw)
+    raw.free()
+    if !image.valid() { return "" }
+    mut flip = SHOT_FLIP
+    SHOT_FLIP = flip == 0 ? 1 : 0
+    name = flip == 0 ? "site-card-a.png" : "site-card-b.png"
+    path = Path::join(Path::join(Path::parent(System::executable_path()), "ui"), name)
+    saved = image.save_png(path) == 0
+    image.close()
+    if saved { _mark = Fs::write_text(Path::join(Path::join(Path::parent(System::executable_path()), "ui"), "site-card.txt"), name) }
+    return saved ? name : ""
+}
+
 /// Copies the page pixels under the site card. The card is clipped out of Firefox, so this
 /// picture is what the liquid glass blurs.
 func string snap_page(page: int, hole: (int, int, int, int)) {
@@ -976,10 +1135,8 @@ func string snap_page(page: int, hole: (int, int, int, int)) {
     if pw < w || ph < h || hole.0 < 0 || hole.1 < 0 { return "" }
     sx = bounds.get_i32(0) + hole.0
     sy = bounds.get_i32(4) + hole.1
-    packed = (sx + w / 2) as i64 | (((sy + h / 2) as i64) << 32)
-    under = WindowFromPoint(packed)
-    visible = under == page || GetAncestor(under, 2) == page || IsChild(page, under) != 0
-    // A covered window must not copy the app sitting on top of MoonFall.
+    // The page is a child of MoonFall, so WindowFromPoint often lands on the host. A visible page is copied from the screen.
+    visible = IsWindowVisible(page) != 0 && IsIconic(page) == 0
     screen = visible ? GetDC(0) : GetWindowDC(page)
     if screen == 0 { return "" }
     dc = CreateCompatibleDC(screen)
@@ -991,6 +1148,7 @@ func string snap_page(page: int, hole: (int, int, int, int)) {
         return ""
     }
     old = SelectObject(dc, bitmap)
+    // A visible page is on the screen. GetWindowDC of the composited Firefox window comes back blank.
     copied = visible ? StretchBlt(dc, 0, 0, w, h, screen, sx, sy, w, h, 0x00CC0020) != 0 : StretchBlt(dc, 0, 0, w, h, screen, hole.0, hole.1, w, h, 0x00CC0020) != 0
     _d = SelectObject(dc, old)
     info = CMemory::alloc(44)
@@ -1026,7 +1184,11 @@ func string snap_page(page: int, hole: (int, int, int, int)) {
     raw.free()
     if !image.valid() { return "" }
     // The view only loads images that sit inside its own folder, by relative path.
-    path = Path::join(Path::join(Path::parent(System::executable_path()), "ui"), "site-card.png")
+    // Alternate files so the card reloads the picture after the page finishes painting.
+    mut flip = SHOT_FLIP
+    SHOT_FLIP = flip == 0 ? 1 : 0
+    name = flip == 0 ? "site-card-a.png" : "site-card-b.png"
+    path = Path::join(Path::join(Path::parent(System::executable_path()), "ui"), name)
     saved = image.save_png(path) == 0
     image.close()
     return saved ? path.replace("\\", "/") : ""

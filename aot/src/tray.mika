@@ -14,6 +14,7 @@ import live from "./live.mika"
 import prefs from "./prefs.mika"
 import shell from "./shell.mika"
 import storage from "./storage.mika"
+import txt from "./text.mika"
 import util from "./util.mika"
 import win32 from "./win32.mika"
 import { Signals } from "./word_signals.mika"
@@ -489,6 +490,8 @@ func void show_main() {
 
 func void hide_main() {
     if MAIN == 0 { return }
+    // A hidden window must not keep the microphone open.
+    live.set_call(false)
     ShowWindow(MAIN, 0)
     ask(5)
     wake()
@@ -508,6 +511,8 @@ func bool pill_in_front() {
 
 func void open_pill() {
     if MAIN == 0 || PILL == 1 { return }
+    // The pill takes the window over, so a call held in it ends.
+    live.set_call(false)
     PILL = 1
     live.set_lent(true)
     OPENED += 1
@@ -641,6 +646,25 @@ func void add_icon() {
     data.set_i64(32, app_icon(49))
     data.set_utf16(40, "MoonFall")
     if Shell_NotifyIconW(0, data.address()) == 0 { Shell_NotifyIconW(1, data.address()) }
+}
+
+/// A Windows balloon, used when a reply finishes or the chat is waiting and the window is not in front.
+pub func void balloon(title: string, body: string) {
+    if TRAY == 0 { return }
+    data = notify_data()
+    defer { data.free() }
+    data.set_u32(20, 0x17)
+    data.set_u32(24, WM_TRAY)
+    data.set_i64(32, app_icon(49))
+    data.set_utf16(40, "MoonFall")
+    data.set_utf16(304, txt_clip(body, 240))
+    data.set_utf16(820, txt_clip(title, 60))
+    data.set_u32(948, 1)
+    _shown = Shell_NotifyIconW(1, data.address())
+}
+
+func string txt_clip(value: string, most: int) {
+    return txt.first_chars(value, most)
 }
 
 func void remove_icon() {

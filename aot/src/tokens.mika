@@ -1,0 +1,50 @@
+// How many tokens a model reads in a text, without carrying its vocabulary.
+// Close to the BPE tokenizers of the chat models: a short word is one token, a longer one
+// splits about every four letters, digits go in threes, and CJK writes about one per character.
+
+pub func int count(text: string) {
+    mut total = 0
+    mut letters = 0
+    mut digits = 0
+    mut marks = 0
+    mut breaks = 0
+    for ch in text.chars() {
+        code = ch as int
+        // Accented Latin, Greek and Cyrillic letters are part of a word.
+        letter = (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 192 && code < 1536)
+        digit = code >= 48 && code <= 57
+        blank = code == 32 || code == 9 || code == 10 || code == 13
+        if !letter && letters > 0 {
+            total += (letters + 3) / 4
+            letters = 0
+        }
+        if !digit && digits > 0 {
+            total += (digits + 2) / 3
+            digits = 0
+        }
+        // A line break with its indentation is one token; a single space joins the next word.
+        if code == 10 { breaks = 1 }
+        if !blank && breaks > 0 {
+            total += 1
+            breaks = 0
+        }
+        if letter { letters += 1 }
+        else if digit { digits += 1 }
+        else if !blank {
+            if code >= 11904 { total += 1 }
+            else { marks += 1 }
+        }
+    }
+    total += (letters + 3) / 4 + (digits + 2) / 3 + breaks
+    // Runs of punctuation such as `()` or `->` often share a token.
+    return total + (marks * 3 + 3) / 4
+}
+
+test "token estimates" {
+    assert count("") == 0
+    assert count("the cat sat") == 3
+    assert count("2026") == 2
+    assert count("ação") == 1
+    assert count("你好") == 2
+    assert count("a\n    b") == 3
+}

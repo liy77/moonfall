@@ -13,10 +13,13 @@ import { Photo } from "./attachments.mika"
 import browser from "./browser.mika"
 import { Browser, Chrome } from "./browser.mika"
 import call from "./call.mika"
+import crew from "./crew.mika"
+import projects from "./projects.mika"
+import machine from "./machine.mika"
 import { icon } from "./catalog.mika"
 import { SlashMenu } from "./commands.mika"
 import conv from "./conversation.mika"
-import { CONSULTING, Conversation, MODEL_DEFAULT, Pair, Pending, Pursuit } from "./conversation.mika"
+import { CONSULTING, Conversation, MODEL_DEFAULT, Pair, Pending, Pursuit, Tuning } from "./conversation.mika"
 import dock from "./dock.mika"
 import { Action as DockAction } from "./dock.mika"
 import goal from "./goal.mika"
@@ -36,7 +39,9 @@ import { fields, parsed } from "./obj.mika"
 import { Link } from "./peers.mika"
 import policy from "./policy.mika"
 import quota from "./quota.mika"
+import { System } from @system
 import roster from "./roster.mika"
+import room from "./room.mika"
 import safety from "./safety.mika"
 import { Picture } from "./shot.mika"
 import storage from "./storage.mika"
@@ -144,6 +149,17 @@ func int lines_of(value: string, most: int) {
     return count
 }
 
+func Pair put_event(turn: Pair, prefix: string, line: string) {
+    mut next = turn
+    mut kept: Vec<string> = []
+    for e in next.events {
+        if !e.starts_with(prefix) { kept.push(e) }
+    }
+    kept.push(txt.first_chars(line, 700))
+    next.events = kept
+    return next
+}
+
 func (string, string) activity_of(kind: string) {
     return match kind {
         "jev" => ("Consultou o Jev", "providers/jev"),
@@ -154,6 +170,9 @@ func (string, string) activity_of(kind: string) {
         "compact" => ("Contexto compactado", "sidebar/downloads"),
         "auto" => ("Contexto compactado automaticamente", "sidebar/downloads"),
         "page" => ("Leu uma página", "ui/chat_globe"),
+        "view" => ("Abriu a página", "ui/chat_globe"),
+        "file" => ("Editou um arquivo", "sidebar/code"),
+        "art" => ("Criou um artefato", "sidebar/code"),
         "file" => ("Viu seus arquivos", "sidebar/downloads"),
         "memory" => ("Anotou na Memória", "sidebar/rules"),
         "skill" => ("Usou uma skill", "ui/chat_idea"),
@@ -228,6 +247,14 @@ func Photo photo_of(encoded: string) {
 func void icon_worker(job: (int, string)) {
     if let Some(path) = attachments.favicon(job.1) { _t = work.tell(job.0, "icon", job.1, path) }
     _d = work.tell(job.0, "over", "", "")
+}
+
+/// The bot that wrote a turn of a room.
+func string speaker_of(turn: Pair) {
+    for e in turn.events {
+        if let Some(id) = strip_prefix(e, "bot|") { return id }
+    }
+    return "luna"
 }
 
 class Digest {
@@ -326,6 +353,13 @@ pub class Chat {
     links: Vec<string>
     dirty: bool
     partial: bool
+    began: int
+    notices: Vec<string>
+    unseen: int
+    shot: string
+    shot_url: string
+    shot_at: int
+    shot_tries: int
 
     Chat() {
         self.threads = []
@@ -366,6 +400,13 @@ pub class Chat {
         self.links = []
         self.dirty = false
         self.partial = false
+        self.began = 0
+        self.notices = []
+        self.unseen = 0
+        self.shot = ""
+        self.shot_url = ""
+        self.shot_at = 0
+        self.shot_tries = 0
     }
 
     Conversation thread() {
@@ -383,6 +424,7 @@ pub class Chat {
 
     void cancel_reply(mut self) {
         self.stop_pending()
+        self.thread().left = 0
         if let Some(last) = self.thread().last() {
             mut turn = last
             if turn.answer.is_empty() { turn.answer = "Resposta cancelada." }
@@ -440,14 +482,309 @@ pub class Chat {
             guard let Some(turn) = thread.last() else { continue }
             title = thread.title()
             if !self.search.is_empty() && !title.to_lowercase().contains(self.search) { continue }
+            open = projects.current().open
+            if !open.is_empty() && thread.project != open { continue }
             if self.shown.len() >= THREADS { break }
             n = self.shown.len()
             self.shown.push(i)
             b.set("recentName${n}", title)
             b.set("recentIcon${n}", icon(turn.who))
             b.set_i32("recentSelected${n}", util.bit(i == self.active))
+            mut state = 0
+            if i == self.active && !self.idle() { state = 1 }
+            if i == self.active && !self.edit.is_none() { state = 2 }
+            b.set_i32("recentState${n}", state)
         }
         b.set_i32("recentCount", self.shown.len())
+        self.draw_crew(b)
+        self.draw_projects(b)
+    }
+
+    void draw_projects(mut self, b: Signals) {
+        all = projects.current()
+        for i in 0..all.items.len() {
+            p = all.items[i]
+            b.set("projectName${i}", p.name)
+            b.set("projectLetter${i}", crew.letter(p.name))
+            b.set_i32("projectTone${i}", p.tone)
+            b.set_i32("projectOn${i}", util.bit(p.path == all.open))
+            b.set("projectIcon${i}", projects.icon_src(p.icon))
+        }
+        b.set_i32("projectCount", all.items.len())
+    }
+
+    /// The open project is where the bot works and where new conversations belong.
+    void enter_project(mut self, b: Signals) {
+        open = projects.current().open
+        if !open.is_empty() {
+            who = crew.named(self.thread().bot)
+            if who.place == "local" { crew.set_place(who.id, "local", who.host, open) }
+        }
+        empty = self.blank_thread()
+        if empty >= 0 {
+            self.switch(b, empty)
+        } else {
+            self.threads.insert(0, Conversation::new())
+            self.switch(b, 0)
+        }
+        self.thread().project = open
+        self.sidebar(b)
+    }
+
+    void project_act(mut self, b: Signals, action: int) {
+        if action == 280 {
+            b.set_i32("projectAdding", 1 - b.get_i32("projectAdding"))
+        } else if action == 281 {
+            problem = projects.add(b.get("projectDraft"))
+            if !problem.is_empty() {
+                notice(b, problem)
+                return
+            }
+            b.set("projectDraft", "")
+            b.set_i32("projectAdding", 0)
+            self.enter_project(b)
+        } else if action >= 282 && action <= 286 {
+            projects.pick(action - 282)
+            self.enter_project(b)
+        } else if action >= 287 && action <= 291 {
+            projects.remove(action - 287)
+            self.sidebar(b)
+        } else if action >= 292 && action <= 296 {
+            b.set_i32("projectEdit", action - 291)
+            b.set("projectPicture", "")
+            self.show_project(b)
+        } else if within(action, 340, 345) {
+            projects.set_tone(b.get_i32("projectEdit") - 1, action - 340)
+            self.show_project(b)
+        } else if within(action, 350, 357) {
+            projects.set_icon(b.get_i32("projectEdit") - 1, "preset:${action - 349}")
+            self.show_project(b)
+        } else if action == 346 {
+            projects.set_icon(b.get_i32("projectEdit") - 1, "")
+            self.show_project(b)
+        } else if action == 347 {
+            b.set_i32("projectEdit", 0)
+        }
+    }
+
+    /// Redraws the sidebar and the icon editor after a change to the project being edited.
+    void show_project(mut self, b: Signals) {
+        index = b.get_i32("projectEdit") - 1
+        all = projects.current()
+        if index >= 0 && index < all.items.len() {
+            p = all.items[index]
+            b.set("projectEditName", p.name)
+            b.set("projectEditLetter", crew.letter(p.name))
+            b.set_i32("projectEditTone", p.tone)
+            b.set("projectEditIcon", projects.icon_src(p.icon))
+        }
+        self.sidebar(b)
+    }
+
+    void draw_crew(mut self, b: Signals) {
+        bots = crew.all()
+        mut shown = 0
+        for bot in bots {
+            if shown >= 4 { break }
+            b.set("botName${shown}", bot.name)
+            b.set("botLetter${shown}", crew.letter(bot.name))
+            b.set("botColor${shown}", bot.color)
+            b.set_i32("botShape${shown}", bot.shape)
+            b.set("botFace${shown}", crew.face(bot.shape, bot.color))
+            b.set("botHat${shown}", crew.hat_src(bot.hat))
+            b.set_i32("botOn${shown}", util.bit(self.thread().bot == bot.id))
+            mut state = 0
+            for thread in self.threads {
+                if thread.bot != bot.id { continue }
+                if !thread.goal.is_empty() && thread.paused_at == 0 && !thread.progress.achieved { state = 1 }
+            }
+            if self.thread().bot == bot.id && !self.idle() { state = 1 }
+            if self.thread().bot == bot.id && !self.edit.is_none() { state = 2 }
+            b.set_i32("botState${shown}", state)
+            shown += 1
+        }
+        b.set_i32("botCount", shown)
+        self.draw_cards(b)
+        who = crew.named(self.thread().bot)
+        b.set_i32("homeLuna", util.bit(who.id == "luna"))
+        b.set("homeFace", crew.face(who.shape, who.color))
+        b.set("homeHat", crew.hat_src(who.hat))
+        b.set_i32("botCanEdit", util.bit(who.id != "luna"))
+        mut place = i18n.tr("Este computador")
+        if who.place == "ssh" { place = who.host.is_empty() ? "SSH" : who.host }
+        if who.place == "box" { place = "InstaBox" }
+        b.set("machineLabel", place)
+        b.set_i32("askOn", util.bit(who.id != "luna" && who.job.is_empty() && self.thread().turns.len() > 0))
+        mut tasks = 0
+        for i in 0..self.threads.len() {
+            thread = self.threads[i]
+            if thread.goal.is_empty() || tasks >= 3 { continue }
+            b.set("taskName${tasks}", txt.first_chars(thread.goal, 28))
+            mut mark = "Em andamento"
+            if thread.progress.achieved { mark = "Concluída" }
+            else if thread.paused_at > 0 { mark = "Pausada" }
+            else if i == self.active && !self.edit.is_none() { mark = "Aguardando" }
+            b.set("taskMark${tasks}", mark)
+            b.set_i32("taskThread${tasks}", i)
+            tasks += 1
+        }
+        b.set_i32("taskCount", tasks)
+        b.set_i32("noticeCount", self.unseen)
+        b.set("noticeText", self.notices.is_empty() ? "" : self.notices[self.notices.len() - 1])
+    }
+
+    /// The bots screen: every bot, and which ones join the next room.
+    void draw_cards(mut self, b: Signals) {
+        bots = crew.all()
+        for i in 0..bots.len() {
+            bot = bots[i]
+            b.set("cardName${i}", bot.name)
+            b.set("cardFace${i}", crew.face(bot.shape, bot.color))
+            b.set("cardHat${i}", crew.hat_src(bot.hat))
+            mut job = bot.job.is_empty() ? i18n.tr("Sem instruções ainda") : bot.job
+            if bot.id == "luna" { job = i18n.tr("Assistente do MoonFall") }
+            b.set("cardJob${i}", txt.first_chars(job.replace("\n", " "), 40))
+        }
+        b.set_i32("cardCount", bots.len())
+        thread = self.thread()
+        b.set_i32("roomOn", util.bit(!thread.room.is_empty()))
+        b.set_i32("roomRunning", util.bit(!thread.room.is_empty() && (thread.left > 0 || !self.idle())))
+        if thread.room.is_empty() { return }
+        mut names: Vec<string> = []
+        for id in thread.room { names.push(crew.named(id).name) }
+        who = join(names, ", ")
+        mut state = i18n.tr("parada · escreva para continuar")
+        if thread.left > 0 {
+            turn = i18n.tr("turno")
+            state = "${turn} ${thread.limit - thread.left + 1}/${thread.limit}"
+        }
+        room_label = i18n.tr("Sala")
+        b.set("roomStatus", "${room_label}: ${who}  ·  ${state}")
+    }
+
+    void room_act(mut self, b: Signals, action: int) {
+        bots = crew.all()
+        if action == 300 {
+            b.set_i32("botsView", 1)
+        } else if action == 301 {
+            b.set_i32("botsView", 0)
+        } else if action == 302 {
+            self.start_room(b)
+        } else if action == 303 {
+            if !self.idle() { self.cancel_reply() }
+            self.thread().left = 0
+            self.queued = []
+            self.show_queue(b)
+        } else if action == 304 {
+            live.set_call(false)
+            call.end()
+            b.set_i32("inCall", 0)
+            b.set_i32("pillEnd", 1)
+            if live.busy() { b.set_i32("pillStop", 1) }
+        } else if within(action, 306, 309) {
+            limits = [4, 8, 12, 20]
+            b.set_i32("roomLimit", limits[action - 306])
+        } else if within(action, 310, 317) {
+            name = "cardPick${action - 310}"
+            b.set_i32(name, 1 - b.get_i32(name))
+        } else if within(action, 320, 327) && self.idle() {
+            if action - 320 < bots.len() {
+                b.set_i32("botsView", 0)
+                self.open_bot(b, bots[action - 320].id)
+            }
+        } else if within(action, 330, 337) && self.idle() {
+            if action - 330 < bots.len() {
+                self.open_bot(b, bots[action - 330].id)
+                self.crew_act(b, 248)
+                b.set_i32("botsView", 1)
+            }
+        }
+        self.dirty = true
+        b.animate()
+    }
+
+    void start_room(mut self, b: Signals) {
+        if !self.idle() { return }
+        bots = crew.all()
+        mut ids: Vec<string> = []
+        mut names: Vec<string> = []
+        for i in 0..bots.len() {
+            if b.get_i32("cardPick${i}") != 1 { continue }
+            ids.push(bots[i].id)
+            names.push(bots[i].name)
+        }
+        topic = trim(b.get("roomTopic"))
+        if ids.len() < 2 || topic.is_empty() {
+            b.set("roomHint", i18n.tr("Escolha pelo menos 2 bots e escreva o assunto."))
+            return
+        }
+        b.set("roomHint", "")
+        b.set("roomTopic", "")
+        b.set_i32("botsView", 0)
+        mut thread = Conversation::new()
+        thread.room = ids
+        thread.bot = ids[0]
+        thread.limit = b.get_i32("roomLimit")
+        thread.left = thread.limit
+        thread.said = topic
+        label = i18n.tr("Sala")
+        who = join(names, ", ")
+        thread.renamed = txt.first_chars("${label}: ${who} · ${topic}", 80)
+        self.threads.insert(0, thread)
+        self.switch(b, 0)
+        self.thread().project = projects.current().open
+    }
+
+    /// Gives the next bot of the room its turn once the one before has finished.
+    void room_step(mut self, b: Signals) {
+        if !self.idle() || !self.queued.is_empty() { return }
+        mut thread = self.thread()
+        if thread.room.is_empty() || thread.left <= 0 { return }
+        mut names: Vec<string> = []
+        for id in thread.room { names.push(crew.named(id).name) }
+        mut lines: Vec<(string, string)> = []
+        mut last = -1
+        mut words = ""
+        for p in thread.turns {
+            if !p.question.is_empty() { lines.push(("Person", p.question)) }
+            if !p.complete || p.answer.is_empty() { continue }
+            who = speaker_of(p)
+            lines.push((crew.named(who).name, p.answer))
+            for i in 0..thread.room.len() {
+                if thread.room[i] == who { last = i }
+            }
+            words = p.answer
+        }
+        said = thread.said
+        thread.said = ""
+        if !said.is_empty() {
+            lines.push(("Person", said))
+            // The person may address a bot too.
+            words = said
+        }
+        index = room.next_speaker(names, last, words)
+        bot = crew.named(thread.room[index])
+        mut others: Vec<string> = []
+        for i in 0..names.len() {
+            if i != index { others.push(names[i]) }
+        }
+        pick = Tuning { choice: bot.choice, model: bot.model, effort: "" }
+        self.pending = Some(conv.speak(room.transcript(lines, bot.name), room.persona(bot.name, bot.job, join(others, ", ")), pick))
+        mut turn = Pair::new(said, "", bot.name)
+        turn.events.push("bot|${bot.id}")
+        thread.turns.push(turn)
+        self.began = now()
+        self.dirty = true
+        b.animate()
+    }
+
+    void note_user(mut self, title: string, body: string) {
+        line = txt.first_chars("${title} · ${body}", 90)
+        self.notices.push(line)
+        if self.notices.len() > 8 { self.notices.remove(0) }
+        self.unseen += 1
+        if win32.foreground() != live.main_window() { tray.balloon(title, body) }
+        self.dirty = true
     }
 
     // These commands are consumed locally and never enter the conversation.
@@ -505,6 +842,7 @@ pub class Chat {
                 reset = txt.contains(["auto", "default", "padrão", "padrao"], args)
                 thread.model = reset ? "" : args
                 thread.effort = ""
+                crew.set_model(thread.bot, thread.choice, thread.model)
             } else {
                 guard let Some(value) = models.level(args) else {
                     notice(b, "/effort  ·  padrão, mínimo, baixo, médio, alto ou máximo")
@@ -570,7 +908,7 @@ pub class Chat {
         }
         self.model_refresh = false
         b.set("chatTitle", thread.title())
-        room = policy.context_room(2)
+        room = policy.history_room()
         used = thread.used()
         full = policy.fullness(used, room)
         b.set("ctxUsage", "${full}%  ·  ${used} / ${room}")
@@ -580,9 +918,8 @@ pub class Chat {
         mut total = 0
         for i in 0..7 {
             v = i < thread.profile.len() ? thread.profile[i] : 0
-            n = (v * 10 + 34) / 35
-            parts.push(n)
-            total += n
+            parts.push(v)
+            total += v
         }
         b.set("ctxTotal", "≈ ${total} tokens")
         scale = max(total, 1)
@@ -626,7 +963,7 @@ pub class Chat {
             for e in pair.events {
                 if e.starts_with("jev") {
                     if shown.len() < 2 { shown.push(e) }
-                } else if !e.starts_with("title|") {
+                } else if !e.starts_with("title|") && !e.starts_with("todo|") && !e.starts_with("view|") && !e.starts_with("file|") && !e.starts_with("art|") {
                     others.push(e)
                     if !e.starts_with("auto|") && !e.starts_with("compact|") { acted += 1 }
                 }
@@ -663,6 +1000,19 @@ pub class Chat {
                 header = pair.who
             }
             b.set("turnName${n}", header)
+            who = crew.named(thread.bot)
+            if !thread.room.is_empty() {
+                who = crew.named(speaker_of(pair))
+                by = pair.answered_by.is_empty() ? "" : "  ·  ${pair.answered_by}"
+                b.set("turnName${n}", "${who.name}${by}")
+            }
+            b.set("turnWho${n}", who.name)
+            b.set("turnLetter${n}", crew.letter(who.name))
+            b.set("turnColor${n}", who.color)
+            b.set_i32("turnShape${n}", who.shape)
+            b.set("turnFace${n}", crew.face(who.shape, who.color))
+            b.set("turnHat${n}", crew.hat_src(who.hat))
+            self.draw_work(b, n, pair, n == visible - 1 && self.older == 0)
         }
         for n in visible..self.last_count {
             b.set("turnQuestion${n}", "")
@@ -679,8 +1029,13 @@ pub class Chat {
                 if empty || (run.status != WORKING && run.status != "Pensando") { working = run.status }
             }
         }
+        if !self.edit.is_none() { working = "Aguardando resposta" }
+        if !working.is_empty() && self.began > 0 {
+            secs = max(now() - self.began, 0)
+            working = "${working}  ${secs / 60} min ${secs % 60} s"
+        }
         b.set("chatThinking", working)
-        b.set_i32("thinkingJev", util.bit(working == CONSULTING))
+        b.set_i32("thinkingJev", util.bit(working.starts_with(CONSULTING)))
         if full {
             mut plan = false
             mut sources = 0
@@ -713,6 +1068,379 @@ pub class Chat {
             b.set_i32("chatSources", sources)
             b.set_i32("chatResearched", util.bit(researched))
         }
+    }
+
+    void draw_work(mut self, b: Signals, n: int, pair: Pair, live_turn: bool) {
+        mut todos: Vec<(string, bool)> = []
+        mut title = ""
+        mut url = ""
+        mut file = ""
+        mut added = 0
+        mut removed = 0
+        mut art = ""
+        for e in pair.events {
+            if let Some(raw) = strip_prefix(e, "todo|") { todos = harness.plan_of(js.parse(raw)) }
+            if let Some(raw) = strip_prefix(e, "view|") {
+                parts = split_once(raw, "\n") ?? (raw, "")
+                title = parts.0
+                url = parts.1
+            }
+            if let Some(raw) = strip_prefix(e, "file|") {
+                bits = split(raw, "\n")
+                if bits.len() >= 3 {
+                    file = bits[0]
+                    added = to_int(bits[1]) ?? 0
+                    removed = to_int(bits[2]) ?? 0
+                }
+            }
+            if let Some(raw) = strip_prefix(e, "art|") { art = raw }
+        }
+        if url.is_empty() && live_turn {
+            if let Some(tab) = browser.active_page() {
+                title = tab.title
+                url = tab.url
+            } else if let Some(open) = self.browser {
+                title = open.current_title()
+                if title.is_empty() { title = win32.title_of(open.hwnd()) }
+                url = open.current_url()
+                if url.is_empty() { url = browser.live_url() }
+            } else {
+                url = browser.live_url()
+            }
+            if title.is_empty() { title = url }
+        }
+        if live_turn && !url.is_empty() {
+            if let Some(open) = self.browser {
+                mut page = open
+                self.shot = page.poll_shot()
+                mut refresh = url != self.shot_url || self.shot.is_empty()
+                // The first capture can land while the page is still blank, so take it again for a few seconds.
+                if !refresh && self.shot_tries < 6 && now_secs() != self.shot_at { refresh = true }
+                if refresh {
+                    page.request_shot()
+                    if url != self.shot_url { self.shot_tries = 0 }
+                    self.shot_url = url
+                    self.shot_at = now_secs()
+                    self.shot_tries += 1
+                }
+                self.browser = Some(page)
+            }
+        }
+        mut y = 0
+        page_on = !url.is_empty()
+        b.set_i32("pageOn${n}", util.bit(page_on))
+        if page_on {
+            host = browser.shown(url)
+            b.set("pageTitle${n}", txt.first_chars(title, 48))
+            b.set("pageHost${n}", host)
+            mut shown_shot = ""
+            if url == self.shot_url && !self.shot.is_empty() {
+                shown_shot = self.shot
+                if !shown_shot.contains("/") && !shown_shot.contains("\\") {
+                    shown_shot = Path::join(Path::join(Path::parent(System::executable_path()), "ui"), shown_shot).replace("\\", "/")
+                }
+            }
+            b.set("pageShot${n}", shown_shot)
+            b.set("pageUrl${n}", url)
+            y += 108
+        }
+        mut current = -1
+        for i in 0..todos.len() {
+            if !todos[i].1 && current < 0 { current = i }
+        }
+        shown_todos = min(todos.len(), 5)
+        b.set_i32("todoN${n}", shown_todos)
+        b.set_i32("todoY${n}", y)
+        for i in 0..shown_todos {
+            b.set("todoText${n}_${i}", todos[i].0)
+            state = todos[i].1 ? 2 : (i == current ? 1 : 0)
+            b.set_i32("todoState${n}_${i}", state)
+        }
+        if shown_todos > 0 { y += 10 + shown_todos * 24 }
+        file_on = !file.is_empty()
+        b.set_i32("fileOn${n}", util.bit(file_on))
+        b.set_i32("fileY${n}", y)
+        if file_on {
+            verb = live_turn && !self.edit.is_none() ? "Editando" : "Editado"
+            b.set("fileName${n}", "${verb}  ${file}")
+            b.set("fileAdd${n}", "+${added}")
+            b.set("fileDel${n}", "−${removed}")
+            y += 32
+        }
+        art_on = !art.is_empty()
+        b.set_i32("artOn${n}", util.bit(art_on))
+        b.set_i32("artY${n}", y)
+        if art_on {
+            b.set("artName${n}", art)
+            y += 36
+        }
+        mut summary = ""
+        if pair.steps > 0 {
+            noun = pair.steps == 1 ? "ação" : "ações"
+            summary = "Executou ${pair.steps} ${noun}"
+            if page_on { summary += ", Página aberta" }
+        }
+        b.set("sumText${n}", summary)
+        b.set_i32("sumOn${n}", util.bit(!summary.is_empty() && y > 0))
+        b.set_i32("sumY${n}", y)
+        if !summary.is_empty() && y > 0 { y += 24 }
+        if y > 0 && added + removed > 0 {
+            b.set("sumPlus${n}", "+${added + removed}")
+        } else {
+            b.set("sumPlus${n}", "")
+        }
+        b.set_i32("workH${n}", y)
+    }
+
+    void paint_picks(mut self, b: Signals) {
+        tone = crew.color_of(b.get_i32("botColorPick"))
+        b.set("botPickFace0", crew.face(0, tone))
+        b.set("botPickFace1", crew.face(1, tone))
+        b.set("botPickFace2", crew.face(2, tone))
+        b.set("botPickFace3", crew.face(3, tone))
+        b.set("botPickFace4", crew.face(4, tone))
+        b.set("botPickFace5", crew.face(5, tone))
+        b.set("botPickFace6", crew.face(6, tone))
+        b.set("botPickFace7", crew.face(7, tone))
+        b.set("botHatFace", crew.face(b.get_i32("botShapePick"), tone))
+    }
+
+    void crew_act(mut self, b: Signals, action: int) {
+        if action == 200 {
+            slot = max(b.get_i32("chatCount") - 1, 0)
+            url = b.get("pageUrl${slot}")
+            if public_link(url) { self.navigate(b, url) }
+            else { self.show_dock(b) }
+        } else if action == 201 {
+            if !self.edit.is_none() { b.set_i32("chatPanel", 4) }
+        } else if action == 202 {
+            b.set_i32("botOpen", 1)
+            b.set("botDraft", "")
+            b.set("botJob", "")
+            b.set_i32("botShapePick", 0)
+            b.set_i32("botColorPick", 0)
+            b.set_i32("botHatPick", 0)
+            b.set_i32("botEdit", 0)
+            self.paint_picks(b)
+        } else if action == 203 {
+            made = crew.add(b.get("botDraft"), "", b.get_i32("botShapePick"), crew.color_of(b.get_i32("botColorPick")), b.get_i32("botHatPick"))
+            if let Some(bot) = made {
+                mut thread = Conversation::new()
+                thread.bot = bot.id
+                thread.choice = bot.choice
+                thread.model = bot.model
+                mut greet = Pair::new("", "Oi. Eu sou ${bot.name}. Qual é o trabalho que você quer que eu faça?", bot.name)
+                greet.complete = true
+                thread.turns.push(greet)
+                self.threads.insert(0, thread)
+                self.switch(b, 0)
+                b.set_i32("botOpen", 0)
+                b.set_i32("askOn", 1)
+                b.set_i32("askWhere", 0)
+                self.dirty = true
+            }
+        } else if action == 204 {
+            b.set_i32("botOpen", 0)
+            b.set_i32("botEdit", 0)
+        } else if action >= 210 && action <= 213 {
+            bots = crew.all()
+            slot = action - 210
+            if slot < bots.len() { self.open_bot(b, bots[slot].id) }
+        } else if action >= 220 && action <= 222 {
+            slot = action - 220
+            index = b.get_i32("taskThread${slot}")
+            if index >= 0 && index < self.threads.len() { self.switch(b, index) }
+        } else if action == 205 {
+            self.unseen = 0
+            b.set_i32("noticeOpen", b.get_i32("noticeOpen") == 1 ? 0 : 1)
+            self.dirty = true
+        } else if action == 206 || action == 207 || action == 208 {
+            b.set_i32("botShapePick", action - 206)
+            self.paint_picks(b)
+        } else if action >= 230 && action <= 237 {
+            b.set_i32("botShapePick", action - 230)
+            self.paint_picks(b)
+        } else if action >= 214 && action <= 219 {
+            b.set_i32("botColorPick", action - 214)
+            self.paint_picks(b)
+        } else if action >= 250 && action <= 254 {
+            b.set_i32("botHatPick", action - 250)
+        } else if action == 248 {
+            who = crew.named(self.thread().bot)
+            if who.id != "luna" {
+                b.set_i32("botOpen", 1)
+                b.set_i32("botEdit", 1)
+                b.set("botDraft", who.name)
+                b.set("botJob", who.job)
+                b.set_i32("botShapePick", who.shape)
+                b.set_i32("botHatPick", who.hat)
+                mut tone = 0
+                for i in 0..crew.color_count() {
+                    if crew.color_of(i) == who.color { tone = i }
+                }
+                b.set_i32("botColorPick", tone)
+                self.paint_picks(b)
+            }
+        } else if action == 249 {
+            who = crew.named(self.thread().bot)
+            if crew.revise(who.id, b.get("botDraft"), b.get("botJob"), b.get_i32("botShapePick"), crew.color_of(b.get_i32("botColorPick")), b.get_i32("botHatPick")) {
+                b.set_i32("botOpen", 0)
+                b.set_i32("botEdit", 0)
+                self.dirty = true
+            }
+        } else if action == 240 {
+            b.set_i32("machineOpen", b.get_i32("machineOpen") == 1 ? 0 : 1)
+        } else if action == 241 {
+            who = crew.named(self.thread().bot)
+            crew.set_place(who.id, "local", who.host, b.get("folderDraft"))
+            b.set_i32("machineOpen", 0)
+            b.set("machineNote", "")
+            self.dirty = true
+        } else if action == 242 {
+            b.set_i32("machineOpen", 0)
+            b.set_i32("sshOpen", 1)
+            who = crew.named(self.thread().bot)
+            b.set("sshDraft", who.host)
+            b.set("folderDraft", who.folder)
+        } else if action == 243 {
+            b.set_i32("machineOpen", 0)
+            if machine.connected() {
+                who = crew.named(self.thread().bot)
+                if who.box.is_empty() {
+                    machine.request_box("mf-${who.id}")
+                    b.set("machineNote", "Ligando o computador do bot…")
+                } else {
+                    crew.set_place(who.id, "box", who.host, who.folder)
+                    b.set("machineNote", "Computador do bot pronto.")
+                }
+            } else {
+                b.set_i32("boxOpen", 1)
+                b.set("boxDraft", "")
+                b.set("machineNote", "")
+            }
+            self.dirty = true
+        } else if action == 244 {
+            b.set_i32("sshOpen", 0)
+            b.set_i32("boxOpen", 0)
+            b.set_i32("machineOpen", 0)
+        } else if action == 245 {
+            who = crew.named(self.thread().bot)
+            host = trim(b.get("sshDraft"))
+            if host.is_empty() {
+                b.set("machineNote", "Informe o host SSH.")
+            } else {
+                crew.set_place(who.id, "ssh", host, b.get("folderDraft"))
+                b.set_i32("sshOpen", 0)
+                b.set("machineNote", "")
+                self.dirty = true
+            }
+        } else if action == 246 {
+            note = machine.connect(b.get("boxDraft"))
+            if note.is_empty() {
+                b.set("boxDraft", "")
+                b.set_i32("boxOpen", 0)
+                who = crew.named(self.thread().bot)
+                machine.request_box("mf-${who.id}")
+                b.set("machineNote", "InstaBox conectada. Ligando o computador…")
+            } else {
+                b.set("machineNote", note)
+            }
+            self.dirty = true
+        } else if action == 247 {
+            who = crew.named(self.thread().bot)
+            folder = b.get("folderDraft")
+            if folder.is_empty() { folder = who.folder }
+            mut out = ""
+            if who.place == "ssh" { out = machine.run_ssh(who.host, folder) }
+            else if who.place == "box" { out = machine.run_box(who.box, folder) }
+            else { out = machine.run_local(folder) }
+            b.set("machineNote", out)
+            b.set_i32("machineOpen", 0)
+            self.say(b, "Rodar o projeto", out)
+        } else if action == 255 {
+            who = crew.named(self.thread().bot)
+            b.set_i32("machineOpen", 0)
+            if who.box.is_empty() {
+                if machine.connected() {
+                    machine.request_box("mf-${who.id}")
+                    b.set("machineNote", "Ligando o computador do bot…")
+                } else {
+                    b.set_i32("boxOpen", 1)
+                    b.set("boxDraft", "")
+                }
+            } else {
+                url = machine.open_desk(who.box)
+                if url.starts_with("!") { b.set("machineNote", url.slice(1, url.byte_len())) }
+                else { self.navigate(b, url) }
+            }
+            self.dirty = true
+        } else if action >= 260 && action <= 262 {
+            mut answer = "Organizar minhas tarefas"
+            if action == 261 { answer = "Cuidar de um projeto" }
+            if action == 262 { answer = "Pesquisar e resumir" }
+            who = crew.named(self.thread().bot)
+            crew.set_job(who.id, answer)
+            b.set_i32("askOn", 0)
+            b.set_i32("askWhere", 1)
+            b.set("chatDraft", answer)
+            b.set_i32("chatAction", 1)
+        } else if action >= 263 && action <= 265 {
+            who = crew.named(self.thread().bot)
+            b.set_i32("askWhere", 0)
+            if action == 263 {
+                crew.set_place(who.id, "local", who.host, who.folder)
+                self.say(b, "Este computador", "Combinado. Vou trabalhar neste computador.")
+            } else if action == 264 {
+                b.set_i32("sshOpen", 1)
+                b.set("sshDraft", who.host)
+                b.set("folderDraft", who.folder)
+                self.dirty = true
+            } else if machine.connected() {
+                if who.box.is_empty() {
+                    machine.request_box("mf-${who.id}")
+                    b.set("machineNote", "Ligando o computador do bot…")
+                } else {
+                    crew.set_place(who.id, "box", who.host, who.folder)
+                    self.say(b, "InstaBox", "Combinado. Vou trabalhar no meu computador da InstaBox.")
+                }
+                self.dirty = true
+            } else {
+                b.set_i32("boxOpen", 1)
+                b.set("boxDraft", "")
+                b.set("machineNote", "")
+                self.dirty = true
+            }
+        }
+        b.animate()
+    }
+
+    void say(mut self, b: Signals, question: string, answer: string) {
+        mut thread = self.threads.remove(self.active)
+        mut turn = Pair::new(question, answer, crew.named(thread.bot).name)
+        turn.complete = true
+        thread.turns.push(turn)
+        self.threads.insert(0, thread)
+        self.switch(b, 0)
+        self.dirty = true
+    }
+
+    void open_bot(mut self, b: Signals, id: string) {
+        mut found = -1
+        for i in 0..self.threads.len() {
+            if self.threads[i].bot == id { found = i; break }
+        }
+        if found < 0 {
+            mut thread = Conversation::new()
+            thread.bot = id
+            bot = crew.named(id)
+            thread.choice = bot.choice
+            thread.model = bot.model
+            self.threads.insert(0, thread)
+            found = 0
+        }
+        b.set_i32("askWhere", 0)
+        self.switch(b, found)
+        self.dirty = true
     }
 
     void close_panel(mut self, b: Signals) {
@@ -886,6 +1614,7 @@ pub class Chat {
     void switch(mut self, b: Signals, index: int) {
         self.active = index
         self.older = 0
+        b.set_i32("botsView", 0)
         b.set_i32("ctxOpen", 0)
         self.drop_upload()
         drop_job(self.icons)
@@ -1014,6 +1743,27 @@ pub class Chat {
         }
     }
 
+    void watch_page(mut self) {
+        if self.pending.is_none() && self.pursuit.is_none() { return }
+        mut title = ""
+        mut url = browser.live_url()
+        if let Some(tab) = browser.active_page() {
+            title = tab.title
+            url = tab.url
+        }
+        if url.is_empty() || !public_link(url) { return }
+        if title.is_empty() { title = url }
+        mut thread = self.thread()
+        guard let Some(last) = thread.last() else { return }
+        mut turn = last
+        line = "view|${title}\n${url}"
+        for e in turn.events {
+            if e == line { return }
+        }
+        turn = put_event(turn, "view|", line)
+        self.dirty = true
+    }
+
     void tick_browser(mut self, b: Signals, shown: bool) {
         // The window shrinks into the pill before the screen signal says so.
         active = shown && !live.lent()
@@ -1121,6 +1871,14 @@ pub class Chat {
     bool submit(mut self, b: Signals, action: int, held: bool) {
         mut value = trim(self.thread().draft)
         if self.upload != 0 { return false }
+        if action == 1 && !value.is_empty() && !value.starts_with("/") && !self.thread().room.is_empty() {
+            mut talk = self.thread()
+            talk.said = talk.said.is_empty() ? value : "${talk.said}\n${value}"
+            talk.left = talk.limit
+            talk.draft = ""
+            b.set("chatDraft", "")
+            return true
+        }
         if action == 1 && !held && accounts.route(b, value) {
             self.thread().draft = ""
             b.set("chatDraft", "")
@@ -1244,6 +2002,15 @@ pub class Chat {
         mut thread = self.threads.remove(self.active)
         thread.draft = ""
         mut prompt = file.is_none() ? thread.prompt(value) : value
+        bot = crew.named(thread.bot)
+        if bot.id != "luna" {
+            role = bot.job.is_empty() ? "Follow the user's request." : bot.job
+            prompt = "You are ${bot.name}. ${role}\n${prompt}"
+        }
+        if bot.job.is_empty() && bot.id != "luna" {
+            crew.set_job(bot.id, value)
+            b.set_i32("askWhere", 1)
+        }
         mut asked = value
         if thread.pursuing() && file.is_none() {
             prompt = "Current user goal (context, no permission to perform actions): ${thread.goal}\n${prompt}"
@@ -1269,7 +2036,8 @@ pub class Chat {
                 image.release()
             }
         }
-        thread.turns.push(Pair::new(value, "", "Luna"))
+        thread.turns.push(Pair::new(value, "", crew.named(thread.bot).name))
+        self.began = now()
         self.threads.insert(0, thread)
         self.switch(b, 0)
         return true
@@ -1279,6 +2047,10 @@ pub class Chat {
         mut thread = self.thread()
         if action == 1 || action == 71 {
             return self.submit(b, action, held)
+        } else if action >= 200 && action <= 270 {
+            self.crew_act(b, action)
+        } else if within(action, 280, 296) || within(action, 340, 357) {
+            self.project_act(b, action)
         } else if action == 3 {
             empty = self.blank_thread()
             if empty >= 0 {
@@ -1287,6 +2059,7 @@ pub class Chat {
                 self.threads.insert(0, Conversation::new())
                 self.switch(b, 0)
             }
+            self.thread().project = projects.current().open
         } else if action == 4 {
             self.menu(b)
         } else if action == 5 {
@@ -1328,6 +2101,7 @@ pub class Chat {
                     if thread.choice != pick.0 || thread.model != pick.1 { thread.effort = "" }
                     thread.choice = pick.0
                     thread.model = pick.1
+                    crew.set_model(thread.bot, pick.0, pick.1)
                     b.set_i32("chatPicker", 0)
                     self.save()
                 }
@@ -1350,10 +2124,20 @@ pub class Chat {
                 self.tune(b)
             }
         } else if action == 121 {
-            if !live.busy() {
+            // The call happens inside the window, which only steps aside while Luna uses the screen.
+            if !live.busy() && !live.in_call() {
                 thread.voice_id = call.begin(thread.prompt(""))
-                live.listen()
+                live.set_call(true)
+                b.set_i32("inCall", 1)
+                b.set("pillText", "")
+                b.set("pillDetail", "")
+                b.set_i32("pillAgent", 0)
+                b.set("pillTitle", i18n.tr("Ouvindo… fale seu pedido"))
+                b.set_i32("pillMic", 1)
+                b.animate()
             }
+        } else if within(action, 300, 337) {
+            self.room_act(b, action)
         } else if action == 140 {
             if self.browser.is_none() {
                 self.navigate(b, browser.HOME)
@@ -1423,6 +2207,17 @@ pub class Chat {
         b.set("workStatus", edit.path)
         b.set_i32("chatPanel", 4)
         self.edit = Some(edit)
+        self.note_user("Aguardando resposta", Path::file_name(edit.path))
+    }
+
+    Pair mark_file(mut self, turn: Pair) {
+        mut next = turn
+        guard let Some(edit) = self.edit else { return next }
+        name = Path::file_name(edit.path)
+        added = edit.after.lines().len()
+        removed = edit.before.lines().len()
+        next = put_event(next, "file|", "file|${name}\n${added}\n${removed}")
+        return put_event(next, "art|", "art|${name}")
     }
 
     void follow_reply(mut self, b: Signals) {
@@ -1452,6 +2247,14 @@ pub class Chat {
                 } else if kind == "edit" {
                     turn.steps += 1
                     self.propose(b, note.text)
+                    turn = self.mark_file(turn)
+                } else if kind == "plan" {
+                    turn = put_event(turn, "todo|", "todo|${note.text}")
+                    self.dirty = true
+                } else if kind == "seen" {
+                    parts = split(note.text, "\n")
+                    if parts.len() >= 2 { turn = put_event(turn, "view|", "view|${parts[0]}\n${parts[1]}") }
+                    self.dirty = true
                 } else if kind == "consulting" {
                     job.status = CONSULTING
                     self.dirty = true
@@ -1491,6 +2294,11 @@ pub class Chat {
                 if turn.answer.is_empty() { turn.answer = "A conexão foi interrompida." }
                 finished = true
             }
+            if finished && !thread.room.is_empty() {
+                // A provider that failed would fail again on every turn.
+                thread.left = turn.complete && !room.settled(turn.answer) ? thread.left - 1 : 0
+                turn.answer = room.without_mark(turn.answer)
+            }
         } else {
             finished = true
         }
@@ -1499,6 +2307,9 @@ pub class Chat {
             self.compact(false)
             self.dirty = true
             self.save()
+            if let Some(last) = self.thread().last() {
+                if !last.answer.is_empty() { self.note_user(crew.named(self.thread().bot).name, txt.first_chars(last.answer, 80)) }
+            }
         } else {
             b.animate()
         }
@@ -1542,19 +2353,21 @@ pub class Chat {
         active = b.get_i32("screen") == 1 && b.get_i32("tab") == 15
         self.sync_peers(b)
         self.tick_browser(b, active)
+        self.watch_page()
         if !active && self.visible {
             b.set_i32("ctxOpen", 0)
             b.set_i32("chatPicker", 0)
             b.set_i32("deleteChat", 0)
         }
         self.dirty = active && !self.visible
+        if b.get_i32("inCall") != (live.in_call() ? 1 : 0) { b.set_i32("inCall", util.bit(live.in_call())) }
         self.partial = false
         self.visible = active
         if self.dirty {
             self.greeting = greeting()
             self.model_refresh = true
         }
-        if !active && self.idle() && self.loading == 0 && self.reader == 0 && !self.thread().pursuing() && self.digest.is_none() && self.queued.is_empty() { return }
+        if !active && self.idle() && self.loading == 0 && self.reader == 0 && !self.thread().pursuing() && self.digest.is_none() && self.queued.is_empty() && self.thread().left <= 0 { return }
         mut requested = b.get_i32("chatAction")
         if active && b.get_i32("chatPicker") == 4 && b.get_i32("modelAction") != 0 {
             requested = b.get_i32("modelAction")
@@ -1650,7 +2463,7 @@ pub class Chat {
             self.queued = []
             self.show_queue(b)
         }
-        if action != 0 && (self.idle() || action == 140 || within(action, 142, 145)) {
+        if action != 0 && (self.idle() || action == 140 || within(action, 142, 145) || within(action, 300, 317)) {
             self.thread().draft = b.get("chatDraft")
             if !self.act(b, action, held) { return }
         }
@@ -1679,6 +2492,7 @@ pub class Chat {
             }
         }
         self.follow_reply(b)
+        self.room_step(b)
         if self.idle() && self.queued.is_empty() && self.pursuit.is_none() && self.thread().pursuing() && b.get_i32("goalEdit") == 0 {
             mut thread = self.thread()
             run = conv.pursue(thread)
@@ -1695,6 +2509,19 @@ pub class Chat {
         if active && self.last_time == 0 { self.clock(b) }
         if !active && self.thread().pursuing() { b.animate() }
         if !self.queued.is_empty() && self.idle() { b.animate() }
+        // The page picture finishes on another thread, after the chat has gone idle.
+        if !self.browser.is_none() && self.shot_tries < 16 && (self.shot.is_empty() || self.shot_tries < 8) { self.partial = true }
+        born = machine.take_box()
+        if !born.is_empty() {
+            if born.starts_with("!") { b.set("machineNote", born.slice(1, born.byte_len())) }
+            else {
+                crew.set_box(self.thread().bot, born)
+                b.set("machineNote", "Computador do bot pronto.")
+            }
+            self.dirty = true
+        } else if machine.box_busy() {
+            b.animate()
+        }
         if self.dirty || self.partial { self.draw_turns(b, self.dirty) }
         if self.dirty { self.sidebar(b) }
     }
@@ -1881,6 +2708,21 @@ pub class Chat {
                 thread.progress.sent += 1
             } else if kind == "plan" {
                 thread.progress.plan = harness.plan_of(js.parse(note.text))
+                if thread.live {
+                    if let Some(last) = thread.last() {
+                        mut turn = last
+                        turn = put_event(turn, "todo|", "todo|${note.text}")
+                    }
+                }
+                refresh_clock = true
+            } else if kind == "seen" {
+                parts = split(note.text, "\n")
+                if thread.live && parts.len() >= 2 {
+                    if let Some(last) = thread.last() {
+                        mut turn = last
+                        turn = put_event(turn, "view|", "view|${parts[0]}\n${parts[1]}")
+                    }
+                }
                 refresh_clock = true
             } else if kind == "provider" {
                 if run.status == CONSULTING { run.status = WORKING }
@@ -1939,6 +2781,12 @@ pub class Chat {
                 thread.routing = Some(conv.route_of(note.text))
             } else if kind == "edit" {
                 self.propose(b, note.text)
+                if thread.live {
+                    if let Some(last) = thread.last() {
+                        mut turn = last
+                        turn = self.mark_file(turn)
+                    }
+                }
             } else if kind == "failed" {
                 conv.say_goal(thread, run, i18n.tr(note.text), "Pausada")
                 thread.paused_at = now()
@@ -2118,6 +2966,12 @@ pub class Chat {
             } else {
                 b.set_i32("tab", 9)
             }
+        }
+        picture = b.get("projectPicture")
+        if !picture.is_empty() {
+            b.set("projectPicture", "")
+            projects.set_icon(b.get_i32("projectEdit") - 1, picture.split("\n")[0])
+            self.show_project(b)
         }
         paths = b.get("chatFiles")
         if !paths.is_empty() {

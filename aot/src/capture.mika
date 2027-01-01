@@ -8,6 +8,7 @@ import com from "./com.mika"
 import o from "./overlay.mika"
 import { Picture } from "./shot.mika"
 import win32 from "./win32.mika"
+import live from "./live.mika"
 
 #[link(name = "user32")]
 extern "system" {
@@ -147,6 +148,7 @@ func int collect_own(window: int, _b: int, _c: int, _d: int, _e: int, _f: int) {
 
 /// Leaves the app's own visible windows out of screen captures until `show_own`.
 pub func Vec<int> hide_own() {
+    live.make_way()
     if OWN_PROC == 0 { OWN_PROC = callback(collect_own) }
     OWN = Some([])
     EnumWindows(OWN_PROC, 0)

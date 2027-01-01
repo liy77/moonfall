@@ -1,5 +1,5 @@
 // State the modules share while MoonFall runs: the main window, the pointer and speech.
-import { mono_ms } from @time
+import { mono_ms, sleep_ms } from @time
 import storage from "./storage.mika"
 import win32 from "./win32.mika"
 import util from "./util.mika"
@@ -83,6 +83,35 @@ pub func bool lent() {
 
 pub func void set_lent(on: bool) {
     LENT = util.bit(on)
+}
+
+/// A call with Luna held inside the window: voice and agent run as they do from the pill, and
+/// the window steps out of the way only while the screen is being used.
+static mut IN_CALL: int = 0
+static mut STEPPED: int = 0
+
+pub func bool in_call() {
+    return IN_CALL == 1
+}
+
+pub func void set_call(on: bool) {
+    IN_CALL = util.bit(on)
+    if !on { step_back() }
+}
+
+/// Minimizes the window during a call, before the screen is read or used.
+pub func void make_way() {
+    if IN_CALL == 0 || STEPPED == 1 || !win32.alive(MAIN) { return }
+    STEPPED = 1
+    win32.minimize(MAIN)
+    sleep_ms(250)
+}
+
+/// Brings back a window that `make_way` minimized.
+pub func void step_back() {
+    if STEPPED == 0 { return }
+    STEPPED = 0
+    if win32.alive(MAIN) { win32.restore(MAIN) }
 }
 
 static mut BUSY: int = 0

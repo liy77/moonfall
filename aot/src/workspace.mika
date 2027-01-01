@@ -15,6 +15,33 @@ import tools from "./tools.mika"
 import util from "./util.mika"
 import web from "./web.mika"
 
+/// The one passage of `original` whose lines equal `wanted` apart from their surrounding
+/// spaces; None when there is no such passage or more than one.
+func Option<string> loose_match(original: string, wanted: string) {
+    want = trim(wanted).lines()
+    if want.is_empty() || trim(wanted).is_empty() { return None }
+    have = original.split("\n")
+    mut found: Option<string> = None
+    mut at = 0
+    while at + want.len() <= have.len() {
+        mut same = true
+        for i in 0..want.len() {
+            if trim(have[at + i]) != trim(want[i]) { same = false; break }
+        }
+        if same {
+            if !found.is_none() { return None }
+            mut lines: Vec<string> = []
+            for i in 0..want.len() { lines.push(have[at + i]) }
+            mut passage = join(lines, "\n")
+            // The line break after the passage stays in the file.
+            passage = strip_suffix(passage, "\r") ?? passage
+            found = Some(passage)
+        }
+        at += 1
+    }
+    return found
+}
+
 pub class Edit {
     path: string
     before: string
@@ -33,8 +60,18 @@ pub func Result<Edit, string> proposal(path: string, original: string, response:
     new = js.at(value, "new")
     if !read.is_text(old) { return Err("Faltou o trecho anterior.") }
     if !read.is_text(new) { return Err("Faltou o novo trecho.") }
-    before = read.text_or(old, "")
-    after = read.text_or(new, "")
+    mut before = read.text_or(old, "")
+    mut after = read.text_or(new, "")
+    // Models quote a file with plain line breaks and rarely keep every space of its indentation.
+    if !before.is_empty() && util.occurrences(original, before) == 0 {
+        if original.contains("\r\n") {
+            before = before.replace("\r\n", "\n").replace("\n", "\r\n")
+            after = after.replace("\r\n", "\n").replace("\n", "\r\n")
+        }
+        if util.occurrences(original, before) == 0 {
+            if let Some(found) = loose_match(original, before) { before = found }
+        }
+    }
     if before.is_empty() || before == after || before.byte_len() + after.byte_len() > 12000 || util.occurrences(original, before) != 1 {
         return Err("O trecho a alterar precisa ser único e diferente do novo.")
     }
@@ -378,4 +415,16 @@ test "reader_keeps_text_and_resolves_relative_links" {
     page = render("https://example.org/a/", "<p>Hello</p><script>bad()</script><a href='../read'>Next</a>").unwrap()
     assert page.text.contains("Hello") && !page.text.contains("bad()")
     assert page.links == ["https://example.org/read"]
+}
+
+test "an edit finds its passage despite line endings and indentation" {
+    file = "func a() {\r\n    return 1\r\n}\r\n"
+    match proposal("x", file, "{\"old\": \"func a() {\\nreturn 1\\n}\", \"new\": \"func a() {\\n    return 2\\n}\"}") {
+        Ok(edit) => {
+            assert edit.before == "func a() {\r\n    return 1\r\n}"
+            assert edit.after == "func a() {\r\n    return 2\r\n}"
+        },
+        Err(why) => { assert why == "" },
+    }
+    assert loose_match("a\nb\na\nb\n", "  a\n  b") == None
 }

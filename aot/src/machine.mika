@@ -1,0 +1,178 @@
+// Where a chat runs the project: this computer, an SSH host, or the bot's InstaBox machine.
+import { Fs } from @fs
+import { Path } from @path
+import { trim } from @std
+import { spawn_with } from @sync
+import { now_nanos, sleep_ms } from @time
+import child from "./child.mika"
+import { cred_read, cred_write } from "./credentials.mika"
+import obj from "./obj.mika"
+import txt from "./text.mika"
+import web from "./web.mika"
+
+const API: string = "https://api.instabox.sh/v1"
+mut BOX_JOB: int = 0
+mut BOX_DONE: string = ""
+
+pub func string key() {
+    if let Some(secret) = cred_read("instabox") { return secret }
+    return ""
+}
+
+pub func bool connected() {
+    return !key().is_empty()
+}
+
+func bool safe_text(value: string) {
+    if value.contains("\"") || value.contains("\n") || value.contains("&") || value.contains("|") || value.contains(";") { return false }
+    return true
+}
+
+/// Checks the key with InstaBox and keeps it in the Windows credential store.
+pub func string connect(secret: string) {
+    token = trim(secret)
+    if !token.starts_with("ibk_") || token.byte_len() < 12 { return "Cole uma chave ibk_ da InstaBox." }
+    reply = web.fetch(web.get("${API}/machines", ["X-API-Key: ${token}"], 20))
+    if reply.0 == 401 || reply.0 == 403 { return "A InstaBox recusou essa chave." }
+    if reply.0 < 200 || reply.0 >= 300 { return "A InstaBox não respondeu agora." }
+    if !cred_write("instabox", token) { return "Não consegui guardar a chave." }
+    return ""
+}
+
+func string run_line(program: string, args: Vec<string>, dir: string) {
+    vars: Vec<string> = []
+    started = child.start(program, args, dir, vars, "")
+    done = child.finish(started, 12000)
+    text = trim(done.1)
+    if text.is_empty() && done.0 != 0 { return "O comando não respondeu." }
+    if text.byte_len() > 400 { return txt.first_chars(text, 400) }
+    return text
+}
+
+func string project_cmd(folder: string) {
+    if folder.is_empty() { return "hostname" }
+    if !safe_text(folder) { return "" }
+    mark = Path::join(folder, "package.json")
+    if Fs::stat(mark).is_file() { return "npm pkg get name" }
+    return "hostname"
+}
+
+pub func string run_local(folder: string) {
+    cmd = project_cmd(folder)
+    if cmd.is_empty() { return "A pasta do projeto não é válida." }
+    if folder.is_empty() || cmd == "hostname" { return run_line("hostname", [], "") }
+    return run_line("cmd.exe", ["/d", "/c", cmd], folder)
+}
+
+pub func string run_ssh(host: string, folder: string) {
+    target = trim(host)
+    if target.is_empty() || target.contains(" ") || !safe_text(target) { return "Informe um host SSH, como usuario@servidor." }
+    mut remote = "hostname"
+    if !folder.is_empty() {
+        if !safe_text(folder) { return "A pasta do projeto não é válida." }
+        remote = "cd ${folder} && hostname && (test -f package.json && npm pkg get name || true)"
+    }
+    return run_line("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", target, remote], "")
+}
+
+func string machine_id(body: string) {
+    if body.is_empty() || !body.contains("machineId") { return "" }
+    row = obj.parsed(body)
+    id = trim(row.str_of("machineId"))
+    if id.is_empty() { id = trim(row.str_of("id")) }
+    return id
+}
+
+func string api_note(status: int, body: string, fallback: string) {
+    if !body.is_empty() && body.contains("message") {
+        msg = trim(obj.parsed(body).inner("error").str_of("message"))
+        if !msg.is_empty() { return "!${txt.first_chars(msg, 140)}" }
+    }
+    return "!${fallback} (${status})."
+}
+
+func string wait_create(token: string, operation: string) {
+    if operation.is_empty() { return "" }
+    for _ in 0..45 {
+        reply = web.fetch(web.get("${API}/operations/${operation}", ["X-API-Key: ${token}"], 20))
+        if reply.0 >= 200 && reply.0 < 300 {
+            state = obj.parsed(reply.1).str_of("state")
+            if state == "succeeded" { return "" }
+            if state == "failed" { return api_note(reply.0, reply.1, "A InstaBox não ligou o computador") }
+        }
+        sleep_ms(1000)
+    }
+    return ""
+}
+
+func string create_box(token: string, name: string) {
+    if token.is_empty() { return "!Conecte a InstaBox antes." }
+    shown = trim(name)
+    if shown.is_empty() { shown = "moonfall" }
+    body = obj.wrap_object([
+        obj.pair("name", obj.quote(shown)),
+        obj.pair("templateId", obj.quote("agent-browser"))
+    ])
+    stamp = "moonfall-${now_nanos()}"
+    reply = web.fetch(web.post_json("${API}/machines", ["X-API-Key: ${token}", "Idempotency-Key: ${stamp}"], body, 40))
+    if reply.0 < 200 || reply.0 >= 300 { return api_note(reply.0, reply.1, "A InstaBox não criou o computador") }
+    id = machine_id(reply.1)
+    if id.is_empty() { return "!A InstaBox não devolveu o computador." }
+    waited = wait_create(token, trim(obj.parsed(reply.1).str_of("id")))
+    if !waited.is_empty() { return waited }
+    return id
+}
+
+/// Starts the bot desktop and returns a viewer URL, or an error that begins with !.
+pub func string open_desk(id: string) {
+    token = key()
+    if token.is_empty() { return "!Conecte a InstaBox antes." }
+    if trim(id).is_empty() { return "!Este bot ainda não tem computador." }
+    start = web.fetch(web.post_json("${API}/machines/${id}/desktop", ["X-API-Key: ${token}"], "{\"action\":\"start\",\"width\":1280,\"height\":800}", 40))
+    if start.0 < 200 || start.0 >= 300 { return api_note(start.0, start.1, "Não consegui ligar a tela do computador") }
+    stream = web.fetch(web.post_json("${API}/machines/${id}/desktop/stream", ["X-API-Key: ${token}"], "{\"viewOnly\":false,\"ttlSeconds\":3600}", 30))
+    if stream.0 < 200 || stream.0 >= 300 { return api_note(stream.0, stream.1, "Não consegui abrir o computador") }
+    url = trim(obj.parsed(stream.1).str_of("url"))
+    if url.is_empty() { return "!A InstaBox não devolveu a tela." }
+    return url
+}
+
+func void box_worker(job: (string, string)) {
+    BOX_DONE = create_box(job.0, job.1)
+    BOX_JOB = 0
+}
+
+pub func void request_box(name: string) {
+    if BOX_JOB != 0 { return }
+    BOX_JOB = 1
+    BOX_DONE = ""
+    _thread = spawn_with((key(), name), box_worker)
+}
+
+pub func string take_box() {
+    if BOX_DONE.is_empty() { return "" }
+    done = BOX_DONE
+    BOX_DONE = ""
+    return done
+}
+
+pub func bool box_busy() {
+    return BOX_JOB != 0
+}
+
+pub func string run_box(id: string, folder: string) {
+    token = key()
+    if token.is_empty() { return "Conecte a InstaBox antes." }
+    if trim(id).is_empty() { return "Este bot ainda não tem computador." }
+    mut cmd = "hostname"
+    if !folder.is_empty() && safe_text(folder) { cmd = "hostname; test -f package.json && npm pkg get name || true" }
+    body = obj.wrap_object([obj.pair("cmd", obj.quote(cmd))])
+    reply = web.fetch(web.post_json("${API}/machines/${id}/exec", ["X-API-Key: ${token}"], body, 40))
+    if reply.0 == 409 { return "O computador da InstaBox ainda está ligando." }
+    if reply.0 < 200 || reply.0 >= 300 { return "O computador da InstaBox não executou o projeto." }
+    row = obj.parsed(reply.1)
+    out = trim(row.str_of("stdout"))
+    if out.is_empty() { out = trim(row.str_of("output")) }
+    if out.is_empty() { out = txt.first_chars(trim(reply.1), 240) }
+    return out
+}

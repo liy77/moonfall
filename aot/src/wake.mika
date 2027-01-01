@@ -507,7 +507,7 @@ func int mode(s: Settings) {
     if barged() { return TURN }
     // A request running or a reply being spoken can be corrected or stopped aloud at any time.
     if running_turn() { return TURN }
-    if tray.pill_open() || !s.active() { return OFF }
+    if tray.pill_open() || live.in_call() || !s.active() { return OFF }
     return NAME
 }
 
@@ -654,7 +654,7 @@ func void listen(l: Listener) {
             trace("talked over the reply")
             loud = 0
             over = speech.last_reply()
-            if tray.pill_open() {
+            if tray.pill_open() || live.in_call() {
                 // An open pill goes on listening through this same microphone, from the first
                 // syllable. Handing it over before the reply stops keeps the floor taken.
                 buffer.drop_front(utterances.started)
