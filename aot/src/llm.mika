@@ -23,6 +23,9 @@ import safety from "./safety.mika"
 import { Service, by_id, CUSTOM_HOST } from "./services.mika"
 import storage from "./storage.mika"
 import txt from "./text.mika"
+import meter from "./tokens.mika"
+import usage from "./usage.mika"
+import { Usage } from "./usage.mika"
 import util from "./util.mika"
 import web from "./web.mika"
 import work from "./work.mika"
@@ -210,20 +213,25 @@ func string proof(ask: Ask, effort: string) {
     return "${label(ask.kind)}/${ask.model}/${effort}/${!ask.picture.is_none()}"
 }
 
-func void log_call(kind: Kind, start: int, ok: bool, cancel: int) {
+func void log_call(kind: Kind, start: int, ok: bool, cancel: int, spent: Usage) {
     if !prefs.history_on() { return }
     mut status = ok ? Ending::Answer : Ending::Failed
     if work.cancelled(cancel) { status = Ending::Cancelled }
-    journal.record("API · ${label(kind)}", status, "${mono_ms() - start} ms")
+    mut detail = "${mono_ms() - start} ms"
+    if !usage.empty(spent) { detail += "  ·  ${usage.line(spent)}" }
+    journal.record("API · ${label(kind)}", status, detail)
 }
 
 /// Streams the reply into `sink`. Returns who answered.
 pub func Result<Kind, Failure> stream(ask: Ask, cancel: int, sink: Sink) {
     start = mono_ms()
+    before = usage.peek(cancel)
     result = stream_inner(ask, cancel, sink)
+    after = usage.peek(cancel)
+    spent = Usage { input: after.input - before.input, output: after.output - before.output, cache: after.cache - before.cache, reasoning: after.reasoning - before.reasoning, estimated: after.estimated }
     match result {
-        Ok(who) => { log_call(who, start, true, cancel) },
-        Err(_) => { log_call(ask.kind, start, false, cancel) },
+        Ok(who) => { log_call(who, start, true, cancel, spent) },
+        Err(_) => { log_call(ask.kind, start, false, cancel, spent) },
     }
     return result
 }
@@ -567,6 +575,10 @@ func Result<Kind, Failure> http(ask: Ask, effort: string, tokens: int, cancel: i
     }
     note_rate(who, actual, answer)
     spoke = !answer.text().is_empty()
+    if answer.ok() || spoke {
+        sent = meter.count(ask.system) + meter.count(ask.user)
+        usage.record(cancel, usage.of_reply(answer.usage_json(), sent, answer.text()))
+    }
     // A cut stream after some text: what arrived was already acted on.
     if answer.ok() || spoke || work.cancelled(cancel) {
         if spoke && who == kind { PROVEN = Some(with(PROVEN, mark)) }
@@ -687,6 +699,8 @@ pub class Session {
     pictured: bool
     /// No other provider follows this one.
     last: bool
+    /// Estimated tokens in the conversation, for providers that count nothing.
+    sent: int
 
     /// An error when this provider cannot hold such a conversation.
     pub static Result<Session, string> open(kind: Kind, chosen: string, effort: string, system: string, tools: Vec<Offer>, last: bool) {
@@ -703,8 +717,12 @@ pub class Session {
         ai.idle_timeout(90000)
         request = ai.request()
         request.system(system)
-        for tool in tools { request.tool(tool.name, tool.about, tool.schema) }
-        return Ok(Session { kind: kind, model: model, effort: effort, ai: ai, request: request, pictured: false, last: last })
+        mut sent = meter.count(system)
+        for tool in tools {
+            request.tool(tool.name, tool.about, tool.schema)
+            sent += meter.count(tool.name) + meter.count(tool.about) + meter.count(tool.schema)
+        }
+        return Ok(Session { kind: kind, model: model, effort: effort, ai: ai, request: request, pictured: false, last: last, sent: sent })
     }
 
     pub void close() {
@@ -714,6 +732,7 @@ pub class Session {
 
     pub void user(mut self, value: string, picture: Option<Picture>) {
         self.request.user(value)
+        self.sent += meter.count(value)
         if let Some(p) = picture {
             self.pictured = true
             self.request.image("image/jpeg", p.base64)
@@ -721,23 +740,26 @@ pub class Session {
     }
 
     pub void said(question: string, answer: string) {
+        self.sent += meter.count(question) + meter.count(answer)
         if !trim(question).is_empty() { self.request.user(question) }
         if !trim(answer).is_empty() { self.request.assistant(answer) }
     }
 
     /// Puts an answer into the conversation, so that results follow it.
     pub void keep(step: Step) {
+        self.sent += meter.count(step.text)
         if step.cut || !step.answer.ok() || self.request.reply(step.answer) != 0 {
             if !trim(step.text).is_empty() { self.request.assistant(step.text) }
         }
     }
 
     pub void result(call: Call, value: string) {
+        self.sent += meter.count(value)
         _added = self.request.tool_result(call.id, value)
     }
 
     /// One model call. `allow` false keeps the tools from running.
-    pub Result<Step, Mishap> step(allow: bool, cancel: int, sink: Sink) {
+    pub Result<Step, Mishap> step(mut self, allow: bool, cancel: int, sink: Sink) {
             if !allow { self.request.tool_choice("none") }
         mut tries = 0
         while true {
@@ -746,7 +768,12 @@ pub class Session {
             note_rate(self.kind, self.model, answer)
             words = answer.text()
             spoke = !trim(words).is_empty()
-            log_call(self.kind, start, answer.ok() || spoke, cancel)
+            mut spent = usage.none()
+            if answer.ok() || spoke {
+                spent = usage.of_reply(answer.usage_json(), self.sent, words)
+                usage.record(cancel, spent)
+            }
+            log_call(self.kind, start, answer.ok() || spoke, cancel, spent)
             if answer.ok() || spoke {
                 // Never dispatch an incomplete tool batch, even if some arguments parse.
                 cut = !answer.ok() || answer.finish_reason() == "length"
@@ -942,6 +969,7 @@ func Result<bool, Failure> claude_code(ask: Ask, cancel: int, sink: Sink) {
     mut buffer = ""
     mut error_code = ""
     mut limit_rejected = false
+    mut words = ""
     while true {
         if work.cancelled(cancel) { return Ok(true) }
         if mono_ms() >= end { return Err(Failure::plain("O Claude demorou demais para responder.")) }
@@ -963,6 +991,7 @@ func Result<bool, Failure> claude_code(ask: Ask, cancel: int, sink: Sink) {
             if kind == "stream_event" {
                 if read.text_or(js.at(v, "event.type"), "") == "content_block_delta" && read.text_or(js.at(v, "event.delta.type"), "") == "text_delta" {
                     t = read.text_or(js.at(v, "event.delta.text"), "")
+                    words += t
                     if !sink.take(t, cancel) { return Ok(true) }
                 }
             } else if kind == "assistant" {
@@ -974,6 +1003,8 @@ func Result<bool, Failure> claude_code(ask: Ask, cancel: int, sink: Sink) {
                 if read.flag_or(js.at(v, "is_error"), false) {
                     return Err(Failure::plain(claude_error(error_code, util.int_or(js.at(v, "api_error_status"), 0), limit_rejected)))
                 }
+                sent = meter.count(ask.system) + meter.count(ask.user)
+                usage.record(cancel, usage.of_reply(js.stringify(js.at(v, "usage")), sent, words))
                 return Ok(true)
             }
         }

@@ -1,0 +1,198 @@
+// Tokens spent by the models, as each provider reports them. Calls are added up under the work
+// job that asked, until the turn that shows them takes the total. A provider that reports no
+// usage gets an estimate, marked with "~" wherever it is shown.
+import js from @json
+import { split, to_int } from @std
+import read from "./json_read.mika"
+import tokens from "./tokens.mika"
+import util from "./util.mika"
+
+pub class Usage {
+    /// Everything sent, the cached part included.
+    input: int
+    /// Everything written back, the reasoning included.
+    output: int
+    cache: int
+    reasoning: int
+    estimated: bool
+}
+
+class Entry {
+    job: int
+    spent: Usage
+}
+
+mut LEDGER: Option<Vec<Entry>> = None
+
+pub func Usage none() {
+    return Usage { input: 0, output: 0, cache: 0, reasoning: 0, estimated: false }
+}
+
+pub func bool empty(u: Usage) {
+    return u.input == 0 && u.output == 0
+}
+
+pub func int total(u: Usage) {
+    return u.input + u.output
+}
+
+pub func Usage plus(a: Usage, b: Usage) {
+    return Usage {
+        input: a.input + b.input,
+        output: a.output + b.output,
+        cache: a.cache + b.cache,
+        reasoning: a.reasoning + b.reasoning,
+        estimated: a.estimated || b.estimated,
+    }
+}
+
+func int field(data: json, path: string) {
+    return util.int_or(js.at(data, path), -1)
+}
+
+func int first(data: json, paths: Vec<string>) {
+    for path in paths {
+        value = field(data, path)
+        if value >= 0 { return value }
+    }
+    return -1
+}
+
+/// Reads the usage object of any of the providers. `sent` and `words` are the estimated input
+/// and the text received, for the ones that count nothing.
+pub func Usage of_reply(raw: string, sent: int, words: string) {
+    data = js.parse(raw)
+    mut input = first(data, ["prompt_tokens", "input_tokens", "promptTokenCount"])
+    mut output = first(data, ["completion_tokens", "output_tokens", "candidatesTokenCount"])
+    mut cache = first(data, ["prompt_tokens_details.cached_tokens", "input_tokens_details.cached_tokens", "cache_read_input_tokens", "cachedContentTokenCount"])
+    mut reasoning = first(data, ["completion_tokens_details.reasoning_tokens", "output_tokens_details.reasoning_tokens", "thoughtsTokenCount"])
+    // Anthropic counts what came from its cache apart from the input.
+    read_back = field(data, "cache_read_input_tokens")
+    written = field(data, "cache_creation_input_tokens")
+    if input >= 0 {
+        if read_back > 0 { input += read_back }
+        if written > 0 { input += written }
+    }
+    // Gemini counts its thinking apart from the answer.
+    thoughts = field(data, "thoughtsTokenCount")
+    if output >= 0 && thoughts > 0 { output += thoughts }
+    estimated = input < 0 || output < 0
+    if input < 0 { input = sent }
+    if output < 0 { output = tokens.count(words) }
+    if cache < 0 { cache = 0 }
+    if reasoning < 0 { reasoning = 0 }
+    return Usage { input: input, output: output, cache: cache, reasoning: reasoning, estimated: estimated }
+}
+
+func int slot(all: Vec<Entry>, job: int) {
+    for i in 0..all.len() {
+        if all[i].job == job { return i }
+    }
+    return -1
+}
+
+func Vec<Entry> entries() {
+    if let Some(all) = LEDGER { return all }
+    empty_list: Vec<Entry> = []
+    return empty_list
+}
+
+pub func void record(job: int, spent: Usage) {
+    if job == 0 || empty(spent) { return }
+    mut all = entries()
+    i = slot(all, job)
+    if i < 0 {
+        // Jobs that never showed their total are forgotten.
+        if all.len() >= 64 { _old = all.remove(0) }
+        all.push(Entry { job: job, spent: spent })
+    } else {
+        mut entry = all[i]
+        entry.spent = plus(entry.spent, spent)
+        all[i] = entry
+    }
+    LEDGER = Some(all)
+}
+
+pub func Usage peek(job: int) {
+    all = entries()
+    i = slot(all, job)
+    return i < 0 ? none() : all[i].spent
+}
+
+pub func Usage take(job: int) {
+    mut all = entries()
+    i = slot(all, job)
+    if i < 0 { return none() }
+    entry = all.remove(i)
+    LEDGER = Some(all)
+    return entry.spent
+}
+
+/// The form kept with a turn: "input,output,cache,reasoning,estimated", or nothing.
+pub func string encode(u: Usage) {
+    if empty(u) { return "" }
+    return "${u.input},${u.output},${u.cache},${u.reasoning},${u.estimated ? 1 : 0}"
+}
+
+pub func Usage decode(text: string) {
+    parts = split(text, ",")
+    if parts.len() != 5 { return none() }
+    mut values: Vec<int> = []
+    for part in parts {
+        value = to_int(part) ?? -1
+        if value < 0 { return none() }
+        values.push(value)
+    }
+    return Usage { input: values[0], output: values[1], cache: values[2], reasoning: values[3], estimated: values[4] == 1 }
+}
+
+pub func string short(n: int) {
+    if n < 1000 { return "${n}" }
+    if n < 1000000 { return "${n / 1000},${(n % 1000) / 100}k" }
+    return "${n / 1000000},${(n % 1000000) / 100000}M"
+}
+
+/// The total alone, such as "~1,6k", for places with little room.
+pub func string amount(u: Usage) {
+    if empty(u) { return "" }
+    number = short(total(u))
+    if u.estimated { return "~" + number }
+    return number
+}
+
+/// "~1,6k tokens".
+pub func string brief(u: Usage) {
+    if empty(u) { return "" }
+    return "${amount(u)} tokens"
+}
+
+pub func string line(u: Usage) {
+    if empty(u) { return "" }
+    mut out = "${brief(u)}  ·  entrada ${short(u.input)}  ·  saída ${short(u.output)}"
+    if u.cache > 0 { out += "  ·  cache ${short(u.cache)}" }
+    if u.reasoning > 0 { out += "  ·  raciocínio ${short(u.reasoning)}" }
+    return out
+}
+
+test "each provider's usage is read the same way" {
+    openai = of_reply("{\"prompt_tokens\":900,\"completion_tokens\":300,\"prompt_tokens_details\":{\"cached_tokens\":500},\"completion_tokens_details\":{\"reasoning_tokens\":40}}", 0, "")
+    assert encode(openai) == "900,300,500,40,0"
+    anthropic = of_reply("{\"input_tokens\":10,\"output_tokens\":4,\"cache_read_input_tokens\":5,\"cache_creation_input_tokens\":2}", 0, "")
+    assert encode(anthropic) == "17,4,5,0,0"
+    gemini = of_reply("{\"promptTokenCount\":9,\"candidatesTokenCount\":4,\"thoughtsTokenCount\":3,\"cachedContentTokenCount\":5}", 0, "")
+    assert encode(gemini) == "9,7,5,3,0"
+    guessed = of_reply("null", 12, "the cat sat")
+    assert guessed.estimated && guessed.input == 12 && guessed.output == 3
+    assert brief(guessed) == "~15 tokens"
+    assert short(1234) == "1,2k" && short(2500000) == "2,5M"
+    assert encode(decode("900,300,500,40,0")) == "900,300,500,40,0"
+    assert encode(decode("a,b")).is_empty()
+}
+
+test "the calls of a turn add up" {
+    record(900001, of_reply("{\"prompt_tokens\":10,\"completion_tokens\":2}", 0, ""))
+    record(900001, of_reply("{\"prompt_tokens\":20,\"completion_tokens\":3}", 0, ""))
+    assert total(peek(900001)) == 35
+    assert total(take(900001)) == 35
+    assert empty(take(900001))
+}

@@ -35,6 +35,8 @@ import safety from "./safety.mika"
 import { Picture } from "./shot.mika"
 import tools from "./tools.mika"
 import txt from "./text.mika"
+import usage from "./usage.mika"
+import { Usage } from "./usage.mika"
 import util from "./util.mika"
 import work from "./work.mika"
 import workspace from "./workspace.mika"
@@ -58,6 +60,8 @@ pub class Pair {
     steps: int
     researched: bool
     icons: Vec<(string, string)>
+    /// Tokens the answer cost, as `usage.encode` writes them; empty when unknown.
+    tokens: string
 
     Pair(question: string, answer: string, who: string) {
         self.question = question
@@ -70,6 +74,7 @@ pub class Pair {
         self.steps = 0
         self.researched = false
         self.icons = []
+        self.tokens = ""
     }
 
     pub string icon(url: string) {
@@ -967,6 +972,13 @@ pub class Conversation {
         return txt.first_chars(join(kept, " "), 60)
     }
 
+    /// What the whole conversation has cost.
+    pub Usage spent() {
+        mut all = usage.none()
+        for p in self.turns { all = usage.plus(all, usage.decode(p.tokens)) }
+        return all
+    }
+
     pub int used() {
         mut total = tokens.count(self.summary)
         for i in self.compacted..self.turns.len() {
@@ -1090,7 +1102,7 @@ pub func string archive(all: Vec<Conversation>) {
         mut messages: Vec<string> = []
         for p in thread.turns {
             if !p.complete { continue }
-            messages.push(obj.wrap_array([obj.quote(p.question), obj.quote(p.answer), obj.quote(p.who), obj.quote(p.answered_by), "${p.steps}", obj.texts(p.events)]))
+            messages.push(obj.wrap_array([obj.quote(p.question), obj.quote(p.answer), obj.quote(p.who), obj.quote(p.answered_by), "${p.steps}", obj.texts(p.events), obj.quote(p.tokens)]))
         }
         if messages.is_empty() { continue }
         mut profile: Vec<string> = []
@@ -1170,6 +1182,7 @@ pub func Vec<Conversation> restore(data: json) {
                     }
                 }
             }
+            if values.len() > 6 { p.tokens = usage.encode(usage.decode(cell(values, 6))) }
             p.complete = true
             thread.turns.push(p)
         }
@@ -1319,7 +1332,9 @@ test "archive_skips_drafts_and_incomplete_turns" {
     mut thread = Conversation::new()
     thread.draft = "not submitted"
     thread.turns.push(Pair::new("skip", "", "Luna"))
-    thread.turns.push(finished("keep", "reply"))
+    mut kept = finished("keep", "reply")
+    kept.tokens = "900,300,500,40,0"
+    thread.turns.push(kept)
     saved = archive([thread])
     assert !saved.contains("not submitted")
     restored = restore(js.parse(saved))
@@ -1327,6 +1342,8 @@ test "archive_skips_drafts_and_incomplete_turns" {
     assert restored[0].turns.len() == 1
     assert restored[0].title() == "keep"
     assert restored[0].turns[0].answer == "reply"
+    assert restored[0].turns[0].tokens == "900,300,500,40,0"
+    assert usage.total(restored[0].spent()) == 1200
     assert restore(js.parse("null")).is_empty()
 }
 

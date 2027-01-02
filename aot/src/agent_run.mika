@@ -41,6 +41,7 @@ import turns from "./turn.mika"
 import txt from "./text.mika"
 import uia from "./uia.mika"
 import { Observer } from "./uia.mika"
+import usage from "./usage.mika"
 import util from "./util.mika"
 import win32 from "./win32.mika"
 import work from "./work.mika"
@@ -69,6 +70,7 @@ func Option<DockAction> interpret_dock(request: string, cancel: int) {
     ask = Ask { kind: chain[0].0, model: c.0, effort: c.1, system: system, user: request, picture: None, spare: None, last: true }
     sink = Sink::up_to(3000)
     result = llm.stream(ask, cancel, sink)
+    call.spent(usage.take(cancel))
     reply = sink.close()
     if result.is_err() { return None }
     data = js.parse(reply.trim())
@@ -387,6 +389,7 @@ func Result<Kind, Failure> stream_into(given: Turn, ask: Ask) {
         sleep_ms(5)
     }
     _all = sink.close()
+    call.spent(usage.take(id))
     work.close(id)
     if reading && turn.outcome.is_none() && !turn.end_round && !turn.buffer.trim().is_empty() {
         rest = turn.buffer.trim()

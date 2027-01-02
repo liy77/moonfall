@@ -48,6 +48,7 @@ import storage from "./storage.mika"
 import tools from "./tools.mika"
 import tray from "./tray.mika"
 import txt from "./text.mika"
+import usage from "./usage.mika"
 import util from "./util.mika"
 import win32 from "./win32.mika"
 import { Signals } from "./word_signals.mika"
@@ -247,6 +248,25 @@ func Photo photo_of(encoded: string) {
 func void icon_worker(job: (int, string)) {
     if let Some(path) = attachments.favicon(job.1) { _t = work.tell(job.0, "icon", job.1, path) }
     _d = work.tell(job.0, "over", "", "")
+}
+
+/// The conversation's total, and in a room what each bot spent.
+func string spending(thread: Conversation) {
+    all = thread.spent()
+    if usage.empty(all) { return "" }
+    mut out = "Total da conversa: ${usage.line(all)}"
+    if thread.room.is_empty() { return out }
+    mut parts: Vec<string> = []
+    for id in thread.room {
+        mut own = usage.none()
+        for p in thread.turns {
+            if p.events.len() > 0 && speaker_of(p) == id { own = usage.plus(own, usage.decode(p.tokens)) }
+        }
+        if !usage.empty(own) { parts.push("${crew.named(id).name} ${usage.brief(own)}") }
+    }
+    if parts.is_empty() { return out }
+    bots = join(parts, "  ·  ")
+    return "${usage.brief(all)} na sala  ·  ${bots}"
 }
 
 /// The bot that wrote a turn of a room.
@@ -488,6 +508,8 @@ pub class Chat {
             n = self.shown.len()
             self.shown.push(i)
             b.set("recentName${n}", title)
+            cost = thread.spent()
+            b.set("recentTok${n}", usage.amount(cost))
             b.set("recentIcon${n}", icon(turn.who))
             b.set_i32("recentSelected${n}", util.bit(i == self.active))
             mut state = 0
@@ -1019,6 +1041,7 @@ pub class Chat {
                 header = pair.who
             }
             b.set("turnName${n}", header)
+            b.set("turnTok${n}", usage.line(usage.decode(pair.tokens)))
             who = crew.named(thread.bot)
             if !thread.room.is_empty() {
                 who = crew.named(speaker_of(pair))
@@ -1036,7 +1059,9 @@ pub class Chat {
         for n in visible..self.last_count {
             b.set("turnQuestion${n}", "")
             b.set("turnReply${n}", "")
+            b.set("turnTok${n}", "")
         }
+        b.set("chatTok", spending(thread))
         self.last_count = visible
         empty = visible > 0 && thread.turns[end - 1].answer.is_empty()
         mut working = ""
@@ -1695,6 +1720,7 @@ pub class Chat {
             turn.answered_by = spoken.model
             turn.steps = spoken.steps
             turn.events = spoken.events
+            turn.tokens = spoken.tokens
             turn.complete = true
             thread.turns.push(turn)
             thread.compact(false)
@@ -2318,6 +2344,7 @@ pub class Chat {
                 if turn.answer.is_empty() { turn.answer = "A conexão foi interrompida." }
                 finished = true
             }
+            if finished { turn.tokens = usage.encode(usage.plus(usage.decode(turn.tokens), usage.take(job.id))) }
             if finished && !thread.room.is_empty() {
                 // A provider that failed would fail again on every turn.
                 thread.left = turn.complete && !room.settled(turn.answer) ? thread.left - 1 : 0
@@ -2826,6 +2853,12 @@ pub class Chat {
         if over && !ended {
             thread.paused_at = now()
             ended = true
+        }
+        if ended {
+            if let Some(last) = thread.last() {
+                mut turn = last
+                turn.tokens = usage.encode(usage.plus(usage.decode(turn.tokens), usage.take(run.id)))
+            }
         }
         if ended || refresh_clock { self.last_time = 0 }
         b.animate()

@@ -2,6 +2,8 @@
 import { trim } from @std
 import safety from "./safety.mika"
 import txt from "./text.mika"
+import usage from "./usage.mika"
+import { Usage } from "./usage.mika"
 
 pub class Spoken {
     question: string
@@ -11,6 +13,7 @@ pub class Spoken {
     profile: Vec<int>
     steps: int
     events: Vec<string>
+    tokens: string
 }
 
 pub class Call {
@@ -23,6 +26,8 @@ pub class Call {
     events: Vec<string>
     turns: Vec<Spoken>
     ending: bool
+    /// Tokens of the turn being answered.
+    tokens: string
 }
 
 mut CALL: Option<Call> = None
@@ -55,7 +60,7 @@ pub func int begin(history: string) {
     id = next_key()
     none: Vec<string> = []
     turns: Vec<Spoken> = []
-    CALL = Some(Call { id: id, history: history, profile: blank(), who: "", model: "", steps: 0, events: none, turns: turns, ending: false })
+    CALL = Some(Call { id: id, history: history, profile: blank(), who: "", model: "", steps: 0, events: none, turns: turns, ending: false, tokens: "" })
     return id
 }
 
@@ -81,6 +86,14 @@ pub func void voice_profile(who: string, model: string, profile: Vec<int>, steps
     }
 }
 
+/// Adds what a model call of the current turn cost.
+pub func void spent(cost: Usage) {
+    if let Some(c) = CALL {
+        mut on = c
+        on.tokens = usage.encode(usage.plus(usage.decode(on.tokens), cost))
+    }
+}
+
 pub func void voice_event(kind: string, description: string) {
     if let Some(c) = CALL {
         mut on = c
@@ -92,7 +105,8 @@ pub func void heard(request: string, reply: string) {
     if trim(request).is_empty() || trim(reply).is_empty() { return }
     if let Some(c) = CALL {
         mut on = c
-        on.turns.push(Spoken { question: request, answer: reply, who: on.who.is_empty() ? "Luna" : on.who, model: on.model, profile: on.profile, steps: on.steps, events: on.events })
+        on.turns.push(Spoken { question: request, answer: reply, who: on.who.is_empty() ? "Luna" : on.who, model: on.model, profile: on.profile, steps: on.steps, events: on.events, tokens: on.tokens })
+        on.tokens = ""
         on.who = ""
         on.model = ""
         on.profile = blank()
