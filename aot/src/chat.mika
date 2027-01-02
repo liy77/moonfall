@@ -10,6 +10,7 @@ import { max, min } from @cmp
 import accounts from "./accounts.mika"
 import attachments from "./attachments.mika"
 import { Photo } from "./attachments.mika"
+import agents from "./agents.mika"
 import browser from "./browser.mika"
 import { Browser, Chrome } from "./browser.mika"
 import call from "./call.mika"
@@ -277,6 +278,13 @@ func string speaker_of(turn: Pair) {
     return "luna"
 }
 
+/// An agent at work: its turn in progress and the conversation that receives it.
+class Runner {
+    agent: int
+    job: Pending
+    thread: Conversation
+}
+
 class Digest {
     id: int
     key: int
@@ -339,6 +347,7 @@ pub class Chat {
     active: int
     pending: Option<Pending>
     pursuit: Option<Pursuit>
+    runners: Vec<Runner>
     queued: Vec<string>
     digest: Option<Digest>
     visible: bool
@@ -386,6 +395,7 @@ pub class Chat {
         self.active = 0
         self.pending = None
         self.pursuit = None
+        self.runners = []
         self.queued = []
         self.digest = None
         self.visible = false
@@ -493,6 +503,132 @@ pub class Chat {
     void save() {
         if !self.remember { return }
         _ok = storage.store(SAVED, conv.archive(self.threads))
+    }
+
+    bool working(id: int) {
+        for r in self.runners {
+            if r.agent == id { return true }
+        }
+        return false
+    }
+
+    /// "/agente Nome: tarefa" creates an agent in the open project.
+    void spawn_typed(mut self, b: Signals) {
+        draft = trim(b.get("chatDraft"))
+        rest = trim(strip_prefix(draft, "/agente ") ?? "")
+        mut name = "Luna"
+        mut task = rest
+        if let Some(parts) = split_once(rest, ":") {
+            name = trim(parts.0)
+            task = trim(parts.1)
+        }
+        for bot in crew.all() {
+            if bot.name.to_lowercase() != name.to_lowercase() { continue }
+            match agents.spawn(bot.id, bot.name, projects.current().open, task, 0) {
+                Ok(_) => {
+                    b.set("chatDraft", "")
+                    b.animate()
+                },
+                Err(why) => { notice(b, why) },
+            }
+            return
+        }
+        notice(b, "Use /agente Nome: tarefa, com o nome de um bot.")
+    }
+
+    /// Opens a turn for the next queued agent.
+    void start_agent(mut self, next: agents.Agent) {
+        mut agent = next
+        mut found: Option<Conversation> = None
+        for t in self.threads {
+            if t.agent == agent.id { found = Some(t) }
+        }
+        if found.is_none() {
+            mut made = Conversation::new()
+            made.agent = agent.id
+            made.bot = agent.bot
+            made.project = agent.project
+            made.renamed = "Agente #${agent.id} · ${txt.first_chars(agent.task, 60)}"
+            self.threads.push(made)
+            found = Some(made)
+        }
+        mut thread = found.unwrap()
+        mut asked = thread.turns.is_empty() ? agent.task : ""
+        if !agent.inbox.is_empty() {
+            messages = join(agent.inbox, "\n")
+            asked = asked.is_empty() ? messages : "${asked}\n${messages}"
+            agent.inbox = []
+        }
+        if asked.is_empty() { asked = agent.task }
+        agent.state = agents.State::Working
+        bot = crew.named(agent.bot)
+        role = bot.job.is_empty() ? "" : " ${bot.job}"
+        said = "${agents.heading(agent)} Tarefa ou mensagem: ${asked}"
+        prompt = "${agents.heading(agent)}${role} Faça o trabalho com as ferramentas e termine com um relatório curto.\n${thread.prompt(asked)}"
+        pick = Tuning { choice: bot.choice, model: bot.model, effort: "" }
+        job = conv.converse(thread.job(said, prompt), pick, None, None, prompt)
+        mut turn = Pair::new(asked, "", bot.name)
+        thread.turns.push(turn)
+        self.runners.push(Runner { agent: agent.id, job: job, thread: thread })
+    }
+
+    /// Moves every agent forward. True when something to show has changed.
+    bool agents_tick(mut self, b: Signals) {
+        mut changed = false
+        while self.runners.len() < agents.AT_ONCE {
+            guard let Some(next) = agents.next_queued() else { break }
+            self.start_agent(next)
+            changed = true
+        }
+        mut i = 0
+        while i < self.runners.len() {
+            runner = self.runners[i]
+            mut thread = runner.thread
+            guard let Some(last) = thread.last() else {
+                i += 1
+                continue
+            }
+            mut turn = last
+            over = work.finished(runner.job.id)
+            mut ended = over
+            for note in work.drain(runner.job.id) {
+                kind = note.kind
+                if kind == "text" {
+                    turn.answer += note.text
+                    changed = true
+                } else if kind == "provider" {
+                    turn.answered_by = note.more
+                } else if kind == "note" || kind == "event" {
+                    if turn.events.len() < 16 { turn.events.push(note.text) }
+                    turn.steps += 1
+                    changed = true
+                } else if kind == "edit" {
+                    edit = harness.edit_of(note.text)
+                    turn.answer += "\n\nAlteração proposta em ${edit.path}. Nada foi salvo; peça no chat para aplicar.\n\n${edit.after}"
+                    changed = true
+                } else if kind == "done" {
+                    turn.complete = note.text == "1"
+                    ended = true
+                }
+            }
+            if !ended {
+                i += 1
+                continue
+            }
+            ok = turn.complete
+            if turn.answer.is_empty() { turn.answer = "O agente parou sem responder." }
+            turn.complete = true
+            turn.tokens = usage.encode(usage.take(runner.job.id))
+            runner.job.stop()
+            agents.finish(runner.agent, turn.answer, ok)
+            if let Some(done) = agents.get(runner.agent) { self.note_user("${done.name} · agente #${done.id}", txt.first_chars(turn.answer, 80)) }
+            _gone = self.runners.remove(i)
+            changed = true
+            self.save()
+        }
+        if !self.runners.is_empty() { b.animate() }
+        if changed { self.sidebar(b) }
+        return changed
     }
 
     void sidebar(mut self, b: Signals) {
@@ -638,6 +774,23 @@ pub class Chat {
         b.set("machineLabel", place)
         b.set_i32("askOn", util.bit(who.id != "luna" && who.job.is_empty() && self.thread().turns.len() > 0))
         mut tasks = 0
+        mut busy = 0
+        for a in agents.all() {
+            if !agents.unfinished(a) { continue }
+            busy += 1
+            if tasks >= 3 { continue }
+            mut at = -1
+            for i in 0..self.threads.len() {
+                if self.threads[i].agent == a.id { at = i }
+            }
+            b.set("taskName${tasks}", "${a.name} · ${txt.first_chars(a.task, 22)}")
+            mut place = ""
+            if !a.project.is_empty() { place = Path::file_name(a.project) }
+            b.set("taskMark${tasks}", a.state == agents.State::Queued ? "Na fila" : (place.is_empty() ? "Trabalhando" : place))
+            b.set_i32("taskThread${tasks}", at)
+            tasks += 1
+        }
+        b.set("taskTitle", busy > 0 ? "Agentes trabalhando · ${busy}" : "Tarefas")
         for i in 0..self.threads.len() {
             thread = self.threads[i]
             if thread.goal.is_empty() || tasks >= 3 { continue }
@@ -2411,6 +2564,7 @@ pub class Chat {
             b.set_i32("deleteChat", 0)
         }
         self.dirty = active && !self.visible
+        if self.agents_tick(b) { self.dirty = active }
         if b.get_i32("inCall") != (live.in_call() ? 1 : 0) { b.set_i32("inCall", util.bit(live.in_call())) }
         self.partial = false
         self.visible = active
@@ -2418,7 +2572,7 @@ pub class Chat {
             self.greeting = greeting()
             self.model_refresh = true
         }
-        if !active && self.idle() && self.loading == 0 && self.reader == 0 && !self.thread().pursuing() && self.digest.is_none() && self.queued.is_empty() && self.thread().left <= 0 { return }
+        if !active && self.idle() && self.loading == 0 && self.reader == 0 && !self.thread().pursuing() && self.digest.is_none() && self.queued.is_empty() && self.thread().left <= 0 && self.runners.is_empty() && agents.next_queued().is_none() { return }
         mut requested = b.get_i32("chatAction")
         if active && b.get_i32("chatPicker") == 4 && b.get_i32("modelAction") != 0 {
             requested = b.get_i32("modelAction")
@@ -2443,6 +2597,16 @@ pub class Chat {
             requested = 1
         }
         held = !held_draft.is_none()
+        if active && requested == 1 && b.get("chatDraft").trim().starts_with("/agente ") {
+            self.spawn_typed(b)
+            b.set_i32("chatAction", 0)
+            return
+        }
+        if active && requested == 1 && self.working(self.thread().agent) {
+            notice(b, "Esse agente ainda está trabalhando nesta conversa.")
+            b.set_i32("chatAction", 0)
+            return
+        }
         action = active && self.idle() && !held ? self.menu_slash.tick(b, requested) : requested
         if b.get_i32("chatAction") != 0 || action != 0 {
             b.set_i32("chatAction", 0)

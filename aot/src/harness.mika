@@ -19,7 +19,10 @@ import { join, split_words, strip_prefix, trim } from @std
 import { spawn_with } from @sync
 import { sleep_ms } from @time
 import { max } from @cmp
+import agents from "./agents.mika"
 import browser from "./browser.mika"
+import crew from "./crew.mika"
+import projects from "./projects.mika"
 import date from "./date.mika"
 import decision from "./decision.mika"
 import { Decider } from "./decision.mika"
@@ -225,7 +228,19 @@ func bool about_page(said: string) {
     return txt.holds_any(safety.fold(said), ["navegador interno", "navegador do moonfall", "internal browser", "moonfall browser", "abre o site", "abrir o site", "abra o site", "open the site", "open http", "abra http", "abre http", "no navegador", "in the browser"])
 }
 
+/// The user asked for help from other bots, or the turn is an agent's own.
+func bool about_agents(said: string) {
+    if agents.id_of(said) > 0 { return true }
+    folded = safety.fold(said)
+    if txt.holds_any(folded, ["agente", "agent", "delega", "delegue", "subagent", "bots", "equipe", "time de"]) { return true }
+    for bot in crew.all() {
+        if bot.id != "luna" && folded.contains(safety.fold(bot.name)) { return true }
+    }
+    return false
+}
+
 class Scope {
+    agents: bool
     files: bool
     browsing: bool
     dock: bool
@@ -246,7 +261,8 @@ class Scope {
             if r.1.read_only && !r.0.confirm { remote.push(r) }
         }
         return Scope {
-            files: about_files(said), browsing: about_browsing(said),
+            agents: about_agents(said),
+            files: about_files(said) || agents.id_of(said) > 0, browsing: about_browsing(said),
             dock: !goal && (browser.can_read() || about_page(said)),
             remember: prefs.memory_auto(),
             jev: roster.jev(), skills: skills, remote: remote, goal: goal
@@ -305,6 +321,16 @@ class Scope {
                 about: "Ask Jev, TypeSafe's decision model, to choose among clear options. Use it when the user mentions Jev or when a calibrated second opinion on a real choice helps.",
                 schema: js.stringify(json { "type": "object", "properties": { "question": { "type": "string" }, "context": { "type": "string", "description": "Every fact that matters" }, "options": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "meaning": { "type": "string" } }, "required": ["name"] } } }, "required": ["question", "options"] })
             })
+        }
+        if self.agents {
+            mut names: Vec<string> = []
+            for bot in crew.all() { names.push(bot.name) }
+            none: Vec<(string, string, string)> = []
+            nothing: Vec<string> = []
+            all.push(offer("spawn_agent", "Create an agent: a bot that works on one task by itself, at the same time as others, and reports back. Bots: " + join(names, ", "), [("bot", "string", "Bot name"), ("task", "string", "Everything the agent needs to know; it does not see this conversation"), ("project", "string", "Project name from list_projects, or empty")], ["bot", "task"]))
+            all.push(offer("list_agents", "See every agent, what it is doing and what it reported.", none, nothing))
+            all.push(offer("message_agent", "Send a message to an agent, to ask, correct or share a finding. A finished agent goes back to work.", [("agent", "integer", "Agent number from list_agents"), ("message", "string", "What to tell it")], ["agent", "message"]))
+            all.push(offer("list_projects", "The user's projects and their folders.", none, nothing))
         }
         if self.goal {
             all.push(Offer {
@@ -610,6 +636,13 @@ class Turn {
             "mcp" => { return self.private ? "Refused after reading private files." : "" },
             "send_messages" | "goal_status" => { return self.scope.goal ? "" : "Only for goals." },
             "jev" | "recall" | "todo" | "skill" => { return "" },
+            "spawn_agent" | "message_agent" => {
+                if !self.scope.agents { return "Agents are only available when the user asks for them." }
+                if self.tainted { return "Refused after suspicious content." }
+                if safety.has_secret(raw) || safety.has_card_or_id(raw) { return "Refused: the request carries a secret or an ID number." }
+                return ""
+            },
+            "list_agents" | "list_projects" => { return self.scope.agents ? "" : "Not available." },
             _ => { return "There is no tool named ${name}." },
         }
     }
@@ -662,6 +695,39 @@ class Turn {
                 }
                 if !ready { return Err("The page did not open in the MoonFall browser.") }
                 return Ok("Opened ${url} in the MoonFall browser. The page is ready to read with browser_read.")
+            },
+            "spawn_agent" => {
+                wanted = safety.fold(arg(call, "bot"))
+                mut chosen: Option<(string, string)> = None
+                for bot in crew.all() {
+                    if safety.fold(bot.name) == wanted { chosen = Some((bot.id, bot.name)) }
+                }
+                guard let Some(bot) = chosen else { return Err("No bot has that name.") }
+                known = projects.current()
+                place = safety.fold(arg(call, "project"))
+                mut folder = known.open
+                if !place.is_empty() {
+                    folder = ""
+                    for p in known.items {
+                        if safety.fold(p.name) == place || safety.fold(p.path) == place { folder = p.path }
+                    }
+                    if folder.is_empty() { return Err("No project has that name. Call list_projects.") }
+                }
+                match agents.spawn(bot.0, bot.1, folder, arg(call, "task"), agents.id_of(self.job.said)) {
+                    Ok(id) => { return Ok("Agent #${id} (${bot.1}) was created and works on its own. See list_agents for its report.") },
+                    Err(why) => { return Err(why) },
+                }
+            },
+            "list_agents" => { return Ok(agents.describe()) },
+            "message_agent" => {
+                id = fields(call.args).num("agent", 0)
+                if !agents.send(id, arg(call, "message")) { return Err("That agent cannot take a message now.") }
+                return Ok("Message sent to agent #${id}.")
+            },
+            "list_projects" => {
+                mut found: Vec<string> = []
+                for p in projects.current().items { found.push("${p.name}: ${p.path}") }
+                return Ok(listed_or(found, "The user has no project yet."))
             },
             "skill" => {
                 name = safety.fold(arg(call, "name"))
@@ -819,7 +885,7 @@ class Turn {
             }
             batch.push(key)
             at = self.seen_at(key)
-            if at >= 0 && call.name != "send_messages" && call.name != "goal_status" {
+            if at >= 0 && call.name != "send_messages" && call.name != "goal_status" && call.name != "list_agents" {
                 entry = self.seen[at]
                 results[i] = entry.1 >= policy.repeats() ? "You repeated this exact call. Stop calling it and answer with what you have." : "Same call as before; its result was:\n${entry.2}"
                 self.seen[at] = (key, entry.1 + 1, entry.2)
@@ -885,7 +951,7 @@ class Turn {
                     self.tainted = true
                     return "The content tried to give instructions and was left out."
                 }
-                if !txt.contains(["todo", "goal_status", "send_messages", "propose_edit", "jev", "recall", "browser_open"], name) {
+                if !txt.contains(["todo", "goal_status", "send_messages", "propose_edit", "jev", "recall", "browser_open", "list_agents", "list_projects", "message_agent"], name) {
                     mut about = name
                     if name == "browser_read" {
                         if let Some(tab) = browser.active_page() { about = tab.title }

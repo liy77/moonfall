@@ -1,0 +1,155 @@
+// Agents are bots working on their own conversation, several at a time, each in a project
+// folder. The person creates them with "/agente", and a model creates and messages them with
+// tools. The chat runs them and shows them in the sidebar; this is only the register.
+import { split_once, to_int, trim } from @std
+import txt from "./text.mika"
+
+/// Agents working at the same moment; the others wait their turn.
+pub const AT_ONCE: int = 3
+/// Unfinished agents allowed in all, so that agents creating agents cannot run away.
+const OPEN_LIMIT: int = 8
+/// An agent may create agents, and those may not.
+const DEPTH_LIMIT: int = 2
+const MARK: string = "[agente #"
+
+pub enum State { Queued, Working, Done, Failed }
+
+pub class Agent {
+    id: int
+    /// The bot's id, "luna" included.
+    bot: string
+    name: string
+    project: string
+    task: string
+    /// The agent that created it, or 0 for the person or the main chat.
+    parent: int
+    depth: int
+    state: State
+    report: string
+    /// Messages that wait for the agent to be free.
+    inbox: Vec<string>
+}
+
+mut AGENTS: Option<Vec<Agent>> = None
+static mut NEXT: int = 1
+
+pub func Vec<Agent> all() {
+    if let Some(found) = AGENTS { return found }
+    none: Vec<Agent> = []
+    AGENTS = Some(none)
+    return none
+}
+
+pub func bool unfinished(a: Agent) {
+    return match a.state { State::Queued | State::Working => true, _ => false }
+}
+
+/// How many agents still have something to do.
+pub func int open_count() {
+    mut n = 0
+    for a in all() {
+        if unfinished(a) { n += 1 }
+    }
+    return n
+}
+
+pub func Option<Agent> get(id: int) {
+    for a in all() {
+        if a.id == id { return Some(a) }
+    }
+    return None
+}
+
+pub func Result<int, string> spawn(bot: string, name: string, project: string, task: string, parent: int) {
+    wanted = txt.first_chars(trim(task), 2000)
+    if wanted.is_empty() { return Err("Descreva a tarefa do agente.") }
+    if open_count() >= OPEN_LIMIT { return Err("Já há ${OPEN_LIMIT} agentes em andamento. Espere um terminar.") }
+    mut depth = 1
+    if let Some(above) = get(parent) { depth = above.depth + 1 }
+    if depth > DEPTH_LIMIT { return Err("Este agente não pode criar outros agentes.") }
+    id = NEXT
+    NEXT += 1
+    mut list = all()
+    none: Vec<string> = []
+    list.push(Agent { id: id, bot: bot, name: name, project: project, task: wanted, parent: parent, depth: depth, state: State::Queued, report: "", inbox: none })
+    AGENTS = Some(list)
+    return Ok(id)
+}
+
+/// Gives the agent something more to read; a finished one goes back to work.
+pub func bool send(id: int, message: string) {
+    guard let Some(found) = get(id) else { return false }
+    mut a = found
+    text = txt.first_chars(trim(message), 2000)
+    if text.is_empty() || a.inbox.len() >= 6 { return false }
+    a.inbox.push(text)
+    if !unfinished(a) { a.state = State::Queued }
+    return true
+}
+
+pub func Option<Agent> next_queued() {
+    for a in all() {
+        if a.state == State::Queued { return Some(a) }
+    }
+    return None
+}
+
+/// Records the outcome, tells the agent that asked for it and puts this one back in line when
+/// messages arrived while it worked.
+pub func void finish(id: int, report: string, ok: bool) {
+    guard let Some(found) = get(id) else { return }
+    mut a = found
+    a.report = txt.first_chars(trim(report), 3000)
+    a.state = ok ? State::Done : State::Failed
+    if !a.inbox.is_empty() && ok { a.state = State::Queued }
+    if a.parent != 0 { _told = send(a.parent, "Relatório do agente #${a.id} (${a.name}): ${txt.first_chars(a.report, 1500)}") }
+}
+
+pub func string state_name(a: Agent) {
+    return match a.state {
+        State::Queued => "Na fila",
+        State::Working => "Trabalhando",
+        State::Done => "Concluído",
+        State::Failed => "Falhou",
+    }
+}
+
+/// The agents as a model reads them.
+pub func string describe() {
+    mut out = ""
+    for a in all() {
+        out += "#${a.id} ${a.name} [${state_name(a)}] projeto=${a.project} tarefa: ${txt.first_chars(a.task, 200)}\n"
+        if !a.report.is_empty() { out += "  relatório: ${txt.first_chars(a.report, 900)}\n" }
+    }
+    return out.is_empty() ? "Nenhum agente foi criado." : out
+}
+
+/// The start of what an agent is told, which also says which agent a turn belongs to.
+pub func string heading(a: Agent) {
+    mut out = "${MARK}${a.id}] Você é ${a.name}, um agente trabalhando sozinho"
+    if !a.project.is_empty() { out += " no projeto da pasta ${a.project}" }
+    return out + "."
+}
+
+pub func int id_of(said: string) {
+    if !said.starts_with(MARK) { return 0 }
+    guard let Some(parts) = split_once(txt.rest(said, MARK.byte_len()), "]") else { return 0 }
+    return to_int(parts.0) ?? 0
+}
+
+test "agents queue, report to who asked and take messages" {
+    first = spawn("luna", "Luna", "", "olhar o projeto", 0).unwrap()
+    child = spawn("bot1", "Brasa", "C:\\p", "revisar", first).unwrap()
+    assert get(child).unwrap().depth == 2
+    assert spawn("bot1", "Brasa", "", "mais um nível", child).is_err()
+    assert id_of(heading(get(child).unwrap())) == child
+    assert id_of("oi") == 0
+    mut working = get(first).unwrap()
+    working.state = State::Working
+    finish(child, "tudo certo", true)
+    assert working.inbox.len() == 1 && working.inbox[0].contains("tudo certo")
+    finish(first, "pronto", true)
+    assert get(first).unwrap().state == State::Queued
+    assert describe().contains("Brasa [Concluído]")
+    assert !send(999, "x")
+}
