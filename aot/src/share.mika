@@ -1,0 +1,659 @@
+// /share: the conversation as one read-only HTML file the person sends themselves.
+// No server, no upload, no script in the page, secrets masked.
+//
+// /import: recent Claude Code and Codex sessions of this PC as MoonFall conversations,
+// with only what the person and the assistant wrote. Session files are untrusted data and can
+// be hundreds of megabytes, so only a window of each is read.
+import { Buffer } from @buffer
+import { File } from @io
+import { Fs, read_text_bounded, write_text_atomic } from @fs
+import js from @json
+import { Path } from @path
+import { join, trim } from @std
+import { System } from @system
+import { iso8601 } from @time
+import { max, min } from @cmp
+import { Conversation, Pair } from "./conversation.mika"
+import platform from "./platform.mika"
+import read from "./json_read.mika"
+import safety from "./safety.mika"
+import storage from "./storage.mika"
+import txt from "./text.mika"
+import util from "./util.mika"
+import win32 from "./win32.mika"
+
+const HEAD_BYTES: int = 262144
+const TITLE_BYTES: int = 65536
+const TAIL_BYTES: int = 8388608
+const MAX_TURNS: int = 40
+const QUESTION_CHARS: int = 4000
+const ANSWER_CHARS: int = 8000
+const PER_SOURCE: int = 10
+const HIDDEN: string = "⟦redacted:secret⟧"
+const CONTINUED: string = "(continuação de uma sessão importada)"
+
+// --- Secrets ---
+
+func bool carries_secret(line: string) {
+    // Quotes hide `"api_key": "…"` from the key: value check.
+    bare = line.replace("\"", "").replace("'", "")
+    if safety.has_secret(bare) { return true }
+    lower = bare.to_lowercase()
+    if lower.contains("authorization:") || lower.contains("bearer ") || lower.contains("cookie:") { return true }
+    // https://user:password@host
+    at = lower.find("://")
+    if at >= 0 {
+        rest = txt.rest(lower, at + 3)
+        mut end = rest.find("/")
+        if end < 0 { end = rest.byte_len() }
+        host = rest.slice(0, end)
+        if host.contains("@") && host.contains(":") { return true }
+    }
+    return false
+}
+
+/// `value` with secrets, card and ID numbers and private key blocks hidden. A line that still
+/// looks like it carries a secret is hidden whole.
+pub func string mask(value: string) {
+    mut out: Vec<string> = []
+    mut inside_key = false
+    for line in value.lines() {
+        if line.contains("-----BEGIN") && line.contains("PRIVATE KEY") {
+            out.push(HIDDEN)
+            inside_key = !line.contains("-----END")
+            continue
+        }
+        if inside_key {
+            if line.contains("-----END") { inside_key = false }
+            continue
+        }
+        if carries_secret(line) {
+            out.push(HIDDEN)
+            continue
+        }
+        out.push(safety.redact(line))
+    }
+    return join(out, "\n")
+}
+
+// --- Export ---
+
+func string escaped(value: string) {
+    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+/// Markdown is not interpreted beyond fenced code; everything is shown as escaped text.
+func string body(value: string) {
+    mut out: Vec<string> = []
+    mut part: Vec<string> = []
+    mut code = false
+    for line in value.lines() {
+        if trim(line).starts_with("```") {
+            if !part.is_empty() { out.push(block(part, code)) }
+            part = []
+            code = !code
+            continue
+        }
+        part.push(line)
+    }
+    if !part.is_empty() { out.push(block(part, code)) }
+    return join(out, "")
+}
+
+func string block(lines: Vec<string>, code: bool) {
+    inner = escaped(join(lines, "\n"))
+    if code { return "<pre><code>${inner}</code></pre>\n" }
+    if trim(inner).is_empty() { return "" }
+    return "<div class=\"text\">${inner}</div>\n"
+}
+
+const STYLE: string = "body{font:16px/1.55 system-ui,Segoe UI,sans-serif;max-width:760px;margin:0 auto;padding:24px 16px;background:#fff;color:#1d1d1f}h1{font-size:22px}.note{color:#6e6e73;font-size:13px}section{margin:18px 0}.who{font-size:13px;font-weight:600;color:#6e6e73}.you{background:#f0f0f3;border-radius:12px;padding:10px 14px}.text{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0}pre{background:#f5f5f7;border-radius:8px;padding:12px;overflow:auto}@media(prefers-color-scheme:dark){body{background:#161618;color:#ececee}.you{background:#242428}pre{background:#202024}}"
+
+/// A self-contained page of the completed turns. It has no script and loads nothing.
+pub func string page(title: string, turns: Vec<Pair>) {
+    head = escaped(mask(title))
+    mut out: Vec<string> = [
+        "<!DOCTYPE html>\n<html lang=\"pt-BR\">\n<head>\n<meta charset=\"utf-8\">\n",
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\">\n",
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<meta name=\"referrer\" content=\"no-referrer\">\n",
+        "<title>${head}</title>\n<style>${STYLE}</style>\n</head>\n<body>\n<h1>${head}</h1>\n",
+        "<p class=\"note\">Conversa exportada do MoonFall, somente leitura. Dados que parecem secretos foram ocultados; confira antes de enviar.</p>\n"
+    ]
+    for turn in turns {
+        if !turn.complete { continue }
+        if !trim(turn.question).is_empty() {
+            out.push("<section class=\"you\"><div class=\"who\">Você</div>\n${body(mask(turn.question))}</section>\n")
+        }
+        if !trim(turn.answer).is_empty() {
+            who = escaped(turn.who.is_empty() ? "Luna" : turn.who)
+            out.push("<section><div class=\"who\">${who}</div>\n${body(mask(turn.answer))}</section>\n")
+        }
+    }
+    out.push("</body>\n</html>\n")
+    return join(out, "")
+}
+
+func string slug(title: string) {
+    mut out = ""
+    mut gap = false
+    for c in safety.fold(title).chars() {
+        if txt.is_ascii_word_char(c) && c != "_" {
+            if gap && !out.is_empty() { out += "-" }
+            out += c
+            gap = false
+        } else {
+            gap = true
+        }
+        if out.byte_len() >= 40 { break }
+    }
+    return out.is_empty() ? "conversa" : out
+}
+
+/// The Downloads folder, or MoonFall's own when there is none.
+pub func string folder() {
+    home = platform.home()
+    if !home.is_empty() {
+        downloads = Path::join(home, "Downloads")
+        if Fs::stat(downloads).is_directory() { return downloads }
+    }
+    return Path::join(storage.data_dir(), "shared")
+}
+
+/// Writes the page into `dir` under a new name and returns its path. Never overwrites.
+pub func Result<string, string> export_to(dir: string, title: string, turns: Vec<Pair>) {
+    mut done = 0
+    for turn in turns {
+        if turn.complete { done += 1 }
+    }
+    if done == 0 { return Err("Ainda não há o que compartilhar nesta conversa.") }
+    if Fs::mkdir(dir, true) != 0 { return Err("Não consegui abrir a pasta de destino.") }
+    c = win32.local_clock()
+    stamp = "${c[0]}${util.padded(c[1], 2)}${util.padded(c[2], 2)}-${util.padded(c[3], 2)}${util.padded(c[4], 2)}${util.padded(c[5], 2)}"
+    stem = "MoonFall-${slug(mask(title))}-${stamp}"
+    mut target = Path::join(dir, "${stem}.html")
+    mut n = 2
+    while Fs::exists(target) && n < 100 {
+        target = Path::join(dir, "${stem}-${n}.html")
+        n += 1
+    }
+    if Fs::exists(target) { return Err("Não consegui escolher um nome de arquivo.") }
+    match write_text_atomic(target, page(title, turns)) {
+        Ok(_) => { return Ok(target) },
+        Err(_) => { return Err("Não consegui gravar o arquivo.") },
+    }
+}
+
+pub func Result<string, string> export(title: string, turns: Vec<Pair>) {
+    return export_to(folder(), title, turns)
+}
+
+// --- Reading a window of a large file ---
+
+/// Whole lines of up to `count` bytes starting at `from`; empty when unreadable.
+func string window(path: string, from: int, count: int) {
+    info = Fs::stat(path)
+    if !info.is_file() || info.size <= 0 { return "" }
+    start = max(min(from, info.size - 1), 0)
+    want = min(count, info.size - start)
+    mut file = File::open_read(path)
+    if !file.valid() { return "" }
+    data = Buffer::alloc(want)
+    mut got = 0
+    if file.seek(start, 0) == start {
+        while got < want {
+            n = file.read_into_at(data, got, want - got)
+            if n <= 0 { break }
+            got += n
+        }
+    }
+    _closed = file.close()
+    mut first = 0
+    mut after = got
+    if start > 0 {
+        while first < after && data.get(first) != 10 { first += 1 }
+        first = min(first + 1, after)
+    }
+    if start + got < info.size {
+        while after > first && data.get(after - 1) != 10 { after -= 1 }
+    }
+    mut text = ""
+    if after > first {
+        part = data.slice(first, after)
+        if part.is_utf8() { text = part.to_string() }
+        part.free()
+    }
+    data.free()
+    return text
+}
+
+func string tail_of(path: string, count: int) {
+    return window(path, max(Fs::stat(path).size - count, 0), count)
+}
+
+// --- Sessions ---
+
+pub class Session {
+    /// "Claude Code" or "Codex".
+    source: string
+    path: string
+    title: string
+    /// The folder the session worked in, when the file says.
+    folder: string
+    /// Unix seconds of the last write.
+    modified: int
+
+    Session(source: string, path: string, modified: int) {
+        self.source = source
+        self.path = path
+        self.title = ""
+        self.folder = ""
+        self.modified = modified
+    }
+}
+
+func bool codex_source(source: string) {
+    return source == "Codex"
+}
+
+/// Text the programs put in the person's place, which the person did not write.
+func bool injected(value: string) {
+    return util.starts_with_any(value, [
+        "<command-", "<local-command", "<task-notification", "<system-reminder", "<environment_context",
+        "<user_instructions", "<ide_", "<bash-", "<recommended_plugins", "<turn_aborted", "<permissions",
+        "<skill", "<agent-message", "# AGENTS.md instructions", "Caveat: ", "[Request interrupted",
+        "Another Claude session sent", "This session is being continued"
+    ])
+}
+
+func string spoken(value: string) {
+    mut out = trim(value)
+    // Codex puts the attached files first and the request after this heading.
+    at = out.find("## My request for Codex:")
+    if at >= 0 { out = trim(txt.rest(out, at + "## My request for Codex:".byte_len())) }
+    if injected(out) { return "" }
+    return out
+}
+
+/// (role, text) of a session line, or None for anything that is not something said.
+func Option<(string, string)> said(source: string, line: string) {
+    codex = codex_source(source)
+    if codex {
+        if !line.contains("\"type\":\"response_item\"") || !line.contains("\"type\":\"message\"") { return None }
+    } else if !line.contains("\"type\":\"user\"") && !line.contains("\"type\":\"assistant\"") {
+        return None
+    }
+    doc = js.parse(line)
+    if js.is_null(doc) { return None }
+    mut role = ""
+    mut content = doc["type"]
+    if codex {
+        if js.at_str(doc, "type") != "response_item" || js.at_str(doc, "payload.type") != "message" { return None }
+        role = js.at_str(doc, "payload.role")
+        content = doc["payload"]["content"]
+    } else {
+        role = js.at_str(doc, "type")
+        for flag in ["isSidechain", "isMeta", "isCompactSummary", "isVisibleInTranscriptOnly", "isApiErrorMessage"] {
+            if js.at_bool(doc, flag) { return None }
+        }
+        content = doc["message"]["content"]
+    }
+    if role != "user" && role != "assistant" { return None }
+    mut parts: Vec<string> = []
+    if js.is_array(content) {
+        for item in read.elements(content) {
+            kind = js.at_str(item, "type")
+            if kind != "text" && kind != "input_text" && kind != "output_text" { continue }
+            value = read.text_or(item["text"], "")
+            kept = role == "user" ? spoken(value) : trim(value)
+            if !kept.is_empty() { parts.push(kept) }
+        }
+    } else {
+        value = read.text_or(content, "")
+        kept = role == "user" ? spoken(value) : trim(value)
+        if !kept.is_empty() { parts.push(kept) }
+    }
+    if parts.is_empty() { return None }
+    return Some((role, join(parts, "\n\n")))
+}
+
+/// Questions with the answers that followed, from the lines of a session.
+func Vec<(string, string)> exchanges(source: string, raw: string) {
+    mut out: Vec<(string, string)> = []
+    mut question = ""
+    mut answer = ""
+    for line in raw.lines() {
+        guard let Some(entry) = said(source, line) else { continue }
+        if entry.0 == "user" {
+            if !answer.is_empty() {
+                out.push((question.is_empty() ? CONTINUED : question, answer))
+                question = ""
+                answer = ""
+            }
+            question = question.is_empty() ? entry.1 : "${question}\n\n${entry.1}"
+            question = txt.first_chars(question, QUESTION_CHARS)
+        } else if answer.len() < ANSWER_CHARS {
+            answer = txt.first_chars(answer.is_empty() ? entry.1 : "${answer}\n\n${entry.1}", ANSWER_CHARS)
+        }
+    }
+    if !answer.is_empty() { out.push((question.is_empty() ? CONTINUED : question, answer)) }
+    else if !question.is_empty() { out.push((question, "(sem resposta na sessão)")) }
+    if out.len() <= MAX_TURNS { return out }
+    mut last: Vec<(string, string)> = []
+    for i in (out.len() - MAX_TURNS)..out.len() { last.push(out[i]) }
+    return last
+}
+
+func string one_line(value: string) {
+    return txt.first_chars(trim(txt.spaced(mask(value))), 70)
+}
+
+/// The name a Claude Code session was given, from the last title line of `raw`.
+func string given_title(raw: string) {
+    mut out = ""
+    for line in raw.lines() {
+        if line.contains("\"type\":\"custom-title\"") {
+            name = js.at_str(js.parse(line), "customTitle")
+            if !name.is_empty() { out = name }
+        } else if out.is_empty() && line.contains("\"type\":\"ai-title\"") {
+            out = js.at_str(js.parse(line), "aiTitle")
+        }
+    }
+    return out
+}
+
+/// (id, name) of the Codex threads, from its session index.
+func Vec<(string, string)> codex_names(index: string) {
+    mut out: Vec<(string, string)> = []
+    if index.is_empty() { return out }
+    for line in tail_of(index, HEAD_BYTES).lines() {
+        doc = js.parse(line)
+        if js.is_null(doc) { continue }
+        id = js.at_str(doc, "id")
+        name = js.at_str(doc, "thread_name")
+        if !id.is_empty() && !name.is_empty() { out.push((id, name)) }
+    }
+    return out
+}
+
+/// Fills the title and folder. None for an empty session or one an agent opened for itself.
+func Option<Session> described(given: Session, names: Vec<(string, string)>) {
+    mut session = given
+    head = window(session.path, 0, HEAD_BYTES)
+    mut first = ""
+    mut seen = 0
+    for line in head.lines() {
+        seen += 1
+        if seen == 1 && codex_source(session.source) && line.contains("\"thread_source\":\"subagent\"") { return None }
+        if session.folder.is_empty() && line.contains("\"cwd\":") {
+            doc = js.parse(line)
+            session.folder = codex_source(session.source) ? js.at_str(doc, "payload.cwd") : js.at_str(doc, "cwd")
+        }
+        if first.is_empty() {
+            if let Some(entry) = said(session.source, line) {
+                if entry.0 == "user" { first = entry.1 }
+            }
+        }
+        if !first.is_empty() && !session.folder.is_empty() { break }
+    }
+    mut title = ""
+    if codex_source(session.source) {
+        stem = Path::stem(session.path)
+        for pair in names {
+            if stem.ends_with(pair.0) { title = pair.1 }
+        }
+    } else {
+        title = given_title(tail_of(session.path, TITLE_BYTES))
+    }
+    if title.is_empty() { title = first }
+    if title.is_empty() { return None }
+    session.title = one_line(title)
+    return Some(session)
+}
+
+func Vec<Session> claude_files(root: string) {
+    mut out: Vec<Session> = []
+    for project in win32.folders(root) {
+        for entry in win32.entries(project) {
+            if !entry.1 && entry.0.ends_with(".jsonl") { out.push(Session::new("Claude Code", Path::join(project, entry.0), entry.2)) }
+        }
+    }
+    return out
+}
+
+/// Codex keeps sessions in year/month/day folders. Older ones are compressed (.zst) and are
+/// counted apart, since they cannot be read here.
+func (Vec<Session>, int) codex_files(root: string) {
+    mut out: Vec<Session> = []
+    mut packed = 0
+    for year in win32.folders(root) {
+        for month in win32.folders(year) {
+            for day in win32.folders(month) {
+                for entry in win32.entries(day) {
+                    if entry.1 { continue }
+                    if entry.0.ends_with(".jsonl") { out.push(Session::new("Codex", Path::join(day, entry.0), entry.2)) }
+                    else if entry.0.ends_with(".jsonl.zst") { packed += 1 }
+                }
+            }
+        }
+    }
+    return (out, packed)
+}
+
+func Vec<Session> newest(found: Vec<Session>, limit: int, names: Vec<(string, string)>) {
+    mut order: Vec<int> = []
+    for i in 0..found.len() { order.push(found[i].modified * 1048576 + i) }
+    sorted = order.sorted()
+    mut out: Vec<Session> = []
+    mut i = sorted.len() - 1
+    // Empty sessions are passed over, but no more than a few times the list is ever opened.
+    mut opened = 0
+    while i >= 0 && out.len() < limit && opened < limit * 3 {
+        session = found[sorted[i] % 1048576]
+        i -= 1
+        opened += 1
+        if let Some(ready) = described(session, names) { out.push(ready) }
+    }
+    return out
+}
+
+/// The newest `limit` sessions of each program, newest first.
+pub func Vec<Session> scan(claude_root: string, codex_root: string, codex_index: string, limit: int) {
+    claude = newest(claude_files(claude_root), limit, [])
+    codex = newest(codex_files(codex_root).0, limit, codex_names(codex_index))
+    mut out: Vec<Session> = []
+    mut a = 0
+    mut b = 0
+    while a < claude.len() || b < codex.len() {
+        if b >= codex.len() || (a < claude.len() && claude[a].modified >= codex[b].modified) {
+            out.push(claude[a])
+            a += 1
+        } else {
+            out.push(codex[b])
+            b += 1
+        }
+    }
+    return out
+}
+
+/// A session as a conversation: only what was said, bounded, secrets masked.
+pub func Result<Conversation, string> open(session: Session) {
+    turns = exchanges(session.source, tail_of(session.path, TAIL_BYTES))
+    if turns.is_empty() { return Err("Não achei texto nessa sessão.") }
+    mut thread = Conversation::new()
+    thread.renamed = txt.first_chars("${session.source}: ${session.title}", 80)
+    for entry in turns {
+        mut pair = Pair::new(mask(entry.0), mask(entry.1), "Luna")
+        pair.complete = true
+        thread.turns.push(pair)
+    }
+    return Ok(thread)
+}
+
+// The list the person last saw, so a number means what it showed.
+mut LISTED: Vec<Session> = []
+
+/// The Markdown list of recent sessions for `/import`.
+pub func string listing() {
+    home = platform.home()
+    codex = Path::join(home, ".codex")
+    LISTED = scan(Path::join(home, ".claude/projects"), Path::join(codex, "sessions"), Path::join(codex, "session_index.jsonl"), PER_SOURCE)
+    packed = codex_files(Path::join(codex, "sessions")).1
+    mut out: Vec<string> = []
+    if LISTED.is_empty() { out.push("Não achei sessões do Claude Code nem do Codex neste PC.") }
+    else {
+        out.push("Sessões recentes. Volte à conversa e digite /import e o número:\n")
+        for i in 0..LISTED.len() {
+            s = LISTED[i]
+            name = Path::file_name(s.folder.replace("\\", "/"))
+            place = s.folder.is_empty() ? "" : " · ${name}"
+            out.push("${i + 1}. ${s.title} (${s.source}${place} · ${iso8601(s.modified).slice(0, 10)})")
+        }
+    }
+    if packed > 0 { out.push("\n${packed} sessões antigas do Codex estão compactadas (.zst) e não podem ser lidas aqui.") }
+    return join(out, "\n")
+}
+
+/// The conversation for the number typed after `/import`.
+pub func Result<Conversation, string> take(number: string) {
+    digits = trim(number)
+    if LISTED.is_empty() { return Err("Digite /import para ver a lista primeiro.") }
+    if digits.is_empty() || digits.len() > 3 || !txt.all_digits(digits) { return Err("Use /import e o número da lista.") }
+    mut wanted = 0
+    for c in digits.chars() { wanted = wanted * 10 + (txt.scalar(c) - 48) }
+    if wanted < 1 || wanted > LISTED.len() { return Err("Esse número não está na lista.") }
+    return open(LISTED[wanted - 1])
+}
+
+// --- Tests ---
+
+func string scratch(name: string) {
+    dir = Path::join(System::temp_directory(), "moonfall-share-${name}-${System::process_id()}")
+    assert Fs::mkdir(dir, true) == 0
+    return dir
+}
+
+func void erase(dir: string) {
+    for entry in win32.entries(dir) {
+        target = Path::join(dir, entry.0)
+        if entry.1 { erase(target) }
+        else { assert Fs::remove_file(target) == 0 }
+    }
+    assert Fs::remove_dir(dir) == 0
+}
+
+func void put(file: string, rows: Vec<json>) {
+    mut lines: Vec<string> = []
+    for row in rows { lines.push(js.stringify(row)) }
+    match write_text_atomic(file, join(lines, "\n") + "\n") {
+        Ok(_) => {},
+        Err(e) => { assert false, e },
+    }
+}
+
+func Pair done(question: string, answer: string) {
+    mut pair = Pair::new(question, answer, "Luna")
+    pair.complete = true
+    return pair
+}
+
+test "secrets_are_masked" {
+    key = "sk-proj-abcdefghijklmnop"
+    for line in ["a chave é ${key} ok", "senha: hunter22", "\"api_key\": \"abc123456\"", "Authorization: Bearer abc.def", "https://me:pw123@host.test/x", "OPENAI_API_KEY=abc123"] {
+        shown = mask(line)
+        assert shown.contains("⟦redacted"), line
+        for secret in [key, "hunter22", "abc123456", "abc.def", "pw123", "=abc123"] { assert !shown.contains(secret), line }
+    }
+    block = mask("antes\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\ndepois")
+    assert !block.contains("MIIE") && block.contains("antes") && block.contains("depois")
+    assert mask("Pesquisar em https://exemplo.test/a") == "Pesquisar em https://exemplo.test/a"
+}
+
+test "page_is_escaped_without_scripts" {
+    shown = page("<script>t</script>", [
+        done("<img src=x onerror=alert(1)> & \"aspas\"", "```html\n</code></pre><script>alert(2)</script>\n```\nfim"),
+        Pair::new("incompleta", "", "Luna")
+    ])
+    assert !shown.contains("<script") && !shown.contains("<img")
+    assert shown.contains("&lt;img src=x onerror=alert(1)&gt; &amp; &quot;aspas&quot;")
+    assert shown.contains("<pre><code>&lt;/code&gt;&lt;/pre&gt;")
+    assert shown.contains("default-src 'none'")
+    assert !shown.contains("incompleta")
+}
+
+test "export_writes_a_new_file_each_time" {
+    dir = scratch("export")
+    turns = [done("oi", "senha: hunter22")]
+    first = export_to(dir, "Plano: ../ação!", turns).unwrap()
+    second = export_to(dir, "Plano: ../ação!", turns).unwrap()
+    assert first != second
+    assert Path::file_name(first).starts_with("MoonFall-plano-acao-")
+    saved = read_text_bounded(first, 100000).unwrap()
+    assert saved.contains("oi") && !saved.contains("hunter22")
+    none: Vec<Pair> = []
+    assert match export_to(dir, "x", none) { Ok(_) => false, Err(_) => true }
+    erase(dir)
+}
+
+test "claude_sessions_keep_only_what_was_said" {
+    dir = scratch("claude")
+    project = Path::join(dir, "C--proj")
+    assert Fs::mkdir(project, true) == 0
+    put(Path::join(project, "a.jsonl"), [
+        json { "type": "user", "cwd": "C:\\proj", "message": { "role": "user", "content": "<command-name>/x</command-name>" } },
+        json { "type": "user", "message": { "role": "user", "content": [{ "type": "text", "text": "<system-reminder>regras</system-reminder>" }, { "type": "text", "text": "conserte o teste ação" }] } },
+        json { "type": "assistant", "message": { "role": "assistant", "content": [{ "type": "thinking", "thinking": "segredo interno" }] } },
+        json { "type": "assistant", "message": { "role": "assistant", "content": [{ "type": "text", "text": "Vou olhar." }] } },
+        json { "type": "assistant", "message": { "role": "assistant", "content": [{ "type": "tool_use", "name": "Bash", "input": {} }] } },
+        json { "type": "user", "message": { "role": "user", "content": [{ "type": "tool_result", "content": "saida da ferramenta" }] } },
+        json { "type": "assistant", "message": { "role": "assistant", "content": [{ "type": "text", "text": "Pronto, token: abc12345" }] } },
+        json { "type": "assistant", "isSidechain": true, "message": { "role": "assistant", "content": [{ "type": "text", "text": "do subagente" }] } },
+        json { "type": "custom-title", "customTitle": "Teste quebrado" }
+    ])
+    found = scan(dir, Path::join(dir, "none"), "", 5)
+    assert found.len() == 1
+    assert found[0].title == "Teste quebrado" && found[0].folder == "C:\\proj"
+    thread = open(found[0]).unwrap()
+    assert thread.turns.len() == 1
+    assert thread.turns[0].question == "conserte o teste ação"
+    assert thread.turns[0].answer.starts_with("Vou olhar.")
+    for hidden in ["interno", "saida", "subagente", "abc12345"] { assert !thread.turns[0].answer.contains(hidden), hidden }
+    assert thread.renamed == "Claude Code: Teste quebrado"
+    erase(dir)
+}
+
+test "codex_sessions_and_compressed_ones" {
+    dir = scratch("codex")
+    day = Path::join(dir, "2026/12/30")
+    assert Fs::mkdir(day, true) == 0
+    put(Path::join(day, "rollout-x-abc.jsonl"), [
+        json { "type": "session_meta", "payload": { "cwd": "C:\\obra" } },
+        json { "type": "response_item", "payload": { "type": "message", "role": "developer", "content": [{ "type": "input_text", "text": "instrucoes" }] } },
+        json { "type": "response_item", "payload": { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "# AGENTS.md instructions\nx" }] } },
+        json { "type": "response_item", "payload": { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "# Files\n## My request for Codex:\nolá" }] } },
+        json { "type": "response_item", "payload": { "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": "oi!" }] } }
+    ])
+    put(Path::join(day, "old.jsonl.zst"), [json {}])
+    found = scan(Path::join(dir, "none"), dir, "", 5)
+    assert found.len() == 1 && found[0].title == "olá"
+    assert codex_files(dir).1 == 1
+    thread = open(found[0]).unwrap()
+    assert thread.turns.len() == 1 && thread.turns[0].question == "olá" && thread.turns[0].answer == "oi!"
+    erase(dir)
+}
+
+test "a_window_holds_whole_lines_of_a_large_file" {
+    dir = scratch("window")
+    file = Path::join(dir, "big.jsonl")
+    mut rows: Vec<json> = []
+    for i in 0..80 {
+        rows.push(json { "type": "user", "message": { "content": "pergunta ção ${i}" } })
+        rows.push(json { "type": "assistant", "message": { "content": "resposta ${i}" } })
+    }
+    put(file, rows)
+    cut = tail_of(file, 1001)
+    assert cut.starts_with("{") && cut.ends_with("\n") && cut.byte_len() <= 1001
+    assert window(file, 0, 1001).ends_with("}\n")
+    all = exchanges("Claude Code", tail_of(file, TAIL_BYTES))
+    assert all.len() == MAX_TURNS && all[MAX_TURNS - 1].1 == "resposta 79"
+    erase(dir)
+}

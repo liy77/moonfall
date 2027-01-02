@@ -81,7 +81,7 @@ pub func Projects current() {
 pub func string add(raw: string) {
     path = trim(trim(raw).replace("\"", ""))
     if path.is_empty() { return "Digite o caminho de uma pasta." }
-    if !Path::new(path).is_absolute() || !Fs::stat(path).is_dir() { return "Essa pasta não existe." }
+    if !Path::is_absolute(path) || !Fs::stat(path).is_directory() { return "Essa pasta não existe." }
     mut all = current()
     for p in all.items {
         if p.path == path {

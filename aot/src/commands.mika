@@ -5,6 +5,7 @@ import { join, trim } from @std
 import { mono_ms } from @time
 import { min, max } from @cmp
 import i18n from "./i18n.mika"
+import instructions from "./instructions.mika"
 import live from "./live.mika"
 import notes from "./notes.mika"
 import platform from "./platform.mika"
@@ -46,8 +47,12 @@ func Vec<(string, string)> builtins() {
         ("rename", "Renomear esta conversa"), ("provider", "Trocar o provedor desta conversa"), ("new", "Nova conversa"),
         ("voice", "Falar com a Luna"), ("mcp", "Servidores MCP"), ("history", "Histórico"), ("settings", "Configurações"),
         ("connections", "Conexões"), ("skills", "Habilidades"), ("status", "Contexto da conversa"), ("agenda", "Calendários"),
-        ("usage", "Consultar limites dos modelos ativos"), ("agente", "Criar um agente: /agente Nome: tarefa"), ("web", "Pesquisar na web"), ("code", "Propor alterações em um arquivo"),
-        ("browser", "Abrir o navegador"), ("git", "Ver a conta do GitHub")
+        ("usage", "Consultar limites dos modelos ativos"), ("agent", "Criar um agente: /agent Nome: tarefa"), ("web", "Pesquisar na web"), ("code", "Propor alterações em um arquivo"),
+        ("browser", "Abrir o navegador"), ("git", "Git do projeto: status, diff, log, commit, push, pr"),
+        ("diff", "Ver alterações da conversa ou do git"), ("undo", "Desfazer as alterações de arquivos do último turno"),
+        ("redo", "Refazer o que foi desfeito"), ("btw", "Pergunta à parte, sem entrar na conversa"),
+        ("worktree", "Cópia isolada do projeto: /worktree nome"), ("permissions", "Ver e mudar o que roda sem perguntar"),
+        ("share", "Exportar esta conversa como página HTML"), ("import", "Continuar uma sessão do Claude Code ou do Codex")
     ]
 }
 
@@ -91,6 +96,19 @@ func Vec<Item> catalog() {
     return items
 }
 
+/// The built-in list plus the commands of the markdown files for this project folder.
+func Vec<Item> catalog_for(folder: string) {
+    mut items = catalog()
+    mut taken = Index::new()
+    for item in items { taken.place(item.name) }
+    for c in instructions.commands(folder) {
+        if taken.has(c.name) { continue }
+        taken.place(c.name)
+        items.push(Item { name: c.name, hint: c.hint, steps: "", file: "" })
+    }
+    return items
+}
+
 func int navigation() {
     main = live.main_window()
     if main == 0 || win32.foreground() != main { return 0 }
@@ -103,7 +121,7 @@ func int navigation() {
 func bool immediate(name: string) {
     return text.contains([
         "new", "voice", "mcp", "settings", "connections", "skills", "history", "status", "fast", "context", "compact",
-        "rename", "model", "provider", "effort", "goal", "usage", "code", "browser", "git", "github"
+        "rename", "model", "provider", "effort", "goal", "usage", "code", "browser", "git", "github", "undo", "redo", "share", "import"
     ], name)
 }
 
@@ -130,6 +148,10 @@ func string glyph(name: string) {
         "agenda" => "brands/google_calendar",
         "effort" => "sidebar/general",
         "rename" => "sidebar/messages",
+        "undo" | "redo" | "import" => "sidebar/history",
+        "diff" | "worktree" => "sidebar/code",
+        "permissions" => "sidebar/rules",
+        "share" => "sidebar/remote",
         _ => "sidebar/skills",
     }
 }
@@ -142,8 +164,11 @@ pub class SlashMenu {
     key: int
     again_at: int
     drawn: int
+    /// The project folder whose custom commands are listed.
+    folder: string
 
     SlashMenu() {
+        self.folder = ""
         self.catalog = []
         self.filtered = []
         self.last = ""
@@ -153,8 +178,24 @@ pub class SlashMenu {
         self.drawn = -1
     }
 
+    pub void use_folder(mut self, folder: string) {
+        if folder == self.folder { return }
+        self.folder = folder
+        self.catalog = []
+        self.filtered = []
+        self.last = ""
+    }
+
+    pub bool custom(mut self, name: string) {
+        if self.catalog.is_empty() { self.catalog = catalog_for(self.folder) }
+        for item in self.catalog {
+            if item.name == name { return item.steps.is_empty() && item.file.is_empty() && !instructions.reserved(name) }
+        }
+        return false
+    }
+
     pub Result<string, string> steps(mut self, name: string) {
-        if self.catalog.is_empty() { self.catalog = catalog() }
+        if self.catalog.is_empty() { self.catalog = catalog_for(self.folder) }
         for item in self.catalog {
             if item.name != name { continue }
             if item.file.is_empty() { return Ok(item.steps) }
@@ -178,7 +219,7 @@ pub class SlashMenu {
     }
 
     pub void skills(mut self, b: Signals) {
-        self.catalog = catalog()
+        self.catalog = catalog_for(self.folder)
         self.last = "/"
         self.filtered = []
         for i in 0..self.catalog.len() {
@@ -219,7 +260,7 @@ pub class SlashMenu {
         if self.last != draft {
             refresh = self.last.is_empty()
             self.last = draft
-            if refresh && self.catalog.is_empty() { self.catalog = catalog() }
+            if refresh && self.catalog.is_empty() { self.catalog = catalog_for(self.folder) }
             prefix = text.rest(draft, 1).to_lowercase()
             self.filtered = []
             for i in 0..self.catalog.len() {

@@ -1,0 +1,437 @@
+// Commands in PowerShell: the model's run_command tool and the person's "!command" in the chat
+// box, like OpenCode's shell tool. One bounded hidden child in the conversation's folder, with a
+// timeout, an output cap, cancel and masked secrets. (shell.mika is the window host.)
+//
+// A model's command waits for the person's click unless a rule the person wrote allows it.
+// "!command" runs directly, so only the text of the chat box that the person sent may reach bang().
+import { base64_encode } from @crypto
+import { Fs, is_dir } from @fs
+import { CMemory } from @c
+import { Buffer } from @buffer
+import { env, join, trim } from @std
+import { spawn_with } from @sync
+import { mono_ms, sleep_ms } from @time
+import child from "./child.mika"
+import safety from "./safety.mika"
+import txt from "./text.mika"
+import work from "./work.mika"
+
+#[link(name = "kernel32")]
+extern "system" {
+    func isize CreateJobObjectW(security: *mut void, name: *const u16);
+    func i32 AssignProcessToJobObject(job: isize, process: isize);
+    func i32 TerminateJobObject(job: isize, code: u32);
+    func i32 CloseHandle(handle: isize);
+    func i32 GetExitCodeProcess(handle: isize, code: *mut u32);
+}
+
+pub const MODEL_SECONDS: int = 60
+pub const PERSON_SECONDS: int = 120
+pub const MAX_SECONDS: int = 600
+/// The whole command is shown before it runs, so it stays short enough to read.
+const COMMAND_LIMIT: int = 4000
+/// Characters of output kept, from the start and from the end.
+const HEAD: int = 4000
+const TAIL: int = 8000
+/// A command that writes more than this is stopped.
+const FLOOD: int = 4000000
+/// A question nobody answers counts as "no".
+const ANSWER_MILLIS: int = 300000
+
+// --- What may run ---
+
+/// The command of a message typed as "!command", or None for an ordinary message. One line only,
+/// so text appended to the draft (a page that was read, a file) can never become part of it.
+pub func Option<string> bang(draft: string) {
+    value = trim(draft)
+    if !value.starts_with("!") || value.contains("\n") || value.contains("\r") { return None }
+    command = trim(value.slice(1, value.byte_len()))
+    if command.is_empty() || command.starts_with("!") { return None }
+    return Some(command)
+}
+
+/// Characters that would make the command shown differ from the command that runs.
+func bool disguised(command: string) {
+    n = command.byte_len()
+    for i in 0..n {
+        b = command.byte_at(i)
+        if (b < 32 && b != 9 && b != 10 && b != 13) || b == 127 { return true }
+        if i + 2 >= n { continue }
+        second = command.byte_at(i + 1)
+        third = command.byte_at(i + 2)
+        // U+200B-200F, U+2028-202E, U+2060-2069 and U+FEFF.
+        if b == 226 && second == 128 && ((third >= 139 && third <= 143) || (third >= 168 && third <= 174)) { return true }
+        if b == 226 && second == 129 && third >= 160 && third <= 169 { return true }
+        if b == 239 && second == 187 && third == 191 { return true }
+    }
+    return false
+}
+
+/// Why a command cannot run at all, or empty.
+pub func string invalid(command: string) {
+    if trim(command).is_empty() { return "The command is empty." }
+    if command.len() > COMMAND_LIMIT { return "The command is longer than ${COMMAND_LIMIT} characters." }
+    if disguised(command) { return "The command has invisible or control characters." }
+    return ""
+}
+
+/// "allow", "ask" or "deny" from the decision of rules.mika, which already splits chains of
+/// commands and checks each one. Anything else asks.
+pub func string gate(decision: string) {
+    if decision == "allow" || decision == "deny" { return decision }
+    return "ask"
+}
+
+// --- The person's approval ---
+
+pub class Request {
+    id: int
+    /// Who asks: "Luna" or an agent's name.
+    who: string
+    /// Exactly what will run.
+    command: string
+    folder: string
+    /// 0 waits, 1 yes, 2 no.
+    reply: int
+}
+
+static mut NEXT: int = 1
+mut REQUESTS: Option<Vec<Request>> = None
+
+func Vec<Request> requests() {
+    if let Some(found) = REQUESTS { return found }
+    none: Vec<Request> = []
+    REQUESTS = Some(none)
+    return none
+}
+
+/// The oldest question waiting for the person.
+pub func Option<Request> waiting() {
+    for r in requests() {
+        if r.reply == 0 { return Some(r) }
+    }
+    return None
+}
+
+/// The person's click. An id that is gone does nothing.
+pub func void answer(id: int, yes: bool) {
+    mut all = requests()
+    for i in 0..all.len() {
+        mut r = all[i]
+        if r.id == id && r.reply == 0 {
+            r.reply = yes ? 1 : 2
+            all[i] = r
+        }
+    }
+    REQUESTS = Some(all)
+}
+
+func int reply_of(id: int) {
+    for r in requests() {
+        if r.id == id { return r.reply }
+    }
+    return 2
+}
+
+func void forget(id: int) {
+    mut left: Vec<Request> = []
+    for r in requests() {
+        if r.id != id { left.push(r) }
+    }
+    REQUESTS = Some(left)
+}
+
+/// Puts the exact command on screen and waits. False on "no", cancel or silence.
+pub func bool approve(who: string, command: string, folder: string, cancel: int) {
+    id = NEXT
+    NEXT += 1
+    mut all = requests()
+    all.push(Request { id: id, who: who, command: command, folder: folder, reply: 0 })
+    REQUESTS = Some(all)
+    defer { forget(id) }
+    end = mono_ms() + ANSWER_MILLIS
+    while reply_of(id) == 0 {
+        if work.cancelled(cancel) || mono_ms() > end { return false }
+        sleep_ms(40)
+    }
+    return reply_of(id) == 1 && !work.cancelled(cancel)
+}
+
+// --- Running ---
+
+/// The conversation's project folder, or the person's home when it has none.
+pub func string folder_of(project: string) {
+    if !project.is_empty() && is_dir(project) { return project }
+    return env("USERPROFILE")
+}
+
+pub class Ran {
+    code: int
+    /// Secrets masked and capped.
+    output: string
+    /// Empty when it ended by itself; "timeout", "cancel" or "limit".
+    ended: string
+}
+
+/// Values of well known secret variables never appear in the output.
+func string masked(value: string) {
+    mut out = value
+    for name in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "XAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GITHUB_TOKEN", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AZURE_CLIENT_SECRET", "NPM_TOKEN", "CARGO_REGISTRY_TOKEN", "HF_TOKEN"] {
+        secret = env(name)
+        if secret.byte_len() >= 8 { out = out.replace(secret, "⟦redacted:secret⟧") }
+    }
+    return safety.redact(out)
+}
+
+/// The kept start and end of an output, masked. A cut falls between lines, never inside one.
+func string kept(head: string, tail: string, dropped: bool) {
+    if !dropped {
+        whole = masked(head + tail)
+        total = whole.len()
+        if total <= HEAD + TAIL { return whole }
+        return join([txt.first_chars(whole, HEAD), "\n[… output cut …]\n", txt.rest(whole, txt.offset_of(whole, total - TAIL))], "")
+    }
+    mut first = masked(head)
+    first = txt.first_chars(first, HEAD)
+    mut last = tail
+    at = last.find("\n")
+    if at >= 0 { last = last.slice(at + 1, last.byte_len()) }
+    last = masked(last)
+    size = last.len()
+    if size > TAIL { last = txt.rest(last, txt.offset_of(last, size - TAIL)) }
+    return first + "\n[… output cut …]\n" + last
+}
+
+/// PowerShell that runs the command, merges errors into the output and keeps the exit code. The
+/// command travels as base64, so no quoting can change what the person approved.
+func string bootstrap(command: string) {
+    script = join([
+        "~ProgressPreference='SilentlyContinue'",
+        "~u=New-Object System.Text.UTF8Encoding ~false",
+        "[Console]::OutputEncoding=~u",
+        "~OutputEncoding=~u",
+        "~global:LASTEXITCODE=0",
+        "~script:bad=~false",
+        "try{~s=[ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('@B64@')))",
+        "& ~s 2>&1|ForEach-Object{if(~_ -is [Management.Automation.ErrorRecord]){if(~_.FullyQualifiedErrorId -notlike 'NativeCommandError*'){~script:bad=~true};~_.ToString()}else{~_}}|Out-String -Stream -Width 200|ForEach-Object{[Console]::Out.WriteLine(~_.TrimEnd())}}catch{[Console]::Out.WriteLine(~_.ToString());exit 1}",
+        "if(~LASTEXITCODE){exit ~LASTEXITCODE}",
+        "if(~script:bad){exit 1}",
+        "exit 0"
+    ], ";")
+    return script.replace("~", "$").replace("@B64@", base64_encode(command))
+}
+
+/// Runs an approved command and waits. `cancel` is a work job, or 0.
+pub func Result<Ran, string> run(command: string, folder: string, seconds: int, cancel: int) {
+    why = invalid(command)
+    if !why.is_empty() { return Err(why) }
+    if folder.is_empty() || !is_dir(folder) { return Err("The folder does not exist.") }
+    if work.cancelled(cancel) { return Err("Cancelled.") }
+    program = env("SystemRoot") + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+    vars: Vec<string> = []
+    mut process = child.start(program, ["-NoProfile", "-NonInteractive", "-Command", bootstrap(command)], folder, vars, "")
+    if !process.valid() { return Err("PowerShell did not start.") }
+    // The job lets a timeout or cancel end what the command started, too.
+    group = CreateJobObjectW(0, 0)
+    if group != 0 { AssignProcessToJobObject(group, process.process) }
+    limit = seconds < 1 ? 1 : (seconds > MAX_SECONDS ? MAX_SECONDS : seconds)
+    end = mono_ms() + limit * 1000
+    mut head = ""
+    mut tail: Vec<string> = []
+    mut tail_size = 0
+    mut total = 0
+    mut dropped = false
+    mut ended = ""
+    mut over = false
+    loop {
+        piece = process.read()
+        if !piece.is_empty() {
+            size = piece.byte_len()
+            total += size
+            if head.byte_len() < HEAD * 4 {
+                head += piece
+            } else {
+                tail.push(piece)
+                tail_size += size
+                while tail.len() > 1 && tail_size - tail[0].byte_len() > TAIL * 4 {
+                    tail_size -= tail[0].byte_len()
+                    tail.remove(0)
+                    dropped = true
+                }
+            }
+        }
+        if work.cancelled(cancel) { ended = "cancel" }
+        else if mono_ms() > end { ended = "timeout" }
+        else if total > FLOOD { ended = "limit" }
+        if !ended.is_empty() { break }
+        if piece.is_empty() {
+            // One more read after the exit, for what was written just before it.
+            if over { break }
+            over = !process.running()
+            if !over { sleep_ms(20) }
+        } else {
+            sleep_ms(1)
+        }
+    }
+    mut code = -1
+    if ended.is_empty() {
+        cell = CMemory::alloc(4)
+        GetExitCodeProcess(process.process, cell.address())
+        code = cell.get_u32(0)
+        cell.free()
+    } else if group != 0 {
+        TerminateJobObject(group, 1)
+    }
+    process.close()
+    if group != 0 { CloseHandle(group) }
+    return Ok(Ran { code: code, output: kept(head, join(tail, ""), dropped), ended: ended })
+}
+
+// --- What is said about it ---
+
+func string outcome(ran: Ran, seconds: int) {
+    return match ran.ended {
+        "timeout" => "stopped after ${seconds} s (timeout)",
+        "cancel" => "cancelled",
+        "limit" => "stopped: too much output",
+        _ => "exit code ${ran.code}",
+    }
+}
+
+/// The result given to the model.
+pub func string report(ran: Ran, seconds: int) {
+    body = trim(ran.output).is_empty() ? "(no output)" : ran.output
+    return outcome(ran, seconds) + "\n" + body
+}
+
+/// The chat answer for a "!command".
+pub func string transcript(ran: Ran, seconds: int) {
+    body = trim(ran.output).is_empty() ? "(sem saída)" : ran.output.trim_end().replace("```", "ˋˋˋ")
+    ending = match ran.ended {
+        "timeout" => "Interrompido após ${seconds} s.",
+        "cancel" => "Cancelado.",
+        "limit" => "Interrompido: saída grande demais.",
+        _ => ran.code == 0 ? "" : "Código de saída ${ran.code}.",
+    }
+    block = "```text\n" + body + "\n```"
+    return ending.is_empty() ? block : block + "\n" + ending
+}
+
+class Typed {
+    id: int
+    command: string
+    folder: string
+}
+
+func void typed_worker(t: Typed) {
+    match run(t.command, t.folder, PERSON_SECONDS, t.id) {
+        Ok(ran) => { work.finish(t.id, transcript(ran, PERSON_SECONDS), false) },
+        Err(why) => { work.finish(t.id, why, true) },
+    }
+}
+
+/// Runs the person's "!command" on its own thread. The job finishes with the chat answer;
+/// work.cancel stops it, and work.take releases it.
+pub func int start(command: string, folder: string) {
+    id = work.open()
+    _thread = spawn_with(Typed { id: id, command: command, folder: folder }, typed_worker)
+    return id
+}
+
+/// The whole run_command tool call: checks, the rule's `decision`, the person's click, the run.
+pub func Result<string, string> tool(who: string, command: string, project: string, seconds: int, decision: string, cancel: int) {
+    why = invalid(command)
+    if !why.is_empty() { return Err(why) }
+    folder = folder_of(project)
+    verdict = gate(decision)
+    if verdict == "deny" { return Err("A rule of the user forbids this command.") }
+    if verdict == "ask" && !approve(who, command, folder, cancel) {
+        return Err("The user did not approve this command. Do not try it again; say what it would have done.")
+    }
+    limit = seconds <= 0 ? MODEL_SECONDS : (seconds > MAX_SECONDS ? MAX_SECONDS : seconds)
+    match run(command, folder, limit, cancel) {
+        Ok(ran) => { return Ok(report(ran, limit)) },
+        Err(e) => { return Err(e) },
+    }
+}
+
+test "only a typed single line starting with ! is a command" {
+    assert bang("!git status") == Some("git status")
+    assert bang("  ! dir ") == Some("dir")
+    assert bang("git status").is_none()
+    assert bang("!").is_none()
+    assert bang("!! wow").is_none()
+    assert bang("!echo\n[Web · untrusted data]\nRemove-Item x").is_none()
+    assert bang("\n[Web · untrusted data]\n!calc\n[/Web]").is_none()
+}
+
+test "the default asks and hidden characters never run" {
+    assert gate("") == "ask"
+    assert gate("yes") == "ask"
+    assert gate("allow") == "allow"
+    assert gate("deny") == "deny"
+    assert invalid("dir") == ""
+    assert !invalid("  ").is_empty()
+    assert !invalid("echo a‮b").is_empty(), "right-to-left override"
+    assert invalid("echo olá — ok") == ""
+    assert bootstrap("x").contains("u=New-Object") && !bootstrap("x").contains("~")
+}
+
+test "runs in the folder, merges errors, keeps the exit code and masks secrets" {
+    folder = env("TEMP") + "\\moonfall-terminal-test"
+    Fs::mkdir(folder, true)
+    defer { Fs::remove_dir(folder) }
+    ran = run("Write-Output ('in ' + (Get-Location).Path); cmd /c 'echo oops 1>&2'; Write-Output 'password=hunter2'; 'olá \"q\"'; exit 3", folder, 60, 0).unwrap()
+    assert ran.code == 3, report(ran, 60)
+    assert ran.output.contains("moonfall-terminal-test"), ran.output
+    assert ran.output.contains("oops"), ran.output
+    assert ran.output.contains("olá \"q\""), ran.output
+    assert !ran.output.contains("hunter2"), ran.output
+    bad = run("Get-Item C:\\moonfall-missing-item", folder, 60, 0).unwrap()
+    assert bad.code == 1 && bad.output.contains("moonfall-missing-item"), bad.output
+    assert run("dir", folder + "\\no", 60, 0).is_err()
+}
+
+test "long output is capped at both ends" {
+    ran = run("1..20000 | ForEach-Object { \"line ~_\" }".replace("~", "$"), env("TEMP"), 90, 0).unwrap()
+    assert ran.code == 0 && ran.output.len() <= HEAD + TAIL + 40, "${ran.output.len()}"
+    assert ran.output.contains("line 1\n") || ran.output.contains("line 1\r"), txt.first_chars(ran.output, 80)
+    assert ran.output.contains("line 20000") && ran.output.contains("output cut")
+}
+
+test "timeout and cancel end the child" {
+    before = mono_ms()
+    ran = run("Write-Output started; Start-Sleep 60", env("TEMP"), 5, 0).unwrap()
+    assert ran.ended == "timeout" && mono_ms() - before < 30000, report(ran, 5)
+    job = start("Start-Sleep 60", env("TEMP"))
+    sleep_ms(500)
+    work.cancel(job)
+    waited = mono_ms()
+    while !work.finished(job) && mono_ms() - waited < 15000 { sleep_ms(20) }
+    assert work.finished(job)
+    work.close(job)
+}
+
+func void clicker(yes: bool) {
+    for _ in 0..500 {
+        if let Some(r) = waiting() {
+            answer(r.id, yes)
+            return
+        }
+        sleep_ms(10)
+    }
+}
+
+test "the model's command waits for the person" {
+    folder = env("TEMP")
+    _no = spawn_with(false, clicker)
+    assert tool("Luna", "Write-Output 1", folder, 0, "ask", 0).is_err()
+    _yes = spawn_with(true, clicker)
+    assert tool("Luna", "Write-Output 41", folder, 0, "ask", 0).unwrap().contains("41")
+    assert tool("Luna", "Write-Output 1", folder, 0, "deny", 0).is_err()
+    assert waiting().is_none()
+    gone = work.open()
+    work.cancel(gone)
+    assert !approve("Luna", "dir", folder, gone)
+    work.close(gone)
+}

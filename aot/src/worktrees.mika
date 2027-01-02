@@ -1,0 +1,491 @@
+// "/worktree": a git worktree and branch for one conversation or agent, in a folder beside the
+// repository ("<repo>-worktrees\<name>"), where the file tools can reach it. Creating and
+// removing wait for the person's "/worktree confirm"; only the chat calls `command`, never a
+// model. Removal is never forced: uncommitted changes or unmerged commits keep the worktree.
+// Repository hooks are switched off, since files of a project are not trusted to run.
+import { Fs } from @fs
+import { Path } from @path
+import { Command } from @process
+import { join, strip_prefix, trim } from @std
+import { System } from @system
+import { mono_ms, now_nanos } from @time
+import safety from "./safety.mika"
+import txt from "./text.mika"
+
+const BRANCHES: string = "moonfall/"
+const BESIDE: string = "-worktrees"
+const LETTERS: string = "abcdefghijklmnopqrstuvwxyz0123456789_"
+/// A confirmation asked longer ago than this has to be asked again.
+const EXPIRES: int = 600000
+const HELP: string = "/worktree new nome cria · /worktree list · /worktree use nome · /worktree back · /worktree remove nome"
+
+/// What the chat does with an answer of `command`.
+pub class Reply {
+    text: string
+    /// The new project folder of this conversation; empty keeps the current one.
+    folder: string
+    /// The worktree just removed; every conversation inside it moves back. Empty otherwise.
+    removed: string
+    /// Where conversations of a removed worktree go.
+    back: string
+}
+
+pub class Tree {
+    path: string
+    head: string
+    /// Empty when detached.
+    branch: string
+    locked: bool
+    missing: bool
+}
+
+class Plan {
+    create: bool
+    /// The conversation folder the person asked from.
+    from: string
+    main: string
+    path: string
+    branch: string
+    base: string
+    /// The folder inside the repository the conversation was in, or empty.
+    inside: string
+    at: int
+}
+
+class Out {
+    code: int
+    /// Bytes of output, which can be more than `text` holds.
+    size: int
+    text: string
+    error: string
+}
+
+class Repo {
+    trees: Vec<Tree>
+    /// The top of the worktree that holds the conversation folder.
+    top: string
+    inside: string
+}
+
+mut PENDING: Vec<Plan> = []
+
+func string native(path: string) {
+    mut out = path.replace("/", "\\")
+    while out.ends_with("\\") && out.len() > 3 { out = out.slice(0, out.byte_len() - 1) }
+    return out
+}
+
+func string key(path: string) {
+    return native(path).to_lowercase()
+}
+
+/// Whether `folder` is `root` or lies inside it.
+pub func bool within(folder: string, root: string) {
+    if root.is_empty() { return false }
+    at = key(folder)
+    top = key(root)
+    return at == top || at.starts_with(top + "\\")
+}
+
+/// The repository folder a worktree folder belongs to; any other folder is returned as given.
+pub func string home_project(folder: string) {
+    parts = native(folder).split("\\")
+    for i in 0..parts.len() {
+        if !parts[i].ends_with(BESIDE) || parts[i].byte_len() == BESIDE.byte_len() || i + 1 >= parts.len() { continue }
+        mut out: Vec<string> = []
+        for n in 0..i { out.push(parts[n]) }
+        out.push(parts[i].slice(0, parts[i].byte_len() - BESIDE.byte_len()))
+        for n in (i + 2)..parts.len() { out.push(parts[n]) }
+        return join(out, "\\")
+    }
+    return folder
+}
+
+/// Whether a conversation in `folder` is listed under the open project.
+pub func bool same_project(folder: string, open: string) {
+    return key(folder) == key(open) || key(home_project(folder)) == key(open)
+}
+
+/// Where a conversation in `folder` goes once `removed` is gone.
+pub func string moved(folder: string, removed: string, back: string) {
+    return within(folder, removed) ? back : folder
+}
+
+/// What a model is told about a conversation that works in a worktree; empty otherwise.
+pub func string note(folder: string) {
+    if folder.is_empty() || home_project(folder) == folder { return "" }
+    return "This conversation works in its own git worktree at ${folder}. Read and change files there, not in ${home_project(folder)}."
+}
+
+/// A name usable as a folder and a branch.
+pub func string slug(name: string) {
+    mut out = ""
+    mut gap = false
+    for c in safety.fold(name).chars() {
+        if LETTERS.contains(c) {
+            if gap && !out.is_empty() { out += "-" }
+            gap = false
+            out += c
+        } else {
+            gap = true
+        }
+        if out.len() >= 40 { break }
+    }
+    return out
+}
+
+func Out git(folder: string, args: Vec<string>) {
+    mut cmd = Command::new("git")
+    for a in ["-C", folder, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"] { cmd.arg(a) }
+    for a in args { cmd.arg(a) }
+    // A repository named by the environment would win over the folder.
+    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_NAMESPACE"] { cmd.env_remove(name) }
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+    mut run = cmd.output(60000)
+    defer { cmd.close() }
+    if !run.valid() { return Out { code: -2, size: 0, text: "", error: "Não consegui executar o git. Ele está instalado?" } }
+    defer { run.close() }
+    code = run.status()
+    mut error = trim(run.stderr())
+    if code == -2 { error = "Não encontrei o git neste computador." }
+    if code == -8 { error = "O git demorou demais e foi interrompido." }
+    return Out { code: code, size: run.stdout_len(), text: run.stdout(), error: txt.first_chars(safety.redact(error), 300) }
+}
+
+/// The output of a git command that has to succeed and fit.
+func Result<string, string> ask(folder: string, args: Vec<string>) {
+    out = git(folder, args)
+    if out.code != 0 { return Err(out.error.is_empty() ? "O git falhou (${out.code})." : out.error) }
+    if out.size > 0 && out.text.is_empty() { return Err("A resposta do git é grande demais.") }
+    return Ok(trim(out.text))
+}
+
+/// `git worktree list --porcelain`; the first one is the main checkout.
+pub func Vec<Tree> parse_trees(text: string) {
+    mut out: Vec<Tree> = []
+    for raw in text.lines() {
+        line = raw.trim_end()
+        if let Some(path) = strip_prefix(line, "worktree ") {
+            out.push(Tree { path: native(path), head: "", branch: "", locked: false, missing: false })
+            continue
+        }
+        if out.is_empty() { continue }
+        mut tree = out[out.len() - 1]
+        if let Some(head) = strip_prefix(line, "HEAD ") { tree.head = head }
+        if let Some(branch) = strip_prefix(line, "branch refs/heads/") { tree.branch = branch }
+        if line == "locked" || line.starts_with("locked ") { tree.locked = true }
+        if line == "prunable" || line.starts_with("prunable ") { tree.missing = true }
+        out[out.len() - 1] = tree
+    }
+    return out
+}
+
+func Result<Repo, string> repo(folder: string) {
+    if folder.is_empty() { return Err("Esta conversa não tem projeto. Abra um projeto antes.") }
+    if !Fs::stat(folder).is_directory() { return Err("A pasta desta conversa não existe mais: ${folder}") }
+    mut top = ""
+    match ask(folder, ["rev-parse", "--show-toplevel"]) {
+        Ok(v) => { top = native(v) },
+        Err(why) => { return Err("Não é um repositório git: ${why}") },
+    }
+    mut inside = ""
+    mut listed = ""
+    match ask(folder, ["rev-parse", "--show-prefix"]) {
+        Ok(v) => { inside = v.is_empty() ? "" : native(v) },
+        Err(why) => { return Err(why) },
+    }
+    match ask(folder, ["worktree", "list", "--porcelain"]) {
+        Ok(v) => { listed = v },
+        Err(why) => { return Err(why) },
+    }
+    trees = parse_trees(listed)
+    if trees.is_empty() { return Err("O git não listou nenhum worktree.") }
+    return Ok(Repo { trees: trees, top: top, inside: inside })
+}
+
+func string beside(main: string) {
+    return main + BESIDE
+}
+
+/// The folder of a conversation moved to another worktree, keeping its place inside it.
+func string placed(root: string, inside: string) {
+    if inside.is_empty() { return root }
+    deep = Path::join(root, inside)
+    return Fs::stat(deep).is_directory() ? deep : root
+}
+
+/// A worktree made here, by name, branch or folder.
+func Option<Tree> ours(found: Repo, name: string) {
+    main = found.trees[0].path
+    wanted = slug(name)
+    for tree in found.trees {
+        if !within(tree.path, beside(main)) { continue }
+        folder = Path::file_name(tree.path).to_lowercase()
+        if tree.branch == name || key(tree.path) == key(name) || folder == name.to_lowercase() || (!wanted.is_empty() && folder == wanted) {
+            return Some(tree)
+        }
+    }
+    return None
+}
+
+func string listing(found: Repo) {
+    mut out = "Worktrees deste repositório:"
+    for i in 0..found.trees.len() {
+        tree = found.trees[i]
+        name = tree.branch.is_empty() ? "(sem branch)" : tree.branch
+        mut marks: Vec<string> = []
+        if i == 0 { marks.push("principal") }
+        if key(tree.path) == key(found.top) { marks.push("esta conversa") }
+        if tree.locked { marks.push("travado") }
+        if tree.missing { marks.push("pasta ausente") }
+        tail = marks.is_empty() ? "" : " [" + join(marks, ", ") + "]"
+        out += "\n- ${name} · ${tree.path}${tail}"
+    }
+    return out + "\n" + HELP
+}
+
+/// Why this worktree has to stay, or empty.
+func string kept(found: Repo, tree: Tree, busy: Vec<string>) {
+    main = found.trees[0].path
+    if key(tree.path) == key(main) || !within(tree.path, beside(main)) { return "Só removo worktrees criados pelo MoonFall." }
+    if tree.locked { return "Esse worktree está travado (git worktree lock)." }
+    for folder in busy {
+        if within(folder, tree.path) { return "Há um agente ou resposta trabalhando nesse worktree." }
+    }
+    if !tree.missing {
+        status = git(tree.path, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"])
+        if status.code != 0 { return "Não consegui verificar as alterações: ${status.error}" }
+        // The byte count, so that a list too long to read still counts as changes.
+        if status.size > 0 { return "Há alterações sem commit. Faça o commit ou descarte antes de remover." }
+    }
+    tip = tree.branch.is_empty() ? tree.head : "refs/heads/${tree.branch}"
+    match ask(main, ["rev-list", "--count", "HEAD..${tip}"]) {
+        Ok(count) => {
+            if count != "0" { return "Há ${count} commit(s) que ainda não estão na branch do repositório principal. Faça o merge antes de remover." }
+        },
+        Err(why) => { return "Não consegui verificar os commits: ${why}" },
+    }
+    return ""
+}
+
+func Reply said(text: string) {
+    return Reply { text: text, folder: "", removed: "", back: "" }
+}
+
+func Reply propose(plan: Plan, question: string) {
+    PENDING = [plan]
+    return said("${question}\nEnvie /worktree confirm para continuar ou /worktree cancel.")
+}
+
+func Reply plan_new(found: Repo, folder: string, name: string) {
+    wanted = slug(name)
+    if wanted.is_empty() { return said("Dê um nome com letras ou números. ${HELP}") }
+    main = found.trees[0].path
+    branch = BRANCHES + wanted
+    path = Path::join(beside(main), wanted)
+    if Fs::exists(path) { return said("A pasta ${path} já existe. Use /worktree use ${wanted} ou outro nome.") }
+    if git(main, ["show-ref", "--verify", "--quiet", "refs/heads/${branch}"]).code == 0 { return said("A branch ${branch} já existe. Escolha outro nome.") }
+    mut base = ""
+    match ask(folder, ["rev-parse", "--verify", "HEAD"]) {
+        Ok(v) => { base = v },
+        Err(_) => { return said("O repositório ainda não tem commits.") },
+    }
+    dirty = git(folder, ["status", "--porcelain"])
+    warning = dirty.size > 0 ? "\nAs alterações sem commit ficam onde estão e não vão para o worktree." : ""
+    plan = Plan { create: true, from: folder, main: main, path: path, branch: branch, base: base, inside: found.inside, at: mono_ms() }
+    return propose(plan, "Criar o worktree ${path} na branch ${branch}, a partir de ${txt.first_chars(base, 8)}?${warning}")
+}
+
+func Reply plan_remove(found: Repo, folder: string, name: string, busy: Vec<string>) {
+    guard let Some(tree) = ours(found, name) else { return said("Nenhum worktree do MoonFall com esse nome. Veja /worktree list.") }
+    why = kept(found, tree, busy)
+    if !why.is_empty() { return said(why) }
+    mut lost = ""
+    if !tree.missing {
+        ignored = git(tree.path, ["status", "--porcelain", "--ignored", "--untracked-files=normal"])
+        names = trim(ignored.text).replace("!! ", "").replace("\n", ", ")
+        if ignored.size > 0 { lost = "\nArquivos ignorados pelo git também serão apagados: " + txt.first_chars(names, 200) }
+    }
+    plan = Plan { create: false, from: folder, main: found.trees[0].path, path: tree.path, branch: tree.branch, base: "", inside: found.inside, at: mono_ms() }
+    return propose(plan, "Remover o worktree ${tree.path}?${lost}")
+}
+
+func Reply create(plan: Plan) {
+    match ask(plan.main, ["worktree", "add", "-b", plan.branch, plan.path, plan.base]) {
+        Ok(_) => {},
+        Err(why) => { return said("Não consegui criar o worktree: ${why}") },
+    }
+    return Reply { text: "Worktree criado na branch ${plan.branch}. Esta conversa agora trabalha em ${plan.path}.", folder: placed(plan.path, plan.inside), removed: "", back: "" }
+}
+
+func Reply erase(plan: Plan, busy: Vec<string>) {
+    mut current: Option<Repo> = None
+    match repo(plan.main) {
+        Ok(v) => { current = Some(v) },
+        Err(why) => { return said(why) },
+    }
+    found = current.unwrap()
+    mut target: Option<Tree> = None
+    for tree in found.trees {
+        if key(tree.path) == key(plan.path) { target = Some(tree) }
+    }
+    guard let Some(tree) = target else { return said("Esse worktree já não existe.") }
+    // Things may have changed since the question.
+    why = kept(found, tree, busy)
+    if !why.is_empty() { return said(why) }
+    match ask(plan.main, ["worktree", "remove", tree.path]) {
+        Ok(_) => {},
+        Err(failed) => { return said("Não consegui remover o worktree: ${failed}") },
+    }
+    mut tail = ""
+    // "-d" keeps a branch that is not merged.
+    if tree.branch.starts_with(BRANCHES) && git(plan.main, ["branch", "-d", tree.branch]).code == 0 { tail = " A branch ${tree.branch} foi apagada." }
+    back = placed(plan.main, plan.inside)
+    mut reply = Reply { text: "Worktree removido.${tail}", folder: "", removed: tree.path, back: back }
+    if within(plan.from, tree.path) { reply.folder = back }
+    return reply
+}
+
+/// Runs what the person typed after "/worktree" in a conversation whose project folder is
+/// `folder`. `busy` lists the folders something is working in now. Never call this with text
+/// from a model, a file or a page: "confirmar" is the person's approval.
+pub func Reply command(args: string, folder: string, busy: Vec<string>) {
+    line = trim(args)
+    mut verb = line
+    mut name = ""
+    gap = line.find(" ")
+    if gap >= 0 {
+        verb = line.slice(0, gap)
+        name = trim(line.slice(gap + 1, line.byte_len()))
+    }
+    verb = verb.to_lowercase()
+    if verb == "cancelar" || verb == "cancel" {
+        PENDING = []
+        return said("Nada foi alterado.")
+    }
+    if verb == "confirmar" || verb == "confirm" {
+        if PENDING.is_empty() { return said("Não há nada esperando confirmação.") }
+        plan = PENDING[0]
+        PENDING = []
+        if key(plan.from) != key(folder) || mono_ms() - plan.at > EXPIRES { return said("Essa confirmação venceu ou é de outra conversa. Peça de novo.") }
+        return plan.create ? create(plan) : erase(plan, busy)
+    }
+    // Any other command drops a question still open.
+    PENDING = []
+    mut current: Option<Repo> = None
+    match repo(folder) {
+        Ok(v) => { current = Some(v) },
+        Err(why) => { return said(why) },
+    }
+    found = current.unwrap()
+    match verb {
+        "" | "list" | "listar" => { return said(listing(found)) },
+        "help" | "ajuda" => { return said(HELP) },
+        "voltar" | "back" => {
+            return Reply { text: "Esta conversa voltou para o repositório principal.", folder: placed(found.trees[0].path, found.inside), removed: "", back: "" }
+        },
+        "usar" | "use" => {
+            guard let Some(tree) = ours(found, name) else { return said("Nenhum worktree do MoonFall com esse nome. Veja /worktree list.") }
+            if tree.missing { return said("A pasta desse worktree não existe mais.") }
+            return Reply { text: "Esta conversa agora trabalha em ${tree.path}.", folder: placed(tree.path, found.inside), removed: "", back: "" }
+        },
+        "remove" | "remover" => { return plan_remove(found, folder, name, busy) },
+        "new" | "novo" | "criar" => { return plan_new(found, folder, name) },
+        _ => { return plan_new(found, folder, line) },
+    }
+}
+
+func void sh(folder: string, args: Vec<string>) {
+    mut all = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+    for a in args { all.push(a) }
+    out = git(folder, all)
+    assert out.code == 0, out.error
+}
+
+func void put(folder: string, name: string, body: string) {
+    mut cmd = Command::new("cmd.exe").arg("/d").arg("/c").arg("echo ${body}>${name}")
+    cmd.current_dir(folder)
+    mut run = cmd.output(10000)
+    assert run.valid() && run.status() == 0
+    run.close()
+    cmd.close()
+}
+
+/// Deletes a folder of a test; git's object files are read-only, which rmdir handles.
+func void scrap(folder: string) {
+    assert within(folder, System::temp_directory())
+    mut cmd = Command::new("cmd.exe").arg("/d").arg("/c").arg("rmdir").arg("/s").arg("/q").arg(native(folder))
+    mut run = cmd.output(30000)
+    if run.valid() { run.close() }
+    cmd.close()
+}
+
+test "names and folders" {
+    assert slug("Revisão do Menu!") == "revisao-do-menu"
+    assert slug(" ../.. ") == ""
+    assert slug("--force") == "force"
+    assert home_project("C:\\code\\site-worktrees\\menu") == "C:\\code\\site"
+    assert home_project("C:/code/site-worktrees/menu/web") == "C:\\code\\site\\web"
+    assert home_project("C:\\code\\site") == "C:\\code\\site"
+    assert same_project("C:\\code\\site-worktrees\\menu", "c:\\code\\SITE")
+    assert !same_project("C:\\code\\other", "C:\\code\\site")
+    assert moved("C:\\a-worktrees\\x\\web", "C:\\a-worktrees\\x", "C:\\a") == "C:\\a"
+    assert moved("C:\\a-worktrees\\xy", "C:\\a-worktrees\\x", "C:\\a") == "C:\\a-worktrees\\xy"
+    assert note("C:\\code\\site").is_empty()
+    assert note("C:\\code\\site-worktrees\\menu").contains("menu")
+}
+
+test "porcelain list" {
+    trees = parse_trees("worktree C:/r\nHEAD aa\nbranch refs/heads/main\n\nworktree C:/r-worktrees/x\nHEAD bb\ndetached\nlocked why\nprunable gone\n")
+    assert trees.len() == 2
+    assert trees[0].branch == "main" && trees[0].path == "C:\\r"
+    assert trees[1].branch.is_empty() && trees[1].locked && trees[1].missing
+}
+
+test "create, refuse and remove in a temporary repository" {
+    root = Path::join(System::temp_directory(), "moonfall-wt-test-${System::process_id()}-${mono_ms()}")
+    main = Path::join(root, "repo")
+    assert Fs::mkdir(main, true) == 0
+    defer { scrap(root) }
+    none: Vec<string> = []
+    assert command("x", root, none).text.contains("git")
+    sh(main, ["init", "-q"])
+    assert command("x", main, none).text.contains("commits")
+    put(main, "a.txt", "one")
+    put(main, ".gitignore", "secret.env")
+    sh(main, ["add", "."])
+    sh(main, ["commit", "-qm", "one"])
+
+    assert command("confirmar", main, none).text.contains("nada")
+    assert command("new Menu novo", main, none).text.contains("moonfall/menu-novo")
+    assert command("confirmar", root, none).folder.is_empty()
+    assert command("Menu novo", main, none).folder.is_empty()
+    made = command("confirmar", main, none)
+    assert !made.folder.is_empty(), made.text
+    tree = made.folder
+    assert Fs::stat(Path::join(tree, "a.txt")).is_file()
+    assert same_project(tree, native(ask(main, ["rev-parse", "--show-toplevel"]).unwrap()))
+    assert command("list", tree, none).text.contains("moonfall/menu-novo")
+    assert command("new menu-novo", main, none).text.contains("já existe")
+    assert command("remover repo", main, none).text.contains("Nenhum")
+    assert command("remover menu-novo", main, [tree]).text.contains("trabalhando")
+
+    put(tree, "b.txt", "two")
+    assert command("remover menu-novo", tree, none).text.contains("sem commit")
+    sh(tree, ["add", "."])
+    sh(tree, ["commit", "-qm", "two"])
+    assert command("remover menu-novo", tree, none).text.contains("1 commit")
+    sh(main, ["merge", "-q", "moonfall/menu-novo"])
+    put(tree, "secret.env", "x")
+    assert command("remover menu-novo", tree, none).text.contains("secret.env")
+    // A change made between the question and the answer still counts.
+    put(tree, "late.txt", "three")
+    assert command("confirmar", tree, none).removed.is_empty()
+    assert Fs::remove_file(Path::join(tree, "late.txt")) == 0
+    assert command("remover menu-novo", tree, none).text.contains("confirm")
+    gone = command("confirmar", tree, none)
+    assert !gone.removed.is_empty(), gone.text
+    assert key(gone.folder) == key(gone.back) && !gone.folder.is_empty()
+    assert !Fs::exists(tree)
+    assert git(main, ["show-ref", "--verify", "--quiet", "refs/heads/moonfall/menu-novo"]).code != 0
+}

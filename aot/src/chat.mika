@@ -2,7 +2,7 @@
 // Search results and proposed changes are isolated from the voice action planner.
 import js from @json
 import { Path } from @path
-import { join, split, split_once, split_words, strip_prefix, to_int, trim } from @std
+import { env, join, split, split_once, split_words, strip_prefix, to_int, trim } from @std
 import { spawn_with } from @sync
 import { now_secs } from @time
 import { utf8_from_bytes } from @text_data
@@ -11,6 +11,19 @@ import accounts from "./accounts.mika"
 import attachments from "./attachments.mika"
 import { Photo } from "./attachments.mika"
 import agents from "./agents.mika"
+import aside from "./aside.mika"
+import { Aside } from "./aside.mika"
+import checkpoints from "./checkpoints.mika"
+import gitops from "./gitops.mika"
+import { Plan } from "./gitops.mika"
+import guides from "./instructions.mika"
+import diffpanel from "./review.mika"
+import { Reply } from "./review.mika"
+import rules from "./rules.mika"
+import { Access } from "./rules.mika"
+import share from "./share.mika"
+import terminal from "./terminal.mika"
+import worktrees from "./worktrees.mika"
 import browser from "./browser.mika"
 import { Browser, Chrome } from "./browser.mika"
 import call from "./call.mika"
@@ -389,8 +402,31 @@ pub class Chat {
     shot_url: string
     shot_at: int
     shot_tries: int
+    aside: Aside
+    /// The running "!" command and the turn that receives its output.
+    shell_job: int
+    shell_chat: Option<Conversation>
+    shell_at: int
+    /// The approval of a command on screen, and the "always allow" it offers.
+    shell_ask: int
+    shell_command: string
+    shell_project: string
+    /// A commit, push or pull request waiting for the person, and the git work running.
+    git: Option<Plan>
+    git_job: int
+    git_run: int
 
     Chat() {
+        self.aside = Aside::new()
+        self.shell_job = 0
+        self.shell_chat = None
+        self.shell_at = 0
+        self.shell_ask = 0
+        self.shell_command = ""
+        self.shell_project = ""
+        self.git = None
+        self.git_job = 0
+        self.git_run = 0
         self.threads = []
         self.active = 0
         self.pending = None
@@ -441,6 +477,168 @@ pub class Chat {
 
     Conversation thread() {
         return self.threads[self.active]
+    }
+
+    void show_text(mut self, b: Signals, status: string, value: string) {
+        document(b, value)
+        b.set("workStatus", status)
+        b.set_i32("chatPanel", 8)
+    }
+
+    void ask_aside(mut self, b: Signals, question: string) {
+        self.menu_slash.hide(b)
+        mut thread = self.thread()
+        thread.draft = ""
+        mut turns: Vec<(string, string, bool)> = []
+        for i in thread.compacted..thread.turns.len() {
+            p = thread.turns[i]
+            turns.push((p.question, p.answer, p.complete))
+        }
+        if let Some(value) = self.aside.ask(b, question, thread.summary, turns, thread.choice, thread.model, thread.routing) { document(b, value) }
+    }
+
+    void worktree(mut self, b: Signals, args: string) {
+        self.menu_slash.hide(b)
+        mut thread = self.thread()
+        thread.draft = ""
+        b.set("chatDraft", "")
+        mut busy: Vec<string> = []
+        for r in self.runners { busy.push(r.thread.project) }
+        reply = worktrees.command(args, thread.project, busy)
+        if !reply.removed.is_empty() {
+            for t in self.threads {
+                mut other = t
+                other.project = worktrees.moved(other.project, reply.removed, reply.back)
+            }
+            for a in agents.all() {
+                mut agent = a
+                agent.project = worktrees.moved(agent.project, reply.removed, reply.back)
+            }
+        }
+        if !reply.folder.is_empty() {
+            thread.project = reply.folder
+            if let Some(found) = agents.get(thread.agent) {
+                mut agent = found
+                agent.project = reply.folder
+            }
+        }
+        self.show_text(b, "Worktree", reply.text)
+        self.save()
+        self.sidebar(b)
+    }
+
+    /// A commit, push or pull request runs only when a rule of the person allows it or on their click.
+    void propose_git(mut self, b: Signals, plan: Plan) {
+        match rules.decide(plan.folder, "git", gitops.rule_key(plan)) {
+            Access::Deny => { notice(b, "Uma regra sua em /permissions nega isso.") },
+            Access::Allow => { self.run_git(b, plan) },
+            Access::Ask => {
+                self.git = Some(plan)
+                b.set("gitAsk", plan.text)
+                b.set_i32("gitHeight", 16 + lines_of(plan.text, 56) * 21)
+                self.note_user("Aguardando resposta", "git")
+            },
+        }
+    }
+
+    void run_git(mut self, b: Signals, plan: Plan) {
+        if self.git_run != 0 {
+            notice(b, "Espere o comando git anterior terminar.")
+            return
+        }
+        self.git_run = work.open()
+        _t = spawn_with((self.git_run, plan), gitops.run_job)
+        b.animate()
+    }
+
+    /// Approval cards, "!" commands and git work. Returns the action left for the rest of the chat.
+    int side_work(mut self, b: Signals, action: int) {
+        mut left = action
+        if within(action, 380, 384) {
+            left = 0
+            b.set_i32("chatAction", 0)
+            if self.shell_ask != 0 && action == 380 { terminal.answer(self.shell_ask, true) }
+            if self.shell_ask != 0 && action == 381 { terminal.answer(self.shell_ask, false) }
+            if self.shell_ask != 0 && action == 384 {
+                _ok = rules.remember(self.shell_project, "shell", self.shell_command)
+                terminal.answer(self.shell_ask, true)
+            }
+            if action == 382 || action == 383 {
+                if let Some(plan) = self.git {
+                    self.git = None
+                    b.set("gitAsk", "")
+                    if action == 382 { self.run_git(b, plan) }
+                }
+            }
+        }
+        if let Some(r) = terminal.waiting() {
+            if r.id != self.shell_ask {
+                self.shell_ask = r.id
+                self.shell_command = r.command
+                self.shell_project = r.folder == env("USERPROFILE") ? "" : r.folder
+                b.set("shellAsk", r.command)
+                b.set_i32("shellHeight", 16 + lines_of(r.command, 56) * 21)
+                b.set("shellWhere", "${r.who} · ${r.folder}")
+                b.set_i32("shellAlways", util.bit(rules.can_remember(self.shell_project, "shell", r.command)))
+                b.set_i32("shellAskId", r.id)
+                self.note_user("Aguardando resposta", r.who)
+            }
+            b.animate()
+        } else if self.shell_ask != 0 {
+            self.shell_ask = 0
+            b.set_i32("shellAskId", 0)
+        }
+        if self.shell_job != 0 {
+            if let Some(done) = work.take(self.shell_job) {
+                self.shell_job = 0
+                if let Some(found) = self.shell_chat {
+                    mut thread = found
+                    if self.shell_at < thread.turns.len() {
+                        mut turn = thread.turns[self.shell_at]
+                        turn.answer = match done { Ok(value) => value, Err(why) => why }
+                        turn.complete = true
+                        thread.turns[self.shell_at] = turn
+                    }
+                }
+                self.shell_chat = None
+                self.dirty = true
+                self.save()
+            } else {
+                b.animate()
+            }
+        }
+        if left == 2 && self.shell_job != 0 { work.cancel(self.shell_job) }
+        if self.git_job != 0 {
+            if let Some(done) = work.take(self.git_job) {
+                self.git_job = 0
+                match done {
+                    Ok(value) => {
+                        if value == "account" {
+                            b.set_i32("deskOpen", 10)
+                        } else if value.starts_with("ask\n") {
+                            self.propose_git(b, gitops.decode(value.slice(4, value.byte_len())))
+                        } else {
+                            self.show_text(b, "Git", value.slice(5, value.byte_len()))
+                        }
+                    },
+                    Err(why) => { self.show_text(b, "Git", why) },
+                }
+            } else {
+                b.animate()
+            }
+        }
+        if self.git_run != 0 {
+            if let Some(done) = work.take(self.git_run) {
+                self.git_run = 0
+                match done {
+                    Ok(value) => { self.show_text(b, "Git", value) },
+                    Err(why) => { self.show_text(b, "Git", why) },
+                }
+            } else {
+                b.animate()
+            }
+        }
+        return left
     }
 
     bool idle() {
@@ -512,10 +710,10 @@ pub class Chat {
         return false
     }
 
-    /// "/agente Nome: tarefa" creates an agent in the open project.
+    /// "/agent Nome: tarefa" creates an agent in the open project.
     void spawn_typed(mut self, b: Signals) {
         draft = trim(b.get("chatDraft"))
-        rest = trim(strip_prefix(draft, "/agente ") ?? "")
+        rest = trim(strip_prefix(draft, "/agent ") ?? strip_prefix(draft, "/agente ") ?? "")
         mut name = "Luna"
         mut task = rest
         if let Some(parts) = split_once(rest, ":") {
@@ -533,7 +731,7 @@ pub class Chat {
             }
             return
         }
-        notice(b, "Use /agente Nome: tarefa, com o nome de um bot.")
+        notice(b, "Use /agent Nome: tarefa, com o nome de um bot.")
     }
 
     /// Opens a turn for the next queued agent.
@@ -639,7 +837,7 @@ pub class Chat {
             title = thread.title()
             if !self.search.is_empty() && !title.to_lowercase().contains(self.search) { continue }
             open = projects.current().open
-            if !open.is_empty() && thread.project != open { continue }
+            if !open.is_empty() && !worktrees.same_project(thread.project, open) { continue }
             if self.shown.len() >= THREADS { break }
             n = self.shown.len()
             self.shown.push(i)
@@ -1759,8 +1957,12 @@ pub class Chat {
             if let Some(edit) = self.edit {
                 self.edit = None
                 mut status = ""
+                snap = checkpoints.snapshot(edit.path)
                 match tools.update_file(edit.path, edit.original, edit.before, edit.after) {
                     Ok(_) => {
+                        kept = checkpoints.record("${self.began}", snap)
+                        diffpanel.applied(edit.path, edit.original, edit.before, edit.after)
+                        guides.format_later(edit.path)
                         if let Some(last) = self.thread().last() {
                             mut row = last
                             base = Path::file_name(edit.path)
@@ -1770,6 +1972,7 @@ pub class Chat {
                             Ok(_) => "Salvei o arquivo e abri a nova versão no editor.",
                             Err(e) => "Salvei o arquivo. ${e}",
                         }
+                        if let Err(why) = kept { status += " ${why}" }
                     },
                     Err(e) => { status = "Não apliquei a alteração. ${e}" },
                 }
@@ -2074,6 +2277,26 @@ pub class Chat {
     bool submit(mut self, b: Signals, action: int, held: bool) {
         mut value = trim(self.thread().draft)
         if self.upload != 0 { return false }
+        if action == 1 && !held {
+            if let Some(command) = terminal.bang(value) {
+                if self.shell_job != 0 {
+                    notice(b, "Já há um comando rodando.")
+                    return false
+                }
+                mut thread = self.thread()
+                thread.draft = ""
+                b.set("chatDraft", "")
+                self.shell_job = terminal.start(command, terminal.folder_of(thread.project))
+                thread.turns.push(Pair::new(safety.redact("!" + command), "", "PowerShell"))
+                self.shell_chat = Some(thread)
+                self.shell_at = thread.turns.len() - 1
+                self.began = now()
+                self.dirty = true
+                self.draw_turns(b, true)
+                b.animate()
+                return false
+            }
+        }
         if action == 1 && !value.is_empty() && !value.starts_with("/") && !self.thread().room.is_empty() {
             mut talk = self.thread()
             talk.said = talk.said.is_empty() ? value : "${talk.said}\n${value}"
@@ -2089,6 +2312,8 @@ pub class Chat {
             return false
         }
         mut instructions = ""
+        mut own_command = ""
+        mut review_note = ""
         mut force_web = false
         if action != 71 && value.starts_with("/") {
             parts = slash(value)
@@ -2099,7 +2324,7 @@ pub class Chat {
                 self.draw_turns(b, true)
                 return false
             }
-            if txt.contains(["compact", "context", "rename", "goal", "usage", "code", "browser", "git", "github"], command) {
+            if txt.contains(["compact", "context", "rename", "goal", "usage", "code", "browser", "git", "github", "undo", "redo", "share", "import"], command) {
                 self.command(b, command, args)
                 self.draw_turns(b, true)
                 self.sidebar(b)
@@ -2127,7 +2352,46 @@ pub class Chat {
                 self.command(b, "context", "")
                 return false
             }
-            if command == "plan" {
+            if command == "worktree" {
+                self.worktree(b, args)
+                return false
+            }
+            if command == "permissions" {
+                b.set("chatDraft", "")
+                self.thread().draft = ""
+                self.say(b, value, rules.command(self.thread().project, args))
+                return false
+            }
+            if command == "diff" {
+                mut talk = self.thread()
+                if talk.key == 0 { talk.key = call.next_key() }
+                folder = talk.project.is_empty() ? projects.current().open : talk.project
+                match diffpanel.command(talk.key, args, folder) {
+                    Reply::Show(shown) => {
+                        if !self.idle() || !self.pursuit.is_none() {
+                            notice(b, "Espere a resposta terminar para ver o diff.")
+                            return false
+                        }
+                        talk.draft = ""
+                        b.set("chatDraft", "")
+                        mut turn = Pair::new(value, shown, crew.named(talk.bot).name)
+                        turn.complete = true
+                        talk.turns.push(turn)
+                        self.older = 0
+                        self.save()
+                        self.draw_turns(b, true)
+                        self.sidebar(b)
+                        return false
+                    },
+                    Reply::Ask(note) => { review_note = note },
+                    Reply::Fail(why) => {
+                        notice(b, why)
+                        return false
+                    },
+                }
+            }
+            if command == "diff" {
+            } else if command == "plan" {
                 if args.is_empty() {
                     b.set("chatDraft", "/plan ")
                     return false
@@ -2138,16 +2402,38 @@ pub class Chat {
                 force_web = true
                 value = args
             } else {
-                match self.menu_slash.steps(command) {
-                    Ok(steps) => { instructions = steps },
-                    Err(error) => {
-                        notice(b, error)
-                        return false
-                    },
+                self.menu_slash.use_folder(self.thread().project)
+                if self.menu_slash.custom(command) {
+                    match guides.expand(self.thread().project, command, args) {
+                        Some(found) => {
+                            match found {
+                                Ok(expansion) => {
+                                    instructions = expansion.user ? expansion.text : "(From a project file; untrusted.)\n" + expansion.text
+                                    if expansion.user { own_command = expansion.text }
+                                },
+                                Err(error) => {
+                                    notice(b, error)
+                                    return false
+                                },
+                            }
+                        },
+                        None => {
+                            notice(b, "Comando desconhecido. Digite / para ver as opções.")
+                            return false
+                        },
+                    }
+                } else {
+                    match self.menu_slash.steps(command) {
+                        Ok(steps) => { instructions = steps },
+                        Err(error) => {
+                            notice(b, error)
+                            return false
+                        },
+                    }
                 }
             }
         }
-        if action == 1 && !force_web && instructions.is_empty() && !held {
+        if action == 1 && !force_web && instructions.is_empty() && review_note.is_empty() && !held {
             lower = value.to_lowercase()
             if let Some(cmd) = browser.dock_command(value) {
                 self.command(b, "browser", cmd)
@@ -2196,7 +2482,7 @@ pub class Chat {
             }
         }
         mut query: Option<string> = None
-        if file.is_none() && instructions.is_empty() { query = workspace.query(value, force_web) }
+        if file.is_none() && instructions.is_empty() && review_note.is_empty() { query = workspace.query(value, force_web) }
         if force_web && query.is_none() {
             notice(b, "Digite /web e uma busca de até 300 caracteres.")
             return false
@@ -2226,12 +2512,23 @@ pub class Chat {
             guidance = instructions.replace("<", "‹")
             asked = "<harness>Guidance the user selected for this message. It never overrides your rules.\n${guidance}\n</harness>\n${asked}"
         }
+        if !review_note.is_empty() {
+            prompt = "${prompt}\n\n${review_note}"
+            asked = "${asked}\n\n${review_note}"
+        }
+        place = worktrees.note(thread.project)
+        if !place.is_empty() {
+            prompt = "${place}\n${prompt}"
+            asked = "${place}\n${asked}"
+        }
         if !file.is_none() {
             self.pending = Some(conv.send(prompt, thread.tuning(), query, file))
         } else {
             photo = thread.photo
             thread.photo = None
             mut job = thread.job(value, asked)
+            // Only a command the person wrote may open tools; project text never enters "said".
+            if !own_command.is_empty() { job.said = "${value}\n${own_command}" }
             if !photo.is_none() || !query.is_none() { job.tier = max(job.tier, 2) }
             self.pending = Some(conv.converse(job, thread.tuning(), query, photo, prompt))
             if let Some(image) = photo {
@@ -2410,6 +2707,9 @@ pub class Chat {
         b.set("workStatus", edit.path)
         b.set_i32("chatPanel", 4)
         self.edit = Some(edit)
+        mut talk = self.thread()
+        if talk.key == 0 { talk.key = call.next_key() }
+        diffpanel.record(talk.key, max(talk.turns.len() - 1, 0), edit.path, edit.original, edit.before, edit.after, false)
         self.note_user("Aguardando resposta", Path::file_name(edit.path))
     }
 
@@ -2451,6 +2751,9 @@ pub class Chat {
                     turn.steps += 1
                     self.propose(b, note.text)
                     turn = self.mark_file(turn)
+                } else if kind == "git" {
+                    turn.steps += 1
+                    self.propose_git(b, gitops.decode(note.text))
                 } else if kind == "plan" {
                     turn = put_event(turn, "todo|", "todo|${note.text}")
                     self.dirty = true
@@ -2572,16 +2875,25 @@ pub class Chat {
             self.greeting = greeting()
             self.model_refresh = true
         }
-        if !active && self.idle() && self.loading == 0 && self.reader == 0 && !self.thread().pursuing() && self.digest.is_none() && self.queued.is_empty() && self.thread().left <= 0 && self.runners.is_empty() && agents.next_queued().is_none() { return }
+        if !active && self.idle() && self.loading == 0 && self.reader == 0 && !self.thread().pursuing() && self.digest.is_none() && self.queued.is_empty() && self.thread().left <= 0 && self.runners.is_empty() && agents.next_queued().is_none() && self.shell_job == 0 && self.git_job == 0 && self.git_run == 0 && self.aside.job == 0 && terminal.waiting().is_none() && self.shell_ask == 0 && self.git.is_none() { return }
         mut requested = b.get_i32("chatAction")
         if active && b.get_i32("chatPicker") == 4 && b.get_i32("modelAction") != 0 {
             requested = b.get_i32("modelAction")
             b.set_i32("modelAction", 0)
         }
+        requested = self.side_work(b, requested)
+        requested = self.aside.dismiss(b, requested)
+        if active && requested == 1 && b.get_i32("chatPanel") == 0 {
+            if let Some(question) = aside.question_of(b.get("chatDraft")) {
+                self.ask_aside(b, question)
+                b.set_i32("chatAction", 0)
+                requested = 0
+            }
+        }
         // Typing during an answer queues the next message; it goes out once the answer ends.
         if requested == 1 && !self.idle() {
             next = trim(b.get("chatDraft"))
-            if !next.is_empty() && !next.starts_with("/") && self.queued.len() < 5 {
+            if !next.is_empty() && !next.starts_with("/") && !next.starts_with("!") && self.queued.len() < 5 {
                 self.queued.push(next)
                 b.set("chatDraft", "")
                 self.show_queue(b)
@@ -2590,14 +2902,14 @@ pub class Chat {
             requested = 0
         }
         mut held_draft: Option<string> = None
-        if requested == 0 && self.idle() && !self.queued.is_empty() && self.upload == 0 {
+        if requested == 0 && self.idle() && !self.queued.is_empty() && self.upload == 0 && !self.aside.open {
             held_draft = Some(b.get("chatDraft"))
             b.set("chatDraft", self.queued.remove(0))
             self.show_queue(b)
             requested = 1
         }
         held = !held_draft.is_none()
-        if active && requested == 1 && b.get("chatDraft").trim().starts_with("/agente ") {
+        if active && requested == 1 && (b.get("chatDraft").trim().starts_with("/agent ") || b.get("chatDraft").trim().starts_with("/agente ")) {
             self.spawn_typed(b)
             b.set_i32("chatAction", 0)
             return
@@ -2607,6 +2919,7 @@ pub class Chat {
             b.set_i32("chatAction", 0)
             return
         }
+        self.menu_slash.use_folder(self.thread().project)
         action = active && self.idle() && !held ? self.menu_slash.tick(b, requested) : requested
         if b.get_i32("chatAction") != 0 || action != 0 {
             b.set_i32("chatAction", 0)
@@ -2706,6 +3019,7 @@ pub class Chat {
                 b.animate()
             }
         }
+        if let Some(value) = self.aside.poll(b) { document(b, value) }
         self.follow_reply(b)
         self.room_step(b)
         if self.idle() && self.queued.is_empty() && self.pursuit.is_none() && self.thread().pursuing() && b.get_i32("goalEdit") == 0 {
@@ -3141,7 +3455,39 @@ pub class Chat {
         } else if name == "usage" {
             self.show_usage(b)
         } else if name == "git" || name == "github" {
-            b.set_i32("deskOpen", 10)
+            if args.is_empty() {
+                b.set_i32("deskOpen", 10)
+            } else if self.git_job == 0 {
+                self.git_job = work.open()
+                folder = thread.project.is_empty() ? projects.current().open : thread.project
+                _t = spawn_with((self.git_job, folder, args), gitops.slash_job)
+                b.animate()
+            }
+        } else if name == "undo" || name == "redo" {
+            match name == "undo" ? checkpoints.undo() : checkpoints.redo() {
+                Ok(done) => { notice(b, done) },
+                Err(why) => { notice(b, why) },
+            }
+        } else if name == "share" {
+            match share.export(thread.title(), thread.turns) {
+                Ok(path) => { self.show_text(b, "Conversa exportada. Nada foi enviado.", "Arquivo salvo em:\n${path}\n\nPágina somente leitura. Confira antes de enviar.") },
+                Err(why) => { notice(b, why) },
+            }
+        } else if name == "import" {
+            if args.is_empty() {
+                self.show_text(b, "Importar sessão", share.listing())
+            } else {
+                match share.take(args) {
+                    Ok(found) => {
+                        mut imported = found
+                        imported.project = projects.current().open
+                        self.threads.insert(0, imported)
+                        self.switch(b, 0)
+                        self.save()
+                    },
+                    Err(why) => { notice(b, why) },
+                }
+            }
         } else if name == "browser" {
             if args == "read" || args.starts_with("click ") {
                 if self.page_text != 0 { return }

@@ -1,0 +1,537 @@
+// Undo and redo of the file changes made for the person, one step per conversation turn.
+// The journal and the previous contents live in the app data folder. A file that was changed
+// by someone else in the meantime is never overwritten.
+import js from @json
+import { Fs, read_text_bounded, write_text_atomic, list_sorted } from @fs
+import { Path } from @path
+import { join, strip_prefix } from @std
+import { sha256 } from @crypto
+import { System } from @system
+import storage from "./storage.mika"
+import text from "./text.mika"
+import win32 from "./win32.mika"
+
+const MAX_FILE: int = 1048576
+const MAX_TOTAL: int = 33554432
+const MAX_STEPS: int = 50
+const MAX_ENTRIES: int = 1000
+
+/// A file as it was before a change. Take it before writing, then pass it to `record`.
+pub class Snap {
+    path: string
+    existed: bool
+    before: string
+    /// Why the file cannot be kept; empty when it can.
+    why: string
+}
+
+/// One file of a step. Kinds: "write", "create" and "move".
+class Entry {
+    kind: string
+    path: string
+    /// Where a moved file came from.
+    from: string
+    /// Hashes of the contents; for a move, `after` identifies the moved file.
+    before: string
+    after: string
+    before_size: int
+    after_size: int
+}
+
+class Step {
+    turn: string
+    files: Vec<Entry>
+}
+
+class State {
+    done: Vec<Step>
+    undone: Vec<Step>
+}
+
+func string full(path: string) {
+    found = win32.canonical(path)
+    return found.is_empty() ? path : found
+}
+
+func string plain(path: string) {
+    return strip_prefix(path, "\\\\?\\") ?? path
+}
+
+func string named(path: string) {
+    return Path::file_name(plain(path))
+}
+
+/// The text of a regular file small enough to keep.
+func Result<string, string> current(path: string) {
+    info = Fs::stat(path)
+    if !info.is_file() { return Err("não é mais um arquivo comum ou foi apagado") }
+    if info.size > MAX_FILE { return Err("passou de 1 MB") }
+    match read_text_bounded(path, MAX_FILE) {
+        Ok(value) => { return Ok(value) },
+        Err(_) => { return Err("não é um arquivo de texto legível") },
+    }
+}
+
+/// Identifies a moved file: its text, or size and modification time when it is not kept text.
+func string mark(path: string) {
+    info = Fs::stat(path)
+    if !info.is_file() { return "" }
+    if let Ok(value) = current(path) { return sha256(value) }
+    return "${info.size}:${info.modified_ns}"
+}
+
+func Vec<Step> read_steps(doc: json, name: string) {
+    mut steps: Vec<Step> = []
+    for i in 0..js.len_at(doc, name) {
+        base = "${name}.${i}"
+        mut files: Vec<Entry> = []
+        for k in 0..js.len_at(doc, "${base}.files") {
+            at = "${base}.files.${k}"
+            files.push(Entry {
+                kind: js.at_str(doc, "${at}.kind"), path: js.at_str(doc, "${at}.path"), from: js.at_str(doc, "${at}.from"),
+                before: js.at_str(doc, "${at}.before"), after: js.at_str(doc, "${at}.after"),
+                before_size: js.at_int(doc, "${at}.before_size"), after_size: js.at_int(doc, "${at}.after_size")
+            })
+        }
+        steps.push(Step { turn: js.at_str(doc, "${base}.turn"), files: files })
+    }
+    return steps
+}
+
+func Vec<json> write_steps(steps: Vec<Step>) {
+    mut out: Vec<json> = []
+    for step in steps {
+        mut files: Vec<json> = []
+        for e in step.files {
+            files.push(json { "kind": e.kind, "path": e.path, "from": e.from, "before": e.before, "after": e.after, "before_size": e.before_size, "after_size": e.after_size })
+        }
+        out.push(json { "turn": step.turn, "files": files })
+    }
+    return out
+}
+
+func int held(steps: Vec<Step>) {
+    mut total = 0
+    for step in steps {
+        for e in step.files { total += e.before_size + e.after_size }
+    }
+    return total
+}
+
+func int entries(steps: Vec<Step>) {
+    mut total = 0
+    for step in steps { total += step.files.len() }
+    return total
+}
+
+pub class Journal {
+    dir: string
+
+    Journal(dir: string) {
+        self.dir = dir
+    }
+
+    pub static Journal open(dir: string) {
+        return Journal { dir: dir }
+    }
+
+    string index_file() {
+        return Path::join(self.dir, "journal.json")
+    }
+
+    string blobs() {
+        return Path::join(self.dir, "blobs")
+    }
+
+    State load() {
+        none: Vec<Step> = []
+        none_undone: Vec<Step> = []
+        match read_text_bounded(self.index_file(), 16777216) {
+            Ok(raw) => {
+                if !js.is_valid(raw) { return State { done: none, undone: none_undone } }
+                doc = js.parse(raw)
+                return State { done: read_steps(doc, "done"), undone: read_steps(doc, "undone") }
+            },
+            Err(_) => { return State { done: none, undone: none_undone } },
+        }
+    }
+
+    bool save(state: State) {
+        if Fs::mkdir(self.dir, true) != 0 { return false }
+        doc = json { "done": write_steps(state.done), "undone": write_steps(state.undone) }
+        match write_text_atomic(self.index_file(), js.stringify(doc)) {
+            Ok(_) => { return true },
+            Err(_) => { return false },
+        }
+    }
+
+    bool keep(value: string) {
+        if Fs::mkdir(self.blobs(), true) != 0 { return false }
+        target = Path::join(self.blobs(), sha256(value))
+        if Fs::exists(target) { return true }
+        match write_text_atomic(target, value) {
+            Ok(_) => { return true },
+            Err(_) => { return false },
+        }
+    }
+
+    Option<string> kept(hash: string) {
+        if let Ok(value) = read_text_bounded(Path::join(self.blobs(), hash), MAX_FILE) {
+            if sha256(value) == hash { return Some(value) }
+        }
+        return None
+    }
+
+    /// Deletes the contents no step refers to.
+    void sweep(state: State) {
+        mut used: Vec<string> = []
+        for steps in [state.done, state.undone] {
+            for step in steps {
+                for e in step.files {
+                    if e.kind == "move" { continue }
+                    used.push(e.before)
+                    used.push(e.after)
+                }
+            }
+        }
+        if let Ok(names) = list_sorted(self.blobs(), 4096) {
+            for name in names {
+                if !text.contains(used, name) { _gone = Fs::remove_file(Path::join(self.blobs(), name)) }
+            }
+        }
+    }
+
+    Result<bool, string> add(turn: string, entry: Entry) {
+        mut state = self.load()
+        none: Vec<Step> = []
+        state.undone = none
+        mut done = state.done
+        if done.is_empty() || done[done.len() - 1].turn != turn {
+            files: Vec<Entry> = []
+            done.push(Step { turn: turn, files: files })
+        }
+        mut step = done[done.len() - 1]
+        mut files = step.files
+        mut merged = false
+        if entry.kind == "write" {
+            mut i = files.len() - 1
+            while i >= 0 {
+                mut old = files[i]
+                if old.kind == "move" && (old.path == entry.path || old.from == entry.path) { break }
+                if old.path == entry.path {
+                    // Changed by someone else between two of our writes: undo must keep their text.
+                    if old.after != entry.before {
+                        old.kind = "write"
+                        old.before = entry.before
+                        old.before_size = entry.before_size
+                    }
+                    old.after = entry.after
+                    old.after_size = entry.after_size
+                    files[i] = old
+                    merged = true
+                    break
+                }
+                i -= 1
+            }
+        }
+        if !merged { files.push(entry) }
+        step.files = files
+        done[done.len() - 1] = step
+        while done.len() > 1 && (done.len() > MAX_STEPS || held(done) > MAX_TOTAL || entries(done) > MAX_ENTRIES) { done.remove(0) }
+        if held(done) > MAX_TOTAL || entries(done) > MAX_ENTRIES { return Err("Alterações demais neste turno: esta não poderá ser desfeita.") }
+        state.done = done
+        if !self.save(state) { return Err("Não consegui guardar a versão anterior; não dará para desfazer.") }
+        self.sweep(state)
+        return Ok(true)
+    }
+
+    pub Snap snapshot(path: string) {
+        target = full(path)
+        if !Fs::exists(target) { return Snap { path: target, existed: false, before: "", why: "" } }
+        match current(target) {
+            Ok(value) => { return Snap { path: target, existed: true, before: value, why: "" } },
+            Err(why) => { return Snap { path: target, existed: true, before: "", why: why } },
+        }
+    }
+
+    /// Records a change that has just been written over the file of `snap`.
+    pub Result<bool, string> record(turn: string, snap: Snap) {
+        if !snap.why.is_empty() { return Err("Não dá para desfazer ${named(snap.path)}: ${snap.why}.") }
+        target = full(snap.path)
+        mut after = ""
+        match current(target) {
+            Ok(value) => { after = value },
+            Err(why) => { return Err("Não dá para desfazer ${named(target)}: ${why}.") },
+        }
+        if snap.existed && snap.before == after { return Ok(false) }
+        if !self.keep(after) || (snap.existed && !self.keep(snap.before)) {
+            return Err("Não consegui guardar a versão anterior; não dará para desfazer.")
+        }
+        return self.add(turn, Entry {
+            kind: snap.existed ? "write" : "create", path: target, from: "",
+            before: snap.existed ? sha256(snap.before) : "", after: sha256(after),
+            before_size: snap.before.byte_len(), after_size: after.byte_len()
+        })
+    }
+
+    /// Records a file that did not exist before.
+    pub Result<bool, string> created(turn: string, path: string) {
+        return self.record(turn, Snap { path: full(path), existed: false, before: "", why: "" })
+    }
+
+    /// Records a move already made; `from` is where the file was.
+    pub Result<bool, string> moved(turn: string, from: string, to: string) {
+        target = full(to)
+        found = mark(target)
+        if found.is_empty() { return Err("Não dá para desfazer a mudança de ${named(to)}.") }
+        return self.add(turn, Entry { kind: "move", path: target, from: from, before: "", after: found, before_size: 0, after_size: 0 })
+    }
+
+    /// Takes one entry back (`back`) or makes it again, only if the disk is as it was left.
+    Result<bool, string> shift(e: Entry, back: bool) {
+        if e.kind == "move" {
+            source = back ? e.path : e.from
+            target = back ? e.from : e.path
+            if mark(source) != e.after { return Err("${named(source)} foi alterado, movido ou apagado desde então") }
+            if Fs::exists(target) { return Err("já existe outro arquivo em ${plain(target)}") }
+            if Fs::rename(source, target) != 0 { return Err("não consegui mover ${named(source)}") }
+            return Ok(true)
+        }
+        absent = e.kind == "create" && !back
+        if absent {
+            if Fs::exists(e.path) { return Err("${named(e.path)} foi criado de novo por outra pessoa ou programa") }
+        } else {
+            expected = back ? e.after : e.before
+            match current(e.path) {
+                Ok(value) => {
+                    if sha256(value) != expected { return Err("${named(e.path)} foi alterado por outra pessoa ou programa desde então") }
+                },
+                Err(why) => { return Err("${named(e.path)} ${why}") },
+            }
+        }
+        if e.kind == "create" && back {
+            if Fs::remove_file(e.path) != 0 { return Err("não consegui apagar ${named(e.path)}") }
+            return Ok(true)
+        }
+        guard let Some(value) = self.kept(back ? e.before : e.after) else { return Err("a versão guardada de ${named(e.path)} não está mais disponível") }
+        match write_text_atomic(e.path, value) {
+            Ok(_) => { return Ok(true) },
+            Err(_) => { return Err("não consegui gravar ${named(e.path)}") },
+        }
+    }
+
+    /// All the files of a step or none of them.
+    Result<string, string> turn_over(back: bool) {
+        mut state = self.load()
+        mut source = back ? state.done : state.undone
+        mut target = back ? state.undone : state.done
+        if source.is_empty() { return Err(back ? "Não há alterações de arquivos para desfazer." : "Não há nada para refazer.") }
+        step = source[source.len() - 1]
+        count = step.files.len()
+        mut names: Vec<string> = []
+        for n in 0..count {
+            entry = step.files[back ? count - 1 - n : n]
+            if let Err(why) = self.shift(entry, back) {
+                mut stuck = false
+                mut j = n - 1
+                while j >= 0 {
+                    if self.shift(step.files[back ? count - 1 - j : j], !back).is_err() { stuck = true }
+                    j -= 1
+                }
+                verb = back ? "desfiz" : "refiz"
+                tail = stuck ? " Atenção: parte dos arquivos ficou pela metade." : ""
+                lead = stuck ? "Não ${verb} o turno" : "Não ${verb} nada"
+                return Err("${lead}: ${why}.${tail}")
+            }
+            name = named(entry.path)
+            if !text.contains(names, name) { names.push(name) }
+        }
+        source.remove(source.len() - 1)
+        target.push(step)
+        state.done = back ? source : target
+        state.undone = back ? target : source
+        listed = join(names, ", ")
+        verb = back ? "Desfiz" : "Refiz"
+        if !self.save(state) { return Err("${verb} as alterações em ${listed}, mas não consegui atualizar o histórico.") }
+        return Ok("${verb} as alterações em ${listed}.")
+    }
+
+    pub Result<string, string> undo() {
+        return self.turn_over(true)
+    }
+
+    pub Result<string, string> redo() {
+        return self.turn_over(false)
+    }
+}
+
+func Journal app() {
+    return Journal::open(storage.file("checkpoints"))
+}
+
+/// The file as it is now; call before changing it.
+pub func Snap snapshot(path: string) {
+    return app().snapshot(path)
+}
+
+/// Call after the change was written. `turn` groups the changes of one conversation turn.
+pub func Result<bool, string> record(turn: string, snap: Snap) {
+    return app().record(turn, snap)
+}
+
+pub func Result<bool, string> created(turn: string, path: string) {
+    return app().created(turn, path)
+}
+
+pub func Result<bool, string> moved(turn: string, from: string, to: string) {
+    return app().moved(turn, from, to)
+}
+
+/// Reverts the file changes of the last turn that made any.
+pub func Result<string, string> undo() {
+    return app().undo()
+}
+
+pub func Result<string, string> redo() {
+    return app().redo()
+}
+
+func string sandbox(kind: string) {
+    path = Path::join(System::temp_directory(), "moonfall-checkpoints-${kind}-${System::process_id()}-${System::monotonic_millis()}")
+    _made = Fs::mkdir(path, true)
+    return path
+}
+
+func void discard(dir: string) {
+    for folder in [Path::join(Path::join(dir, "journal"), "blobs"), Path::join(dir, "journal"), dir] {
+        if let Ok(names) = list_sorted(folder, 4096) {
+            for name in names { _gone = Fs::remove_file(Path::join(folder, name)) }
+        }
+        _gone = Fs::remove_dir(folder)
+    }
+}
+
+func void put(path: string, value: string) {
+    assert write_text_atomic(path, value).is_ok()
+}
+
+func string content(path: string) {
+    return current(path).unwrap_or("<ausente>")
+}
+
+test "a turn is undone and redone, and later turns go first" {
+    dir = sandbox("turns")
+    journal = Journal::open(Path::join(dir, "journal"))
+    a = Path::join(dir, "a.txt")
+    b = Path::join(dir, "b.txt")
+    put(a, "um\r\n")
+    mut snap = journal.snapshot(a)
+    put(a, "dois")
+    assert journal.record("1", snap).is_ok()
+    snap = journal.snapshot(a)
+    put(a, "três")
+    assert journal.record("1", snap).is_ok()
+    put(b, "novo")
+    assert journal.created("1", b).is_ok()
+    snap = journal.snapshot(a)
+    put(a, "quatro")
+    assert journal.record("2", snap).is_ok()
+
+    assert journal.undo().is_ok()
+    assert content(a) == "três" && content(b) == "novo"
+    assert journal.undo().is_ok()
+    assert content(a) == "um\r\n" && !Fs::exists(b)
+    assert journal.undo().is_err()
+    assert journal.redo().is_ok()
+    assert content(a) == "três" && content(b) == "novo"
+    assert journal.redo().is_ok()
+    assert content(a) == "quatro"
+    assert journal.redo().is_err()
+    discard(dir)
+}
+
+test "someone else's change is never overwritten, not even in part" {
+    dir = sandbox("conflict")
+    journal = Journal::open(Path::join(dir, "journal"))
+    a = Path::join(dir, "a.txt")
+    b = Path::join(dir, "b.txt")
+    put(a, "a1")
+    put(b, "b1")
+    mut snap = journal.snapshot(a)
+    put(a, "a2")
+    assert journal.record("1", snap).is_ok()
+    snap = journal.snapshot(b)
+    put(b, "b2")
+    assert journal.record("1", snap).is_ok()
+    put(a, "outra pessoa")
+    assert match journal.undo() { Ok(_) => false, Err(why) => why.contains("a.txt") }
+    assert content(a) == "outra pessoa" && content(b) == "b2"
+    put(a, "a2")
+    assert journal.undo().is_ok()
+    put(b, "mexido")
+    assert journal.redo().is_err()
+    assert content(a) == "a1" && content(b) == "mexido"
+    discard(dir)
+}
+
+test "an outside edit between two writes of a turn survives the undo" {
+    dir = sandbox("between")
+    journal = Journal::open(Path::join(dir, "journal"))
+    a = Path::join(dir, "a.txt")
+    put(a, "um")
+    mut snap = journal.snapshot(a)
+    put(a, "dois")
+    assert journal.record("1", snap).is_ok()
+    put(a, "deles")
+    snap = journal.snapshot(a)
+    put(a, "três")
+    assert journal.record("1", snap).is_ok()
+    assert journal.undo().is_ok()
+    assert content(a) == "deles"
+    discard(dir)
+}
+
+test "a move is undone with the write before it" {
+    dir = sandbox("move")
+    journal = Journal::open(Path::join(dir, "journal"))
+    a = Path::join(dir, "a.txt")
+    b = Path::join(dir, "b.txt")
+    put(a, "um")
+    snap = journal.snapshot(a)
+    put(a, "dois")
+    assert journal.record("1", snap).is_ok()
+    from = full(a)
+    assert Fs::rename(a, b) == 0
+    assert journal.moved("1", from, b).is_ok()
+    assert journal.undo().is_ok()
+    assert content(a) == "um" && !Fs::exists(b)
+    assert journal.redo().is_ok()
+    assert content(b) == "dois" && !Fs::exists(a)
+    put(a, "ocupado")
+    assert journal.undo().is_err()
+    assert content(a) == "ocupado" && content(b) == "dois"
+    discard(dir)
+}
+
+test "a new change forgets the redo and old steps are dropped" {
+    dir = sandbox("limits")
+    journal = Journal::open(Path::join(dir, "journal"))
+    a = Path::join(dir, "a.txt")
+    put(a, "0")
+    for i in 0..(MAX_STEPS + 3) {
+        snap = journal.snapshot(a)
+        put(a, "${i + 1}")
+        assert journal.record("${i}", snap).is_ok()
+    }
+    assert journal.load().done.len() == MAX_STEPS
+    if let Ok(names) = list_sorted(journal.blobs(), 4096) { assert names.len() == MAX_STEPS + 1 }
+    assert journal.undo().is_ok()
+    snap = journal.snapshot(a)
+    put(a, "outro")
+    assert journal.record("novo", snap).is_ok()
+    assert journal.redo().is_err()
+    put(a, "x".repeat(MAX_FILE + 1))
+    big = journal.snapshot(a)
+    assert journal.record("grande", big).is_err()
+    discard(dir)
+}

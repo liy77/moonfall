@@ -5,12 +5,14 @@ import { Path } from @path
 import { join, split, split_words, strip_prefix } from @std
 import sync from @sync
 import { spawn_with } from @sync
-import { mono_ms, sleep_ms } from @time
+import { mono_ms, now_ms, sleep_ms } from @time
 import apps from "./agent_apps.mika"
 import st from "./agent_state.mika"
 import { Outcome, State, short } from "./agent_state.mika"
 import call from "./call.mika"
 import capture from "./capture.mika"
+import checkpoints from "./checkpoints.mika"
+import guides from "./instructions.mika"
 import connections from "./connections.mika"
 import context from "./context.mika"
 import controls from "./controls.mika"
@@ -474,6 +476,8 @@ pub class Turn {
     /// The last round, when only a closing word is taken.
     closing: bool
     buffer: string
+    /// Groups the file changes of this request for /desfazer.
+    stamp: string
 
     pub static Turn begin(state: State, observer: Observer, own: int, hwnd: int) {
         request = state.request
@@ -490,7 +494,7 @@ pub class Turn {
             marked: m, guards: safeguards.load(), noted: false, tainted: false, round_actions: 0,
             invalid: 0, misread: 0, end_round: false, outcome: None, blind: !planner.needs_screen(request),
             looked: false, screen_actions: 0, moved: false, planned: false, replace: false, pending: p,
-            game: game, retries: 0, closing: false, buffer: "",
+            game: game, retries: 0, closing: false, buffer: "", stamp: "tela-${now_ms()}",
         }
     }
 
@@ -1273,8 +1277,11 @@ pub class Turn {
                 b = short(new, 40)
                 if !self.confirm("Alterar ${where_}: “${a}” por “${b}”") { return self.refuse("Tudo bem, não mudei o arquivo.") }
                 self.status("Aplicando a alteração…")
+                snap = checkpoints.snapshot(path)
                 match tools.update_file(path, original, old, new) {
                     Ok(_) => {
+                        if let Err(why) = checkpoints.record(self.stamp, snap) { self.keep_result(why) }
+                        _note = guides.format_file(path)
                         if workspace.editor(path).is_ok() {
                             result = Some("update-file ${path}: saved and opened in the text editor.")
                         } else {
@@ -1818,6 +1825,8 @@ pub class Turn {
                     Err(e) => { return self.failed(entry, e) },
                     Ok(path) => {
                         self.did(entry)
+                        if let Err(why) = checkpoints.created(self.stamp, path) { self.keep_result(why) }
+                        _note = guides.format_file(path)
                         shown = strip_prefix(path, "\\\\?\\") ?? path
                         base = file_name(path)
                         count = text.lines().len()
@@ -1831,7 +1840,13 @@ pub class Turn {
             Line::MoveFile { path, folder } => {
                 if !self.page_is_safe([path, folder], snapshot) { return false }
                 if !self.confirm("Mover " + st.brief_path(path) + " para " + st.brief_path(folder)) { return self.refused() }
-                if let Err(e) = desk.move_file(path, folder) { return self.failed(entry, e) }
+                from = match tools.shareable(path) { Ok(found) => found, Err(_) => path }
+                match desk.move_file(path, folder) {
+                    Err(e) => { return self.failed(entry, e) },
+                    Ok(into) => {
+                        if let Err(why) = checkpoints.moved(self.stamp, from, into) { self.keep_result(why) }
+                    },
+                }
                 self.did(entry)
                 return true
             },

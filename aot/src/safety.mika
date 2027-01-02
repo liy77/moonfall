@@ -606,6 +606,8 @@ pub func Verdict evaluate(step: Step, ctx: Context) {
         Step::Click(target, _) => target,
         Step::Type(_, target) => or_focused(target, ctx.focused),
         Step::SetValue(_, target) => Some(target),
+        // Enter or Space would press a focused button of MoonFall, such as an approval.
+        Step::Press(combo) if !leaves_page(combo) => ctx.focused,
         _ => None,
     }
     if is_own_ui(target) {

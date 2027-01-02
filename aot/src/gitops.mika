@@ -1,0 +1,1135 @@
+// Git and GitHub for the open project: /git commands and model tools.
+//
+// Programs run with an argument vector (never a shell), hidden, with a time and output limit.
+// Reading runs with the repository's hooks and helpers switched off. Every commit, push and
+// pull request is first a Plan whose text says exactly what will happen; `execute` runs it only
+// after the person approved that text, and refuses when anything changed in between.
+import { CMemory } from @c
+import js from @json
+import { Fs, write_text_atomic } from @fs
+import { Path } from @path
+import { System } from @system
+import { env, join, split, strip_prefix, strip_suffix, to_int, trim } from @std
+import { mono_ms, now_ms, sleep_ms } from @time
+import { quoted } from "./child.mika"
+import { Offer } from "./llm.mika"
+import { fields, parsed } from "./obj.mika"
+import obj from "./obj.mika"
+import read from "./json_read.mika"
+import safety from "./safety.mika"
+import txt from "./text.mika"
+import win32 from "./win32.mika"
+import work from "./work.mika"
+
+#[link(name = "kernel32")]
+extern "system" {
+    func i32 CreatePipe(read: *mut isize, write: *mut isize, security: *mut void, size: u32);
+    func i32 SetHandleInformation(handle: isize, mask: u32, flags: u32);
+    func i32 CreateProcessW(app: *const u16, line: *mut u16, pa: *mut void, ta: *mut void, inherit: i32, flags: u32, env: *mut void, dir: *const u16, start: *mut void, info: *mut void);
+    func i32 PeekNamedPipe(pipe: isize, data: *mut void, size: u32, read: *mut u32, available: *mut u32, left: *mut u32);
+    func i32 ReadFile(file: isize, data: *mut void, size: u32, read: *mut u32, overlapped: *mut void);
+    func isize CreateFileW(name: *const u16, access: u32, share: u32, security: *mut void, disposition: u32, flags: u32, template: isize);
+    func u32 WaitForSingleObject(handle: isize, milliseconds: u32);
+    func isize GetEnvironmentStringsW();
+    func i32 FreeEnvironmentStringsW(block: isize);
+    func i32 CloseHandle(handle: isize);
+    func i32 GetExitCodeProcess(handle: isize, code: *mut u32);
+    func isize CreateJobObjectW(security: *mut void, name: *const u16);
+    func i32 AssignProcessToJobObject(job: isize, process: isize);
+    func i32 TerminateJobObject(job: isize, code: u32);
+    func u32 ResumeThread(thread: isize);
+}
+
+static mut COUNT: int = 0
+
+const OUTPUT_LIMIT: int = 400000
+const READ_MS: int = 20000
+const WRITE_MS: int = 120000
+const FILE_LIMIT: int = 300
+
+/// What a finished program left.
+class Ran {
+    code: int
+    out: string
+    err: string
+    /// Output past the limit was dropped.
+    cut: bool
+}
+
+/// A commit, push or pull request waiting for the person's approval.
+pub class Plan {
+    /// "commit", "push" or "pr".
+    action: string
+    folder: string
+    message: string
+    paths: Vec<string>
+    all: bool
+    title: string
+    body: string
+    base: string
+    draft: bool
+    /// Exactly what will happen, shown before approval.
+    text: string
+    /// The repository state the text describes.
+    print: string
+}
+
+pub enum Reply {
+    /// Open the GitHub account panel.
+    Account,
+    /// Read-only result to show.
+    Show(string),
+    /// Needs the person's approval before `execute`.
+    Ask(Plan),
+}
+
+// --- processes ---
+
+func Vec<string> environment_of(extra: Vec<(string, string)>) {
+    mut vars: Vec<string> = []
+    mut names: Vec<string> = []
+    for e in extra {
+        if e.0.starts_with("-") {
+            names.push(e.0.slice(1, e.0.byte_len()).to_lowercase() + "=")
+            continue
+        }
+        names.push(e.0.to_lowercase() + "=")
+        vars.push("${e.0}=${e.1}")
+    }
+    at = GetEnvironmentStringsW()
+    if at == 0 { return vars }
+    block = CMemory::trusted(at)
+    mut offset = 0
+    while block.get_u16(offset) != 0 {
+        mut units = 0
+        while block.get_u16(offset + units * 2) != 0 { units += 1 }
+        line = block.get_utf16(offset, units)
+        offset += units * 2 + 2
+        lower = line.to_lowercase()
+        mut replaced = false
+        for n in names {
+            if lower.starts_with(n) { replaced = true }
+        }
+        if !replaced { vars.push(line) }
+    }
+    FreeEnvironmentStringsW(at)
+    return vars
+}
+
+/// Moves what a pipe holds into `into`, dropping what passes the limit. True when it read.
+func bool drain(pipe: int, into: CMemory, used: CMemory, slot: int, spare: CMemory) {
+    cell = CMemory::alloc(8)
+    defer { cell.free() }
+    if PeekNamedPipe(pipe, 0, 0, 0, cell.address(), 0) == 0 { return false }
+    available = cell.get_u32(0)
+    if available == 0 { return false }
+    held = used.get_u32(slot)
+    room = OUTPUT_LIMIT - held
+    if room > 0 {
+        size = available < room ? available : room
+        if ReadFile(pipe, into.address() + held, size, cell.address() + 4, 0) == 0 { return false }
+        used.set_u32(slot, held + cell.get_u32(4))
+    } else {
+        size = available < 4096 ? available : 4096
+        if ReadFile(pipe, spare.address(), size, cell.address() + 4, 0) == 0 { return false }
+        used.set_u32(8, 1)
+    }
+    return true
+}
+
+/// The bytes as text; lines that are not UTF-8 are named instead of shown.
+func string decoded(block: CMemory, size: int) {
+    if size == 0 { return "" }
+    if let Some(value) = win32.utf8_at(block.address(), size) { return value }
+    mut out: Vec<string> = []
+    mut start = 0
+    for i in 0..size + 1 {
+        if i < size && block.get_u8(i) != 10 { continue }
+        if i > start {
+            out.push(win32.utf8_at(block.address() + start, i - start) ?? "[linha que não é UTF-8]")
+        } else if i < size {
+            out.push("")
+        }
+        start = i + 1
+    }
+    return join(out, "\n")
+}
+
+/// Runs `program` hidden, with no input, and ends its whole process tree after `timeout` ms.
+/// Code -1 means it did not start, -2 that it ran out of time.
+func Ran run(program: string, args: Vec<string>, dir: string, extra: Vec<(string, string)>, timeout: int) {
+    failed = Ran { code: -1, out: "", err: "", cut: false }
+    security = CMemory::alloc(24)
+    defer { security.free() }
+    security.set_u32(0, 24)
+    security.set_i32(16, 1)
+    pipes = CMemory::alloc(32)
+    defer { pipes.free() }
+    if CreatePipe(pipes.address(), pipes.address() + 8, security.address(), 0) == 0 { return failed }
+    if CreatePipe(pipes.address() + 16, pipes.address() + 24, security.address(), 0) == 0 {
+        CloseHandle(pipes.get_ptr(0))
+        CloseHandle(pipes.get_ptr(8))
+        return failed
+    }
+    out_read = pipes.get_ptr(0)
+    out_write = pipes.get_ptr(8)
+    err_read = pipes.get_ptr(16)
+    err_write = pipes.get_ptr(24)
+    SetHandleInformation(out_read, 1, 0)
+    SetHandleInformation(err_read, 1, 0)
+    nul = win32.wide("NUL")
+    source = CreateFileW(nul.address(), 0x80000000, 7, security.address(), 3, 0x80, 0)
+    nul.free()
+    startup = CMemory::alloc(104)
+    defer { startup.free() }
+    startup.set_u32(0, 104)
+    startup.set_u32(60, 0x100)
+    startup.set_ptr(80, source)
+    startup.set_ptr(88, out_write)
+    startup.set_ptr(96, err_write)
+    info = CMemory::alloc(24)
+    defer { info.free() }
+    mut parts = [quoted(program)]
+    for a in args { parts.push(quoted(a)) }
+    line = win32.wide(join(parts, " "))
+    defer { line.free() }
+    folder = win32.wide(dir)
+    defer { folder.free() }
+    vars = environment_of(extra)
+    mut size = 4
+    for v in vars { size += v.byte_len() * 2 + 2 }
+    block = CMemory::alloc(size)
+    defer { block.free() }
+    mut at = 0
+    for v in vars.sorted() {
+        block.set_utf16(at, v)
+        while block.get_u16(at) != 0 { at += 2 }
+        at += 2
+    }
+    // Hidden, Unicode environment, suspended until it is inside the job.
+    ok = CreateProcessW(0, line.address(), 0, 0, 1, 0x08000404, block.address(), folder.address(), startup.address(), info.address())
+    CloseHandle(out_write)
+    CloseHandle(err_write)
+    CloseHandle(source)
+    if ok == 0 {
+        CloseHandle(out_read)
+        CloseHandle(err_read)
+        return failed
+    }
+    process = info.get_ptr(0)
+    thread = info.get_ptr(8)
+    job = CreateJobObjectW(0, 0)
+    if job != 0 { AssignProcessToJobObject(job, process) }
+    ResumeThread(thread)
+    CloseHandle(thread)
+    out = CMemory::alloc(OUTPUT_LIMIT + 8)
+    defer { out.free() }
+    err = CMemory::alloc(OUTPUT_LIMIT + 8)
+    defer { err.free() }
+    spare = CMemory::alloc(4096)
+    defer { spare.free() }
+    // Bytes of each stream, then whether any were dropped.
+    used = CMemory::alloc(12)
+    defer { used.free() }
+    used.set_u32(0, 0)
+    used.set_u32(4, 0)
+    used.set_u32(8, 0)
+    end = mono_ms() + timeout
+    mut late = false
+    loop {
+        a = drain(out_read, out, used, 0, spare)
+        b = drain(err_read, err, used, 4, spare)
+        running = WaitForSingleObject(process, 0) == 258
+        if !running && !a && !b { break }
+        if mono_ms() > end {
+            late = true
+            if job != 0 { TerminateJobObject(job, 1) }
+            break
+        }
+        if !a && !b { sleep_ms(8) }
+    }
+    cell = CMemory::alloc(4)
+    defer { cell.free() }
+    GetExitCodeProcess(process, cell.address())
+    code = late ? -2 : cell.get_u32(0)
+    CloseHandle(process)
+    if job != 0 { CloseHandle(job) }
+    CloseHandle(out_read)
+    CloseHandle(err_read)
+    return Ran { code: code, out: decoded(out, used.get_u32(0)), err: decoded(err, used.get_u32(4)), cut: used.get_u32(8) == 1 }
+}
+
+/// An installed program by full path, so nothing in the project folder can stand in for it.
+func Result<string, string> installed(name: string, places: Vec<(string, string)>) {
+    for place in places {
+        root = env(place.0)
+        if root.is_empty() { continue }
+        path = Path::join(root, place.1)
+        if Fs::stat(path).is_file() { return Ok(path) }
+    }
+    return Err("Instale o ${name} para usar este comando.")
+}
+
+func Result<string, string> git_program() {
+    return installed("Git", [("ProgramFiles", "Git\\cmd\\git.exe"), ("LOCALAPPDATA", "Programs\\Git\\cmd\\git.exe"), ("ProgramFiles(x86)", "Git\\cmd\\git.exe")])
+}
+
+func Result<string, string> gh_program() {
+    return installed("GitHub CLI", [("ProgramFiles", "GitHub CLI\\gh.exe"), ("LOCALAPPDATA", "Programs\\GitHub CLI\\gh.exe")])
+}
+
+func Vec<(string, string)> child_env(index: string) {
+    mut vars: Vec<(string, string)> = [
+        ("-GIT_DIR", ""), ("-GIT_WORK_TREE", ""), ("-GIT_INDEX_FILE", ""), ("-GIT_CONFIG_PARAMETERS", ""), ("-GIT_CONFIG_COUNT", ""),
+        ("-GIT_EXTERNAL_DIFF", ""), ("-GH_REPO", ""), ("-GH_TOKEN", ""), ("-GITHUB_TOKEN", ""),
+        ("GH_HOST", "github.com"), ("GH_PROMPT_DISABLED", "1"), ("GH_NO_UPDATE_NOTIFIER", "1"), ("GH_PAGER", "cat"),
+        ("GIT_TERMINAL_PROMPT", "0"), ("GIT_EDITOR", "true"), ("GIT_PAGER", "cat"), ("GIT_OPTIONAL_LOCKS", "0"), ("LC_ALL", "C")
+    ]
+    if !index.is_empty() {
+        vars = vars.filter(|v| v.0 != "-GIT_INDEX_FILE")
+        vars.push(("GIT_INDEX_FILE", index))
+    }
+    return vars
+}
+
+/// The options every git call carries. `hooks` lets the repository's hooks run, which only an
+/// approved commit or push does.
+func Vec<string> safe_options(hooks: bool) {
+    mut out = ["--no-pager", "--literal-pathspecs"]
+    for option in ["core.fsmonitor=false", "core.quotepath=false", "core.pager=cat", "color.ui=false", "log.showSignature=false", "diff.ignoreSubmodules=all", "safe.bareRepository=explicit"] {
+        out.push("-c")
+        out.push(option)
+    }
+    if !hooks {
+        out.push("-c")
+        out.push("core.hooksPath=NUL")
+    }
+    return out
+}
+
+func string failure(r: Ran) {
+    if r.code == -1 { return "Não consegui iniciar o programa." }
+    if r.code == -2 { return "Passou do tempo limite e foi encerrado. Confira o estado do repositório." }
+    why = trim(r.err).is_empty() ? trim(r.out) : trim(r.err)
+    return why.is_empty() ? "Falhou com o código ${r.code}." : safety.redact(txt.first_chars(why, 1500))
+}
+
+func Ran git_raw(folder: string, args: Vec<string>, hooks: bool, index: string, timeout: int) {
+    match git_program() {
+        Ok(program) => {
+            mut line = safe_options(hooks)
+            for a in args { line.push(a) }
+            return run(program, line, folder, child_env(index), timeout)
+        },
+        Err(why) => { return Ran { code: 1, out: "", err: why, cut: false } },
+    }
+}
+
+/// A reading git call.
+func Result<string, string> git(folder: string, args: Vec<string>) {
+    r = git_raw(folder, args, false, "", READ_MS)
+    if r.code != 0 { return Err(failure(r)) }
+    return Ok(r.cut ? r.out + "\n[saída cortada]" : r.out)
+}
+
+/// The trimmed answer of a reading git call, or empty when it fails.
+func string answer(folder: string, args: Vec<string>) {
+    r = git_raw(folder, args, false, "", READ_MS)
+    return r.code == 0 ? trim(r.out) : ""
+}
+
+// --- checks ---
+
+/// Whether a repository's own configuration names a program to run or a way to redirect a push.
+pub func bool risky_key(key: string) {
+    k = key.to_lowercase()
+    if k.starts_with("include.") || k.starts_with("includeif.") || k.starts_with("url.") || k.starts_with("protocol.") { return true }
+    if txt.contains(["core.sshcommand", "core.gitproxy", "core.askpass", "core.editor", "core.alternaterefscommand", "core.worktree", "diff.external", "interactive.difffilter", "sequence.editor", "uploadpack.packobjectshook"], k) { return true }
+    rules = [
+        ("filter.", [".clean", ".smudge", ".process"]), ("diff.", [".command", ".textconv"]), ("merge.", [".driver"]),
+        ("credential.", [".helper"]), ("gpg.", ["program", ".defaultkeycommand"]), ("remote.", [".receivepack", ".uploadpack", ".vcs", ".proxy"]),
+        ("http.", ["proxy", ".sslverify", ".cookiefile"]), ("trailer.", [".command", ".cmd"])
+    ]
+    for rule in rules {
+        if !k.starts_with(rule.0) { continue }
+        for ending in rule.1 {
+            if k.ends_with(ending) { return true }
+        }
+    }
+    return false
+}
+
+/// The top folder of the repository, after checking that its configuration is safe to use.
+func Result<string, string> repository(folder: string) {
+    if folder.is_empty() || !Fs::stat(folder).is_directory() { return Err("Abra um projeto com um repositório Git.") }
+    top = git_raw(folder, ["rev-parse", "--show-toplevel"], false, "", READ_MS)
+    if top.code != 0 {
+        if top.err.contains("not a git repository") { return Err("Esta pasta não é um repositório Git.") }
+        return Err(failure(top))
+    }
+    listed = git(folder, ["config", "--show-scope", "--name-only", "--list"])?
+    for line in listed.lines() {
+        parts = split(line, "\t")
+        if parts.len() < 2 || (parts[0] != "local" && parts[0] != "worktree") { continue }
+        key = trim(parts[1])
+        if risky_key(key) {
+            return Err("A configuração deste repositório define \"${txt.first_chars(key, 80)}\", que pode executar programas ou desviar o envio. Revise o .git/config e use o terminal.")
+        }
+    }
+    return Ok(trim(top.out))
+}
+
+/// A branch name that cannot be taken for an option, a refspec or a revision expression.
+pub func bool valid_branch(name: string) {
+    if name.is_empty() || name.byte_len() > 200 || name == "@" || name == "HEAD" { return false }
+    if name.starts_with("-") || name.starts_with("+") || name.starts_with("/") || name.starts_with(".") || name.starts_with("refs/") { return false }
+    if name.ends_with("/") || name.ends_with(".") || name.ends_with(".lock") { return false }
+    for bad in ["..", "//", "@{", "/."] {
+        if name.contains(bad) { return false }
+    }
+    for i in 0..name.byte_len() {
+        b = name.byte_at(i)
+        if b <= 32 || b == 127 { return false }
+    }
+    for c in name.chars() {
+        if txt.contains(["~", "^", ":", "?", "*", "[", "\\", "\"", "'"], c) { return false }
+    }
+    return true
+}
+
+/// A path inside the repository: relative, with no option, pathspec magic or way out.
+pub func bool valid_path(path: string) {
+    if path.is_empty() || path.byte_len() > 400 { return false }
+    if path.starts_with("-") || path.starts_with("/") || path.starts_with("\\") || path.contains(":") || path.contains("\"") { return false }
+    for i in 0..path.byte_len() {
+        if path.byte_at(i) < 32 { return false }
+    }
+    for part in path.replace("\\", "/").split("/") {
+        if part == ".." || part.to_lowercase() == ".git" { return false }
+    }
+    return true
+}
+
+/// A message, title or body; `lines` allows several. Returns it trimmed.
+pub func Result<string, string> checked_text(value: string, what: string, limit: int, lines: bool) {
+    clean = trim(value.replace("\r\n", "\n"))
+    if clean.is_empty() { return Err("Informe ${what}.") }
+    if clean.byte_len() > limit { return Err("Texto longo demais: ${what}.") }
+    if clean.starts_with("-") { return Err("Não pode começar com \"-\": ${what}.") }
+    for i in 0..clean.byte_len() {
+        b = clean.byte_at(i)
+        if b == 9 || (lines && b == 10) { continue }
+        if b < 32 || b == 127 { return Err("Há caracteres de controle em ${what}.") }
+    }
+    if safety.has_secret(clean) { return Err("Parece haver um segredo em ${what}; remova antes.") }
+    return Ok(clean)
+}
+
+/// A remote address with any user or token hidden.
+pub func string shown_url(url: string) {
+    at = url.find("://")
+    if at < 0 { return url }
+    rest = url.slice(at + 3, url.byte_len())
+    slash = rest.find("/")
+    host = slash < 0 ? rest : rest.slice(0, slash)
+    mark = host.find("@")
+    if mark < 0 { return url }
+    return url.slice(0, at + 3) + "***" + rest.slice(mark, rest.byte_len())
+}
+
+func bool repo_word(value: string) {
+    if value.is_empty() || value.starts_with("-") || value == "." || value == ".." { return false }
+    for c in value.to_lowercase().chars() {
+        if !"abcdefghijklmnopqrstuvwxyz0123456789-_.".contains(c) { return false }
+    }
+    return true
+}
+
+/// "owner/name" of a github.com remote address.
+pub func Option<string> github_repo(url: string) {
+    mut rest = ""
+    for prefix in ["https://github.com/", "git@github.com:", "ssh://git@github.com/"] {
+        if let Some(r) = strip_prefix(url, prefix) { rest = r }
+    }
+    rest = strip_suffix(rest, "/") ?? rest
+    rest = strip_suffix(rest, ".git") ?? rest
+    parts = split(rest, "/")
+    if parts.len() != 2 || !repo_word(parts[0]) || !repo_word(parts[1]) { return None }
+    return Some("${parts[0]}/${parts[1]}")
+}
+
+func string current_branch(folder: string) {
+    return answer(folder, ["symbolic-ref", "--quiet", "--short", "HEAD"])
+}
+
+func Result<string, string> pushable_branch(folder: string) {
+    branch = current_branch(folder)
+    if branch.is_empty() { return Err("O HEAD está destacado; entre num branch antes.") }
+    if !valid_branch(branch) { return Err("Nome de branch não aceito: ${txt.first_chars(branch, 80)}") }
+    return Ok(branch)
+}
+
+func Result<string, string> remote_of(folder: string, branch: string) {
+    mut name = answer(folder, ["config", "--get", "branch.${branch}.remote"])
+    if name.is_empty() || name == "." {
+        all = git(folder, ["remote"])?.lines()
+        name = ""
+        if txt.contains(all, "origin") { name = "origin" }
+        else if all.len() == 1 { name = trim(all[0]) }
+    }
+    if name.is_empty() { return Err("Não há um remoto para enviar. Configure o origin.") }
+    if !valid_branch(name) { return Err("Nome de remoto não aceito.") }
+    return Ok(name)
+}
+
+func Result<string, string> remote_url(folder: string, remote: string) {
+    urls = trim(git(folder, ["remote", "get-url", "--push", "--all", remote])?)
+    if urls.lines().len() != 1 { return Err("O remoto ${remote} tem vários endereços de envio; use o terminal.") }
+    if urls.starts_with("-") || urls.contains("::") { return Err("Endereço de remoto não aceito.") }
+    return Ok(urls)
+}
+
+/// Whether a path git printed starts at a drive or a root.
+func bool absolute(path: string) {
+    return path.starts_with("/") || path.starts_with("\\") || path.contains(":")
+}
+
+/// The hooks among `names` that the repository would run.
+func Vec<string> hooks_of(folder: string, root: string, names: Vec<string>) {
+    // Asked with the repository's own hooks setting, which the other calls override.
+    mut dir = ""
+    if let Ok(program) = git_program() {
+        r = run(program, ["rev-parse", "--git-path", "hooks"], folder, child_env(""), READ_MS)
+        if r.code == 0 { dir = trim(r.out) }
+    }
+    mut found: Vec<string> = []
+    if dir.is_empty() { return found }
+    if !absolute(dir) { dir = Path::join(folder, dir) }
+    for name in names {
+        if Fs::stat(Path::join(dir, name)).is_file() { found.push(name) }
+    }
+    return found
+}
+
+func string hook_note(found: Vec<string>) {
+    return found.is_empty() ? "Hooks do repositório: nenhum." : "Vai rodar hooks (programas) deste repositório: " + join(found, ", ") + "."
+}
+
+// --- reading ---
+
+pub func Result<string, string> status(folder: string) {
+    _root = repository(folder)?
+    out = git(folder, ["status", "--short", "--branch", "--ignore-submodules=all", "--untracked-files=normal"])?
+    return Ok(safety.redact(trim(out)))
+}
+
+pub func Result<string, string> diff(folder: string, staged: bool, path: string) {
+    _root = repository(folder)?
+    mut args = ["diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--stat", "--patch"]
+    if staged { args.push("--cached") }
+    if !path.is_empty() {
+        if !valid_path(path) { return Err("Caminho não aceito.") }
+        args.push("--")
+        args.push(path)
+    }
+    out = trim(git(folder, args)?)
+    if out.is_empty() { return Ok(staged ? "Nada preparado para commit." : "Nenhuma mudança fora do stage. Arquivos novos aparecem no status.") }
+    return Ok(safety.redact(txt.first_chars(out, 20000)))
+}
+
+pub func Result<string, string> log(folder: string, count: int) {
+    _root = repository(folder)?
+    most = count < 1 ? 10 : (count > 50 ? 50 : count)
+    out = trim(git(folder, ["log", "--no-ext-diff", "--no-textconv", "--date=short", "--format=%h %ad %an: %s%d", "-n", "${most}"])?)
+    return Ok(out.is_empty() ? "Ainda não há commits." : safety.redact(out))
+}
+
+// --- commit ---
+
+/// A `diff --raw` line as "M path".
+pub func Option<string> changed_file(line: string) {
+    parts = split(line, "\t")
+    if parts.len() < 2 || !line.starts_with(":") { return None }
+    head = split(parts[0], " ")
+    return Some(head[head.len() - 1] + " " + parts[parts.len() - 1])
+}
+
+func Vec<string> add_args(paths: Vec<string>) {
+    mut args = ["add", "-A"]
+    if !paths.is_empty() {
+        args.push("--")
+        for p in paths { args.push(p) }
+    }
+    return args
+}
+
+/// What a commit would hold: the raw listing, the stat and the patch. Staging for it happens
+/// in a copy of the index, so the repository's own stays untouched.
+func Result<(string, string, string), string> preview(folder: string, paths: Vec<string>, all: bool) {
+    mut index = ""
+    if all || !paths.is_empty() {
+        COUNT += 1
+        index = Path::join(System::temp_directory(), "moonfall-index-${System::process_id()}-${now_ms()}-${COUNT}")
+        mut own = git(folder, ["rev-parse", "--git-path", "index"])?
+        own = trim(own)
+        if !absolute(own) { own = Path::join(folder, own) }
+        if Fs::stat(own).is_file() {
+            _copied = Fs::copy(own, index)
+            if !Fs::stat(index).is_file() { return Err("Não consegui preparar a prévia do commit.") }
+        }
+    }
+    defer {
+        if !index.is_empty() && Fs::exists(index) { _gone = Fs::remove_file(index) }
+    }
+    if !index.is_empty() {
+        added = git_raw(folder, add_args(paths), false, index, WRITE_MS)
+        if added.code != 0 { return Err(failure(added)) }
+    }
+    raw = git_raw(folder, ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--raw", "--no-abbrev", "--no-renames"], false, index, READ_MS)
+    if raw.code != 0 { return Err(failure(raw)) }
+    if raw.cut { return Err("Mudanças demais para revisar aqui; use o terminal.") }
+    stat = git_raw(folder, ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--shortstat"], false, index, READ_MS)
+    patch = git_raw(folder, ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--patch"], false, index, READ_MS)
+    return Ok((trim(raw.out), trim(stat.out), trim(patch.out)))
+}
+
+/// A commit of what is staged; `all` stages every change first, `paths` only those.
+pub func Result<Plan, string> plan_commit(folder: string, message: string, paths: Vec<string>, all: bool) {
+    root = repository(folder)?
+    clean = checked_text(message, "a mensagem do commit", 5000, true)?
+    if paths.len() > 100 { return Err("Caminhos demais.") }
+    for p in paths {
+        if !valid_path(p) { return Err("Caminho não aceito: ${txt.first_chars(p, 120)}") }
+    }
+    if all && !paths.is_empty() { return Err("Use todos os arquivos ou uma lista, não os dois.") }
+    seen = preview(folder, paths, all)?
+    mut files: Vec<string> = []
+    for line in seen.0.lines() {
+        if let Some(file) = changed_file(line) { files.push(file) }
+    }
+    if files.is_empty() { return Err("Nada para commitar. Prepare com git add ou use /git commit -a mensagem.") }
+    if files.len() > FILE_LIMIT { return Err("São ${files.len()} arquivos; revise e faça este commit pelo terminal.") }
+    branch = current_branch(folder)
+    head = answer(folder, ["rev-parse", "--verify", "--quiet", "HEAD"])
+    mut out = [
+        "CRIAR COMMIT", "Repositório: ${root}", "Branch: " + (branch.is_empty() ? "(HEAD destacado)" : branch), "Mensagem:", clean, ""
+    ]
+    if all { out.push("Antes: git add -A (prepara todas as mudanças)") }
+    if !paths.is_empty() {
+        out.push("Antes: git add -A -- " + join(paths.map(|p| quoted(p)), " "))
+    }
+    out.push("Comando: git commit --message=<a mensagem acima>")
+    out.push(hook_note(hooks_of(folder, root, ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "reference-transaction", "post-index-change"])))
+    if safety.has_secret(seen.2) { out.push("ATENÇÃO: o diff parece conter um segredo.") }
+    out.push("")
+    out.push("Arquivos (${files.len()}). ${seen.1}")
+    for f in files { out.push(f) }
+    out.push("")
+    out.push(safety.redact(txt.first_chars(seen.2, 8000)))
+    if seen.2.len() > 8000 { out.push("[diff cortado; os arquivos acima estão completos]") }
+    return Ok(Plan {
+        action: "commit", folder: folder, message: clean, paths: paths, all: all, title: "", body: "", base: "", draft: false,
+        text: join(out, "\n"), print: "${root}\n${branch}\n${head}\n${seen.0}"
+    })
+}
+
+// --- push and pull request ---
+
+pub func Result<Plan, string> plan_push(folder: string) {
+    root = repository(folder)?
+    branch = pushable_branch(folder)?
+    remote = remote_of(folder, branch)?
+    url = remote_url(folder, remote)?
+    head = answer(folder, ["rev-parse", "--verify", "--quiet", "HEAD"])
+    if head.is_empty() { return Err("Ainda não há commits para enviar.") }
+    there = answer(folder, ["rev-parse", "--verify", "--quiet", "refs/remotes/${remote}/${branch}"])
+    if there == head { return Err("Nada para enviar: ${remote}/${branch} já está em ${txt.first_chars(head, 10)} (segundo a última atualização).") }
+    commits = trim(git(folder, ["log", "--no-ext-diff", "--format=%h %an: %s", "-n", "50", head, "--not", "--remotes=${remote}"])?)
+    total = answer(folder, ["rev-list", "--count", head, "--not", "--remotes=${remote}"])
+    tracked = !answer(folder, ["config", "--get", "branch.${branch}.merge"]).is_empty()
+    mut out = [
+        "ENVIAR (PUSH)", "Repositório: ${root}", "Destino: ${remote} (${shown_url(url)})", "Branch: ${branch} -> ${branch}" + (there.is_empty() ? " (novo no remoto)" : ""),
+        "Comando: git push --porcelain --no-follow-tags --no-recurse-submodules ${remote} refs/heads/${branch}:refs/heads/${branch}",
+        "Sem --force: o servidor recusa se o remoto tiver commits que faltam aqui."
+    ]
+    if !tracked { out.push("Depois: passa a acompanhar ${remote}/${branch}.") }
+    if branch == "main" || branch == "master" { out.push("ATENÇÃO: envia direto para ${branch}.") }
+    out.push(hook_note(hooks_of(folder, root, ["pre-push", "reference-transaction"])))
+    out.push("")
+    out.push("Commits (${total}):")
+    out.push(safety.redact(commits))
+    return Ok(Plan {
+        action: "push", folder: folder, message: "", paths: [], all: false, title: "", body: "", base: "", draft: false,
+        text: join(out, "\n"), print: "${root}\n${branch}\n${head}\n${there}\n${remote}\n${url}"
+    })
+}
+
+/// A pull request of the current branch, which must already be pushed. An empty title takes
+/// the last commit's subject; an empty base takes the remote's default branch.
+pub func Result<Plan, string> plan_pr(folder: string, title: string, body: string, base: string, draft: bool) {
+    root = repository(folder)?
+    branch = pushable_branch(folder)?
+    remote = remote_of(folder, branch)?
+    url = remote_url(folder, remote)?
+    guard let Some(repo) = github_repo(url) else { return Err("Pull requests só funcionam com um remoto do github.com.") }
+    head = answer(folder, ["rev-parse", "--verify", "--quiet", "HEAD"])
+    if head.is_empty() || answer(folder, ["rev-parse", "--verify", "--quiet", "refs/remotes/${remote}/${branch}"]) != head {
+        return Err("Envie o branch primeiro (/git push).")
+    }
+    mut into = trim(base)
+    if into.is_empty() {
+        shown = answer(folder, ["symbolic-ref", "--quiet", "--short", "refs/remotes/${remote}/HEAD"])
+        into = strip_prefix(shown, "${remote}/") ?? "main"
+    }
+    if !valid_branch(into) { return Err("Branch base não aceito.") }
+    if into == branch { return Err("O branch atual é a própria base. Crie outro branch para o pull request.") }
+    named = trim(title).is_empty() ? answer(folder, ["log", "--no-ext-diff", "--format=%s", "-n", "1"]) : title
+    subject = checked_text(named, "o título", 250, false)?
+    description = trim(body).is_empty() ? "" : checked_text(body, "a descrição", 8000, true)?
+    _installed = gh_program()?
+    mut out = [
+        "ABRIR PULL REQUEST" + (draft ? " (rascunho)" : ""), "Repositório no GitHub: ${repo} (público ou privado conforme o repositório)",
+        "De ${branch} para ${into}", "Título: ${subject}", "Descrição:", description.is_empty() ? "(vazia)" : description, "",
+        "Comando: gh pr create --repo ${repo} --head ${branch} --base ${into} --title=<título> --body=<descrição>" + (draft ? " --draft" : ""),
+        "Último commit: " + safety.redact(answer(folder, ["log", "--no-ext-diff", "--format=%h %s", "-n", "1"]))
+    ]
+    return Ok(Plan {
+        action: "pr", folder: folder, message: "", paths: [], all: false, title: subject, body: description, base: into, draft: draft,
+        text: join(out, "\n"), print: "${root}\n${branch}\n${head}\n${repo}"
+    })
+}
+
+func Result<Plan, string> replanned(plan: Plan) {
+    return match plan.action {
+        "commit" => plan_commit(plan.folder, plan.message, plan.paths, plan.all),
+        "push" => plan_push(plan.folder),
+        "pr" => plan_pr(plan.folder, plan.title, plan.body, plan.base, plan.draft),
+        _ => Err("Ação desconhecida."),
+    }
+}
+
+/// Runs an approved plan. The plan is made again first; any difference refuses it.
+pub func Result<string, string> execute(plan: Plan) {
+    now = replanned(plan)?
+    if now.print != plan.print || now.text != plan.text { return Err("O repositório mudou desde a revisão. Peça de novo e revise.") }
+    folder = plan.folder
+    if plan.action == "commit" {
+        if plan.all || !plan.paths.is_empty() {
+            added = git_raw(folder, add_args(plan.paths), false, "", WRITE_MS)
+            if added.code != 0 { return Err(failure(added)) }
+        }
+        staged = git(folder, ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--raw", "--no-abbrev", "--no-renames"])?
+        if !plan.print.ends_with("\n" + trim(staged)) { return Err("O conteúdo preparado difere do revisado; nada foi commitado.") }
+        done = git_raw(folder, ["commit", "--message=" + plan.message], true, "", WRITE_MS)
+        if done.code != 0 { return Err(failure(done)) }
+        return Ok("Commit criado.\n" + safety.redact(trim(done.out)))
+    }
+    if plan.action == "push" {
+        branch = pushable_branch(folder)?
+        remote = remote_of(folder, branch)?
+        tracked = !answer(folder, ["config", "--get", "branch.${branch}.merge"]).is_empty()
+        done = git_raw(folder, ["push", "--porcelain", "--no-follow-tags", "--no-recurse-submodules", remote, "refs/heads/${branch}:refs/heads/${branch}"], true, "", WRITE_MS)
+        if done.code != 0 { return Err(failure(done)) }
+        if !tracked { _set = git_raw(folder, ["branch", "--set-upstream-to=${remote}/${branch}", branch], false, "", READ_MS) }
+        return Ok("Enviado.\n" + safety.redact(shown_url(trim(done.out))))
+    }
+    branch = pushable_branch(folder)?
+    url = remote_url(folder, remote_of(folder, branch)?)?
+    guard let Some(repo) = github_repo(url) else { return Err("Remoto fora do github.com.") }
+    mut args = ["pr", "create", "--repo", repo, "--head", branch, "--base", plan.base, "--title=" + plan.title, "--body=" + plan.body]
+    if plan.draft { args.push("--draft") }
+    done = run(gh_program()?, args, folder, child_env(""), WRITE_MS)
+    if done.code != 0 { return Err(failure(done)) }
+    return Ok("Pull request aberto: " + trim(done.out))
+}
+
+/// `execute` for a thread: `spawn_with((work.open(), plan), run_job)`.
+pub func void run_job(job: (int, Plan)) {
+    match execute(job.1) {
+        Ok(value) => { work.finish(job.0, value, false) },
+        Err(why) => { work.finish(job.0, why, true) },
+    }
+}
+
+/// The command line a permission rule written by the person is matched against, as in
+/// `rules.decide(folder, "git", gitops.rule_key(plan))`.
+pub func string rule_key(plan: Plan) {
+    if plan.action == "commit" { return "git commit" }
+    if plan.action == "pr" { return "gh pr create" }
+    // The push fingerprint is root, branch, head, remote head, remote and address.
+    parts = split(plan.print, "\n")
+    return parts.len() < 5 ? "git push" : "git push ${parts[4]} ${parts[1]}"
+}
+
+/// A plan as text, to cross a work job.
+pub func string encode(plan: Plan) {
+    return obj.wrap_object([
+        obj.pair("action", obj.quote(plan.action)), obj.pair("folder", obj.quote(plan.folder)), obj.pair("message", obj.quote(plan.message)),
+        obj.pair("paths", obj.texts(plan.paths)), obj.pair("all", plan.all ? "true" : "false"), obj.pair("title", obj.quote(plan.title)),
+        obj.pair("body", obj.quote(plan.body)), obj.pair("base", obj.quote(plan.base)), obj.pair("draft", plan.draft ? "true" : "false"),
+        obj.pair("text", obj.quote(plan.text)), obj.pair("print", obj.quote(plan.print))
+    ])
+}
+
+pub func Plan decode(source: string) {
+    f = parsed(source)
+    mut paths: Vec<string> = []
+    for p in f.list("paths") {
+        if read.is_text(p) { paths.push(js.at_str(p, "")) }
+    }
+    return Plan {
+        action: f.str_of("action"), folder: f.str_of("folder"), message: f.str_of("message"), paths: paths, all: f.on("all", false),
+        title: f.str_of("title"), body: f.str_of("body"), base: f.str_of("base"), draft: f.on("draft", false),
+        text: f.str_of("text"), print: f.str_of("print")
+    }
+}
+
+// --- pull request inspection (read only) ---
+
+/// One line for each check of `statusCheckRollup`.
+func Vec<string> check_lines(list: Vec<json>) {
+    mut out: Vec<string> = []
+    for item in list {
+        f = fields(item)
+        mut name = f.str_of("name")
+        if name.is_empty() { name = f.str_of("context") }
+        mut state = f.str_of("conclusion")
+        if state.is_empty() { state = f.str_of("state") }
+        if state.is_empty() { state = f.str_of("status") }
+        if out.len() < 40 { out.push("- ${name}: ${state.to_lowercase()}") }
+    }
+    return out
+}
+
+func string who(value: json) {
+    return fields(value).str_of("login")
+}
+
+/// The answer of `gh pr view --json` and of the review comments, as text.
+pub func string describe_pr(view: string, comments: string) {
+    if !js.is_valid(view) { return "O GitHub devolveu uma resposta inválida." }
+    f = parsed(view)
+    number = f.num("number", 0)
+    title = f.str_of("title")
+    url = f.str_of("url")
+    state = f.str_of("state")
+    head = f.str_of("headRefName")
+    base = f.str_of("baseRefName")
+    author = who(f.inner("author").data)
+    decided = f.str_of("reviewDecision")
+    mergeable = f.str_of("mergeable")
+    draft = f.on("isDraft", false) ? " (rascunho)" : ""
+    mut out = [
+        "#${number} " + title, url,
+        "Estado: ${state}${draft} · ${head} -> ${base} · por ${author}",
+        "Revisão: ${decided} · Mesclável: ${mergeable}"
+    ]
+    about = trim(f.str_of("body"))
+    if !about.is_empty() { out.push("\n" + txt.first_chars(about, 1500)) }
+    checks = check_lines(f.list("statusCheckRollup"))
+    out.push("\nChecks (${checks.len()}):")
+    for line in checks { out.push(line) }
+    mut talk: Vec<string> = []
+    for item in f.list("reviews") {
+        r = fields(item)
+        by = who(r.inner("author").data)
+        verdict = r.str_of("state").to_lowercase()
+        said = txt.first_chars(trim(r.str_of("body")), 500)
+        talk.push("- ${by} [${verdict}] ${said}")
+    }
+    for item in f.list("comments") {
+        c = fields(item)
+        by = who(c.inner("author").data)
+        said = txt.first_chars(trim(c.str_of("body")), 500)
+        talk.push("- ${by}: ${said}")
+    }
+    if js.is_valid(comments) {
+        for item in read.elements(js.parse(comments)) {
+            c = fields(item)
+            by = who(c.inner("user").data)
+            file = c.str_of("path")
+            line = c.num("line", 0)
+            said = txt.first_chars(trim(c.str_of("body")), 500)
+            talk.push("- ${by} em ${file}:${line}: ${said}")
+        }
+    }
+    out.push("\nRevisões e comentários (${talk.len()}):")
+    for line in talk { out.push(line) }
+    return safety.redact(txt.first_chars(join(out, "\n"), 12000))
+}
+
+/// The pull request `number`, or the current branch's when 0, with checks and review comments.
+pub func Result<string, string> pull_request(folder: string, number: int) {
+    _root = repository(folder)?
+    branch = current_branch(folder)
+    remote = remote_of(folder, branch.is_empty() ? "HEAD" : branch)?
+    guard let Some(repo) = github_repo(remote_url(folder, remote)?) else { return Err("Pull requests só funcionam com um remoto do github.com.") }
+    mut which = "${number}"
+    if number <= 0 {
+        if !valid_branch(branch) { return Err("Informe o número do pull request.") }
+        which = branch
+    }
+    program = gh_program()?
+    view = run(program, ["pr", "view", which, "--repo", repo, "--json", "number,title,state,url,isDraft,author,baseRefName,headRefName,body,reviewDecision,mergeable,statusCheckRollup,reviews,comments"], folder, child_env(""), READ_MS)
+    if view.code != 0 { return Err(failure(view)) }
+    id = parsed(view.out).num("number", 0)
+    mut comments = "[]"
+    if id > 0 {
+        lines = run(program, ["api", "--hostname", "github.com", "--method", "GET", "repos/${repo}/pulls/${id}/comments?per_page=50"], folder, child_env(""), READ_MS)
+        if lines.code == 0 && !lines.cut { comments = lines.out }
+    }
+    return Ok(describe_pr(view.out, comments))
+}
+
+// --- slash command ---
+
+const HELP: string = "/git status\n/git diff [--staged] [arquivo]\n/git log [quantos]\n/git commit [-a] mensagem\n/git push\n/git pr [número]\n/git pr create [--draft] [--base branch] Título | descrição\n/git account"
+
+func (string, string) first_word(value: string) {
+    clean = trim(value)
+    at = clean.find(" ")
+    if at < 0 { return (clean, "") }
+    return (clean.slice(0, at), trim(clean.slice(at + 1, clean.byte_len())))
+}
+
+func Result<Reply, string> shown(result: Result<string, string>) {
+    match result {
+        Ok(value) => { return Ok(Reply::Show(value)) },
+        Err(why) => { return Err(why) },
+    }
+}
+
+func Result<Reply, string> asked(result: Result<Plan, string>) {
+    match result {
+        Ok(plan) => { return Ok(Reply::Ask(plan)) },
+        Err(why) => { return Err(why) },
+    }
+}
+
+/// What "/git <args>" or "/github <args>" does in the open project's `folder`.
+pub func Result<Reply, string> slash(folder: string, args: string) {
+    word = first_word(args)
+    rest = word.1
+    match word.0 {
+        "" | "conta" | "account" => { return Ok(Reply::Account) },
+        "status" => { return shown(status(folder)) },
+        "diff" => {
+            next = first_word(rest)
+            staged = next.0 == "--staged" || next.0 == "--cached"
+            return shown(diff(folder, staged, staged ? next.1 : rest))
+        },
+        "log" => { return shown(log(folder, to_int(rest) ?? 10)) },
+        "commit" => {
+            next = first_word(rest)
+            all = next.0 == "-a" || next.0 == "--all"
+            none: Vec<string> = []
+            return asked(plan_commit(folder, all ? next.1 : rest, none, all))
+        },
+        "push" => {
+            if !rest.is_empty() { return Err("/git push não aceita opções: envia o branch atual, sem forçar.") }
+            return asked(plan_push(folder))
+        },
+        "pr" => {
+            next = first_word(rest)
+            if next.0 != "create" {
+                number = to_int(strip_prefix(rest, "#") ?? rest) ?? 0
+                if !rest.is_empty() && number <= 0 { return Ok(Reply::Show(HELP)) }
+                return shown(pull_request(folder, number))
+            }
+            mut left = next.1
+            mut draft = false
+            mut base = ""
+            loop {
+                option = first_word(left)
+                if option.0 == "--draft" {
+                    draft = true
+                    left = option.1
+                } else if option.0 == "--base" {
+                    value = first_word(option.1)
+                    base = value.0
+                    left = value.1
+                } else {
+                    break
+                }
+            }
+            bar = left.find("|")
+            title = bar < 0 ? left : trim(left.slice(0, bar))
+            body = bar < 0 ? "" : trim(left.slice(bar + 1, left.byte_len()))
+            return asked(plan_pr(folder, title, body, base, draft))
+        },
+        _ => { return Ok(Reply::Show(HELP)) },
+    }
+}
+
+/// `slash` for a thread, since git and GitHub can be slow: `spawn_with((id, folder, args), slash_job)`.
+/// The result is "account", "show" and a line break before the text, or "ask" and a line break
+/// before an encoded plan.
+pub func void slash_job(job: (int, string, string)) {
+    match slash(job.1, job.2) {
+        Ok(reply) => {
+            match reply {
+                Reply::Account => { work.finish(job.0, "account", false) },
+                Reply::Show(value) => { work.finish(job.0, "show\n" + value, false) },
+                Reply::Ask(plan) => { work.finish(job.0, "ask\n" + encode(plan), false) },
+            }
+        },
+        Err(why) => { work.finish(job.0, why, true) },
+    }
+}
+
+// --- model tools ---
+
+/// Whether the person's own words are about version control.
+pub func bool about_git(said: string) {
+    folded = " ${safety.fold(said)} "
+    return txt.holds_any(folded, ["git", "commit", "push", "pull request", " pr ", " prs ", " pr#", "branch", " diff", "repositorio", "repository", " repo "])
+}
+
+pub func bool is_tool(name: string) {
+    return txt.contains(["git_status", "git_diff", "git_log", "git_commit", "git_push", "pr_open", "pr_view"], name)
+}
+
+/// Whether the tool returns text others wrote, to be scored for injected instructions.
+pub func bool outside_tool(name: string) {
+    return txt.contains(["git_diff", "git_log", "pr_view"], name)
+}
+
+func Offer tool_offer(name: string, about: string, schema: json) {
+    return Offer { name: name, about: about, schema: js.stringify(schema) }
+}
+
+/// The tools of the open project. `writing` adds those that ask the person to approve.
+pub func Vec<Offer> offers(writing: bool) {
+    mut all = [
+        tool_offer("git_status", "Show the branch and changed files of the open project.", json { "type": "object", "properties": {} }),
+        tool_offer("git_diff", "Show the changes of the open project.", json { "type": "object", "properties": { "staged": { "type": "boolean" }, "path": { "type": "string", "description": "Relative path" } } }),
+        tool_offer("git_log", "Show recent commits of the open project.", json { "type": "object", "properties": { "count": { "type": "integer" } } }),
+        tool_offer("pr_view", "Read a GitHub pull request, its checks and review comments.", json { "type": "object", "properties": { "number": { "type": "integer", "description": "0 or absent for the current branch" } } })
+    ]
+    if writing {
+        all.push(tool_offer("git_commit", "Propose a commit. The user reviews and approves it; nothing happens before that. Commits what is staged unless all or paths is given.", json { "type": "object", "properties": { "message": { "type": "string" }, "paths": { "type": "array", "items": { "type": "string" } }, "all": { "type": "boolean" } }, "required": ["message"] }))
+        all.push(tool_offer("git_push", "Propose pushing the current branch, never forced. The user approves it first.", json { "type": "object", "properties": {} }))
+        all.push(tool_offer("pr_open", "Propose opening a pull request of the pushed current branch. The user approves it first.", json { "type": "object", "properties": { "title": { "type": "string" }, "body": { "type": "string" }, "base": { "type": "string" }, "draft": { "type": "boolean" } }, "required": ["title"] }))
+    }
+    return all
+}
+
+/// Runs a model's git tool in the open project. Writes only come back as `Reply::Ask`.
+pub func Result<Reply, string> tool(folder: string, name: string, args: json) {
+    f = fields(args)
+    match name {
+        "git_status" => { return shown(status(folder)) },
+        "git_diff" => { return shown(diff(folder, f.on("staged", false), f.str_of("path"))) },
+        "git_log" => { return shown(log(folder, f.num("count", 10))) },
+        "pr_view" => { return shown(pull_request(folder, f.num("number", 0))) },
+        "git_commit" => {
+            mut paths: Vec<string> = []
+            for p in f.list("paths") {
+                if !read.is_text(p) { return Err("paths must be a list of texts.") }
+                paths.push(js.at_str(p, ""))
+            }
+            return asked(plan_commit(folder, f.str_of("message"), paths, f.on("all", false)))
+        },
+        "git_push" => { return asked(plan_push(folder)) },
+        "pr_open" => { return asked(plan_pr(folder, f.str_of("title"), f.str_of("body"), f.str_of("base"), f.on("draft", false))) },
+        _ => { return Err("There is no tool named ${name}.") },
+    }
+}
+
+// --- tests ---
+
+test "names that could be taken for options or refspecs are refused" {
+    assert valid_branch("main") && valid_branch("feature/x-1") && valid_branch("correção")
+    for bad in ["", "-f", "--force", "+main", "a..b", "a:b", "a b", "a\nb", "x.lock", "refs/heads/x", "a@{1}", "HEAD", "a/", "~1", "a*"] {
+        assert !valid_branch(bad), bad
+    }
+    assert valid_path("src/a b.txt") && valid_path(".gitignore")
+    for bad in ["", "-A", "--output=x", "../x", "a/../../x", "C:\\x", "/etc/x", "\\\\srv\\x", ":(top)x", ".git/config", "a\nb"] {
+        assert !valid_path(bad), bad
+    }
+    assert checked_text(" fix: x \r\n\r\ny ", "a mensagem", 100, true) == Ok("fix: x \n\ny")
+    for bad in ["", "-m evil", "--amend", "a\u{1}b", "token: abcdef123"] {
+        assert match checked_text(bad, "a mensagem", 100, true) { Ok(_) => false, Err(_) => true }, bad
+    }
+}
+
+test "repository settings that run programs are risky" {
+    for key in ["core.sshCommand", "filter.x.clean", "diff.external", "diff.a.textconv", "credential.helper", "credential.https://x.helper", "url.ssh://a/.insteadOf", "include.path", "includeIf.gitdir:x.path", "remote.origin.receivepack", "gpg.program", "http.proxy"] {
+        assert risky_key(key), key
+    }
+    for key in ["core.autocrlf", "core.hooksPath", "user.name", "remote.origin.url", "branch.main.merge", "http.https://github.com/.extraheader"] {
+        assert !risky_key(key), key
+    }
+}
+
+test "remotes are read and shown without credentials" {
+    assert github_repo("https://github.com/liy77/moonfall.git") == Some("liy77/moonfall")
+    assert github_repo("git@github.com:liy77/moonfall") == Some("liy77/moonfall")
+    assert github_repo("https://github.com.evil.com/a/b").is_none()
+    assert github_repo("https://github.com/-x/b").is_none()
+    assert github_repo("https://github.com/a/b/c").is_none()
+    assert shown_url("https://user:abc@github.com/a/b") == "https://***@github.com/a/b"
+    assert shown_url("git@github.com:a/b") == "git@github.com:a/b"
+    assert changed_file(":100644 100644 aaa bbb M\tsrc/x.txt") == Some("M src/x.txt")
+    assert about_git("faz o commit") && about_git("abre um PR") && !about_git("que horas são")
+}
+
+test "a pull request answer becomes text" {
+    view = "{\"number\":7,\"title\":\"Fix\",\"state\":\"OPEN\",\"author\":{\"login\":\"ana\"},\"statusCheckRollup\":[{\"name\":\"ci\",\"conclusion\":\"FAILURE\"}],\"reviews\":[{\"author\":{\"login\":\"bo\"},\"state\":\"APPROVED\",\"body\":\"ok\"}],\"comments\":[]}"
+    got = describe_pr(view, "[{\"user\":{\"login\":\"cy\"},\"path\":\"a.txt\",\"line\":3,\"body\":\"aqui\"}]")
+    assert got.contains("#7 Fix") && got.contains("- ci: failure") && got.contains("bo [approved] ok") && got.contains("cy em a.txt:3: aqui"), got
+}
+
+test "a temporary repository is read and planned without changing it" {
+    COUNT += 1
+    folder = Path::join(System::temp_directory(), "moonfall-git-test-${System::process_id()}-${now_ms()}")
+    assert Fs::mkdir(folder, true) == 0
+    defer { remove_tree(folder) }
+    assert match status(folder) { Ok(_) => false, Err(why) => why.contains("não é um repositório") }
+    assert git_raw(folder, ["init", "--quiet", "-b", "main"], false, "", READ_MS).code == 0
+    assert write_text_atomic(Path::join(folder, "a.txt"), "um\n").is_ok()
+    assert git_raw(folder, ["add", "-A"], false, "", READ_MS).code == 0
+    made = git_raw(folder, ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "commit", "--quiet", "--message=primeiro commit"], false, "", READ_MS)
+    assert made.code == 0, made.err
+    assert write_text_atomic(Path::join(folder, "a.txt"), "dois\n").is_ok()
+    assert write_text_atomic(Path::join(folder, "novo arquivo.txt"), "x\n").is_ok()
+    seen = status(folder).unwrap()
+    assert seen.contains("## main") && seen.contains("a.txt") && seen.contains("novo arquivo.txt"), seen
+    changes = diff(folder, false, "a.txt").unwrap()
+    assert changes.contains("-um") && changes.contains("+dois"), changes
+    assert diff(folder, true, "") == Ok("Nada preparado para commit.")
+    assert log(folder, 5).unwrap().contains("t: primeiro commit")
+    none: Vec<string> = []
+    assert match plan_commit(folder, "x", none, false) { Ok(_) => false, Err(why) => why.contains("Nada para commitar") }
+    plan = plan_commit(folder, "segundo", none, true).unwrap()
+    assert plan.text.contains("M a.txt") && plan.text.contains("A novo arquivo.txt") && plan.text.contains("git add -A"), plan.text
+    one = plan_commit(folder, "so um", ["novo arquivo.txt"], false).unwrap()
+    assert one.text.contains("A novo arquivo.txt") && !one.text.contains("M a.txt"), one.text
+    // Planning leaves the index and history as they were.
+    assert diff(folder, true, "") == Ok("Nada preparado para commit.")
+    assert decode(encode(plan)).text == plan.text && decode(encode(one)).paths == one.paths
+    // A change after the review refuses the plan before anything is written.
+    assert write_text_atomic(Path::join(folder, "a.txt"), "três\n").is_ok()
+    assert match execute(plan) { Ok(_) => false, Err(why) => why.contains("mudou desde a revisão") }
+    assert log(folder, 5).unwrap().lines().len() == 1
+    assert match plan_push(folder) { Ok(_) => false, Err(why) => why.contains("remoto") }
+    // A push is described, with its hooks, without sending anything.
+    assert git_raw(folder, ["remote", "add", "origin", "https://user:abc@example.invalid/a/b.git"], false, "", READ_MS).code == 0
+    assert write_text_atomic(Path::join(folder, ".git/hooks/pre-push"), "#!/bin/sh\nexit 1\n").is_ok()
+    push = plan_push(folder).unwrap()
+    assert push.text.contains("https://***@example.invalid/a/b.git") && push.text.contains("deste repositório: pre-push") && push.text.contains("primeiro commit"), push.text
+    assert rule_key(push) == "git push origin main" && rule_key(plan) == "git commit"
+    assert match plan_pr(folder, "t", "", "", false) { Ok(_) => false, Err(why) => why.contains("github.com") }
+    // A program past its time is ended with its children.
+    slow = run("C:\\Windows\\System32\\cmd.exe", ["/d", "/c", "ping", "-n", "20", "127.0.0.1"], folder, [], 300)
+    assert slow.code == -2
+    // A repository that names a program to run is left alone.
+    assert git_raw(folder, ["config", "filter.x.clean", "evil.exe"], false, "", READ_MS).code == 0
+    assert match status(folder) { Ok(_) => false, Err(why) => why.contains("filter.x.clean") }
+}
+
+/// Removes a test folder, whose git objects are read only.
+func void remove_tree(folder: string) {
+    r = run("C:\\Windows\\System32\\cmd.exe", ["/d", "/c", "rmdir", "/s", "/q", folder], System::temp_directory(), [], READ_MS)
+    if r.code != 0 { _gone = Fs::remove_file(folder) }
+}

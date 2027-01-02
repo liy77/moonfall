@@ -3617,4 +3617,35 @@
           if botEdit == 0 { Button("Criar", variant: "flat", x: Window.width / 2 + 104, y: Window.height / 2 + 228, width: 92, height: 30, size: 13, radius: 8, background: #2f5fe0, textColor: #ffffff, onClick: { chatAction = 203 }) }
           if botEdit == 1 { Button("Salvar", variant: "flat", x: Window.width / 2 + 104, y: Window.height / 2 + 228, width: 92, height: 30, size: 13, radius: 8, background: #2f5fe0, textColor: #ffffff, onClick: { chatAction = 249 }) }
         }
+        // Approvals: a command or a git change runs only on the person's click.
+        if shellAskId != 0 {
+          Rectangle(x: 0, y: 0, width: Window.width, height: Window.height, background: #04060acc)
+          Button("", variant: "row", modal: true, x: 0, y: 0, width: Window.width, height: Window.height, onClick: { chatAction = 0 }, onEscape: { chatAction = 381 })
+          Rectangle(x: Window.width / 2 - 300, y: Window.height / 2 - 180, width: 600, height: 360, radius: 18, background: #161922, borderColor: #ffffff24, borderWidth: 1)
+          Text("Rodar este comando?", x: Window.width / 2 - 276, y: Window.height / 2 - 160, width: 552, size: 18, weight: bold, color: #f4f7ff)
+          Text("${shellWhere}", x: Window.width / 2 - 276, y: Window.height / 2 - 130, width: 552, size: 12, color: #9aa6c0, wrap: ellipsis)
+          Scroll(x: Window.width / 2 - 276, y: Window.height / 2 - 104, width: 552, height: 214, fadeEdges: 8) {
+            Stack(freeLayout: true, width: 536, height: shellHeight) {
+              Text("${shellAsk}", x: 4, y: 4, width: 524, size: 14, color: #f4f7ff, wrap: word)
+            }
+          }
+          Button("Negar", variant: "glass", x: Window.width / 2 - 276, y: Window.height / 2 + 124, width: 140, height: 40, radius: 14, onClick: { chatAction = 381 })
+          if shellAlways == 1 { Button("Sempre permitir", variant: "glass", x: Window.width / 2 - 40, y: Window.height / 2 + 124, width: 160, height: 40, radius: 14, onClick: { chatAction = 384 }) }
+          Button("Rodar", variant: "glassProminent", x: Window.width / 2 + 136, y: Window.height / 2 + 124, width: 140, height: 40, radius: 14, onClick: { chatAction = 380 })
+        }
+        if shellAskId == 0 {
+        if gitAsk != "" {
+          Rectangle(x: 0, y: 0, width: Window.width, height: Window.height, background: #04060acc)
+          Button("", variant: "row", modal: true, x: 0, y: 0, width: Window.width, height: Window.height, onClick: { chatAction = 0 }, onEscape: { chatAction = 383 })
+          Rectangle(x: Window.width / 2 - 300, y: Window.height / 2 - 180, width: 600, height: 360, radius: 18, background: #161922, borderColor: #ffffff24, borderWidth: 1)
+          Text("Aprovar a alteração no git?", x: Window.width / 2 - 276, y: Window.height / 2 - 160, width: 552, size: 18, weight: bold, color: #f4f7ff)
+          Scroll(x: Window.width / 2 - 276, y: Window.height / 2 - 104, width: 552, height: 214, fadeEdges: 8) {
+            Stack(freeLayout: true, width: 536, height: gitHeight) {
+              Text("${gitAsk}", x: 4, y: 4, width: 524, size: 14, color: #f4f7ff, wrap: word)
+            }
+          }
+          Button("Descartar", variant: "glass", x: Window.width / 2 - 276, y: Window.height / 2 + 124, width: 140, height: 40, radius: 14, onClick: { chatAction = 383 })
+          Button("Aprovar e executar", variant: "glassProminent", x: Window.width / 2 + 76, y: Window.height / 2 + 124, width: 200, height: 40, radius: 14, onClick: { chatAction = 382 })
+        }
+        }
       }

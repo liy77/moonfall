@@ -20,6 +20,7 @@ import decision from "./decision.mika"
 import { Decider } from "./decision.mika"
 import goal from "./goal.mika"
 import { Progress } from "./goal.mika"
+import guides from "./instructions.mika"
 import harness from "./harness.mika"
 import { End, Goalwork, Job, Outcome, Review, Route } from "./harness.mika"
 import i18n from "./i18n.mika"
@@ -444,6 +445,7 @@ pub class Pending {
 }
 
 func void conversing(brief: Brief) {
+    // The project guidance is also sent to providers that take only one flat prompt.
     id = brief.id
     mut b = brief
     b.job.routes = chain_for(b.tuning, b.flat, b.job.tier, !b.picture.is_none(), id)
@@ -481,7 +483,7 @@ func void conversing(brief: Brief) {
         }
     }
     // Providers without tool calls still answer, and this keeps the fallback of before.
-    answer_plainly(Plain { id: id, prompt: b.flat, tuning: b.tuning, query: b.query, file: None, picture: b.picture, ordered: Some(b.job.routes), persona: "" })
+    answer_plainly(Plain { id: id, prompt: b.job.guide.is_empty() ? b.flat : b.job.guide + "\n\n" + b.flat, tuning: b.tuning, query: b.query, file: None, picture: b.picture, ordered: Some(b.job.routes), persona: "" })
 }
 
 func void converse_worker(brief: Brief) {
@@ -809,7 +811,7 @@ func void pursuing(given: Round) {
             if !chain.is_empty() {
                 first = chain[0]
                 _p = work.tell(id, "provider", first.name, first.model)
-                match harness.once(first, SYSTEM, r.flat, id, 16000) {
+                match harness.once(first, SYSTEM + "\n\n" + r.job.guide, r.flat, id, 16000) {
                     Ok(value) => {
                         _t = tell(id, "text", value)
                         _c = tell(id, "counted", "")
@@ -1023,7 +1025,7 @@ pub class Conversation {
 
     pub Job job(said: string, prompt: string) {
         none: Vec<Route> = []
-        return Job { routes: none, summary: self.summary, before: self.exchanges(self.compacted), said: said, prompt: prompt, evidence: "", tier: complexity(said, false, false, false), goal: None }
+        return Job { routes: none, summary: self.summary, before: self.exchanges(self.compacted), said: said, prompt: prompt, evidence: "", tier: complexity(said, false, false, false), goal: None, guide: guides.guidance(self.project), folder: self.project }
     }
 
     pub bool pursuing() {
