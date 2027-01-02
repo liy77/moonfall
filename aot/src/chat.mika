@@ -591,7 +591,7 @@ pub class Chat {
             b.set("botColor${shown}", bot.color)
             b.set_i32("botShape${shown}", bot.shape)
             b.set("botFace${shown}", crew.face(bot.shape, bot.color))
-            b.set("botHat${shown}", crew.hat_src(bot.hat))
+            b.set("botHat${shown}", crew.hat_of(bot))
             b.set_i32("botOn${shown}", util.bit(self.thread().bot == bot.id))
             mut state = 0
             for thread in self.threads {
@@ -608,7 +608,7 @@ pub class Chat {
         who = crew.named(self.thread().bot)
         b.set_i32("homeLuna", util.bit(who.id == "luna"))
         b.set("homeFace", crew.face(who.shape, who.color))
-        b.set("homeHat", crew.hat_src(who.hat))
+        b.set("homeHat", crew.hat_of(who))
         b.set_i32("botCanEdit", util.bit(who.id != "luna"))
         mut place = i18n.tr("Este computador")
         if who.place == "ssh" { place = who.host.is_empty() ? "SSH" : who.host }
@@ -640,12 +640,30 @@ pub class Chat {
             bot = bots[i]
             b.set("cardName${i}", bot.name)
             b.set("cardFace${i}", crew.face(bot.shape, bot.color))
-            b.set("cardHat${i}", crew.hat_src(bot.hat))
+            b.set("cardHat${i}", crew.hat_of(bot))
             mut job = bot.job.is_empty() ? i18n.tr("Sem instruções ainda") : bot.job
             if bot.id == "luna" { job = i18n.tr("Assistente do MoonFall") }
             b.set("cardJob${i}", txt.first_chars(job.replace("\n", " "), 40))
         }
         b.set_i32("cardCount", bots.len())
+        mut picked: Vec<string> = []
+        for i in 0..bots.len() {
+            if b.get_i32("cardPick${i}") != 1 { continue }
+            bot = bots[i]
+            n = picked.len()
+            b.set("pickFace${n}", bot.id == "luna" ? "assets/luna/0.png" : crew.face(bot.shape, bot.color))
+            b.set_i32("pickEyes${n}", util.bit(bot.id != "luna"))
+            b.set("pickHat${n}", crew.hat_of(bot))
+            picked.push(bot.name)
+        }
+        b.set_i32("pickCount", picked.len())
+        mut line = i18n.tr("Toque em 2 ou mais bots para juntá-los.")
+        if picked.len() == 1 { line = i18n.tr("Escolha mais um bot.") }
+        if picked.len() > 1 {
+            line = i18n.tr("Eles respondem em turnos, chamam uns aos outros com @nome e você pode intervir.")
+        }
+        hint = b.get("roomHint")
+        b.set("pickLine", hint.is_empty() ? line : hint)
         thread = self.thread()
         b.set_i32("roomOn", util.bit(!thread.room.is_empty()))
         b.set_i32("roomRunning", util.bit(!thread.room.is_empty() && (thread.left > 0 || !self.idle())))
@@ -687,6 +705,7 @@ pub class Chat {
         } else if within(action, 310, 317) {
             name = "cardPick${action - 310}"
             b.set_i32(name, 1 - b.get_i32(name))
+            b.set("roomHint", "")
         } else if within(action, 320, 327) && self.idle() {
             if action - 320 < bots.len() {
                 b.set_i32("botsView", 0)
@@ -1011,7 +1030,7 @@ pub class Chat {
             b.set("turnColor${n}", who.color)
             b.set_i32("turnShape${n}", who.shape)
             b.set("turnFace${n}", crew.face(who.shape, who.color))
-            b.set("turnHat${n}", crew.hat_src(who.hat))
+            b.set("turnHat${n}", crew.hat_of(who))
             self.draw_work(b, n, pair, n == visible - 1 && self.older == 0)
         }
         for n in visible..self.last_count {
@@ -1203,6 +1222,7 @@ pub class Chat {
         b.set("botPickFace6", crew.face(6, tone))
         b.set("botPickFace7", crew.face(7, tone))
         b.set("botHatFace", crew.face(b.get_i32("botShapePick"), tone))
+        b.set("botHatShown", crew.hat_src(b.get_i32("botHatPick"), b.get_i32("botShapePick")))
     }
 
     void crew_act(mut self, b: Signals, action: int) {
@@ -1263,8 +1283,12 @@ pub class Chat {
         } else if action >= 214 && action <= 219 {
             b.set_i32("botColorPick", action - 214)
             self.paint_picks(b)
+        } else if action == 259 {
+            crew.next_luna_hat()
+            self.dirty = true
         } else if action >= 250 && action <= 254 {
             b.set_i32("botHatPick", action - 250)
+            self.paint_picks(b)
         } else if action == 248 {
             who = crew.named(self.thread().bot)
             if who.id != "luna" {

@@ -1,7 +1,7 @@
 // Durable bots: a name, a job, a shape, a color and a hat. Luna is always the first one.
 // The roster lives in bots.json. A conversation remembers which bot it belongs to.
 import js from @json
-import { trim } from @std
+import { to_int, trim } from @std
 import { fields } from "./obj.mika"
 import obj from "./obj.mika"
 import read from "./json_read.mika"
@@ -54,6 +54,12 @@ func string place_of(value: string) {
 
 func Vec<Bot> load() {
     mut out: Vec<Bot> = [luna()]
+    worn = to_int(trim(storage.load(LUNA_HAT))) ?? 0
+    if worn > 0 && worn <= 4 {
+        mut dressed = out[0]
+        dressed.hat = worn
+        out[0] = dressed
+    }
     saved = storage.load("luna-machine.json")
     if !saved.is_empty() && js.is_valid(saved) {
         row = fields(js.parse(saved))
@@ -155,9 +161,27 @@ pub func string face(shape: int, color: string) {
     return "assets/bots/${form}-${tone}.png"
 }
 
-pub func string hat_src(hat: int) {
+/// The hat drawn for a body's head; a negative shape is Luna's.
+pub func string hat_src(hat: int, shape: int) {
     if hat < 1 || hat > 4 { return "" }
-    return "assets/bots/hat-${hat}.png"
+    head = shape < 0 ? "luna" : "${shape > 7 ? 0 : shape}"
+    return "assets/bots/hat-${hat}-${head}.png"
+}
+
+pub func string hat_of(bot: Bot) {
+    return hat_src(bot.hat, bot.id == "luna" ? -1 : bot.shape)
+}
+
+const LUNA_HAT: string = "luna-hat.txt"
+
+/// Luna has no editor: her hat goes to the next one, and back to none.
+pub func void next_luna_hat() {
+    mut list = all()
+    mut first = list[0]
+    first.hat = (first.hat + 1) % 5
+    list[0] = first
+    ROSTER = Some(list)
+    _ok = storage.store(LUNA_HAT, "${first.hat}")
 }
 
 func void remember(list: Vec<Bot>) {
