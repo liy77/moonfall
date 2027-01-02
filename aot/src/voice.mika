@@ -553,7 +553,8 @@ pub class VoiceHost {
     }
 
     void end_conversation(mut self, b: Signals) {
-        call.end()
+        // A call held in the window also takes typed requests: it ends only when hung up.
+        if !live.in_call() { call.end() }
         self.converse = false
         self.resume_since = -1
         b.set_i32("pillConverse", 0)
@@ -636,7 +637,7 @@ pub class VoiceHost {
                     mut h = given
                     h.close()
                 }
-                call.end()
+                if !live.in_call() { call.end() }
                 b.set_i32("pillMic", 0)
                 tray.notice(b, "Baixe o Parakeet em Ajustes › Voz.")
                 return

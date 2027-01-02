@@ -11,6 +11,7 @@ extern "system" {
 extern "system" {
     func isize GetForegroundWindow();
     func i32 ShowWindow(window: isize, command: i32);
+    func i32 ShowWindowAsync(window: isize, command: i32);
     func u32 GetWindowThreadProcessId(window: isize, process: *mut u32);
     func i32 GetWindowTextW(window: isize, text: *mut u16, size: i32);
     func i16 GetAsyncKeyState(key: i32);
@@ -206,12 +207,14 @@ pub func int find_window(title: string) {
     return found
 }
 
+/// Posted to the window: these run on worker threads, and waiting for the window thread can
+/// freeze both.
 pub func void minimize(window: int) {
-    ShowWindow(window, 6)
+    ShowWindowAsync(window, 6)
 }
 
 pub func void restore(window: int) {
-    ShowWindow(window, 9)
+    ShowWindowAsync(window, 9)
 }
 
 pub func bool alive(window: int) {

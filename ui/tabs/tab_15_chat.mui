@@ -13,7 +13,8 @@
             Button("", variant: "row", x: 8, y: 50, width: 224, height: 34, radius: 10, hoverBackground: #a9c7ff1f, transition: 100, onClick: { chatAction = 3 })
             Image("assets/ui/chat_plus.png", x: 18, y: 59, width: 16, height: 16, fillMode: fit)
             Text("Nova conversa", x: 44, y: 50, width: 170, height: 34, vAlign: "middle", size: 13, weight: bold, color: #f1f4ff, wrap: ellipsis)
-            TextField(value: chatSearch, onChange: { |v| chatSearch = v }, placeholder: "Buscar conversas", x: 34, y: 86, width: 198, height: 32, radius: 6, size: 13, background: #00000000, borderWidth: 0)
+            // A native field draws above the dimmed layer of an editor, so it leaves while one is open.
+            if botOpen == 0 { if projectEdit == 0 { if sshOpen == 0 { if boxOpen == 0 { if deleteChat == 0 { TextField(value: chatSearch, onChange: { |v| chatSearch = v }, placeholder: "Buscar conversas", x: 34, y: 86, width: 198, height: 32, radius: 6, size: 13, background: #00000000, borderWidth: 0) } } } } }
             Image("assets/ui/chat_search.png", x: 18, y: 94, width: 16, height: 16, fillMode: fit)
             Text("Projetos", x: 18, y: 128, width: 110, height: 24, vAlign: "middle", size: 11, weight: bold, color: #7d7d7d, wrap: ellipsis)
             Button("", variant: "row", x: 204, y: 128, width: 26, height: 24, radius: 6, hoverBackground: #ffffff0c, onClick: { chatAction = 280 })
